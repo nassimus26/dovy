@@ -1535,8 +1535,20 @@ pub extern "C" fn dovy_rt_worker_count() -> i64 {
     threads_wanted() as i64
 }
 
-/// `DOVY_THREADS`, or the number of cores.
+/// `DOVY_THREADS`, or the number of cores: read once, since counting the
+/// cores asks the system and every shared loop and product asks this.
 fn threads_wanted() -> usize {
+    static WANTED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    let known = WANTED.load(Ordering::Relaxed);
+    if known != 0 {
+        return known;
+    }
+    let wanted = threads_read();
+    WANTED.store(wanted, Ordering::Relaxed);
+    wanted
+}
+
+fn threads_read() -> usize {
     match sys::env_value(b"DOVY_THREADS\0") {
         Some(v) if !v.is_empty() && v.iter().all(u8::is_ascii_digit) => {
             v.iter().fold(0usize, |n, d| n.saturating_mul(10).saturating_add((d - b'0') as usize)).clamp(1, 1024)

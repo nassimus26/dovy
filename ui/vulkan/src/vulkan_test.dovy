@@ -5,7 +5,7 @@
 // Vulkan device there is (lavapipe in the cloud). Without one the tests
 // say so and pass.
 
-import ui.{Color, Op, Rect, Image, Icons, Weight}
+import ui.{Color, Op, Rect, Image, Icons, Weight, Window}
 
 // The device, or null with a note when there is none.
 fun gpuOrSkip(): Gpu? {
@@ -21,6 +21,8 @@ fun gpuOrSkip(): Gpu? {
 test "a Vulkan device opens and an offscreen target is cleared and read back" {
     let gpu = gpuOrSkip() ?? return Ok(())
     assert(gpu.name != "")
+    // Presenting to windows needs the surface extension under it.
+    assert(not gpu.swapchains or gpu.surfaces.contains("VK_KHR_surface"))
     let t = Target.open(gpu, 64, 32).ok() ?? fail("no target")
     t.clear(Color(10, 120, 250, 255)).ok() ?? fail("clear failed")
     let img = t.read().ok() ?? fail("read failed")
@@ -84,15 +86,17 @@ test "boxes and outlines on the GPU are the reference rasterizer's pixels exactl
     gpu.close()
 }
 
-test "rounded rectangles, outlines, shadows, polygons and icons on the GPU are the reference rasterizer's coverage, to one level in 255" {
+test "rounded rectangles, outlines, polygons and icons on the GPU are the reference rasterizer's coverage, to one level in 255, and shadows to two" {
     let gpu = gpuOrSkip() ?? return Ok(())
     let r = Renderer.open(gpu).ok() ?? fail("no renderer")
     let ops = [
-        Op.Shadow(Rect(20, 20, 120, 50), 12, 8, Color(0, 0, 0, 60)),
         Op.Round(Rect(20, 20, 120, 50), 12, Color(255, 255, 255, 255)),
         Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255)),
         Op.RoundStroke(Rect(110, 90, 70, 40), 8, Color(200, 40, 40, 255), 2),
         Op.Round(Rect(150, 20, 30, 30), 40, Color(20, 20, 20, 160)),
+        Op.Round(Rect(10.3, 10.7, 50, 20), 3, Color(20, 20, 20, 255)),
+        Op.Round(Rect(62.2, 3.6, 30, 12), 0, Color(20, 90, 20, 200)),
+        Op.RoundStroke(Rect(100.4, 2.3, 40, 14), 7, Color(20, 20, 120, 255), 1.5),
         Op.Polygon([5, 140, 25, 128, 40, 146.5], Color(120, 0, 160, 220)),
         Op.Icon(Rect(60, 126, 20, 20), Icons.Search, Color(30, 30, 30, 255)),
         Op.Icon(Rect(90, 126, 20, 20), Icons.Check, Color(0, 120, 60, 255)),
@@ -101,12 +105,29 @@ test "rounded rectangles, outlines, shadows, polygons and icons on the GPU are t
         let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
         let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
         print("scale $scale: ${d.pixels} pixels differ, by at most ${d.most}")
-        // The same lines and the same sums, in 32-bit floats on the GPU
-        // and 64-bit ones on the CPU: a sum next to a step of 1/255 may
-        // round to the other side, most often where contours overlap
-        // (an icon's strokes, a shadow's layers).
+        // Rounded rectangles are drawn from their box (an instance each):
+        // the pixel's overlap with the box along straight edges, and at the
+        // corners the reference rasterizer's own lines, made in the shader;
+        // polygons and icons from the lines the reference rasterizer
+        // fills. 32-bit floats on the GPU against 64-bit ones on the CPU: a
+        // sum next to a step of 1/255 may round to the other side.
         assert(d.most <= 1)
         assert(d.pixels * 100 <= g.width * g.height)
+    }
+    // Shadows: their layers are blended in one (one minus the product of
+    // what each lets through) where the reference rasterizer blends them
+    // one by one, rounding each time: within two levels.
+    let shadows = [
+        Op.Fill(Rect(0, 0, 200, 150), Color(240, 240, 240, 255)),
+        Op.Shadow(Rect(20, 20, 120, 50), 12, 8, Color(0, 0, 0, 60)),
+        Op.Shadow(Rect(30, 90, 50, 30), 4, 16, Color(0, 0, 80, 120)),
+        Op.Round(Rect(20, 20, 120, 50), 12, Color(255, 255, 255, 255)),
+    ]
+    for scale in [f32(1), f32(1.25), f32(2)] {
+        let g = gpuDrawing(gpu, r, shadows, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, shadows, scale))
+        print("shadows at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        assert(d.most <= 2)
     }
     // A rounded rectangle alone: no pixel differs.
     let one = [Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255))]
@@ -203,3 +224,52 @@ test "clips on the GPU nest and cut every kind of operation where the reference 
     r.close()
     gpu.close()
 }
+
+test "frames drawn again only where they changed are a whole frame's pixels, and a frame with no change is not submitted" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let win = Window("damage") {}
+    let paper = Op.Fill(Rect(0, 0, 300, 160), Color(255, 255, 255, 255))
+    let frame = { x: f32, label: String ->
+        [
+            paper,
+            Op.Fill(Rect(x, 20, 60, 30), Color(30, 90, 200, 255)),
+            Op.Stroke(Rect(200, 20, 80, 40), Color(0, 0, 0, 255), 2),
+            Op.Glyphs(20, 100, label, 14, Color(20, 20, 20, 255)),
+            Op.Text(160, 120, "kept as it was", 14, Weight.Regular, Color(0, 120, 0, 255)),
+        ]
+    }
+    for scale in [f32(1), f32(1.5)] {
+        let t = Target.open(gpu, Int((300 * scale).ceil()), Int((160 * scale).ceil())).ok() ?? fail("no target")
+        r.draw(t, frame(10, "Clicked 0"), scale, win).ok() ?? fail("draw failed")
+        assert(r.frame.damage == null)
+        let steps: List<(f32, String)> = [(14, "Clicked 0"), (14, "Clicked 1"), (40, "Clicked 12")]
+        for (x, label) in steps {
+            let ops = frame(x, label)
+            r.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            assert(r.frame.damage != null)
+            let g = t.read().ok() ?? fail("read failed")
+            let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+            print("damage at $scale: ${d.pixels} pixels differ")
+            assert(d.pixels == 0)
+        }
+        // The same list once more: nothing submitted.
+        let before = gpu.submissions
+        r.draw(t, frame(40, "Clicked 12"), scale, win).ok() ?? fail("draw failed")
+        assert(r.frame.kept)
+        assert(gpu.submissions == before)
+        t.close()
+    }
+    r.close()
+    gpu.close()
+}
+
+test "a driver on the deny-list, or named by DOVY_UI_GPU_DENY, is not used" {
+    // None is known yet: every driver is used.
+    assert(driverDenied("llvmpipe (LLVM 20.1.2, 256 bits)", 0x10005, 0, 1, "") == null)
+    // Named by a part of the device's name, or by vendor and device.
+    assert(driverDenied("llvmpipe (LLVM 20.1.2, 256 bits)", 0x10005, 0, 1, "nouveau, LLVMpipe") != null)
+    assert(driverDenied("NVIDIA GeForce GTX 1070", 0x10de, 0x1b81, 1, "10de:1b81") != null)
+    assert(driverDenied("NVIDIA GeForce GTX 1070", 0x10de, 0x1b81, 1, "10de:1c82") == null)
+}
+

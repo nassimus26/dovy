@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// JSON (chapter 24.2): `decode<T>` reads the type straight from the text
+// and must give what reading the parsed tree gives, value or error, for
+// every document: well formed, oddly formed and malformed.
+
+import json
+
+enum Kind {
+    Small
+    Large
+}
+
+value Inner(pub x: Int, pub label: String = "none")
+
+@Strict
+value Tight(pub a: Int, pub b: Bool)
+
+value Rec(
+    pub id: Int,
+    pub name: String,
+    pub score: f64,
+    pub small: i8 = 0,
+    pub wide: u32 = 0,
+    pub on: Bool = false,
+    pub kind: Kind = Kind.Small,
+    pub inner: Inner? = null,
+    pub tags: List<String> = [],
+    pub counts: Map<String, Int> = Map(),
+    pub maybe: Int? = null,
+    @Name("re-named") pub other: f32 = 0.0,
+)
+
+fun viaTree<T>(text: String): Result<T, json.DecodeError> {
+    let v = json.parse(text)?
+    return json.fromJson<T>(v)
+}
+
+fun same<T>(text: String): String {
+    let direct = "${json.decode<T>(text)}"
+    let tree = "${viaTree<T>(text)}"
+    return if direct == tree { "same" } else { "DIFFERENT for $text\n  direct: $direct\n  tree:   $tree" }
+}
+
+fun main() {
+    let recs = [
+        "{\"id\": 1, \"name\": \"a\", \"score\": 1.5}",
+        "{\"score\": 1.5, \"name\": \"a\", \"id\": 1}",
+        "  {  \"id\"  :  1  ,  \"name\"  :  \"a\"  ,  \"score\"  :  2  }  ",
+        "{\"id\":1,\"name\":\"a\",\"score\":1e2,\"small\":127,\"wide\":4294967295}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"small\":128}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"small\":-129}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"wide\":-1}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"wide\":4294967296}",
+        "{\"id\":9223372036854775807,\"name\":\"a\",\"score\":1}",
+        "{\"id\":9223372036854775808,\"name\":\"a\",\"score\":1}",
+        "{\"id\":-9223372036854775808,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1.0,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1e2,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1.5,\"name\":\"a\",\"score\":1}",
+        "{\"id\":01,\"name\":\"a\",\"score\":1}",
+        "{\"id\":-0,\"name\":\"a\",\"score\":-0.0}",
+        "{\"id\":+1,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1e400}",
+        "{\"id\":1,\"name\":\"a\",\"score\":-1e-400}",
+        "{\"id\":1,\"name\":\"a\",\"score\":0.1e-2}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1.}",
+        "{\"id\":1,\"name\":\"a\",\"score\":.5}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1e}",
+        "{\"id\":1,\"name\":\"a\",\"score\":123456789012345678901234567890}",
+        "{\"id\":1,\"name\":\"a\",\"score\":0.30000000000000004}",
+        "{\"id\":1,\"name\":\"a\",\"score\":\"1\"}",
+        "{\"id\":\"1\",\"name\":\"a\",\"score\":1}",
+        "{\"id\":1,\"name\":7,\"score\":1}",
+        "{\"id\":1,\"name\":null,\"score\":1}",
+        "{\"id\":null,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1,\"name\":\"a\"}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"extra\":[1,{\"deep\":[null,true]}],\"on\":true}",
+        "{\"id\":1,\"id\":2,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1,\"name\":\"a\",\"name\":\"b\",\"score\":1,\"score\":2}",
+        "{\"id\":1,\"name\":\"q\\\"uote \\\\ \\/ \\b\\f\\n\\r\\t \\u00e9 \\ud83d\\ude00\",\"score\":1}",
+        "{\"id\":1,\"name\":\"\\ud800\",\"score\":1}",
+        "{\"id\":1,\"name\":\"\\ude00\",\"score\":1}",
+        "{\"id\":1,\"name\":\"\\q\",\"score\":1}",
+        "{\"id\":1,\"name\":\"\\u12\",\"score\":1}",
+        "{\"id\":1,\"name\":\"tab\there\",\"score\":1}",
+        "{\"id\":1,\"name\":\"é \u{1F600} plain\",\"score\":1}",
+        "{\"id\":1,\"name\":\"unterminated,\"score\":1}",
+        "{\"id\":1,\"n\\u0061me\":\"a\",\"score\":1}",
+        "{\"score\":1,\"n\\u0061me\":\"a\",\"id\":1}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"on\":1}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"on\":\"true\"}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"on\":tru}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"on\":True}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"kind\":\"Large\"}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"kind\":\"large\"}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"kind\":1}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"kind\":null}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"inner\":{\"x\":3}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"inner\":{\"label\":\"l\",\"x\":3,\"y\":4}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"inner\":{\"label\":\"l\"}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"inner\":null}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"inner\":[]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"inner\":3}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"tags\":[\"x\",\"y\\n\",\"\"]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"tags\":[\"x\",1]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"tags\":[\"x\",]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"tags\":[,\"x\"]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"tags\":[\"x\" \"y\"]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"tags\":null}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"tags\":{}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"counts\":{\"a\":1,\"b\":2,\"a\":3}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"counts\":{\"a\":1.5}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"counts\":{\"k\\u00e9\":1,\"\":0}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"counts\":[]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"maybe\":null}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"maybe\":5}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"maybe\":\"5\"}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"re-named\":2.5}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"other\":2.5}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"re-named\":1e39}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,}",
+        "{,\"id\":1,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1 \"name\":\"a\",\"score\":1}",
+        "{\"id\" 1,\"name\":\"a\",\"score\":1}",
+        "{id:1,\"name\":\"a\",\"score\":1}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1",
+        "{\"id\":1,\"name\":\"a\",\"score\":1}}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1} x",
+        "{\"id\":1,\"name\":\"a\",\"score\":1}\n\t ",
+        "{}",
+        "[]",
+        "null",
+        "",
+        " ",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"x\":[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]}",
+        "{\"id\":1,\"name\":\"a\",\"score\":1,\"x\":[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]}",
+    ]
+    var different = 0
+    for text in recs {
+        let r = same<Rec>(text)
+        if r != "same" {
+            different += 1
+            print(r)
+        }
+    }
+    print("Rec: ${recs.count} documents, $different different")
+    // What was read, written again: the encoder's text is pinned here.
+    for i in [0, 3, 15, 34, 53, 58, 65, 67, 72] {
+        match json.decode<Rec>(recs[i]) {
+            Ok(r) -> print(json.encode(r))
+            Err(e) -> print(e.message)
+        }
+    }
+    print(json.encode([0.1, 1e21, 1e-7, 123456789.125, -0.0, 5e-324, 1.7976931348623157e308]))
+    print(json.encode(["": 1, "k\"q": 2, "\u{7f}\u{1}": 3]))
+    print(json.encode<List<Int?>>([null, -9223372036854775807 - 1, 9223372036854775807]))
+    print(json.encode(Rec(1, "a", 0.5, inner = Inner(2), tags = ["x"], counts = ["c": 1]), pretty = true))
+
+    let tight = [
+        "{\"a\":1,\"b\":true}", "{\"b\":false,\"a\":2}", "{\"a\":1,\"b\":true,\"c\":0}", "{\"a\":1}", "{\"a\":1,\"b\":true,\"a\":2}",
+    ]
+    for text in tight {
+        print(same<Tight>(text))
+    }
+    let lists = ["[1,2,3]", "[1, null, 3]", "[]", "[1,2", "[1,,2]", "[1.0]", "[\"1\"]", "[[1]]", "1", "[1] [2]", "[ 1 , 2 ]", "[-1,0,9007199254740993]"]
+    for text in lists {
+        print(same<List<Int>>(text))
+        print(same<List<Int?>>(text))
+        print(same<List<f64>>(text))
+    }
+    let texts = ["\"a\"", "\"\"", "\"a\\nb\"", "a", "\"a", "\"\\u0041\\u00e9\"", "1", "null", "\"a\" \"b\""]
+    for text in texts {
+        print(same<String>(text))
+        print(same<String?>(text))
+        print(same<Char>(text))
+    }
+    let maps = ["{}", "{\"a\":[true,false],\"b\":[]}", "{\"a\":[1]}", "{\"a\":null}", "{\"a\":[true],\"a\":[false]}", "{\"a\":[true]", "[]"]
+    for text in maps {
+        print(same<Map<String, List<Bool>>>(text))
+    }
+    for text in ["1", "1.5", "-0", "1e3", "true", "false", "null", "\"x\"", "0x10", "1_000", "NaN", "Infinity", "-", "--1", "1e+2", "1E-2", "00", "-01"] {
+        print(same<Int>(text))
+        print(same<f64>(text))
+        print(same<Bool>(text))
+        print(same<u8>(text))
+    }
+}

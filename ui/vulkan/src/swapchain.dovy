@@ -1,0 +1,327 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Presenting to a window: a Vulkan surface of an X11 window (Xlib) or a
+// Wayland surface, and a swapchain of images the compositor or the X
+// server shows. A frame drawn into a `Target` is copied into the next
+// image on the GPU and presented, without coming back to the CPU.
+
+import ui.{GpuClip}
+
+/// Images a window shows, presented in turn.
+pub class Swapchain(pub gpu: Gpu) {
+    internal var surface: u64 = 0
+    internal var swapchain: u64 = 0
+    internal var images: List<u64> = []
+    internal var format: u32 = 0
+    internal var mode: u32 = PRESENT_FIFO
+    // One semaphore per image, signalled when the frame copied into it is
+    // done and waited on by its present.
+    internal var done: List<u64> = []
+    internal var stale: Bool = false
+    /// The size of the images, in pixels.
+    pub var width: Int = 0
+    pub var height: Int = 0
+    /// How many frames were presented, and how many of them with only
+    /// their damage given to the window system.
+    pub var presented: Int = 0
+    pub var damaged: Int = 0
+
+    /// A swapchain for the X11 window `window` of the Xlib `display`.
+    pub static fun xlib(gpu: Gpu, display: Ptr<Unit>?, window: u64, width: Int, height: Int): Result<Swapchain, VulkanError> {
+        if not gpu.swapchains or not gpu.surfaces.contains("VK_KHR_xlib_surface") {
+            return Err(VulkanError("VK_KHR_xlib_surface: not offered by this Vulkan", -1))
+        }
+        let info = Raw(40).u32At(0, ST_XLIB_SURFACE_CREATE_INFO).ptrAt(24, unsafe { display?.cast<u8>() }).u64At(32, window)
+        let out = Raw(8)
+        check("vkCreateXlibSurfaceKHR", unsafe { vkCreateXlibSurfaceKHR(gpu.instance, info.at, null, out.at) })?
+        let s = Swapchain(gpu)
+        s.surface = out.readU64(0)
+        s.start(width, height)?
+        return Ok(s)
+    }
+
+    /// A swapchain for the `wl_surface` `surface` of the Wayland `display`.
+    pub static fun wayland(gpu: Gpu, display: Ptr<u8>?, surface: Ptr<u8>?, width: Int, height: Int): Result<Swapchain, VulkanError> {
+        if not gpu.swapchains or not gpu.surfaces.contains("VK_KHR_wayland_surface") {
+            return Err(VulkanError("VK_KHR_wayland_surface: not offered by this Vulkan", -1))
+        }
+        let info = Raw(40).u32At(0, ST_WAYLAND_SURFACE_CREATE_INFO).ptrAt(24, display).ptrAt(32, surface)
+        let out = Raw(8)
+        check("vkCreateWaylandSurfaceKHR", unsafe { vkCreateWaylandSurfaceKHR(gpu.instance, info.at, null, out.at) })?
+        let s = Swapchain(gpu)
+        s.surface = out.readU64(0)
+        s.start(width, height)?
+        return Ok(s)
+    }
+
+    internal fun start(wantW: Int, wantH: Int): Result<Unit, VulkanError> {
+        let out = Raw(8)
+        check("vkGetPhysicalDeviceSurfaceSupportKHR", unsafe {
+            vkGetPhysicalDeviceSurfaceSupportKHR(gpu.physical, gpu.family, surface, out.at)
+        })?
+        if out.readU32(0) == 0 {
+            self.close()
+            return Err(VulkanError("vkGetPhysicalDeviceSurfaceSupportKHR: the queue cannot present to this window", -1))
+        }
+        // An 8-bit format the target's RGBA copies into unchanged: BGRA
+        // or RGBA, not sRGB (which would convert the colours again).
+        let count = Raw(4)
+        check("vkGetPhysicalDeviceSurfaceFormatsKHR", unsafe {
+            vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, count.at, null)
+        })?
+        let nf = Int(count.readU32(0))
+        let formats = Raw(max(1, nf) * 8)
+        check("vkGetPhysicalDeviceSurfaceFormatsKHR", unsafe {
+            vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, count.at, formats.at)
+        })?
+        for i in 0..<Int(count.readU32(0)) {
+            let f = formats.readU32(i * 8)
+            if format == 0 and (f == FORMAT_B8G8R8A8_UNORM or f == FORMAT_R8G8B8A8_UNORM) and formats.readU32(i * 8 + 4) == 0 {
+                format = f
+            }
+        }
+        if format == 0 {
+            self.close()
+            return Err(VulkanError("vkGetPhysicalDeviceSurfaceFormatsKHR: no 8-bit linear format", -1))
+        }
+        // Mailbox or immediate when offered, so a present never waits for
+        // a compositor that shows the window no more; else FIFO.
+        check("vkGetPhysicalDeviceSurfacePresentModesKHR", unsafe {
+            vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, count.at, null)
+        })?
+        let nm = Int(count.readU32(0))
+        let modes = Raw(max(1, nm) * 4)
+        check("vkGetPhysicalDeviceSurfacePresentModesKHR", unsafe {
+            vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, count.at, modes.at)
+        })?
+        var offered: List<u32> = []
+        for i in 0..<Int(count.readU32(0)) {
+            offered.add(modes.readU32(i * 4))
+        }
+        mode = if offered.contains(PRESENT_MAILBOX) then PRESENT_MAILBOX
+            else if offered.contains(PRESENT_IMMEDIATE) then PRESENT_IMMEDIATE
+            else PRESENT_FIFO
+        return self.build(wantW, wantH)
+    }
+
+    // Makes the swapchain's images `width` by `height`, or the window's
+    // size when the window system fixes it, replacing any earlier ones.
+    internal fun build(wantW: Int, wantH: Int): Result<Unit, VulkanError> {
+        let caps = Raw(52)
+        check("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", unsafe {
+            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, caps.at)
+        })?
+        var w = wantW
+        var h = wantH
+        if caps.readU32(8) != 0xFFFFFFFF {
+            w = Int(caps.readU32(8))
+            h = Int(caps.readU32(12))
+        }
+        if w == 0 or h == 0 {
+            // A minimized window: nothing to present until it comes back.
+            stale = true
+            return Ok(())
+        }
+        if (caps.readU32(48) & USAGE_TRANSFER_DST) == 0 {
+            return Err(VulkanError("vkGetPhysicalDeviceSurfaceCapabilitiesKHR: images cannot be copied into", -1))
+        }
+        var n = caps.readU32(0) + 1
+        let most = caps.readU32(4)
+        if most != 0 and n > most {
+            n = most
+        }
+        let alphas = caps.readU32(44)
+        // Opaque when offered, else the first way the window system has.
+        var alpha = u32(1)
+        while (alphas & alpha) == 0 and alpha < 0x80 {
+            alpha = alpha << 1
+        }
+        let old = swapchain
+        let info = Raw(104)
+            .u32At(0, ST_SWAPCHAIN_CREATE_INFO)
+            .u64At(24, surface)
+            .u32At(32, n)
+            .u32At(36, format)
+            .u32At(40, 0)
+            .u32At(44, u32(w))
+            .u32At(48, u32(h))
+            .u32At(52, 1)
+            .u32At(56, USAGE_TRANSFER_DST)
+            .u32At(60, 0)
+            .u32At(80, caps.readU32(40))
+            .u32At(84, alpha)
+            .u32At(88, mode)
+            .u32At(92, 1)
+            .u64At(96, old)
+        let out = Raw(8)
+        unsafe {
+            vkDeviceWaitIdle(gpu.device)
+        }
+        check("vkCreateSwapchainKHR", unsafe { vkCreateSwapchainKHR(gpu.device, info.at, null, out.at) })?
+        swapchain = out.readU64(0)
+        if old != 0 {
+            unsafe {
+                vkDestroySwapchainKHR(gpu.device, old, null)
+            }
+        }
+        let count = Raw(4)
+        check("vkGetSwapchainImagesKHR", unsafe { vkGetSwapchainImagesKHR(gpu.device, swapchain, count.at, null) })?
+        let list = Raw(Int(count.readU32(0)) * 8)
+        check("vkGetSwapchainImagesKHR", unsafe { vkGetSwapchainImagesKHR(gpu.device, swapchain, count.at, list.at) })?
+        images = []
+        for i in 0..<Int(count.readU32(0)) {
+            images.add(list.readU64(i * 8))
+        }
+        // The device is idle here (above): the old semaphores can go.
+        for sem in done {
+            unsafe {
+                vkDestroySemaphore(gpu.device, sem, null)
+            }
+        }
+        done = []
+        for _ in images {
+            done.add(gpu.semaphore()?)
+        }
+        width = w
+        height = h
+        stale = false
+        return Ok(())
+    }
+
+    // The image the frame drawn into `t` goes to, acquired signalling
+    // `semaphore` (the frame's submission waits on it): made again first
+    // when the window changed. -1 when there is none to draw to now (a
+    // minimized window): the frame is drawn and not presented.
+    internal fun acquireFor(t: Target, semaphore: u64): Result<Int, VulkanError> {
+        if stale or t.width != width or t.height != height {
+            self.build(t.width, t.height)?
+            if stale {
+                return Ok(-1)
+            }
+        }
+        let index = Raw(4)
+        var r = Int(unsafe { vkAcquireNextImageKHR(gpu.device, swapchain, 0xFFFFFFFFFFFFFFFF, semaphore, 0, index.at) })
+        if r == OUT_OF_DATE {
+            self.build(t.width, t.height)?
+            if stale {
+                return Ok(-1)
+            }
+            r = Int(unsafe { vkAcquireNextImageKHR(gpu.device, swapchain, 0xFFFFFFFFFFFFFFFF, semaphore, 0, index.at) })
+        }
+        if r == SUBOPTIMAL {
+            stale = true
+        } else if r != 0 {
+            return Err(VulkanError("vkAcquireNextImageKHR", r))
+        }
+        return Ok(Int(index.readU32(0)))
+    }
+
+    // Records the copy of `t` into image `index`, made ready to present.
+    // The window takes the target's size, unless the window system fixes
+    // it (an X11 window's size): then the part of the frame that fits is
+    // shown.
+    internal fun recordCopy(t: Target, index: Int): Result<Unit, VulkanError> {
+        let img = t.color ?? return Err(VulkanError("no target", -1))
+        let dst = images[index]
+        let w = min(width, t.width)
+        let h = min(height, t.height)
+        gpu.transition(img, LAYOUT_TRANSFER_SRC)
+        self.barrier(dst, LAYOUT_UNDEFINED, LAYOUT_TRANSFER_DST, 0, ACCESS_TRANSFER_WRITE)
+        // The same size on both sides: a copy that swaps the channels
+        // into the window's order, nothing filtered.
+        let region = Raw(80)
+            .u32At(0, ASPECT_COLOR).u32At(12, 1)
+            .u32At(28, u32(w)).u32At(32, u32(h)).u32At(36, 1)
+            .u32At(40, ASPECT_COLOR).u32At(52, 1)
+            .u32At(68, u32(w)).u32At(72, u32(h)).u32At(76, 1)
+        unsafe {
+            vkCmdBlitImage(gpu.cmd, img.image, LAYOUT_TRANSFER_SRC, dst, LAYOUT_TRANSFER_DST, 1, region.at, 0)
+        }
+        region.release()
+        self.barrier(dst, LAYOUT_TRANSFER_DST, LAYOUT_PRESENT_SRC, ACCESS_TRANSFER_WRITE, 0)
+        return Ok(())
+    }
+
+    // Presents image `index` once its frame is done on the GPU (its `done`
+    // semaphore): the CPU does not wait.
+    // With `damage`, the window system is told only that box changed
+    // (VK_KHR_incremental_present, when the device has it: on Wayland it
+    // becomes wl_surface.damage_buffer).
+    internal fun queuePresent(index: Int, damage: GpuClip? = null): Result<Unit, VulkanError> {
+        let chains = Raw(8).u64At(0, swapchain)
+        let indices = Raw(4).u32At(0, u32(index))
+        let waits = Raw(8).u64At(0, done[index])
+        let info = Raw(64).u32At(0, ST_PRESENT_INFO).u32At(16, 1).ptrAt(24, waits.at).u32At(32, 1).ptrAt(40, chains.at).ptrAt(48, indices.at)
+        let rect = Raw(20)
+        let region = Raw(16)
+        let regions = Raw(32)
+        if damage != null and gpu.incrementalPresent {
+            let w = min(damage.x1, width) - damage.x0
+            let h = min(damage.y1, height) - damage.y0
+            if w > 0 and h > 0 {
+                rect.i32At(0, damage.x0).i32At(4, damage.y0).u32At(8, u32(w)).u32At(12, u32(h))
+                region.u32At(0, 1).ptrAt(8, rect.at)
+                regions.u32At(0, ST_PRESENT_REGIONS).u32At(16, 1).ptrAt(24, region.at)
+                info.ptrAt(8, regions.at)
+            }
+        }
+        let r = Int(unsafe { vkQueuePresentKHR(gpu.queue, info.at) })
+        for raw in [chains, indices, waits, info, rect, region, regions] {
+            raw.release()
+        }
+        if damage != null and gpu.incrementalPresent {
+            damaged += 1
+        }
+        if r == OUT_OF_DATE or r == SUBOPTIMAL {
+            stale = true
+        } else if r != 0 {
+            return Err(VulkanError("vkQueuePresentKHR", r))
+        }
+        presented += 1
+        return Ok(())
+    }
+
+    // Moves the swapchain image `image` from `from` to `to`.
+    internal fun barrier(image: u64, from: u32, to: u32, src: u32, dst: u32) {
+        let b = Raw(72)
+            .u32At(0, ST_IMAGE_MEMORY_BARRIER)
+            .u32At(16, src)
+            .u32At(20, dst)
+            .u32At(24, from)
+            .u32At(28, to)
+            .u32At(32, 0xFFFFFFFF)
+            .u32At(36, 0xFFFFFFFF)
+            .u64At(40, image)
+            .u32At(48, ASPECT_COLOR)
+            .u32At(56, 1)
+            .u32At(64, 1)
+        unsafe {
+            vkCmdPipelineBarrier(gpu.cmd, STAGE_TRANSFER, STAGE_TRANSFER | STAGE_BOTTOM, 0, 0, null, 0, null, 1, b.at)
+        }
+        b.release()
+    }
+
+    /// Lets go of the swapchain and the surface.
+    pub fun close() {
+        let d = gpu.device
+        unsafe {
+            if d != 0 {
+                vkDeviceWaitIdle(d)
+                if swapchain != 0 {
+                    vkDestroySwapchainKHR(d, swapchain, null)
+                }
+                for sem in done {
+                    vkDestroySemaphore(d, sem, null)
+                }
+            }
+            if surface != 0 {
+                vkDestroySurfaceKHR(gpu.instance, surface, null)
+            }
+        }
+        swapchain = 0
+        done = []
+        surface = 0
+        images = []
+    }
+}

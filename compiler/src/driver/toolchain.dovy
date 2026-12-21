@@ -26,7 +26,7 @@ pub fun targetTriple(name: String): Result<String, String> {
 // The Dovy name of a triple, or the triple.
 pub fun targetName(triple: String): String = targetNameOf(triple)
 
-// The target's operating system: `linux`, `macos`, `windows`, `wasi` or
+// The target's operating system: `linux`, `macos`, `ios`, `windows`, `wasi` or
 // `web` (`facts::os`).
 pub fun targetOs(triple: String): String {
     let name = targetNameOf(triple)

@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cards, text, a field, a switch and buttons: what most windows draw.
+
+import ui.*
+import uishellmac
+import os
+import time.{Instant}
+
+@View
+fun Hello() {
+    let clicks = state(0)
+    let name = state("")
+    let dark = state(false)
+    Column(gap = 16.dp, modifier = Modifier.padding(24.dp) + Modifier.fill()) {
+        Text("Dovy-UI on Metal", style = Type.Title)
+        Card(elevated = true, modifier = Modifier.fillWidth()) {
+            Text("Clicked ${clicks.value} times")
+            Row(gap = 12.dp, align = Align.Center) {
+                TextField(name, label = "Name", modifier = Modifier.weight(1))
+                Switch(dark, label = "Dark")
+                Button("Click") { clicks.value = clicks.peek() + 1 }
+            }
+        }
+        Text("Hello, ${if name.value == "" then "world" else name.value}!")
+    }
+}
+
+fun main(): Result<Unit> {
+    let app = uishellmac.openWindow("Hello", width = 520, height = 320) {
+        Hello()
+    }?
+    let after = os.env("DOVY_UI_EXIT_AFTER")?.toFloat()
+    if after == null {
+        app.run()
+        return Ok(())
+    }
+    let start = Instant.now()
+    app.runFor(Duration(Int(after * 1e9)))
+    let shot = app.screenshot()
+    let cpu = app.window.drawn(app.scale)
+    var most = 0
+    var differ = 0
+    let a = shot.rgba()
+    let b = cpu.rgba()
+    if a.count == b.count {
+        var i = 0
+        while i < a.count {
+            var worst = 0
+            for k in 0..<4 {
+                let d = Int(a[i + k]) - Int(b[i + k])
+                worst = max(worst, if d < 0 then -d else d)
+            }
+            if worst > 0 {
+                differ += 1
+                most = max(most, worst)
+            }
+            i += 4
+        }
+    }
+    print("renderer ${app.renderer}, ${app.presented} frames presented in ${Instant.now() - start}, ${shot.width}x${shot.height} px at scale ${app.scale}")
+    print("against the reference rasterizer: $differ pixels differ, by at most $most")
+    app.close()
+    return Ok(())
+}

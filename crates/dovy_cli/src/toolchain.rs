@@ -50,6 +50,9 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
     if triple.starts_with("wasm32") {
         return Err(format!("building for {name} arrives with the WebAssembly targets (Phase 7 of the roadmap)"));
     }
+    if crate::targets::ios(triple) {
+        return ios_toolchain(triple);
+    }
     let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
     if tool(if crate::targets::msvc(triple) { "lld-link" } else { "ld.lld" }).is_none() && tool("lld").is_none() {
         return Err(missing("lld", name));
@@ -72,6 +75,26 @@ pub fn tool(name: &str) -> Option<PathBuf> {
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
+/// iOS and iPadOS: Xcode's clang and the iPhoneOS or iPhoneSimulator SDK,
+/// found through `xcrun`. Only on a Mac, as Apple's licence allows.
+fn ios_toolchain(triple: &str) -> Result<Toolchain, String> {
+    let name = crate::targets::name_of(triple);
+    if !cfg!(target_os = "macos") {
+        return Err(format!("building for {name} needs Xcode, which only runs on macOS"));
+    }
+    let sdk = crate::targets::ios_sdk(triple);
+    let xcrun = |args: &[&str]| -> Option<String> {
+        let out = Command::new("xcrun").args(args).output().ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !s.is_empty()).then_some(s)
+    };
+    let clang = xcrun(&["--sdk", sdk, "-f", "clang"])
+        .ok_or_else(|| format!("building for {name} needs Xcode's clang (`xcode-select --install`, then Xcode)"))?;
+    let sysroot = xcrun(&["--sdk", sdk, "--show-sdk-path"])
+        .ok_or_else(|| format!("building for {name} needs Xcode's {sdk} SDK; install Xcode and its iOS platform"))?;
+    Ok(Toolchain { triple: triple.to_string(), cross: true, clang: Some(PathBuf::from(clang)), sysroot: Some(PathBuf::from(sysroot)) })
 }
 
 fn missing(tool: &str, target: &str) -> String {
@@ -171,7 +194,13 @@ impl Toolchain {
         }
         let mut flags = vec![format!("--target={}", clang_triple(&self.triple))];
         if let Some(s) = &self.sysroot {
-            flags.push(format!("--sysroot={}", s.display()));
+            // Apple's clang takes an SDK as `-isysroot`.
+            if self.triple.contains("apple") {
+                flags.push("-isysroot".into());
+                flags.push(s.display().to_string());
+            } else {
+                flags.push(format!("--sysroot={}", s.display()));
+            }
         }
         flags
     }
@@ -197,7 +226,8 @@ impl Toolchain {
     /// is what the target is for) with LLVM's builtins standing in for
     /// GCC's support library, which a musl sysroot does not have.
     pub fn link_flags(&self) -> Vec<String> {
-        if !self.cross {
+        if !self.cross || self.triple.contains("apple") {
+            // Apple's own linker, from Xcode, links for Apple's systems.
             return Vec::new();
         }
         let mut flags = vec!["-fuse-ld=lld".to_string()];
@@ -427,6 +457,10 @@ pub fn clang_triple(triple: &str) -> String {
         format!("{arch}-linux-musl")
     } else if triple.ends_with("windows-gnu") {
         format!("{arch}-w64-mingw32")
+    } else if crate::targets::ios(triple) {
+        // iOS 16 is the oldest with what Dovy-UI uses (Metal families,
+        // CADisplayLink frame-rate ranges are checked at run time).
+        if triple.ends_with("-sim") { "arm64-apple-ios16.0-simulator".into() } else { "arm64-apple-ios16.0".into() }
     } else if triple.contains("apple") {
         if arch == "aarch64" { "arm64-apple-macos11".into() } else { "x86_64-apple-macos10.13".into() }
     } else {

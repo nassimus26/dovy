@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the iOS shell decides without UIKit; the application itself is
+// checked in the Simulator by `check.sh` (ui/examples/hello-ios).
+
+import ui.{Text}
+
+test "the shell refuses to run anywhere but iOS, with a reason" {
+    if onIos() {
+        return Ok(())
+    }
+    match run("test", content = { Text("hi") }) {
+        Ok(_) -> fail("ran outside iOS")
+        Err(e) -> {
+            assert e.message.contains("only on iOS")
+        }
+    }
+}

@@ -11,7 +11,7 @@
 // to one dispatcher, which finds the window it belongs to through a context
 // key set around each dispatch.
 
-import ui.{InputEvent, KeyMods}
+import ui.{InputEvent, KeyMods, FrameWork}
 import time.{Instant}
 
 // libwayland-client.
@@ -305,6 +305,8 @@ internal class Wayland(internal var app: AppWindow) {
     // Set once the compositor sent the first `configure`: only then may a
     // buffer be attached.
     internal var configured: Bool = false
+    // Frames given to the compositor with only their damaged box.
+    internal var damagedFrames: Int = 0
     internal var pointerX: f32 = 0
     internal var pointerY: f32 = 0
     internal var xkb: Ptr<u8>? = null
@@ -767,6 +769,24 @@ internal class Wayland(internal var app: AppWindow) {
         if not always and app.drawnFrame == ui.paintCount {
             return
         }
+        // On the GPU, through a swapchain of the surface when it has one:
+        // the swapchain attaches and commits its own buffers.
+        let g = app.gpu
+        if g != null {
+            if app.scale >= 2 {
+                unsafe {
+                    wl_proxy_marshal_flags(surface, 8, null, wl_proxy_get_version(surface), 0, i32(app.scale))
+                }
+            }
+            if g.presentWayland(ui, app.scale, display, surface) {
+                app.drawnFrame = ui.paintCount
+                unsafe {
+                    wl_display_flush(display)
+                }
+                app.presented += 1
+                return
+            }
+        }
         let img = app.frameImage(app.scale)
         let b = self.freeBuffer(img.width, img.height) ?? return
         app.drawnFrame = ui.paintCount
@@ -782,17 +802,28 @@ internal class Wayland(internal var app: AppWindow) {
                 wl_proxy_marshal_flags(s, 8, null, wl_proxy_get_version(s), 0, i32(app.scale))
             }
             wl_proxy_marshal_flags(s, 1, null, wl_proxy_get_version(s), 0, b.buffer, i32(0), i32(0))
-            wl_proxy_marshal_flags(
-                s,
-                2,
-                null,
-                wl_proxy_get_version(s),
-                0,
-                i32(0),
-                i32(0),
-                i32(0x7fffffff),
-                i32(0x7fffffff),
-            )
+            // Only the box the frame drew again, in the buffer's pixels
+            // (damage_buffer, version 4), when it drew only that.
+            let part = if app.gpu != null then null else match ui.lastFrameWork {
+                FrameWork.Partial(d) -> d
+                else -> null
+            }
+            if part != null and Int(wl_proxy_get_version(s)) >= 4 {
+                wl_proxy_marshal_flags(s, 9, null, wl_proxy_get_version(s), 0, i32(part.x), i32(part.y), i32(part.w), i32(part.h))
+                damagedFrames += 1
+            } else {
+                wl_proxy_marshal_flags(
+                    s,
+                    2,
+                    null,
+                    wl_proxy_get_version(s),
+                    0,
+                    i32(0),
+                    i32(0),
+                    i32(0x7fffffff),
+                    i32(0x7fffffff),
+                )
+            }
             wl_proxy_marshal_flags(s, 6, null, wl_proxy_get_version(s), 0)
             wl_display_flush(display)
         }
