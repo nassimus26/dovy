@@ -1368,7 +1368,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // row, in one pass: the product's sums start from the bias instead of
     // zero, as a linear layer's forward pass needs.
     pub fun matmulAdd(other: Tensor<T>, bias: Tensor<T>): Tensor<T> {
-        if rank != 2 or other.rank != 2 or bias.rank != 1 or bias.count != other.dims[1] or half() {
+        // A batch of contiguous matrices goes as one matrix of all their
+        // rows (`productFrom`), each row starting from the bias as a
+        // matrix's do.
+        if rank < 2 or (rank > 2 and not isContiguous) or other.rank != 2 or bias.rank != 1 or bias.count != other.dims[1] or half() {
             return matmul(other) + bias
         }
         return productFrom(other, bias)
@@ -1392,6 +1395,15 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         if other.rank == 1 {
             return matmul(other.reshaped([other.count, 1])).reshaped(segment(dims, 0, rank - 1))
+        }
+        // A batch of contiguous matrices by one matrix (a layer on a batch
+        // of sequences): one product of all their rows, shared out by
+        // rows, instead of many small ones each with `other` packed again.
+        if rank > 2 and other.rank == 2 and isContiguous and other.dims[0] == dims[rank - 1] {
+            let k = dims[rank - 1]
+            var shape = segment(dims, 0, rank - 1)
+            shape.add(other.dims[1])
+            return reshaped([count / k, k]).productFrom(other, bias).reshaped(shape)
         }
         let m = dims[rank - 2]
         let k = dims[rank - 1]
@@ -2626,9 +2638,24 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                 if N != 8 and len >= N {
                     total = sums.sum()
                 }
+                // The last elements, fewer than a vector, through the
+                // same lanes: those of the last whole vector of the row
+                // that holds them (each lane gives what it would
+                // anywhere), or one vector each in a row shorter than one.
+                if i < len and n >= N {
+                    let w = if i + N <= n { i } else { n - N }
+                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(w))
+                    let es = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
+                    while i < len {
+                        let e = es.get(i - w)
+                        o.offset(i).write(e)
+                        total += e
+                        i += 1
+                    }
+                }
                 while i < len {
-                    let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
-                    let e = f32(expOf(f64(v - best)))
+                    let v: Simd<f32, N> = Simd.splat(xr.offset(i).read())
+                    let e = softmaxExp<N>(if scaled { v * k - shift } else { v - shift }).get(0)
                     o.offset(i).write(e)
                     total += e
                     i += 1
@@ -4064,7 +4091,9 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     let byWork = stacks * each / TASK_WORK
     let most = if stacks < byWork { stacks } else { byWork }
     let parts = if workers < most { workers } else { most }
-    if dotted and (parts < 2 or each >= TASK_WORK) {
+    // Dot products share out a product by themselves only from twice
+    // `TASK_WORK` (`dotProducts`): below that, whole products are shared.
+    if dotted and (parts < 2 or each >= 2 * TASK_WORK) {
         stackDots(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, &c, 0, m, k, n, zero)
         return
     }
