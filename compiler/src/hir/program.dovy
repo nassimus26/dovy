@@ -106,6 +106,15 @@ pub class FuncDef(pub name: String, pub kind: FuncKind, pub params: List<Param>,
 
 // Something wrong in a file, between two byte offsets.
 // `help` is the suggestion shown under it, or "".
+// A member an annotation generated with `quote`: its type, the file
+// that declares the type, the annotation's name, whether it is static,
+// and its text.
+pub value Quoted(pub adt: Int, pub file: Int, pub ann: String, pub isStatic: Bool, pub text: String)
+
+// A wrapped function, the file declaring it, and each annotation around
+// it as written, outermost first, marked when written on its type.
+pub value Wrappers(pub func: Int, pub file: Int, pub written: List<String>, pub fromType: List<Bool>)
+
 pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String, pub help: String = "")
 
 // The help of a type that cannot cross to C (chapter 25.8).
@@ -204,6 +213,12 @@ pub class Program {
     pub var generated: List<Tree> = []
     // The same as text, each with the type it is for.
     pub var written: List<Written> = []
+    // Each member an annotation's `apply` generated with `quote` (13.9),
+    // for `dovy expand`.
+    pub var quoted: List<Quoted> = []
+    // The wrappers around each wrapped function, outermost first (13.6),
+    // for `dovy explain wrappers`.
+    pub var wrappers: List<Wrappers> = []
 
     // What the compiler wrote for the types, each text under the number
     // and the name of its type.

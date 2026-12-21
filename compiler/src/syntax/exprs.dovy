@@ -585,6 +585,9 @@ fun primary(p: Parser): Done? {
         if word == Kind.SELECT_KW and opens {
             return selectExpr(p)
         }
+        if p.currentText() == "quote" and opens and not p.noTrailingLambda {
+            return quoteExpr(p)
+        }
     }
     let m = p.start()
     var kind = Kind.PATH_EXPR
@@ -641,6 +644,30 @@ fun primary(p: Parser): Done? {
         return null
     }
     return p.complete(m, kind)
+}
+
+// `quote { ... }` (13.9): the code between the braces is kept as tokens,
+// not parsed, since it is a template with `$name`, `${expr}` and `$(list)`
+// splices that an annotation fills in.
+fun quoteExpr(p: Parser): Done {
+    let m = p.start()
+    p.bump(Kind.IDENT)
+    p.bump(Kind.L_BRACE)
+    var depth = 1
+    while not p.atEnd() {
+        let k = p.current()
+        if k == Kind.L_BRACE {
+            depth += 1
+        } else if k == Kind.R_BRACE {
+            depth -= 1
+            if depth == 0 {
+                break
+            }
+        }
+        p.bumpAny()
+    }
+    p.expect(Kind.R_BRACE)
+    return p.complete(m, Kind.QUOTE_EXPR)
 }
 
 fun wordBlock(p: Parser, word: Kind, kind: Kind): Done {

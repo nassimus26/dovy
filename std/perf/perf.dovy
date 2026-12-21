@@ -1,0 +1,285 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `perf` package (chapter 19.14): what a block of code costs, measured
+// from the runtime's own counters (20.10), for tests and benchmarks.
+//
+//     import perf.{measure, assertNoAllocation, memoryDelta}
+//
+//     let r = measure(runs = 200) { parse(text) }
+//     assert(r.allocatedBytesPerRun <= 16384)
+//     assertNoAllocation { encoder.writeInto(buf, order) }
+//     assert(memoryDelta { repeat(1000) { app.handle(request) } }.liveBytes == 0)
+//
+// Counts (blocks and bytes allocated and freed, lock waits, fibers) are
+// exact and the same in every build: what reading the counters itself
+// costs is measured once and taken off. They count every fiber of the
+// program, so a test that measures runs nothing else meanwhile. Times
+// depend on the machine and the build: assert on them in release builds.
+
+// What a block of code cost: heap blocks and bytes allocated and freed,
+// waits for locks and their time, waits on conditions (channels, `sync`
+// collections, `await`), runs and time of the cycle collector, and fibers
+// started and finished.
+pub value Costs(
+    pub allocatedBlocks: Int = 0,
+    pub allocatedBytes: Int = 0,
+    pub freedBlocks: Int = 0,
+    pub freedBytes: Int = 0,
+    pub lockWaits: Int = 0,
+    pub lockWaitTime: Duration = Duration(0),
+    pub conditionWaits: Int = 0,
+    pub cycleRuns: Int = 0,
+    pub cycleTime: Duration = Duration(0),
+    pub fibersStarted: Int = 0,
+    pub fibersFinished: Int = 0,
+) {
+    // Blocks allocated and not freed.
+    pub get liveBlocks: Int = allocatedBlocks - freedBlocks
+
+    // Bytes allocated and not freed.
+    pub get liveBytes: Int = allocatedBytes - freedBytes
+
+    // Fibers started and not finished.
+    pub get fibers: Int = fibersStarted - fibersFinished
+
+    // The costs from `earlier` to these.
+    pub fun since(earlier: Costs): Costs =
+        Costs(
+            allocatedBlocks - earlier.allocatedBlocks,
+            allocatedBytes - earlier.allocatedBytes,
+            freedBlocks - earlier.freedBlocks,
+            freedBytes - earlier.freedBytes,
+            lockWaits - earlier.lockWaits,
+            Duration(lockWaitTime.nanos - earlier.lockWaitTime.nanos),
+            conditionWaits - earlier.conditionWaits,
+            cycleRuns - earlier.cycleRuns,
+            Duration(cycleTime.nanos - earlier.cycleTime.nanos),
+            fibersStarted - earlier.fibersStarted,
+            fibersFinished - earlier.fibersFinished,
+        )
+}
+
+// What the program has cost so far; with `collect`, after a run of the
+// cycle collector, so that garbage cycles count as freed.
+fun costsNow(collect: Bool): Costs {
+    let text = __fs(81, if collect { "collect" } else { "" }, "")
+    let n = text.split(" ")
+    if n.count < 11 {
+        return Costs()
+    }
+    return Costs(
+        n[0].toInt() ?? 0,
+        n[1].toInt() ?? 0,
+        n[2].toInt() ?? 0,
+        n[3].toInt() ?? 0,
+        n[4].toInt() ?? 0,
+        Duration(n[5].toInt() ?? 0),
+        n[6].toInt() ?? 0,
+        n[7].toInt() ?? 0,
+        Duration(n[8].toInt() ?? 0),
+        n[9].toInt() ?? 0,
+        n[10].toInt() ?? 0,
+    )
+}
+
+// What reading the counters twice costs, taken off every measurement.
+fun overhead(collect: Bool): Costs {
+    let empty = { -> Unit }
+    let before = costsNow(collect)
+    empty()
+    return costsNow(collect).since(before)
+}
+
+// The counts only, without the times, which the overhead cannot take off.
+fun minus(c: Costs, o: Costs): Costs =
+    Costs(
+        c.allocatedBlocks - o.allocatedBlocks,
+        c.allocatedBytes - o.allocatedBytes,
+        c.freedBlocks - o.freedBlocks,
+        c.freedBytes - o.freedBytes,
+        c.lockWaits - o.lockWaits,
+        c.lockWaitTime,
+        c.conditionWaits - o.conditionWaits,
+        c.cycleRuns - o.cycleRuns,
+        c.cycleTime,
+        c.fibersStarted - o.fibersStarted,
+        c.fibersFinished - o.fibersFinished,
+    )
+
+// What running `body` once costs, exactly.
+pub fun costOf<T>(body: () -> T): Costs {
+    let o = overhead(false)
+    let before = costsNow(false)
+    body()
+    return minus(costsNow(false).since(before), o)
+}
+
+// Keeps `value` from being optimized away, as JMH's `Blackhole` does: a
+// benchmark passes it what it computed.
+@NoInline
+pub fun consume<T>(value: T) {
+    let _ = value
+}
+
+// The times and costs of `runs` runs of a block, after `warmup` runs
+// that are not counted.
+pub value Measurement(
+    pub runs: Int,
+    // Each run's time, from the fastest to the slowest.
+    pub times: List<Duration>,
+    // What all the runs cost together.
+    pub costs: Costs,
+) {
+    pub get min: Duration = if times.isEmpty { Duration(0) } else { times[0] }
+
+    pub get max: Duration = if times.isEmpty { Duration(0) } else { times[times.count - 1] }
+
+    pub get median: Duration = percentile(50.0)
+
+    pub get p90: Duration = percentile(90.0)
+
+    pub get p99: Duration = percentile(99.0)
+
+    pub get mean: Duration {
+        if times.isEmpty {
+            return Duration(0)
+        }
+        var sum = 0
+        for t in times {
+            sum += t.nanos
+        }
+        return Duration(sum / times.count)
+    }
+
+    // The standard deviation of the times.
+    pub get spread: Duration {
+        if times.count < 2 {
+            return Duration(0)
+        }
+        let m = f64(mean.nanos)
+        var sum = 0.0
+        for t in times {
+            let d = f64(t.nanos) - m
+            sum += d * d
+        }
+        return Duration(Int((sum / f64(times.count - 1)).sqrt().floor()))
+    }
+
+    // The time at or below which `p` percent of the runs took.
+    pub fun percentile(p: f64): Duration {
+        if times.isEmpty {
+            return Duration(0)
+        }
+        let rank = Int((p / 100.0 * f64(times.count)).ceil()) - 1
+        let i = if rank < 0 { 0 } else if rank >= times.count { times.count - 1 } else { rank }
+        return times[i]
+    }
+
+    // Blocks allocated per run, rounded up.
+    pub get allocationsPerRun: Int = perRun(costs.allocatedBlocks)
+
+    // Bytes allocated per run, rounded up.
+    pub get allocatedBytesPerRun: Int = perRun(costs.allocatedBytes)
+
+    pub get lockWaits: Int = costs.lockWaits
+
+    pub get lockWaitTime: Duration = costs.lockWaitTime
+
+    pub get cycleTime: Duration = costs.cycleTime
+
+    fun perRun(n: Int): Int = if runs == 0 { 0 } else { (n + runs - 1) / runs }
+
+    // One line: the median and spread, and the allocations per run.
+    pub fun summary(): String =
+        "median ${median}, mean ${mean} ± ${spread}, p99 ${p99}, ${allocationsPerRun} allocations (${allocatedBytesPerRun} bytes) per run"
+}
+
+// Whether `measure` reports its results to `dovy bench`'s runner.
+shared class Reporting() {
+    var on = false
+
+    internal fun set(v: Bool) {
+        on = v
+    }
+
+    internal get enabled: Bool = on
+}
+
+lazy let reporting: Reporting = Reporting()
+
+// Has every `measure` print its result as a line `dovy bench` reads:
+// called by the runner it generates.
+pub fun reportTo(on: Bool) {
+    reporting.set(on)
+}
+
+// Runs `body` `warmup` times, then `runs` times, timing each run and
+// counting what they cost together. `label` names the result when one
+// benchmark compares several blocks.
+pub fun measure<T>(label: String = "", runs: Int = 100, warmup: Int = 10, body: () -> T): Measurement {
+    for _ in 0..<warmup {
+        body()
+    }
+    let o = overhead(false)
+    // The times' list is made before the counters are read: filling it
+    // within its capacity allocates nothing.
+    var nanos: List<Int> = []
+    nanos.reserve(runs)
+    let before = costsNow(false)
+    for _ in 0..<runs {
+        let start = __monotonicNanos()
+        body()
+        nanos.add(__monotonicNanos() - start)
+    }
+    let costs = minus(costsNow(false).since(before), o)
+    var times: List<Duration> = []
+    for n in nanos.sorted() {
+        times.add(Duration(n))
+    }
+    let m = Measurement(runs, times, costs)
+    if reporting.enabled {
+        let name = label.replace("\t", " ").replace("\n", " ")
+        print("\u{1}measure\t$name\t$runs\t${m.median.nanos}\t${m.mean.nanos}\t${m.spread.nanos}\t${m.p99.nanos}\t${m.allocationsPerRun}\t${m.allocatedBytesPerRun}")
+    }
+    return m
+}
+
+// Runs `body` and fails if it allocated a heap block: a hot path that
+// must not allocate. Gives `body`'s result.
+pub fun assertNoAllocation<T>(body: () -> T): T = assertMaxAllocations(0, body)
+
+// Runs `body` and fails if it allocated more than `n` heap blocks.
+pub fun assertMaxAllocations<T>(n: Int, body: () -> T): T {
+    let o = overhead(false)
+    let before = costsNow(false)
+    let result = body()
+    let c = minus(costsNow(false).since(before), o)
+    if c.allocatedBlocks > n {
+        let most = if n == 0 { "none" } else { "at most $n" }
+        let blocks = if c.allocatedBlocks == 1 { "1 heap block" } else { "${c.allocatedBlocks} heap blocks" }
+        fail("expected $most, but the block allocated $blocks (${c.allocatedBytes} bytes)")
+    }
+    return result
+}
+
+// What `body` left behind: blocks and bytes still alive once it returned
+// and the cycle collector ran, the fibers it started that have not
+// finished, and what it allocated meanwhile.
+pub value MemoryDelta(
+    pub liveBlocks: Int,
+    pub liveBytes: Int,
+    pub fibers: Int,
+    pub allocatedBlocks: Int,
+    pub allocatedBytes: Int,
+)
+
+// Runs `body`, drops its result, runs the cycle collector and says what
+// stayed alive: a leak check.
+pub fun memoryDelta<T>(body: () -> T): MemoryDelta {
+    let o = overhead(true)
+    let before = costsNow(true)
+    body()
+    let c = minus(costsNow(true).since(before), o)
+    return MemoryDelta(c.liveBlocks, c.liveBytes, c.fibers, c.allocatedBlocks, c.allocatedBytes)
+}

@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Mistakes with the methods, constructors and superclasses reflection
+// lists (chapter 13.5): `x.set` on a field that cannot be assigned, a
+// superclass asked of a type without one, a method called on a value of
+// another type, and a list of methods used as a value.
+
+class Account(pub id: Int, pub var owner: String) {
+    pub fun rename(to: String) { owner = to }
+}
+
+value Point(pub x: Int, pub y: Int) {
+    pub mut fun shift(by: Int) { x += by }
+}
+
+fun reset<T>(x: T) {
+    comptime for f in T.fields {
+        x.set(f, x.get(f))
+    }
+}
+
+fun parent<T>(): String = T.supertype.name
+
+fun renameOther<T>(x: T, other: Point) {
+    comptime for m in T.methods {
+        other.call(m, "b")
+    }
+}
+
+fun shifted<T>(p: T) {
+    comptime for m in T.methods {
+        p.call(m, 1)
+    }
+}
+
+fun listed<T>(): Int {
+    let ms = T.methods
+    0
+}
+
+fun main() {
+    reset(Account(1, "a"))
+    print(parent<Account>())
+    renameOther(Account(1, "a"), Point(1, 2))
+    shifted(Point(1, 2))
+    print(listed<Point>())
+}

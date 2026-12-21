@@ -28,6 +28,7 @@
 //! go back to `free`.
 
 use crate::sys;
+use crate::counters::{self, C};
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 /// Blocks of up to this many bytes are carved from pages.
@@ -59,6 +60,88 @@ static ORPHANS: [AtomicPtr<u8>; CLASSES] = [const { AtomicPtr::new(core::ptr::nu
 static PAGES_OF: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static CHUNKS: AtomicU64 = AtomicU64::new(0);
 
+/// Blocks of a class freed on threads with no pool, and blocks from
+/// `malloc` (larger than `LARGEST`): rarer paths, counted atomically.
+static ORPHAN_FREES: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+
+/// Add one to a counter only this thread writes: a load and a store, no
+/// locked instruction, which readers on other threads sum.
+#[inline(always)]
+fn bump(c: &AtomicU64) {
+    c.store(c.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+}
+
+/// Blocks and bytes handed out and freed, summed over every pool: per
+/// size class (index 0 for the blocks from `malloc`), allocated blocks,
+/// freed blocks, and the bytes of each.
+pub(crate) struct Totals {
+    pub allocs: [u64; CLASSES],
+    pub frees: [u64; CLASSES],
+    pub large_bytes: u64,
+    pub large_freed_bytes: u64,
+}
+
+impl Totals {
+    pub(crate) fn bytes(&self) -> u64 {
+        (1..CLASSES).map(|c| self.allocs[c] * (c * STEP) as u64).sum::<u64>() + self.large_bytes
+    }
+    pub(crate) fn freed_bytes(&self) -> u64 {
+        (1..CLASSES).map(|c| self.frees[c] * (c * STEP) as u64).sum::<u64>() + self.large_freed_bytes
+    }
+    pub(crate) fn blocks(&self) -> u64 {
+        self.allocs.iter().sum()
+    }
+    pub(crate) fn freed(&self) -> u64 {
+        self.frees.iter().sum()
+    }
+    /// The bytes of a class's blocks.
+    pub(crate) fn class_bytes(c: usize) -> u64 {
+        (c * STEP) as u64
+    }
+}
+
+/// Add `pool`'s counts to `t`.
+///
+/// # Safety
+/// `pool` is a live pool; its counters may be written meanwhile.
+unsafe fn add_pool(t: &mut Totals, pool: *const Pool) {
+    for c in 1..CLASSES {
+        // SAFETY: guaranteed by the caller; the counters are atomics.
+        unsafe {
+            t.allocs[c] += (*pool).allocs[c].load(Ordering::Relaxed);
+            t.frees[c] += (*pool).frees[c].load(Ordering::Relaxed);
+        }
+    }
+}
+
+/// What every pool handed out and took back so far.
+pub(crate) fn totals() -> Totals {
+    let mut t = Totals { allocs: [0; CLASSES], frees: [0; CLASSES], large_bytes: 0, large_freed_bytes: 0 };
+    crate::fiber::each_pool(|p| {
+        // SAFETY: the pools of the workers live as long as the program.
+        unsafe { add_pool(&mut t, p) }
+    });
+    // SAFETY: the shared pool is a static; its counters are atomics.
+    unsafe { add_pool(&mut t, &raw const SHARED) };
+    for c in 1..CLASSES {
+        t.frees[c] += ORPHAN_FREES[c].load(Ordering::Relaxed);
+    }
+    let n = crate::counters::totals();
+    t.allocs[0] = n[C::LargeAllocs as usize];
+    t.frees[0] = n[C::LargeFrees as usize];
+    t.large_bytes = n[C::LargeAllocBytes as usize];
+    t.large_freed_bytes = n[C::LargeFreeBytes as usize];
+    t
+}
+
+/// The bytes of the chunks taken from the system.
+pub(crate) fn chunk_bytes() -> u64 {
+    CHUNKS.load(Ordering::Relaxed) * CHUNK as u64
+}
+
+/// The number of size classes, the blocks from `malloc` as class 0.
+pub(crate) const CLASS_COUNT: usize = CLASSES;
+
 /// The pool's use, as text: `chunk` and its bytes, then a `class` line for
 /// each size class with pages: the block size and the bytes of its pages.
 pub(crate) fn stats(out: &mut impl FnMut(&[u8], i64)) {
@@ -89,6 +172,12 @@ pub(crate) struct Pool {
     /// stay the second and third arrays of the pool.
     next: [*mut u8; CLASSES],
     end: [*mut u8; CLASSES],
+    /// Per size class, the blocks this pool handed out and those freed
+    /// into it, over the program's life (chapter 20.10): written only by
+    /// the thread that owns the pool, generated code included (the fourth
+    /// and fifth arrays), and summed over every pool when read.
+    allocs: [AtomicU64; CLASSES],
+    frees: [AtomicU64; CLASSES],
     /// The chunk pages are taken from, and its next free page.
     chunk: *mut u8,
     page: usize,
@@ -106,6 +195,8 @@ const _: () = assert!(CLASSES == 17 && STEP == 16);
 const _: () = assert!(core::mem::offset_of!(Pool, heads) == 0);
 const _: () = assert!(core::mem::offset_of!(Pool, next) == 17 * 8);
 const _: () = assert!(core::mem::offset_of!(Pool, end) == 34 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, allocs) == 51 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, frees) == 68 * 8);
 
 impl Pool {
     pub(crate) const fn new() -> Self {
@@ -113,6 +204,8 @@ impl Pool {
             heads: [core::ptr::null_mut(); CLASSES],
             next: [core::ptr::null_mut(); CLASSES],
             end: [core::ptr::null_mut(); CLASSES],
+            allocs: [const { AtomicU64::new(0) }; CLASSES],
+            frees: [const { AtomicU64::new(0) }; CLASSES],
             chunk: core::ptr::null_mut(),
             page: PAGES,
             spilled_at: 0,
@@ -255,6 +348,10 @@ fn take_shared(class: usize) -> *mut u8 {
     }
     // SAFETY: `SHARED_BUSY` is held, so only this thread uses `SHARED`.
     let p = unsafe { take(&raw mut SHARED, class) };
+    if !p.is_null() {
+        // SAFETY: as above.
+        unsafe { bump(&(*(&raw const SHARED)).allocs[class]) };
+    }
     SHARED_BUSY.store(false, Ordering::Release);
     p
 }
@@ -270,7 +367,13 @@ pub(crate) fn alloc_class(class: usize) -> *mut u8 {
         return take_shared(class);
     }
     // SAFETY: this thread's own pool.
-    unsafe { take(pool, class) }
+    unsafe {
+        let p = take(pool, class);
+        if !p.is_null() {
+            bump(&(*pool).allocs[class]);
+        }
+        p
+    }
 }
 
 /// A block of at least `size` bytes; null if no memory could be had.
@@ -280,7 +383,13 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
         alloc_class(size.div_ceil(STEP).max(1))
     } else {
         crate::fiber::charge(size);
-        big_alloc(size)
+        let p = big_alloc(size);
+        if !p.is_null() {
+            counters::count(C::LargeAllocs);
+            // SAFETY: a live block from `big_alloc`.
+            counters::add(C::LargeAllocBytes, unsafe { sys::usable_size(big_raw(p)) } as u64);
+        }
+        p
     }
 }
 
@@ -332,8 +441,10 @@ pub(crate) unsafe fn dealloc_class(p: *mut u8, class: usize) {
         if !pool.is_null() {
             p.cast::<*mut u8>().write((*pool).heads[class]);
             (*pool).heads[class] = p;
+            bump(&(*pool).frees[class]);
             return;
         }
+        ORPHAN_FREES[class].fetch_add(1, Ordering::Relaxed);
         orphan(p, class);
     }
 }
@@ -375,7 +486,7 @@ pub(crate) unsafe fn dealloc(p: *mut u8) {
 pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
     let Some(class) = class_of(p) else {
         // SAFETY: a block not carved from a chunk came from `big_alloc`.
-        unsafe { sys::dealloc(big_raw(p)) };
+        unsafe { free_large(p) };
         return;
     };
     // SAFETY: `p` is a free block of `class`, at least a word long.
@@ -383,12 +494,28 @@ pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
         if !pool.is_null() {
             p.cast::<*mut u8>().write((*pool).heads[class]);
             (*pool).heads[class] = p;
+            bump(&(*pool).frees[class]);
             // A fiber that only frees (it receives what others build)
             // may never switch: its worker spills from here too.
             spill_sometimes(pool);
             return;
         }
+        ORPHAN_FREES[class].fetch_add(1, Ordering::Relaxed);
         orphan(p, class);
+    }
+}
+
+/// Free a block from `malloc`, counted.
+///
+/// # Safety
+/// `p` came from `alloc` with a size past `LARGEST`, and nothing uses it.
+unsafe fn free_large(p: *mut u8) {
+    counters::count(C::LargeFrees);
+    // SAFETY: guaranteed by the caller; the block came from `big_alloc`.
+    unsafe {
+        let raw = big_raw(p);
+        counters::add(C::LargeFreeBytes, sys::usable_size(raw) as u64);
+        sys::dealloc(raw);
     }
 }
 
@@ -415,22 +542,27 @@ pub(crate) unsafe fn room(p: *mut u8) -> usize {
 /// `p` came from `alloc`, and nothing else uses it.
 pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
     let Some(class) = class_of(p) else {
-        // A block of `big_alloc` moves to another one, which keeps its
-        // place on a cache line, where `realloc` would not.
-        // SAFETY: a block not carved from a chunk came from `big_alloc`.
-        let old = unsafe { room(p) };
-        if size <= old {
-            return p;
-        }
-        let new = alloc(size);
-        if !new.is_null() {
-            // SAFETY: both blocks hold at least `old` bytes, and differ.
-            unsafe {
-                core::ptr::copy_nonoverlapping(p, new, old);
-                dealloc(p);
+        // SAFETY: a block not carved from a chunk came from `big_alloc`:
+        // what `malloc` gave is resized where it is when the system can,
+        // and the block keeps its distance from that address (a block
+        // that moved may leave its place on a cache line, which costs
+        // speed only); it counts as freed and allocated again.
+        return unsafe {
+            let raw = big_raw(p);
+            let lead = p as usize - raw as usize;
+            let before = sys::usable_size(raw) as u64;
+            let moved = sys::realloc(raw, size + lead);
+            if moved.is_null() {
+                return moved;
             }
-        }
-        return new;
+            counters::count(C::LargeFrees);
+            counters::add(C::LargeFreeBytes, before);
+            counters::count(C::LargeAllocs);
+            counters::add(C::LargeAllocBytes, sys::usable_size(moved) as u64);
+            let q = moved.add(lead);
+            q.cast::<*mut u8>().sub(1).write(moved);
+            q
+        };
     };
     let old = class * STEP;
     if size <= old {

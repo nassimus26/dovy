@@ -91,3 +91,223 @@ kernels and tasks work on the result in place; a product rebuilt on them
 (packing both operands into aligned buffers, a wider kernel where the
 processor has 32 registers, the result written in place by every task);
 then the convolution, then the smaller operations.
+
+## 2026-12-21: LayerNorm and crossEntropy without temporaries
+
+`LayerNorm` made eight tensors in its forward pass and ten in its backward
+pass (mean, centered values, squares, variance, ...); `crossEntropy` built
+a one-hot tensor one element at a time. Now two kernels on 16 lanes, one
+pass per row each (`layerNormRows`, `layerNormBackRows` in `std/ml`), and
+the gradient of the loss written once.
+
+Transformer of the AI suite, one thread, old and new binaries run in turn:
+
+| | Before | After |
+|---|---|---|
+| Training step (ms) | 24.4 | 20.4 |
+| Inference of 32 (ms) | 16.9 | 15.1 |
+
+After it, `perf` on one thread: matrix products 60%, zero-filling results
+8.5%, exact GELU forward and backward 12%, attention's `merge` copy 4.6%,
+softmax 6%, LayerNorm 3.4% (was about 12%).
+
+## 2026-12-21: a parallel loop in the runtime
+
+Sharing work out as tasks costs about 10 to 18 µs per round of four
+(fibers made, the scheduler's lock, wake-ups), so only products of
+millions of multiply-adds were shared and smaller ones ran on one core.
+`dovy_rt_parallel(body, arg, count)` (spec 11.1) posts a loop that idle
+carriers take indices from while they spin: no fiber, no lock.
+
+Four parts of equal work, on the 4-core machine while another benchmark
+was running (so the figures are upper bounds):
+
+| Work per part | One thread | Four tasks | Parallel loop |
+|---|---|---|---|
+| 1.3 µs | 5.2 µs | 11.8 µs | 5.4 µs |
+| 13 µs | 53 µs | 31 µs | 18 µs |
+| 130 µs | 530 µs | 174 µs | 165 µs |
+| 1.3 ms | 5.3 ms | 2.3 ms | 1.44 ms |
+
+Nothing uses it yet: `body` works on raw addresses, so the tensor kernels
+move to it with the pointer forms of `Simd` loads and stores (in
+progress).
+
+## 2026-12-21: copies of transposed tensors with short runs
+
+`Tensor.gathered` (what `contiguous()` and `reshaped` run on a view that
+is not row-major) moved its odometer and called a memory copy once per
+run of the last axis. Attention's `merge`, `[batch, heads, positions,
+size / heads]` back to `[batch, positions, size]`, is runs of 16 numbers:
+20 ns each. The axis before the last is now a plain loop and runs of up
+to 64 elements are moved in vectors.
+
+`x.transposed(1, 2).contiguous()` on `[16, 4, 64, 16]` (the transformer's
+shape): 95 µs before, 23 µs after. It was 4.6% of the transformer's step.
+
+## 2026-12-21: element-wise kernels on 16 lanes
+
+`exp`, `tanh`, GELU (both forms, forward and backward), softmax, and the
+plain loops (`x + y`, sums, Adam's update) ran on 8 lanes whatever the
+processor. They are now generic in the lane count and take 16 where the
+build has AVX-512. Every element has the same bits as before; only sums
+along a row add in another order on AVX-512 builds.
+
+`[4096, 256]` f32, one thread, ms: `geluExact` 1.57 to 1.30, its backward
+2.63 to 2.34, `exp` 0.89 to 0.75, `tanh` 1.56 to 1.21, `softmax` 1.88 to
+1.64, `x + g` (in cache) 1.86 to 1.20 µs per 8192. With AVX2 the same
+functions gained 6 to 22% from being inlined into their loops.
+
+Not the 2x hoped for: on this Xeon a 512-bit loop of this kind is barely
+faster than a 256-bit one; the gain is the halved per-vector overhead.
+Found on the way, and next on the compiler's list: on 16 lanes
+`Simd.min`, `max`, `abs` and `Mask.select` are lowered lane by lane and
+stay calls (4 to 6 times slower until worked around with whole-vector
+arithmetic in `std/tensor`). They should be lowered as whole vectors.
+
+## 2026-12-21: paused at the owner's request
+
+On main: LayerNorm and crossEntropy in one pass, the runtime's parallel
+loop, short-run copies of transposed tensors, element-wise kernels on 16
+lanes. Not on main, each on a branch, none of it through its full tests:
+
+| Branch | What it holds | State |
+|---|---|---|
+| `claude/peaceful-lovelace-nbwtw0` | `Simd.loadPtr`, `storePtr` and `Ptr.prefetch` in both compilers; matrix products rebuilt on pointers (written in place by every task, wider tiles, packed rows of `a`, a transposed `b` packed four columns at a time, aligned blocks) | Five commits and one WIP commit; the selfhost tests of the intrinsics and the before/after table by shape were not run. The last experiment in the WIP commit measured worse and should be dropped first. |
+| `claude/peaceful-lovelace-nbwtw0-layernorm` | LayerNorm's row groups on the parallel loop through pointers (about twice as fast on four cores as on one, same results whatever the carrier count) | Passes the `ml_` conformance programs in dev builds; waits for the intrinsics above to reach main. |
+| `claude/peaceful-lovelace-nbwtw0-json` | `json.decode` reading the type straight from the text, `json.encode` into one byte buffer (the benchmark was 3.6 times the C reference) | One commit; its tests and timings were in progress. |
+| `claude/peaceful-lovelace-nbwtw0-cmap` | `ConcurrentMap` on many small flat bins instead of 16 hash tries (`get` was 463 ns against 42 ns for `Map`, `set` 1790 ns) | WIP commit, untested. |
+
+The convolution path is with its own session. Next when resumed: finish
+and measure the matrix products (60% of the transformer's step), merge
+the intrinsics, move the remaining element-wise kernels and the optimizer
+onto the parallel loop, lower `Simd.min`/`max`/`abs`/`select` as whole
+vectors in both compilers, then rerun the whole AI suite against PyTorch.
+
+## 2026-12-21: direct convolution, relu on lanes, max pooling without branches
+
+`Conv2d` (and `conv2d`) of stride 1 no longer unfolds its input: each image
+is copied once into a buffer padded with zeros, and a kernel sums four
+filters at four runs of 16 output columns in 16 registers over every
+channel and tap, a few channels at a time so the input stays in the
+first-level cache (`convTile`). The input gradient is the same kernel on
+the output gradient with the filters turned half a turn and their channel
+axes swapped; the weight gradient sums the nine taps of two filters in 18
+registers (`gradTile3`), the batch in chunks or the filters in pairs as
+the shapes decide, so results do not depend on the worker count. Other
+strides still unfold. `relu` and its adjoint run on 16 lanes (a `Mask`
+`select` is lowered lane by lane with branches, so the adjoint masks bits
+instead), `ReLU` keeps its output rather than its input, and `MaxPool2d`
+takes the largest of four with no branch and finds it again in the
+backward pass instead of keeping an index per output.
+
+Old (main at 8b65d76) and new binaries run in turn, ms:
+
+| | Before | After | PyTorch, 4 threads (same hour) |
+|---|---|---|---|
+| Convolutional classifier, step | 11.2 | 3.9 | 4.5 to 4.9 |
+| Convolutional classifier, inference of 1024 | 108 | 31 | 34.4 |
+| Five convolutions, batch 8 of 3x128x128, step | 1470 | 577 | 367 |
+
+One 3x3 convolution of 64 channels to 64 on 8 images of 128x128, 4
+threads: forward 128, weight gradient 101, input gradient 117 billion
+multiply-adds per second (32 to 42 on one thread). What remains on the
+five convolutions: the kernels (about 65% of the time), the copies of
+each task's part of the result into the whole (`writeRunF32`, until
+`Simd` stores through pointers land), the padded copies, relu and pooling.
+
+## 2026-12-21: convolution kernels, second pass
+
+Measured on the kernels alone, with their data in the first-level cache:
+the weight-gradient tile ran at 63 billion multiply-adds a second on long
+runs (the processor's limit is about 67 at this clock) but paid about 700
+cycles a call for 27 lane sums done out of line; its sums now stay in
+lanes until the end of the task. The forward tile of 4 filters by 4 runs
+peaked at 51; one of 8 filters by 3 runs (24 sums in registers, 3 loads
+and 8 broadcasts for 24 fused multiply-adds) reaches 68 to 75 there, and
+55 instead of 47 on a whole 64-to-64 convolution on one thread. Rows are
+padded in one call (`copyRows`, zeros written with an integer mask), each
+task copies the filters once (tasks sharing one list counted its
+references with atomic operations at every tile: 3.5% of the time, all
+in a compare-and-swap loop), and a backward pass runs the input's
+gradient on tasks of its own while the filters' are summed.
+
+Same minutes, alternating, ms:
+
+| | Dovy | PyTorch, 4 threads |
+|---|---|---|
+| Convolutional classifier, step | 2.6 to 3.2 | 4.9 to 5.0 |
+| Convolutional classifier, inference of 1024 | 22 to 24 | 34 to 36 |
+| Five convolutions, step | 365 to 387 | 317 to 343 |
+| One 3x3 convolution 64 to 64, 8 of 128x128, forward | 30 to 31 | 34 to 35 |
+| Same, backward (input and weights) | 70 to 74 | 71 |
+
+The convolutions themselves now match PyTorch's; what the five-convolution
+model still spends beyond them (per layer, best of four): relu 7 ms each
+way on each 128x128 layer and pooling 3 and 7 ms (fresh 33 MB buffers,
+page faults, one pass each), and the last `Linear`'s backward, 4.2 ms for
+two products of 5 million multiply-adds (the skinny product).
+
+## 2026-12-21: Conv2d + ReLU fused in Sequential; paused here
+
+`Sequential` runs a `Conv2d` followed by a `ReLU` as one layer: the ReLU
+is applied as the convolution stores its sums, and the ReLU's gradient is
+read through its output while the convolution's backward pass copies the
+gradient into its padded buffers (`Gate`). Same bits as the layers one by
+one. Alternating runs, ms:
+
+| | Before | After | PyTorch, 4 threads (same minutes) |
+|---|---|---|---|
+| Convolutional classifier, step | 2.9 | 2.6 | 4.9 to 5.0 |
+| Convolutional classifier, inference of 1024 | 23 | 15 | 34 to 36 |
+| Five convolutions, step | 355 to 375 | 326 to 352 | 322 to 373 |
+
+Stopped here at the owner's request. Where the five-convolution step goes
+now (`perf`): the two kernels 62%; `List.store` called out of line 4.3%
+(not inlined by LLVM in the tiles and row copies); row copies 7.4%;
+reference counting 5.3% (`dovy_rt_release`/`retain` in the convolution
+tasks' closures, shared lists counted atomically); page faults on fresh
+33 MB buffers about 5% of the kernel's share; each task's copy of its part
+into the result (`writeRunF32`, until `Simd` stores through pointers);
+pooling 3 and 1.9%; the last `Linear`'s backward (skinny product, 4 ms).
+Next steps were: those closures' shared lists made task-local, the part
+copies removed once pointer stores land, then pooling fused or shared.
+
+## 2026-12-21: matrix products on pointers, 24-row tiles, packed operands
+
+`matmul` and `matmulTransposed` in `std/tensor/tensor.dovy` now read and
+write through pointers (`Simd.loadPtr`, `storePtr`, `Ptr.prefetch`, spec
+10.8), work on tiles of 24 rows, pack the rows of `a` and the transposed
+`b` four columns at a time into buffers that are kept between calls, and
+let each task write its part of the result in place. Big blocks from the
+allocator start 32 bytes past a multiple of 64 so a 16-lane load never
+straddles a cache line.
+
+`bench/ai/matmul/run.sh`, billions of multiply-adds per second (the
+hardware limit of this machine is about 88 per core):
+
+| shape (n x k x m) | op | Dovy 1T | PyTorch 1T | Dovy 4T | PyTorch 4T |
+|---|---|---|---|---|---|
+| 2048x512x2048 | a@b | 66.4 | 66.3 | 254.7 | 229.5 |
+| 2048x512x2048 | a@b.t | 72.7 | 66.6 | 237.6 | 253.8 |
+| 1024x64x256 | a@b | 79.1 | 89.3 | 173.3 | 335.0 |
+| 1024x256x64 | a@b | 85.0 | 89.0 | 187.3 | 281.9 |
+| 1024x256x64 | a@b.t | 83.5 | 55.9 | 172.4 | 311.2 |
+| 128x784x256 | a@b | 83.1 | 56.6 | 228.4 | 268.6 |
+| 128x784x256 | a@b.t | 66.7 | 84.6 | 77.1 | 262.5 |
+| 128x256x128 | a@b | 84.6 | 91.5 | 163.9 | 227.8 |
+| 128x256x128 | a@b.t | 71.7 | 79.9 | 67.1 | 203.4 |
+| 2048x512x512 | a@b | 72.9 | 63.9 | 207.0 | 117.7 |
+| 256x256x256 | a@b | 84.6 | 90.2 | 169.3 | 301.5 |
+| 64x64x64 | a@b | 63.5 | 58.4 | 37.2 | 57.6 |
+| 512x512x512 | a@b | 76.8 | 78.0 | 172.5 | 215.0 |
+| 1000x1000x1000 | a@b | 71.1 | 77.1 | 193.1 | 209.6 |
+
+On one thread the product is level with MKL (within 10% either way by
+shape). On four threads the large shapes are level or ahead; the middle
+and small shapes, and `a@b.t` when `a` has few rows, still trail because
+the parts run as tasks (10 to 18 µs to fork and join). Next: share the
+product through `dovy_rt_parallel`.
+
+Tests: dev conformance for tensor, ml_, autodiff, simd, learn,
+parallel_loop, list, map, string; `selfhost_lower`.

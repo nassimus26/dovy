@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the runtime measures (chapter 20.10): counters it keeps in every
+// build, always on, each counted by every carrier thread on its own and
+// added together when read, with the scheduler's and the system's state
+// at that moment. `runtime.stats()` gives one snapshot as a value.
+//
+// Counts are totals since the program started; "now" figures are gauges.
+// A figure the system does not give (resident memory outside Linux and
+// Windows, threads outside Linux) is 0.
+
+import memory.{BudgetStats}
+import memory
+
+// The blocks of one size class handed out and freed so far. Blocks larger
+// than the size classes come from the system's allocator and are counted
+// with `blockSize` 0.
+pub value SizeClassCounts(pub blockSize: Int, pub allocated: Int, pub freed: Int) {
+    pub get live: Int = allocated - freed
+}
+
+// Heap blocks (class instances, boxed values, strings, lists) allocated
+// and freed, by reference counting or by the cycle collector, and the
+// memory the allocator took from the system for small blocks.
+pub value MemoryCounters(
+    pub allocatedBlocks: Int,
+    pub allocatedBytes: Int,
+    pub freedBlocks: Int,
+    pub freedBytes: Int,
+    pub chunkBytes: Int,
+    pub classes: List<SizeClassCounts>,
+) {
+    pub get liveBlocks: Int = allocatedBlocks - freedBlocks
+    pub get liveBytes: Int = allocatedBytes - freedBytes
+}
+
+// The cycle collector's runs, the candidates it examined, the objects it
+// freed and the time it took.
+pub value CycleCounters(pub runs: Int, pub examined: Int, pub freed: Int, pub time: Duration, pub longestPause: Duration)
+
+// Fibers started and finished (the program's first one is not counted),
+// those ready to run and asleep now, and the bytes of their stacks,
+// those kept for reuse included.
+pub value FiberCounters(pub started: Int, pub finished: Int, pub ready: Int, pub sleeping: Int, pub stackBytes: Int) {
+    pub get live: Int = started - finished
+}
+
+// The carrier threads and the fibers ready on each, fibers taken from
+// another carrier, switches between fibers, fibers preempted at the end
+// of their slice, and blocking calls run on the I/O threads: how many,
+// how long their fibers waited, and how many run now.
+pub value SchedulerCounters(
+    pub carriers: Int,
+    pub runQueues: List<Int>,
+    pub steals: Int,
+    pub switches: Int,
+    pub preemptions: Int,
+    pub blockingCalls: Int,
+    pub blockingTime: Duration,
+    pub blockingNow: Int,
+    pub ioThreads: Int,
+    pub fdWaiting: Int,
+)
+
+// Waits for the lock of a `shared` object and their time, and waits on a
+// condition of one (channels, `sync` collections, `await`).
+pub value LockCounters(pub waits: Int, pub waitTime: Duration, pub conditionWaits: Int)
+
+// Bytes read and written through files and sockets, fibers the reactor
+// woke when a socket or file was ready, and the files and sockets open.
+pub value IoCounters(pub bytesRead: Int, pub bytesWritten: Int, pub reactorWakeups: Int, pub openFiles: Int)
+
+// What the system says of the process: processor time in user and system
+// mode, memory, threads, page faults and context switches, and when it
+// started (nanoseconds since 1970 on the wall clock).
+pub value ProcessCounters(
+    pub userTime: Duration,
+    pub systemTime: Duration,
+    pub residentBytes: Int,
+    pub virtualBytes: Int,
+    pub peakResidentBytes: Int,
+    pub threads: Int,
+    pub minorFaults: Int,
+    pub majorFaults: Int,
+    pub voluntarySwitches: Int,
+    pub involuntarySwitches: Int,
+    pub startWallNanos: Int,
+) {
+    pub get cpuTime: Duration = userTime + systemTime
+}
+
+// The version of Dovy the program was built with, and its target.
+pub value BuildInfo(pub version: String, pub target: String)
+
+// One snapshot of everything the runtime measures, and the use of each
+// memory budget alive (17.10).
+pub value RuntimeStats(
+    pub memory: MemoryCounters,
+    pub cycles: CycleCounters,
+    pub fibers: FiberCounters,
+    pub scheduler: SchedulerCounters,
+    pub locks: LockCounters,
+    pub io: IoCounters,
+    pub process: ProcessCounters,
+    pub build: BuildInfo,
+    pub budgets: List<BudgetStats> = [],
+)
+
+// The runtime's counters now. Reading them takes the scheduler's lock
+// for a moment, once; counting them takes none.
+pub fun stats(): RuntimeStats {
+    let text = __fs(80, "", "")
+    var n: Map<String, Int> = [:]
+    var classes: List<SizeClassCounts> = []
+    var queues: List<Int> = []
+    var version = ""
+    var target = ""
+    for line in text.split("\n") {
+        let parts = line.split(" ")
+        if parts.count == 4 and parts[0] == "class" {
+            classes.add(SizeClassCounts(parts[1].toInt() ?? 0, parts[2].toInt() ?? 0, parts[3].toInt() ?? 0))
+        } else if parts.count == 2 and parts[0] == "queue" {
+            queues.add(parts[1].toInt() ?? 0)
+        } else if parts.count == 2 and parts[0] == "build.version" {
+            version = parts[1]
+        } else if parts.count == 2 and parts[0] == "build.target" {
+            target = parts[1]
+        } else if parts.count == 2 {
+            n[parts[0]] = parts[1].toInt() ?? 0
+        }
+    }
+    let at = { name: String -> n[name] ?? 0 }
+    let time = { name: String -> Duration(n[name] ?? 0) }
+    return RuntimeStats(
+        memory = MemoryCounters(
+            at("memory.allocatedBlocks"),
+            at("memory.allocatedBytes"),
+            at("memory.freedBlocks"),
+            at("memory.freedBytes"),
+            at("memory.chunkBytes"),
+            classes,
+        ),
+        cycles = CycleCounters(at("cycles.runs"), at("cycles.examined"), at("cycles.freed"), time("cycles.nanos"), time("cycles.longestNanos")),
+        fibers = FiberCounters(at("fibers.started"), at("fibers.finished"), at("scheduler.ready"), at("scheduler.sleeping"), at("scheduler.stackBytes")),
+        scheduler = SchedulerCounters(
+            at("scheduler.carriers"),
+            queues,
+            at("scheduler.steals"),
+            at("scheduler.switches"),
+            at("scheduler.preemptions"),
+            at("scheduler.blockingCalls"),
+            time("scheduler.blockingNanos"),
+            at("scheduler.blockingNow"),
+            at("scheduler.ioThreads"),
+            at("scheduler.fdWaiting"),
+        ),
+        locks = LockCounters(at("locks.waits"), time("locks.waitNanos"), at("locks.conditionWaits")),
+        io = IoCounters(at("io.bytesRead"), at("io.bytesWritten"), at("io.reactorWakeups"), at("process.openFiles")),
+        process = ProcessCounters(
+            time("process.userNanos"),
+            time("process.systemNanos"),
+            at("process.residentBytes"),
+            at("process.virtualBytes"),
+            at("process.peakResidentBytes"),
+            at("process.threads"),
+            at("process.minorFaults"),
+            at("process.majorFaults"),
+            at("process.voluntarySwitches"),
+            at("process.involuntarySwitches"),
+            at("process.startWallNanos"),
+        ),
+        build = BuildInfo(version, target),
+        budgets = memory.stats().budgets,
+    )
+}

@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Mistakes with wrapping annotations written on a type (13.6): `only`
+// and `except` take lists of names, `members` is `Members.Pub` or
+// `Members.All`, `@Unwrapped` is written on a method and names
+// annotations, and an annotation for functions that does not wrap is
+// not written on a type.
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.wrap { call -> call.proceed() }
+    }
+}
+
+annotation Marker on Function
+
+@Logged(only = "find")
+class A {
+    pub fun find(): Int = 1
+}
+
+@Logged(except = [1])
+class B {
+    pub fun find(): Int = 1
+}
+
+@Logged(members = 3)
+class C {
+    pub fun find(): Int = 1
+}
+
+@Unwrapped(Logged)
+class D {
+    pub fun find(): Int = 1
+}
+
+class E {
+    @Unwrapped(Nope)
+    pub fun find(): Int = 1
+    @Unwrapped
+    pub fun other(): Int = 2
+}
+
+@Marker
+class F {
+    pub fun find(): Int = 1
+}
+
+fun main() {
+    print(A().find())
+}

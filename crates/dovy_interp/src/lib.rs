@@ -2926,6 +2926,15 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         28 => run_process(a, b),
         // The target: the interpreter runs the program where it is.
         29 => (0, host_target().as_bytes().to_vec()),
+        // `runtime.stats()`: the interpreter keeps none of the runtime's
+        // counters; it says what it was built as, and one carrier.
+        80 => (
+            0,
+            format!("build.version {}\nbuild.target {}\nscheduler.carriers 1", env!("CARGO_PKG_VERSION"), host_target()).into_bytes(),
+        ),
+        // `perf.measure`'s costs: the interpreter keeps no allocator
+        // counters, so every count is 0.
+        81 => (0, vec!["0".repeat(20); 11].join(" ").into_bytes()),
         // Entropy for an unseeded generator: the standard library's
         // randomly keyed hasher, over the time.
         56 => {

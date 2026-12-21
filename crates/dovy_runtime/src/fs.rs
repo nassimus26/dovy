@@ -55,6 +55,14 @@ const ALLOCATE: i64 = 22;
 const STAT: i64 = 23;
 /// The allocator's use (`memory.stats()`), computed on the fiber.
 const MEMORY: i64 = 24;
+/// `runtime.stats()`: every counter of the runtime as `name value` lines
+/// (chapter 20.10).
+const RUNTIME_STATS: i64 = 80;
+/// What the program has cost so far, for `perf.measure` (19.14): the
+/// counts of `counters::costs`, each written in 20 digits so that reading
+/// them costs the same allocations every time; with `a` = "collect", after
+/// a run of the cycle collector.
+const COSTS: i64 = 81;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -305,6 +313,38 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     };
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
+    } else if op == RUNTIME_STATS {
+        job.push(b"build.version ");
+        job.push(env!("CARGO_PKG_VERSION").as_bytes());
+        job.push(b"\nbuild.target ");
+        job.push(target_triple().as_bytes());
+        job.push(b"\n");
+        let mut first = true;
+        crate::counters::snapshot(&mut |label: &[u8], v: i64| {
+            if label != b" " {
+                if !first {
+                    job.push(b"\n");
+                }
+                job.push(label);
+            }
+            first = false;
+            job.push(b" ");
+            job.push_int(v);
+        });
+    } else if op == COSTS {
+        let counts = crate::counters::costs(a == b"collect");
+        for (i, v) in counts.iter().enumerate() {
+            if i > 0 {
+                job.push(b" ");
+            }
+            let mut digits = [b'0'; 20];
+            let mut v = *v;
+            for d in digits.iter_mut().rev() {
+                *d = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+            job.push(&digits);
+        }
     } else if op == MEMORY {
         let (taken, stack) = fiber::memory_of_current();
         job.push(b"fiber ");
@@ -371,6 +411,9 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else {
         fiber::offload(run, (&raw mut job).cast());
     }
+    if job.status == 0 {
+        count_io(op, job.len, job.b_len);
+    }
     // SAFETY: `out` holds `len` bytes when not null.
     let bytes: &[u8] = if job.out.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(job.out, job.len) } };
     // Bytes from a socket stay bytes: the package reads them with `__byte`.
@@ -392,6 +435,18 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         out.write(s);
     }
     fiber::set_fs_status(job.status);
+}
+
+/// Count the bytes an operation read or wrote (chapter 20.10).
+fn count_io(op: i64, read: usize, written: usize) {
+    use crate::counters::{C, add};
+    match op {
+        READ | READ_FD | READ_AT | crate::net::READ_OP | crate::net::RECEIVE_FROM_OP => add(C::BytesRead, read as u64),
+        WRITE | APPEND | WRITE_FD | WRITE_AT | crate::net::WRITE_OP | crate::net::SEND_TO_OP => {
+            add(C::BytesWritten, written as u64)
+        }
+        _ => {}
+    }
 }
 
 /// Advise transparent huge pages for the whole 2 MiB pages inside the

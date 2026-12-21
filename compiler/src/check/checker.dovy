@@ -56,7 +56,7 @@ const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
 
 // The functions `builtinCall` knows besides the conversions: any other
 // name it is given is unknown.
-const BUILTIN_CALLS: List<String> = ["compileError", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
+const BUILTIN_CALLS: List<String> = ["compileError", "assertCompiles", "assertCompileError", "assertCompileWarning", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
 // Something wrong in a body: its file, where it starts, and the message;
@@ -990,9 +990,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var unwrapped: Map<Int, String> = [:]
     internal var forLoaded: List<String>? = null
     // What `annotationCall` read.
-    internal var annAdt: Int = -1
-    internal var annField: Int = -1
-    internal var annVariant: Int = -1
+    internal var annOn: Int = -1
+    internal var annOwner: Int = -1
+    internal var annIndex: Int = 0
     internal var annId: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
@@ -2625,6 +2625,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun forLoop(node: Int): Int {
+        // In an annotation's check (13.9), a loop over what reflection
+        // lists is unrolled, as `comptime for`.
+        if self.inCheck() {
+            var head = -1
+            var seen = 0
+            for n in tree.nodes(node) {
+                if tree.kinds[n] != Kind.LABEL {
+                    seen += 1
+                    if seen == 2 {
+                        head = n
+                    }
+                }
+            }
+            if head >= 0 and self.metaList(head) != null {
+                return self.comptimeFor(node, tree.starts[node], tree.ends[node])
+            }
+        }
         forPat = -1
         forLoaded = null
         self.readLabel(node)
@@ -3343,6 +3360,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let name = tree.textOf(node)
         if self.metaOf(node) != null {
             return self.metaAsValue(node)
+        }
+        let checkArg = self.checkArgOf(name)
+        if checkArg >= 0 {
+            let c = alloc(E_CALL, program.funcs[checkArg].ret, start, end)
+            c.a = checkArg
+            c.b = -1
+            return body.exprs.count - 1
         }
         let l = lookupLocal(name)
         if l >= 0 {
@@ -4427,6 +4451,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // --------------------------------------------------- if and return
 
     internal fun ifExpr(node: Int, expect: Expect): Int {
+        // In an annotation's check (13.9), the compiler takes the branch.
+        if self.inCheck() {
+            return self.comptimeIf(node, expect)
+        }
         let parts = tree.nodes(node)
         if parts.count == 0 {
             return errorAtNode(node)
@@ -5992,6 +6020,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 c.places = places
                 return body.exprs.count - 1
             }
+        }
+        if name == "assertCompiles" or name == "assertCompileError" or name == "assertCompileWarning" {
+            return self.compileAssertion(name, args, start, end)
         }
         var exprs: List<Int> = []
         for a in args {

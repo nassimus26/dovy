@@ -225,7 +225,7 @@ uploads: 0 of 2000000 bytes (peak 1800000)
 refusals 1
 ```
 
-`memory.stats()` reports what the allocator holds, by size class, and what each budget uses. The [memory model](02-memory-model.md) explains reference counting, copy on write, weak references and the cycle collector.
+`memory.stats()` reports what the allocator holds, by size class, and what each budget uses. `runtime.stats()` (package `runtime`) gives the runtime's counters, kept in every build at a cost of about 2% at worst: blocks and bytes allocated and freed by size class, cycle-collector runs and pauses, fibers started and finished, scheduler switches, steals and blocking calls, lock waits, bytes read and written, and the process's CPU time and memory. Read it twice and compare: its counters only grow. The [memory model](02-memory-model.md) explains reference counting, copy on write, weak references and the cycle collector.
 
 ## A checklist before you optimize
 

@@ -7,6 +7,7 @@
 import net.{TcpStream, TcpListener, NetError}
 import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
 import os.{Shutdown, awaitShutdown}
+import metrics
 
 internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Network, e.message)
 
@@ -578,7 +579,10 @@ pub value Server(
     pub workers: Int = 64,
     pub maxBody: Int = 16777216,
     // Serve HTTPS with this chain and key.
-    pub tls: TlsServerConfig? = null
+    pub tls: TlsServerConfig? = null,
+    // Serve the program's metrics at `/metrics` in the Prometheus text
+    // format, the runtime's own counters included (24.8, 20.10).
+    pub metrics: Bool = false,
 ) {
     // Listen on the address, ready for `serve`; port 0 picks a free one.
     pub fun bind(): Result<Listening, HttpError> {
@@ -591,15 +595,14 @@ pub value Server(
         // Over TLS the server offers HTTP/2 unless the config says otherwise.
         let secure = tls
         let config = if secure != null and secure.alpn.isEmpty { TlsServerConfig(secure.chain, secure.key, ["h2", "http/1.1"]) } else { secure }
-        return Ok(Listening(listener, workers, maxBody, config))
+        return Ok(Listening(listener, workers, maxBody, config, metrics))
     }
 
     // Listen and serve `app` until the program ends: a `Router`, or a
     // controller (24.5), whose generated `router()` gives its routes.
     pub fun serve<A>(app: A): Result<Unit, HttpError> {
-        let router = routesOf(app)
         let listening = bind()?
-        return listening.serve(router)
+        return listening.serve(routesOf(app))
     }
 
     // Listen and serve `app` until the system asks the program to end
@@ -626,6 +629,17 @@ pub value Server(
     }
 }
 
+// `router` with `GET /metrics`, and the runtime's counters in the
+// program's registry: `Server(metrics = true)`.
+pub fun metricsRoute(router: Router): Router {
+    metrics.runtime()
+    return router.get("/metrics") { _ -> metricsResponse() }
+}
+
+// The program's metrics as Prometheus scrapes them.
+pub fun metricsResponse(): Response =
+    Response.bytes(metrics.render().bytes(), contentType = "text/plain; version=0.0.4; charset=utf-8")
+
 // The routes of `app`: a `Router` itself, or a controller's.
 pub fun routesOf<A>(app: A): Router {
     comptime if A.name == "Router" {
@@ -636,7 +650,7 @@ pub fun routesOf<A>(app: A): Router {
 }
 
 // A server bound to its address.
-pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null) : Closeable {
+pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null, internal metrics: Bool = false) : Closeable {
     // The connections being served, so `close` can end the idle ones.
     internal let open: OpenConnections = OpenConnections()
 
@@ -646,7 +660,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
     // Serve `router`: every connection when `connections` is null, else
     // that many, then return once they are done.
     pub fun serve<A>(app: A, connections: Int? = null): Result<Unit, HttpError> {
-        let router = routesOf(app)
+        let router = if metrics { metricsRoute(routesOf(app)) } else { routesOf(app) }
         let queue = Channel<TcpStream>(capacity = workers)
         let limit = maxBody
         let secure = tls

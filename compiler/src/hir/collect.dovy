@@ -179,6 +179,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // What each acting annotation does, the functions made for the wrap
     // ones, by their number, and the compile-time registries.
     internal var applies: List<Apply> = []
+    // Each wrapping annotation written on a type, by `type:annotation`,
+    // with the methods it chooses (13.6).
+    internal var typeWraps: Map<String, Choice> = [:]
+    // The annotations `@Unwrapped` leaves out of each method.
+    internal var unwrapped: Map<Int, List<Int>> = [:]
+    // The functions made from the block of an `apply` that checks a type
+    // (13.9), and for each with the type it checks ("template:adt"), the
+    // annotation's parameters and the functions computing the arguments.
+    internal var checkTemplates: Set<Int> = []
+    internal var checkArgs: Map<String, CheckArgs> = [:]
     internal var made: Map<Int, Made> = [:]
     internal var registries: List<RegistryDecl> = []
     // For a repository trait, by its file and name, the members its
@@ -1193,7 +1203,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let kind = tree.kinds[decl]
                 if isStatement(kind) {
                     statements += 1
-                } else if kind == Kind.TEST_DECL and layout.tests {
+                } else if (kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL) and layout.tests {
                     self.testDecl(file, tree, decl, nextTest)
                     nextTest += 1
                 } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {

@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Annotations whose `apply(target: TypeDecl)` checks the type they are
+// written on (13.9): a program whose types pass the checks compiles and
+// runs as if the annotations were not there; a warning does not stop the
+// build. The check reads fields, methods, constructors and superclasses
+// through reflection (13.5).
+
+annotation Id on Field
+
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        for f in target.fields {
+            if f.type.isNullable and f.annotation<Id>() != null {
+                f.error("an @Id field cannot be nullable")
+            }
+            if f.isVar {
+                f.warning("the field `${f.name}` of the table $table is a `var`")
+            }
+        }
+        for m in target.methods {
+            if m.name.startsWith("set") {
+                m.warning("an entity is changed through copy, not setters")
+            }
+        }
+    }
+}
+
+annotation Leaf on Type {
+    comptime fun apply(target: TypeDecl) {
+        if target.kind == Class and not target.hasSupertype {
+            target.error("a @Leaf class extends another")
+        }
+    }
+}
+
+open class Base(pub id: Int)
+
+@Leaf
+class Child(id: Int, pub label: String) : Base(id)
+
+@Entity("users")
+class User(@Id pub id: Int, pub var name: String) {
+    pub fun setName(n: String) { name = n }
+}
+
+@Entity("orders")
+value Order(@Id pub id: Int, pub total: Int)
+
+fun main() {
+    let u = User(1, "Ada")
+    u.setName("Grace")
+    print(u.name)
+    print(Order(7, 30))
+    print(Child(2, "leaf").label)
+}

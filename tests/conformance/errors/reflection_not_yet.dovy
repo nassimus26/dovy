@@ -24,9 +24,7 @@ fun counts<T>(x: T): Int {
 fun refused<T>(x: T): Int {
     comptime for f in T.fields {
         let v = f.visibility
-        x.set(f, 1)
     }
-    let c = T.constructor
     let s = T.implements<Source>()
     0
 }

@@ -194,6 +194,10 @@ extend Collector {
             derive(file, tree, node, on, id)
             return -1
         }
+        if names.count == 1 and name == "Unwrapped" and not isAnnotation {
+            unwrappedUse(file, tree, node, on, id)
+            return -1
+        }
         if got != null and got.kind != ANNOTATION {
             problem(file, tree, last, "`$name` is not an annotation", "declare one with `annotation $name`")
             return -1
@@ -223,7 +227,19 @@ extend Collector {
         }
         let ann = got.id
         let def = program.annotationDefs[ann]
-        if def.limited and not def.targets.contains(target) {
+        // A wrapping annotation on a type wraps the type's methods (13.6).
+        var typeWrap = false
+        if on == ON_ADT and def.limited and def.targets.contains("Function") {
+            for ap in applies {
+                if ap.ann == ann and ap.isWrap and not ap.isCheck {
+                    typeWrap = true
+                }
+            }
+        }
+        var only: List<String>? = null
+        var except: List<String> = []
+        var all = false
+        if def.limited and not def.targets.contains(target) and not typeWrap {
             let what = if target == "Import" then "an import" else "a ${target.lower()}"
             var allowed: List<String> = []
             for t in def.targets {
@@ -288,6 +304,48 @@ extend Collector {
                     given[hi] = ends[1]
                     continue
                 }
+                // `only`, `except` and `members` choose the methods a
+                // type's wrap applies to.
+                if typeWrap and named >= 0 and def.position(tree.textOf(named)) < 0 {
+                    let which = tree.textOf(named)
+                    if which == "members" {
+                        seenNamed = true
+                        let text = tree.textOf(expr)
+                        if text == "Members.All" {
+                            all = true
+                        } else if text == "Members.Pub" {
+                            all = false
+                        } else {
+                            problem(file, tree, expr, "`members` is `Members.Pub` or `Members.All`")
+                            ok = false
+                        }
+                        continue
+                    }
+                    if which == "only" or which == "except" {
+                        seenNamed = true
+                        var listed: List<String> = []
+                        var good = tree.kinds[expr] == Kind.LIST_EXPR
+                        if good {
+                            for e in tree.nodes(expr) {
+                                let lit = stringLiteralOf(tree, e)
+                                if lit == null {
+                                    good = false
+                                } else {
+                                    listed.add(lit)
+                                }
+                            }
+                        }
+                        if not good {
+                            problem(file, tree, expr, "`$which` takes a list of method names or `*` patterns", "write `$which = [\"find*\", \"save\"]`")
+                            ok = false
+                        } else if which == "only" {
+                            only = listed
+                        } else {
+                            except = listed
+                        }
+                        continue
+                    }
+                }
                 var slot = -1
                 if named >= 0 {
                     seenNamed = true
@@ -339,9 +397,62 @@ extend Collector {
         if not ok {
             return -1
         }
+        if typeWrap {
+            typeWraps["$id:$ann"] = Choice(only, except, all)
+        }
         program.annotations.add(AnnotationUse(on, id, index, ann, args))
         useSpots.add(Spot(file, tree, node))
         return ann
+    }
+
+    // `@Unwrapped(A, B)` on a method: the type's wraps it opts out of
+    // (13.6).
+    fun unwrappedUse(file: Int, tree: Tree, node: Int, on: Int, id: Int) {
+        if on != ON_FUNC {
+            problem(file, tree, node, "`@Unwrapped` is written on a method")
+            return
+        }
+        var names: List<Int> = []
+        var written = false
+        let list = tree.child(node, Kind.ARG_LIST)
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] != Kind.ARG {
+                    continue
+                }
+                var expr = -1
+                for e in tree.nodes(a) {
+                    if tree.kinds[e] != Kind.NAME {
+                        expr = e
+                        break
+                    }
+                }
+                if expr < 0 {
+                    continue
+                }
+                written = true
+                if tree.child(a, Kind.NAME) >= 0 or tree.kinds[expr] != Kind.PATH_EXPR {
+                    problem(file, tree, expr, "`@Unwrapped` lists annotations by name: `@Unwrapped(Timed)`")
+                    continue
+                }
+                let n = tree.textOf(expr)
+                let found = item(file, tree, expr, "@$n")
+                if found != null and found.kind == ANNOTATION {
+                    names.add(found.id)
+                } else {
+                    problem(file, tree, expr, "there is no annotation `$n`")
+                }
+            }
+        }
+        if not written {
+            problem(file, tree, node, "`@Unwrapped` names the annotations to leave out: `@Unwrapped(Timed)`")
+            return
+        }
+        var known = unwrapped[id] ?? []
+        for n in names {
+            known.add(n)
+        }
+        unwrapped[id] = known
     }
 
     // `@Derive(Trait, ...)` on a type.
@@ -435,3 +546,59 @@ extend Collector {
 }
 
 fun paramList(tree: Tree, node: Int): Int = tree.child(node, Kind.PARAM_LIST)
+
+// The methods a wrapping annotation written on a type applies to (13.6):
+// the `pub` ones, or all with `members = Members.All`, narrowed by `only`
+// and `except`, names or `*` patterns.
+internal value Choice(only: List<String>?, except: List<String>, all: Bool)
+
+// The text of a string literal without interpolation, or null.
+fun stringLiteralOf(tree: Tree, e: Int): String? {
+    if tree.kinds[e] != Kind.STRING_LIT {
+        return null
+    }
+    var out = StringBuilder()
+    var at = e + 1
+    while at < tree.afters[e] {
+        if tree.isToken(at) {
+            let k = tree.kinds[at]
+            if k == Kind.STR_DOLLAR or k == Kind.INTERP_OPEN {
+                return null
+            }
+            if k == Kind.STR_TEXT {
+                out.append(tree.textOf(at))
+            }
+        }
+        at += 1
+    }
+    return out.build()
+}
+
+// Whether `name` matches `pattern`, where `*` stands for any text.
+internal fun matchesPattern(pattern: String, name: String): Bool {
+    let parts = pattern.split("*")
+    if parts.count == 1 {
+        return pattern == name
+    }
+    var rest = name
+    var i = 0
+    while i < parts.count {
+        let part = parts[i]
+        if i == 0 {
+            if not rest.startsWith(part) {
+                return false
+            }
+            rest = rest.__slice(part.byteCount, rest.byteCount)
+        } else if i == parts.count - 1 {
+            return rest.endsWith(part)
+        } else {
+            let at = rest.__find(part, 0)
+            if at < 0 {
+                return false
+            }
+            rest = rest.__slice(at + part.byteCount, rest.byteCount)
+        }
+        i += 1
+    }
+    return true
+}

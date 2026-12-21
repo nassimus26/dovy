@@ -310,7 +310,7 @@ c.csv: refused (400000 bytes)
 c.csv: accepted, 400000 bytes in use
 uploads: 0 of 2000000 bytes (peak 1800000)
 refusals 1</div></div>
-<p><code>memory.stats()</code> reports what the allocator holds, by size class, and what each budget uses. The <a href="02-memory-model.html">memory model</a> explains reference counting, copy on write, weak references and the cycle collector.</p>
+<p><code>memory.stats()</code> reports what the allocator holds, by size class, and what each budget uses. <code>runtime.stats()</code> (package <code>runtime</code>) gives the runtime's counters, kept in every build at a cost of about 2% at worst: blocks and bytes allocated and freed by size class, cycle-collector runs and pauses, fibers started and finished, scheduler switches, steals and blocking calls, lock waits, bytes read and written, and the process's CPU time and memory. Read it twice and compare: its counters only grow. The <a href="02-memory-model.html">memory model</a> explains reference counting, copy on write, weak references and the cycle collector.</p>
 <h2 id="a-checklist-before-you-optimize">A checklist before you optimize</h2>
 <ol>
 <li>Profile a release build with realistic input; find the one loop that matters.</li>

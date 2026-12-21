@@ -563,7 +563,7 @@ Middleware is a wrapping annotation on a controller or a route, or a value passe
 
 | Middleware | Annotation |
 |---|---|
-| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")` |
+| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")` (24.12) |
 | Rate limiting | `@RateLimit(100, per = 1min)` |
 | Request time limit | `@Timeout(5s)` |
 | CORS | `@Cors(origins = ["https://app.example.com"])` |
@@ -1255,7 +1255,7 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 - The message parameter of the logging functions is `lazy` ([chapter 3](03-bindings-and-functions.md#lazy-parameters)), so `log.debug("state: ${expensive()}")` costs nothing when debug logging is off.
 - `Server(metrics = true)` serves metrics at `/metrics` in the Prometheus format, the runtime's own metrics (memory, cycle collector, fibers, scheduler, process) included ([20.10](20-debugging.md#2010-runtime-metrics-and-monitoring)). Traces and metrics export through OpenTelemetry.
 
-**Status:** the `log`, `metrics` and `trace` packages are written in Dovy under `std/` (`run/observability.dovy`): loggers with levels from `DOVY_LOG`, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with `timed` and `counted`; spans with fields, children and `traceparent`, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside `log.withFields`, in that fiber and its tasks; and `@Timed`, `@Counted` and `@Traced` (with `fields`, never recording a `@Hidden` parameter) on free functions and methods (`run/wrapping.dovy`, `run/wrapping_methods.dovy`). Not yet: the diagnostics endpoint, `Server(metrics = true)` and OpenTelemetry export.
+**Status:** the `log`, `metrics` and `trace` packages are written in Dovy under `std/` (`run/observability.dovy`): loggers with levels from `DOVY_LOG`, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with `timed` and `counted`; spans with fields, children and `traceparent`, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside `log.withFields`, in that fiber and its tasks; and `@Timed`, `@Counted` and `@Traced` (with `fields`, never recording a `@Hidden` parameter) on free functions and methods (`run/wrapping.dovy`, `run/wrapping_methods.dovy`). `Server(metrics = true)` serves `/metrics` with the runtime's counters under Prometheus' `process_*` names and `dovy_*` names, which `metrics.runtime()` adds to any registry (`run/runtime_metrics.dovy`; a Grafana dashboard and alert rules in `tools/monitoring/`). Not yet: the diagnostics endpoint.
 
 ## 24.9 Events
 
@@ -1319,6 +1319,111 @@ let dto = mapper.toDto(order)
 - **No reflection at run time, no framework.** The generated class `OrderMapperImpl` is plain Dovy, shown in the editor's generated-code view, with one constructor call per mapped value. A mapper is a component (24.4): `wire` provides it, and its methods may be `@Transactional` or call repositories, since they are ordinary methods.
 
 Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map` rules (paths and methods), `@Ignore`, fields by name, several sources, conversion through the mapper's methods for values, lists, sets and nullables, enums by variant name and to `String`, `@Target` updates, `@InverseOf` and `strict` with `@IgnoreSource`, with the errors above (`run/mappers.dovy`, `errors/mappers.dovy`). The generated `<Trait>Impl` is a `@Component`, so `wire` provides it wherever the trait is asked for (`run/mappers_wire.dovy`, 2026-12-17). It takes no constructor parameters: a repository a mapping needs is passed to the method that uses it.
+
+## 24.12 Security
+
+Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the `security` package, next to `http` and `sql`, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?
+
+```kotlin dovy
+import security.{Principal, Role}
+
+@Controller("/orders")
+@Auth                                   // every route needs a signed-in caller
+shared class OrderApi(orders: OrderRepo) {
+    @Get("/{id}")
+    @Allow(owner = "order.customerId")  // the caller owns the order, or is an admin (below)
+    fun find(id: Int): Order? { orders.find(id) }
+
+    @Post("/{id}/refund")
+    @Auth(role = "support")
+    fun refund(id: Int, by: Principal): Receipt {
+        audit("refund", id, by.id)
+        ...
+    }
+
+    @Get("/stats")
+    @Public                             // the one route that opts out, visibly
+    fun stats(): Stats { ... }
+}
+```
+
+```toml
+# config/security.toml
+[security]
+authentication = ["session", "bearer"]
+admin_role = "admin"                    # passes every role check
+
+[security.bearer]
+issuer = "https://login.example.com"   # OpenID Connect: keys and rotation from its discovery document
+audience = "orders-api"
+
+[security.session]
+store = "cache"                         # Dovy-Cache, Redis, a database table, or memory
+idle = "30min"
+```
+
+### Who is calling
+
+| Way in | Configured as | Gives |
+|---|---|---|
+| Sessions after a form or API login | `"session"` | A signed, rotating session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
+| Bearer tokens | `"bearer"` | JWT checked against the issuer's keys (fetched, cached and rotated), `exp`, `nbf`, `aud`, `iss` and clock skew; opaque tokens through introspection (RFC 7662) |
+| Signing in with another provider | `[security.oidc.google]` and so on | OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a `Principal` |
+| API keys | `"apikey"` | Keys stored as hashes, with a prefix to find them, scopes and an expiry; `dovy security key new` |
+| Passkeys | `"passkey"` | WebAuthn registration and sign-in, as the second factor or on its own |
+| One-time codes | `[security.totp]` | TOTP (RFC 6238) as a second factor, with recovery codes |
+| Mutual TLS | `"mtls"` | The client certificate's subject or SAN as the principal, for services calling services |
+| HTTP Basic | `"basic"` | For tools and tests; refused over plain HTTP outside the `dev` profile |
+
+- **The principal is a context value** (11.9). Authentication binds it for the request, so `Principal.current()` works in any function the handler calls, in the tasks it starts, and in remote tasks, which carry it to their node signed. A handler may also take `by: Principal` (never null under `@Auth`) or `by: Principal?`.
+- **Your own users.** A `@Component` that implements `UserStore` (`find(login)`, `roles(user)`) plugs a user table into form login; `security.passwords` hashes with Argon2id by default (bcrypt and scrypt read for migration, and rehashed on the next sign-in) and checks against a list of breached passwords when the configuration asks.
+- **Login defences are on by default:** attempts limited per account and per address, a constant-time answer whether or not the account exists, sessions ended on password change, and `security.events` (signed in, failed, locked, token refused) for auditing and metrics.
+- **Outgoing calls.** A typed client (24.5) marked `@Auth(clientCredentials = "billing")` gets and refreshes its own token; `@Auth(relay = true)` forwards the caller's.
+
+### What they may do
+
+- **`@Auth`, `@Auth(role = ...)`, `@Auth(scope = ...)`, `@Public`** go on a controller, a route, a `@Component` method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.
+- **Fail closed.** In a program that imports `security`, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. `@Public` is the explicit opt-out, and `dovy explain security` lists every route with its rule.
+- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(::canRefund)` calls `fun canRefund(p: Principal, id: Int): Bool`. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
+- **Object-level checks in repositories.** `@Owned(by = "customerId")` on a table type makes every repository query of that type filter by the principal (as `@TenantId` does for tenants, 24.6), unless the call is inside `security.asSystem { ... }`, which is logged.
+- **Roles and permissions.** Roles may imply others (`[security.roles] admin = ["support", "billing"]`); `@Auth(permission = "orders:refund")` reads permissions mapped from roles or token scopes.
+- **Denied is 401 or 403** with a Problem Details body (RFC 9457) that says which, never why in detail; the reason goes to the log and to `security.events`.
+
+### The web's defences
+
+On by default for every `Server` in a program that imports `security`, each with a setting to change it:
+
+| Defence | Default |
+|---|---|
+| CSRF | Tokens for cookie-authenticated forms and requests that change state; not needed for bearer or API-key requests |
+| CORS | No other origin; `@Cors` or `[security.cors]` to allow some |
+| Security headers | `Strict-Transport-Security`, `Content-Security-Policy` with a per-response nonce, `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` |
+| HTTPS | HTTP redirected to HTTPS outside `dev`; cookies `Secure` |
+| Request limits | Body size, header size and JSON depth limits, already on in `http`; rate limits per principal with `@RateLimit` |
+
+### Testing
+
+`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `client.asUser(...)` does it for HTTP tests. `security.test.everyRoute()` calls every route without credentials and with each role and fails on one that answers 200 where the rules say 401 or 403.
+
+### In the language, and in packages
+
+The `security` package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (`security-ldap`, `security-saml`, `security-kerberos`) that implement `UserStore` or an authentication method, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.
+
+### Coming from Spring Security
+
+| Spring Security | Dovy |
+|---|---|
+| `SecurityFilterChain` bean, `authorizeHttpRequests` | `@Auth`, `@Public` and `config/security.toml`; checked at compile time |
+| `@PreAuthorize("hasRole('ADMIN')")`, `@Secured`, `@RolesAllowed` | `@Auth(role = "admin")` |
+| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(::rule)` |
+| `SecurityContextHolder` (a thread-local) | `Principal.current()`, a context value that follows tasks |
+| `UserDetailsService`, `PasswordEncoder` | `UserStore`, `security.passwords` |
+| `oauth2Login`, `oauth2ResourceServer` | `[security.oidc.*]`, `"bearer"` |
+| Spring Session | `[security.session] store` |
+| `@WithMockUser` | `asUser(...)` |
+
+**Status:** designed on 21 December 2026 (roadmap 7.5). What exists: `crypto` with bcrypt and the signatures JWT needs, `@Auth` on controllers as a middleware row of 24.5, and context values. Not yet: the `security` package itself.
+
 
 ---
 

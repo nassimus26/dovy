@@ -2612,6 +2612,101 @@ that compares their dumps.
    matrix-product, attention and normalization kernels, then cuBLAS,
    cuDNN and Metal Performance Shaders bindings; moving the kernels onto
    the MLIR path once the ml-gaps lane's backend can take them.
+   7.3 (the coordinator's order after the bindings: items 2, 3, 11, then
+   `assertThat`, spec 13.9, Aspects 13.6, items 5-10, then the rest of
+   `gpu`). Item 2 at 80% (21 Dec): `crates/dovy_runtime/src/counters.rs`
+   (per-worker `Worker::counters`, written with a load and a store by
+   their own thread only; `SHARED` atomics for other threads; text through
+   `__fs` op 80, `RUNTIME_STATS`, parsed by `std/runtime/runtime.dovy`).
+   The pool keeps `allocs[17]`/`frees[17]` at words 51 and 68, which the
+   inline alloc/free of both compilers' LLVM backends bump (mirror any
+   change in `compiler/src/codegen/llvm.dovy`: `selfhost_llvm` compares
+   the text). `sys::process_stats()` for Linux, macOS and Windows. Cost,
+   cachegrind instructions with `DOVY_THREADS=1` against the build before
+   it: binary_trees +2.0%, words +0.5%, append +0.3%, pipeline 0%,
+   channels -3% (the monitor's waiting path moved out of line). Left:
+   memory returned to the system, live arenas, foreign-call time, Atomic
+   retries, waits by kind, build profile and backend; the interpreter
+   answers op 80 with the build info only.
+   Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
+   and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
+   under the registry's lock) and `runtimePoints`/`renderPoints` in
+   `std/metrics`; `Server(metrics = true)` passes the flag to `Listening`,
+   whose `serve` adds `GET /metrics` (`metricsRoute`). Names follow
+   spec 20.10 (`dovy_cycle_collector_*`, `dovy_fibers{state}`,
+   `dovy_scheduler_run_queue{carrier}`, `dovy_lock_*`). Dashboard and
+   alert rules in `tools/monitoring/` (not loaded into a real Grafana or
+   Prometheus yet). Test `run/runtime_metrics`.
+   Item 11 at 40%: `bench` blocks compile like tests (`TestDecl.bench`,
+   `__test_K`) in both compilers; `dovy bench`/`dovyc bench` reuse the
+   test pipeline with `bench` set (release, jobs 1), the runner imports
+   `perf` and calls `perf.reportTo(true)`, prints `\x01bench K`, and each
+   `measure` prints a `\x01measure` line read back into a table
+   (`bench_table` in test.rs, `benchTable` in test.dovy). `std/perf`:
+   `measure`, `costOf`, `consume`, `assertNoAllocation`,
+   `assertMaxAllocations`, `memoryDelta`, over runtime op 81 (`COSTS`,
+   fixed-width counts so reading costs the same every time; "collect"
+   runs the cycle collector first; the interpreter answers zeros).
+   Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
+   test. Left: see the roadmap row.
+   Fluent assertions (Phase 7 row, 55%): `crates/dovy_hir/src/assertions.dovy`,
+   a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
+   `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
+   of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
+   cannot run in methods of generic types, so `assertThat` (a free
+   function) builds the field-by-field comparer (`__recurse`) as a
+   closure the subject carries; subjects made by checks compare by text.
+   `softly` uses a `ContextKey`. Test `run/assert_that`.
+   Your own annotations (13.9, Phase 7 row, 40% on 21 Dec), both compilers:
+   the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
+   `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
+   Method, Param}` in `check/reflect.rs`, dovyc `META_TRAIT/METHOD/PARAM`
+   in `check/reflect.dovy`). `apply(target: TypeDecl)` is `Act::Check` in
+   `wrap.rs` (`isCheck` in `wrap.dovy`): the block becomes a reflective
+   template `__dovy_check{n}<target>`, expanded per type by a generated
+   `__dovy_checked{n}_{adt}`; inside it `if`/`for` go comptime
+   (`in_check`), parameters read the use's argument thunks (`check_args`),
+   and `error`/`warning` report at the declaration (`decl_diagnostic`).
+   `quote { }` is the syntax kind QUOTE_EXPR (tokens kept verbatim); the
+   template engine is `crates/dovy_hir/src/quote.rs` /
+   `compiler/src/hir/quote.dovy`, run from `generate` before each check:
+   it evaluates the block's `let`s and `target.addMethod/addStaticMethod`
+   calls syntactically from the declaration as written, splices, parses
+   the result and calls `add_member`/`addMember`; those statements are
+   blanked out of the check template (`without_generation`). Generated
+   members are recorded in `hir.quoted`/`program.quoted` for
+   `dovy expand FILE` (`expansion` in lib.rs / quote.dovy; compared in
+   `selfhost_test`). Tests: `run/reflect_members`, `run/annotation_checks`,
+   `run/quote_methods`, `errors/reflection_members`,
+   `errors/annotation_checks`, `errors/quote_errors`.
+   `assertCompiles`/`assertCompileError`/`assertCompileWarning` (40% now)
+   are checker builtins (`check/compiles.rs`, `check/compiles.dovy`): the
+   snippet plus every top-level declaration of the test's package (no
+   tests, imports or `main`; files found through `cx.sources` and the
+   applies) is checked as one program with `check_view` / `collected` +
+   `Checker`, and the call becomes the prelude's
+   `__compileAssertion(ok, message)`. Tested by the `compiles` project of
+   `selfhost_test` (both compilers, same report).
+   Aspects (13.6, Phase 7 row at 35%): a use of a wrapping annotation
+   (declared `on Function`, with a Wrap apply) on a class or value is
+   allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
+   off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
+   "adt:ann" in dovyc); `@Unwrapped(A)` is read like `@Derive` into
+   `cx.unwrapped`. `generate` adds the type's uses to each chosen method
+   (`chosen_methods`) before the method's own, so they wrap outside.
+   `hir.wrappers`/`program.wrappers` feed `dovy explain wrappers FILE`.
+   Tests `run/type_wraps`, `errors/type_wraps`, `explain` in
+   `selfhost_test`. Next: objects and `extend` blocks, composed
+   annotations (`annotation Service = [A, B]` needs grammar), and
+   `call.receiver`/`call.proceedWith`/`target.declaringType`.
+   Note: `cargo test -p dovy_syntax` fails `spec_examples` on 11 examples
+   other lanes wrote for syntax not parsed yet (composed annotations,
+   object expressions, validation forms); not this lane's change.
+   Next in the row: `addNestedType` (a type must exist at declaration
+   time, as `builder_decl` does, so it needs an early syntactic pass),
+   `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),
+   `emitResource`, `finish`/`after`, `assertExpands`, generated code in
+   the language servers, `@Builder` on the API.
 
 ## Deploying dovy.cc
 

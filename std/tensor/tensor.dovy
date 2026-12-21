@@ -25,7 +25,12 @@ pub fun sinOf(x: f64): f64 = x.sin()
 pub fun asinhOf(x: f64): f64 = x.asinh()
 pub fun log1pOf(x: f64): f64 = x.log1p()
 
-// The lanes of the vector loops: `Simd<T, 8>`.
+// The vector loops of this file are each written once for `N` lanes,
+// `Simd<T, N>`, and run on 16 `f32` lanes (one AVX-512 register) when the
+// build's processor has AVX-512 (`WIDE`), on 8 otherwise and for the
+// other element types. Each element gets the same value either way; only
+// sums over a run add in another order on 16 lanes. The matrix products
+// keep `LANES`, the lanes of `Simd<T, 8>`, where they do not take `N`.
 const LANES = 8
 
 // What a tensor's methods need to know of its element type.
@@ -269,18 +274,40 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         let inner = d[r - 1]
         let step = s[r - 1]
-        let index = Odometer(segment(d, 0, r - 1), segment(s, 0, r - 1))
+        // The axis before the last is a plain loop: the odometer moves
+        // once per group of its runs (the heads of an attention layer's
+        // `[batch, positions, heads, size]` are runs of a few elements).
+        let middle = if r >= 2 { d[r - 2] } else { 1 }
+        let middleStep = if r >= 2 { s[r - 2] } else { 0 }
+        let outer = if r >= 2 { r - 2 } else { 0 }
+        let index = Odometer(segment(d, 0, outer), segment(s, 0, outer))
         var o = 0
         while index.more {
-            let from = start + index.at
-            if step == 1 {
-                copyRun(&out, o, data, from, inner)
-            } else {
-                for j in 0..<inner {
-                    out[o + j] = data[from + j * step]
+            var from = start + index.at
+            for _ in 0..<middle {
+                if step == 1 and inner <= 64 {
+                    // A short run: a few vector moves cost less than a
+                    // call that copies memory.
+                    var j = 0
+                    while j + 8 <= inner {
+                        let v: Simd<T, 8> = Simd.load(data, from + j)
+                        out.store(o + j, v)
+                        j += 8
+                    }
+                    while j < inner {
+                        out[o + j] = data[from + j]
+                        j += 1
+                    }
+                } else if step == 1 {
+                    copyRun(&out, o, data, from, inner)
+                } else {
+                    for j in 0..<inner {
+                        out[o + j] = data[from + j * step]
+                    }
                 }
+                o += inner
+                from += middleStep
             }
-            o += inner
             index.advance()
         }
         return out
@@ -782,6 +809,11 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // `max(x, 0)` for every element.
     pub fun relu(): Tensor<T> {
+        if __sameType<T, f32>() and isContiguous {
+            let x = __as<List<T>, List<f32>>(data)
+            let out = cheapShared(0, x, start, x, start, count)
+            return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
+        }
         let zero = kind.zero
         return map({ x -> if x > zero { x } else { zero } })
     }
@@ -887,17 +919,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let x = __as<List<T>, List<f32>>(c.data)
         let n = count
         var out = lanesShared(fn, x, c.start, n)
-        var i = 0
-        while i + LANES <= n {
-            let u: Simd<f32, 8> = Simd.load(out, i)
-            let v: Simd<f32, 8> = Simd.load(g, s + i)
-            out.store(i, u * v)
-            i += LANES
-        }
-        while i < n {
-            out[i] = out[i] * g[s + i]
-            i += 1
-        }
+        timesRun(&out, g, s, n)
         return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
     }
 
@@ -1042,6 +1064,12 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let (zero, one) = (kind.zero, kind.one)
         if dims != input.dims or not isContiguous or not input.isContiguous {
             return self * input.step()
+        }
+        if __sameType<T, f32>() {
+            let g = __as<List<T>, List<f32>>(data)
+            let x = __as<List<T>, List<f32>>(input.data)
+            let out = cheapShared(1, g, start, x, input.start, count)
+            return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         var out: List<T> = []
         out.reserve(count)
@@ -1841,14 +1869,22 @@ fun merged(dims: List<Int>, a: List<Int>, b: List<Int>): (List<Int>, List<Int>, 
 
 // `c[co + i] = c[co + i] * k + b[bo + i] * j` for `i` below `n`.
 fun scaledAddInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        scaledAddIntoN<T, 16>(&c, co, k, b, bo, j, n)
+        return
+    }
+    scaledAddIntoN<T, 8>(&c, co, k, b, bo, j, n)
+}
+
+fun scaledAddIntoN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
     var i = 0
-    let kv: Simd<T, 8> = Simd.splat(k)
-    let jv: Simd<T, 8> = Simd.splat(j)
-    while i + LANES <= n {
-        let u: Simd<T, 8> = Simd.load(c, co + i)
-        let v: Simd<T, 8> = Simd.load(b, bo + i)
+    let kv: Simd<T, N> = Simd.splat(k)
+    let jv: Simd<T, N> = Simd.splat(j)
+    while i + N <= n {
+        let u: Simd<T, N> = Simd.load(c, co + i)
+        let v: Simd<T, N> = Simd.load(b, bo + i)
         c.store(co + i, u * kv + v * jv)
-        i += LANES
+        i += N
     }
     while i < n {
         c[co + i] = c[co + i] * k + b[bo + i] * j
@@ -1859,18 +1895,25 @@ fun scaledAddInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: 
 // The sum of `x[from ..< from + n]`: two vectors of partial sums, then
 // the tail.
 fun sumRun<T: Add + Sub + Mul + Div>(x: List<T>, from: Int, n: Int, zero: T): T {
+    if WIDE and __sameType<T, f32>() {
+        return sumRunN<T, 16>(x, from, n, zero)
+    }
+    return sumRunN<T, 8>(x, from, n, zero)
+}
+
+fun sumRunN<T: Add + Sub + Mul + Div, N: Int>(x: List<T>, from: Int, n: Int, zero: T): T {
     var i = 0
     var total = zero
-    if n >= 2 * LANES {
-        var a: Simd<T, 8> = Simd.load(x, from)
-        var b: Simd<T, 8> = Simd.load(x, from + LANES)
-        i = 2 * LANES
-        while i + 2 * LANES <= n {
-            let u: Simd<T, 8> = Simd.load(x, from + i)
-            let v: Simd<T, 8> = Simd.load(x, from + i + LANES)
+    if n >= 2 * N {
+        var a: Simd<T, N> = Simd.load(x, from)
+        var b: Simd<T, N> = Simd.load(x, from + N)
+        i = 2 * N
+        while i + 2 * N <= n {
+            let u: Simd<T, N> = Simd.load(x, from + i)
+            let v: Simd<T, N> = Simd.load(x, from + i + N)
             a = a + u
             b = b + v
-            i += 2 * LANES
+            i += 2 * N
         }
         total = (a + b).sum()
     }
@@ -1883,12 +1926,20 @@ fun sumRun<T: Add + Sub + Mul + Div>(x: List<T>, from: Int, n: Int, zero: T): T 
 
 // `c[co + i] = c[co + i] + x[xo + i]` for `i` below `n`.
 fun addRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, x: List<T>, xo: Int, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        addRunN<T, 16>(&c, co, x, xo, n)
+        return
+    }
+    addRunN<T, 8>(&c, co, x, xo, n)
+}
+
+fun addRunN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, x: List<T>, xo: Int, n: Int) {
     var i = 0
-    while i + LANES <= n {
-        let u: Simd<T, 8> = Simd.load(c, co + i)
-        let v: Simd<T, 8> = Simd.load(x, xo + i)
+    while i + N <= n {
+        let u: Simd<T, N> = Simd.load(c, co + i)
+        let v: Simd<T, N> = Simd.load(x, xo + i)
         c.store(co + i, u + v)
-        i += LANES
+        i += N
     }
     while i < n {
         c[co + i] = c[co + i] + x[xo + i]
@@ -1899,24 +1950,32 @@ fun addRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, x: List<T>, xo: 
 // `p[po + i] = p[po + i] * decay - rate * (m[mo + i] / c1 /
 // (sqrt(v[vo + i] / c2) + epsilon))` for `i` below `n`: Adam's step.
 fun adamRun<T: Add + Sub + Mul + Div>(p: inout List<T>, po: Int, m: List<T>, mo: Int, v: List<T>, vo: Int, c1: T, c2: T, epsilon: T, rate: T, decay: T, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        adamRunN<T, 16>(&p, po, m, mo, v, vo, c1, c2, epsilon, rate, decay, n)
+        return
+    }
+    adamRunN<T, 8>(&p, po, m, mo, v, vo, c1, c2, epsilon, rate, decay, n)
+}
+
+fun adamRunN<T: Add + Sub + Mul + Div, N: Int>(p: inout List<T>, po: Int, m: List<T>, mo: Int, v: List<T>, vo: Int, c1: T, c2: T, epsilon: T, rate: T, decay: T, n: Int) {
     var i = 0
-    let c1v: Simd<T, 8> = Simd.splat(c1)
-    let c2v: Simd<T, 8> = Simd.splat(c2)
-    let ev: Simd<T, 8> = Simd.splat(epsilon)
-    let rv: Simd<T, 8> = Simd.splat(rate)
-    let dv: Simd<T, 8> = Simd.splat(decay)
-    while i + LANES <= n {
-        let x: Simd<T, 8> = Simd.load(p, po + i)
-        let a: Simd<T, 8> = Simd.load(m, mo + i)
-        let b: Simd<T, 8> = Simd.load(v, vo + i)
+    let c1v: Simd<T, N> = Simd.splat(c1)
+    let c2v: Simd<T, N> = Simd.splat(c2)
+    let ev: Simd<T, N> = Simd.splat(epsilon)
+    let rv: Simd<T, N> = Simd.splat(rate)
+    let dv: Simd<T, N> = Simd.splat(decay)
+    while i + N <= n {
+        let x: Simd<T, N> = Simd.load(p, po + i)
+        let a: Simd<T, N> = Simd.load(m, mo + i)
+        let b: Simd<T, N> = Simd.load(v, vo + i)
         let root = (b / c2v).sqrt()
         p.store(po + i, x * dv - rv * (a / c1v / (root + ev)))
-        i += LANES
+        i += N
     }
     if i < n {
-        let x: Simd<T, 8> = Simd.loadPartial(p, po + i)
-        let a: Simd<T, 8> = Simd.loadPartial(m, mo + i)
-        let b: Simd<T, 8> = Simd.loadPartial(v, vo + i)
+        let x: Simd<T, N> = Simd.loadPartial(p, po + i)
+        let a: Simd<T, N> = Simd.loadPartial(m, mo + i)
+        let b: Simd<T, N> = Simd.loadPartial(v, vo + i)
         let root = (b / c2v).sqrt()
         let r = (x * dv - rv * (a / c1v / (root + ev))).toArray()
         var j = 0
@@ -1930,11 +1989,19 @@ fun adamRun<T: Add + Sub + Mul + Div>(p: inout List<T>, po: Int, m: List<T>, mo:
 
 // `c[co + i] = value` for `i` below `n`.
 fun fillRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, value: T, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        fillRunN<T, 16>(&c, co, value, n)
+        return
+    }
+    fillRunN<T, 8>(&c, co, value, n)
+}
+
+fun fillRunN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, value: T, n: Int) {
     var i = 0
-    let kv: Simd<T, 8> = Simd.splat(value)
-    while i + LANES <= n {
+    let kv: Simd<T, N> = Simd.splat(value)
+    while i + N <= n {
         c.store(co + i, kv)
-        i += LANES
+        i += N
     }
     while i < n {
         c[co + i] = value
@@ -1944,14 +2011,22 @@ fun fillRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, value: T, n: In
 
 // `c[co + i] = c[co + i] * k + b[bo + i]^2 * j` for `i` below `n`.
 fun scaledAddSquaresInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        scaledAddSquaresIntoN<T, 16>(&c, co, k, b, bo, j, n)
+        return
+    }
+    scaledAddSquaresIntoN<T, 8>(&c, co, k, b, bo, j, n)
+}
+
+fun scaledAddSquaresIntoN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
     var i = 0
-    let kv: Simd<T, 8> = Simd.splat(k)
-    let jv: Simd<T, 8> = Simd.splat(j)
-    while i + LANES <= n {
-        let u: Simd<T, 8> = Simd.load(c, co + i)
-        let v: Simd<T, 8> = Simd.load(b, bo + i)
+    let kv: Simd<T, N> = Simd.splat(k)
+    let jv: Simd<T, N> = Simd.splat(j)
+    while i + N <= n {
+        let u: Simd<T, N> = Simd.load(c, co + i)
+        let v: Simd<T, N> = Simd.load(b, bo + i)
         c.store(co + i, u * kv + v * v * jv)
-        i += LANES
+        i += N
     }
     while i < n {
         let v = b[bo + i]
@@ -1962,14 +2037,21 @@ fun scaledAddSquaresInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k:
 
 // The sum of `x[from + i]^2` for `i` below `n`, in lanes.
 fun sumSquaresRun<T: Add + Sub + Mul + Div>(x: List<T>, from: Int, n: Int, zero: T): T {
+    if WIDE and __sameType<T, f32>() {
+        return sumSquaresRunN<T, 16>(x, from, n, zero)
+    }
+    return sumSquaresRunN<T, 8>(x, from, n, zero)
+}
+
+fun sumSquaresRunN<T: Add + Sub + Mul + Div, N: Int>(x: List<T>, from: Int, n: Int, zero: T): T {
     var i = 0
     var total = zero
-    if n >= LANES {
-        var a: Simd<T, 8> = Simd.splat(zero)
-        while i + LANES <= n {
-            let u: Simd<T, 8> = Simd.load(x, from + i)
+    if n >= N {
+        var a: Simd<T, N> = Simd.splat(zero)
+        while i + N <= n {
+            let u: Simd<T, N> = Simd.load(x, from + i)
             a = a + u * u
-            i += LANES
+            i += N
         }
         total = a.sum()
     }
@@ -1983,12 +2065,20 @@ fun sumSquaresRun<T: Add + Sub + Mul + Div>(x: List<T>, from: Int, n: Int, zero:
 
 // `c[co + i] = c[co + i] * k` for `i` below `n`.
 fun scaleInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        scaleIntoN<T, 16>(&c, co, k, n)
+        return
+    }
+    scaleIntoN<T, 8>(&c, co, k, n)
+}
+
+fun scaleIntoN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, k: T, n: Int) {
     var i = 0
-    let kv: Simd<T, 8> = Simd.splat(k)
-    while i + LANES <= n {
-        let u: Simd<T, 8> = Simd.load(c, co + i)
+    let kv: Simd<T, N> = Simd.splat(k)
+    while i + N <= n {
+        let u: Simd<T, N> = Simd.load(c, co + i)
         c.store(co + i, u * kv)
-        i += LANES
+        i += N
     }
     while i < n {
         c[co + i] = c[co + i] * k
@@ -1998,7 +2088,7 @@ fun scaleInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, n: Int)
 
 // --- Functions of `f32` lanes ---
 //
-// `exp` and `tanh` as polynomials over eight lanes, as vector math
+// `exp` and `tanh` as polynomials over `N` lanes, as vector math
 // libraries compute them (Cephes' single-precision forms, within 2 ulp of
 // the exact result): `exp(x) = 2^n * e^r` with `n` the nearest integer to
 // `x / ln 2` and `|r| <= ln 2 / 2`, and `tanh` from `exp(2|x|)`, or a
@@ -2023,20 +2113,101 @@ fun powersOfTwo(): List<f32> {
     return out
 }
 
-fun expLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
+// The comparisons and choices of the lane functions. On 8 lanes they are
+// `Simd`'s own methods. On 16 they are written with arithmetic and bit
+// operations on whole vectors: `min`, `max`, `abs` and `Mask.select` of
+// 16 lanes are compiled lane by lane, too large for the optimizer to
+// inline into a loop, and a call each costs more than the vector work.
+// Each gives exactly the value of the method it stands for, NaN and the
+// sign of zero included.
+
+// `yes` in the lanes where `m` has all its bits set, `no` where it has
+// none.
+@Inline
+fun blend<N: Int>(m: Simd<i32, N>, yes: Simd<f32, N>, no: Simd<f32, N>): Simd<f32, N> {
+    let b = no.bits<i32>()
+    return b.bitXor(yes.bits<i32>().bitXor(b).bitAnd(m)).bits<f32>()
+}
+
+// `x.eq(x).select(yes, no)`: `yes` where `x` is a number, `no` where it
+// is NaN.
+@Inline
+fun whereNumber<N: Int>(x: Simd<f32, N>, yes: Simd<f32, N>, no: Simd<f32, N>): Simd<f32, N> {
+    if N == 8 {
+        return x.eq(x).select(yes, no)
+    }
+    // A number's bits, less the sign, are at most those of infinity.
+    let size = x.bits<i32>().bitAnd(Simd.splat(i32(2147483647)))
+    return blend(size.wrappingSub(Simd.splat(i32(2139095041))).shr(31), yes, no)
+}
+
+// `a.lt(b).select(yes, no)`.
+@Inline
+fun whereLess<N: Int>(a: Simd<f32, N>, b: Simd<f32, N>, yes: Simd<f32, N>, no: Simd<f32, N>): Simd<f32, N> {
+    if N == 8 {
+        return a.lt(b).select(yes, no)
+    }
+    // `a < b` exactly when `a - b` is below zero and not NaN: the
+    // difference rounds to zero only when `a == b`, and `+ 0` turns the
+    // -0 of `-0 - +0` into +0. A negative number's bits, as an `i32`,
+    // are below those of the NaNs of negative sign, which give a
+    // non-negative sum with 2^23 - 1.
+    let d = (a - b + Simd.splat(f32(0))).bits<i32>()
+    return blend(d.bitAnd(d.wrappingAdd(Simd.splat(i32(8388607)))).shr(31), yes, no)
+}
+
+// `a.lt(b).select(yes, no)` for lanes without NaN where `a` and `b` are
+// never both zero: then `a - b` is below zero exactly when `a < b`.
+@Inline
+fun whereBelow<N: Int>(a: Simd<f32, N>, b: Simd<f32, N>, yes: Simd<f32, N>, no: Simd<f32, N>): Simd<f32, N> {
+    if N == 8 {
+        return a.lt(b).select(yes, no)
+    }
+    return blend((a - b).bits<i32>().shr(31), yes, no)
+}
+
+// `x.min(c)` for lanes without NaN: `x` where `x < c`, else `c`.
+@Inline
+fun lanesMin<N: Int>(x: Simd<f32, N>, c: Simd<f32, N>): Simd<f32, N> {
+    if N == 8 {
+        return x.min(c)
+    }
+    return blend((x - c + Simd.splat(f32(0))).bits<i32>().shr(31), x, c)
+}
+
+// `x.max(c)` for lanes without NaN: `x` where `c < x`, else `c`.
+@Inline
+fun lanesMax<N: Int>(x: Simd<f32, N>, c: Simd<f32, N>): Simd<f32, N> {
+    if N == 8 {
+        return x.max(c)
+    }
+    return blend((c - x + Simd.splat(f32(0))).bits<i32>().shr(31), x, c)
+}
+
+// `x.abs()`: `-x` where `x < 0`, else `x` (-0 and NaN as they are).
+@Inline
+fun lanesAbs<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
+    if N == 8 {
+        return x.abs()
+    }
+    return whereLess(x, Simd.splat(f32(0)), x.neg(), x)
+}
+
+@Inline
+fun expLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
     // NaN stays NaN; the others are kept where the result is finite and
     // not below the smallest normal.
-    let number = x.eq(x)
-    let zero: Simd<f32, 8> = Simd.splat(f32(0))
-    let big: Simd<f32, 8> = Simd.splat(f32(88.3762626647949))
-    let small: Simd<f32, 8> = Simd.splat(f32(-87.3365447505531))
-    let xc = number.select(x, zero).min(big).max(small)
+    let zero: Simd<f32, N> = Simd.splat(f32(0))
+    let big: Simd<f32, N> = Simd.splat(f32(88.3762626647949))
+    let small: Simd<f32, N> = Simd.splat(f32(-87.3365447505531))
+    let x0 = whereNumber(x, x, zero)
+    let xc = lanesMax(lanesMin(x0, big), small)
     // Rounded to the nearest integer by adding and subtracting 1.5 * 2^23.
-    let magic: Simd<f32, 8> = Simd.splat(f32(12582912))
+    let magic: Simd<f32, N> = Simd.splat(f32(12582912))
     let t = xc * Simd.splat(f32(1.44269504088896341)) + magic
     let n = t - magic
     let r = xc - n * Simd.splat(f32(0.693359375)) + n * Simd.splat(f32(2.12194440e-4))
-    var p: Simd<f32, 8> = Simd.splat(f32(1.9875691500e-4))
+    var p: Simd<f32, N> = Simd.splat(f32(1.9875691500e-4))
     p = p * r + Simd.splat(f32(1.3981999507e-3))
     p = p * r + Simd.splat(f32(8.3334519073e-3))
     p = p * r + Simd.splat(f32(4.1665795894e-2))
@@ -2046,76 +2217,82 @@ fun expLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
     // 2^n from its exponent bits: n is within -126..127 here, and `t`'s
     // low bits hold it, so its bits less those of `magic` are n, with no
     // conversion.
-    let scale: Simd<f32, 8> = t.bits<i32>().wrappingSub(Simd.splat(i32(1262485504 - 127))).shl(23).bits<f32>()
+    let scale: Simd<f32, N> = t.bits<i32>().wrappingSub(Simd.splat(i32(1262485504 - 127))).shl(23).bits<f32>()
     // Past the largest finite result: infinity; NaN: itself.
-    let inf: Simd<f32, 8> = Simd.splat(f32(1) / f32(0))
-    let out = x.gt(big).select(inf, y * scale)
-    return x.lt(small).select(zero, number.select(out, x))
+    let inf: Simd<f32, N> = Simd.splat(f32(1) / f32(0))
+    let out = whereBelow(big, x0, inf, y * scale)
+    return whereNumber(x, whereBelow(x0, small, zero, out), x)
 }
 
-fun tanhLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
-    let one: Simd<f32, 8> = Simd.splat(f32(1))
-    let two: Simd<f32, 8> = Simd.splat(f32(2))
-    let a = x.abs()
+@Inline
+fun tanhLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+    let one: Simd<f32, N> = Simd.splat(f32(1))
+    let two: Simd<f32, N> = Simd.splat(f32(2))
+    let a = lanesAbs(x)
     // Far: 1 - 2 / (e^(2|x|) + 1), with the sign of x.
-    let e = expLanes(a * two, powers)
+    let e = expLanes<N>(a * two, powers)
     let far = one - two / (e + one)
-    let signed = x.lt(Simd.splat(f32(0))).select(far * Simd.splat(f32(-1)), far)
+    let signed = whereLess(x, Simd.splat(f32(0)), far * Simd.splat(f32(-1)), far)
     // Near 0: an odd polynomial.
     let z = x * x
-    var p: Simd<f32, 8> = Simd.splat(f32(-5.70498872745e-3))
+    var p: Simd<f32, N> = Simd.splat(f32(-5.70498872745e-3))
     p = p * z + Simd.splat(f32(2.06390887954e-2))
     p = p * z - Simd.splat(f32(5.37397155531e-2))
     p = p * z + Simd.splat(f32(1.33314422036e-1))
     p = p * z - Simd.splat(f32(3.33332819422e-1))
     let near = p * z * x + x
-    return a.lt(Simd.splat(f32(0.625))).select(near, signed)
+    return whereLess(a, Simd.splat(f32(0.625)), near, signed)
 }
 
-fun geluLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
-    let half: Simd<f32, 8> = Simd.splat(f32(0.5))
+@Inline
+fun geluLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+    let half: Simd<f32, N> = Simd.splat(f32(0.5))
     let u = (x + x * x * x * Simd.splat(f32(0.044715))) * Simd.splat(f32(0.7978845608028654))
-    return half * x * (Simd.splat(f32(1)) + tanhLanes(u, powers))
+    return half * x * (Simd.splat(f32(1)) + tanhLanes<N>(u, powers))
 }
 
 // d/dx of `gelu`: `(1 + t) / 2 + x / 2 * (1 - t^2) * du/dx`.
-fun geluSlopeLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
-    let half: Simd<f32, 8> = Simd.splat(f32(0.5))
-    let one: Simd<f32, 8> = Simd.splat(f32(1))
-    let c: Simd<f32, 8> = Simd.splat(f32(0.7978845608028654))
+@Inline
+fun geluSlopeLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+    let half: Simd<f32, N> = Simd.splat(f32(0.5))
+    let one: Simd<f32, N> = Simd.splat(f32(1))
+    let c: Simd<f32, N> = Simd.splat(f32(0.7978845608028654))
     let u = (x + x * x * x * Simd.splat(f32(0.044715))) * c
-    let t = tanhLanes(u, powers)
+    let t = tanhLanes<N>(u, powers)
     let du = c * (one + x * x * Simd.splat(f32(3.0 * 0.044715)))
     return half * (one + t) + half * x * (one - t * t) * du
 }
 
 // `erf` in lanes: Abramowitz and Stegun's 7.1.26, within 1.5e-7 of the
 // exact value, odd in `x`.
-fun erfLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
-    let one: Simd<f32, 8> = Simd.splat(f32(1))
-    let a = x.abs()
+@Inline
+fun erfLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+    let one: Simd<f32, N> = Simd.splat(f32(1))
+    let a = lanesAbs(x)
     let t = one / (one + a * Simd.splat(f32(0.3275911)))
-    var p: Simd<f32, 8> = Simd.splat(f32(1.061405429))
+    var p: Simd<f32, N> = Simd.splat(f32(1.061405429))
     p = p * t + Simd.splat(f32(-1.453152027))
     p = p * t + Simd.splat(f32(1.421413741))
     p = p * t + Simd.splat(f32(-0.284496736))
     p = p * t + Simd.splat(f32(0.254829592))
-    let y = one - p * t * expLanes(Simd.splat(f32(0)) - a * a, powers)
-    return x.lt(Simd.splat(f32(0))).select(y * Simd.splat(f32(-1)), y)
+    let y = one - p * t * expLanes<N>(Simd.splat(f32(0)) - a * a, powers)
+    return whereLess(x, Simd.splat(f32(0)), y * Simd.splat(f32(-1)), y)
 }
 
 // Exact GELU in lanes: `x / 2 * (1 + erf(x / sqrt(2)))`.
-fun geluExactLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
-    let half: Simd<f32, 8> = Simd.splat(f32(0.5))
-    return half * x * (Simd.splat(f32(1)) + erfLanes(x * Simd.splat(f32(0.7071067811865476)), powers))
+@Inline
+fun geluExactLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+    let half: Simd<f32, N> = Simd.splat(f32(0.5))
+    return half * x * (Simd.splat(f32(1)) + erfLanes<N>(x * Simd.splat(f32(0.7071067811865476)), powers))
 }
 
 // d/dx of exact GELU: `Phi(x) + x * phi(x)`.
-fun geluExactSlopeLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
-    let half: Simd<f32, 8> = Simd.splat(f32(0.5))
-    let c: Simd<f32, 8> = Simd.splat(f32(0.3989422804014327))
-    let phi = c * expLanes(Simd.splat(f32(-0.5)) * x * x, powers)
-    return half * (Simd.splat(f32(1)) + erfLanes(x * Simd.splat(f32(0.7071067811865476)), powers)) + x * phi
+@Inline
+fun geluExactSlopeLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+    let half: Simd<f32, N> = Simd.splat(f32(0.5))
+    let c: Simd<f32, N> = Simd.splat(f32(0.3989422804014327))
+    let phi = c * expLanes<N>(Simd.splat(f32(-0.5)) * x * x, powers)
+    return half * (Simd.splat(f32(1)) + erfLanes<N>(x * Simd.splat(f32(0.7071067811865476)), powers)) + x * phi
 }
 
 fun geluScalar(v: f64): f64 = 0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v)))
@@ -2140,34 +2317,34 @@ fun geluSlopeScalar(v: f64): f64 {
 
 // `out[i] = f(x[from + i])` for `i` below `n`; the tail through a vector
 // padded with zeros.
-fun expRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+fun expRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     let powers = POWERS_OF_TWO
     var i = 0
-    while i + LANES <= n {
-        let v: Simd<f32, 8> = Simd.load(x, from + i)
-        out.store(i, expLanes(v, powers))
-        i += LANES
+    while i + N <= n {
+        let v: Simd<f32, N> = Simd.load(x, from + i)
+        out.store(i, expLanes<N>(v, powers))
+        i += N
     }
     if i < n {
-        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
-        let r = expLanes(v, powers)
+        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
+        let r = expLanes<N>(v, powers)
         for j in 0..<n - i {
             out[i + j] = r.get(j)
         }
     }
 }
 
-fun tanhRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+fun tanhRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     let powers = POWERS_OF_TWO
     var i = 0
-    while i + LANES <= n {
-        let v: Simd<f32, 8> = Simd.load(x, from + i)
-        out.store(i, tanhLanes(v, powers))
-        i += LANES
+    while i + N <= n {
+        let v: Simd<f32, N> = Simd.load(x, from + i)
+        out.store(i, tanhLanes<N>(v, powers))
+        i += N
     }
     if i < n {
-        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
-        let r = tanhLanes(v, powers)
+        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
+        let r = tanhLanes<N>(v, powers)
         for j in 0..<n - i {
             out[i + j] = r.get(j)
         }
@@ -2188,8 +2365,9 @@ fun lanesShared(fn: Int, x: List<f32>, from: Int, n: Int): List<f32> {
         lanesRun(fn, &out, x, from, n)
         return out
     }
-    // Whole lanes in every part but the last.
-    let per = (n / parts + LANES - 1) / LANES * LANES
+    // Whole vectors in every part but the last.
+    let lanes = if WIDE { 16 } else { 8 }
+    let per = (n / parts + lanes - 1) / lanes * lanes
     // Each task writes its part into `out` itself.
     var out = unset(f32(0), n)
     let base = unsafe { __bufferHold(out) } ?? fail("an empty run has no parts")
@@ -2215,102 +2393,225 @@ fun lanesShared(fn: Int, x: List<f32>, from: Int, n: Int): List<f32> {
 
 const LANES_SHARED = 32768
 
+// `out[i] = out[i] * g[from + i]` for `i` below `n`.
+fun timesRun(out: inout List<f32>, g: List<f32>, from: Int, n: Int) {
+    if WIDE {
+        timesRunN<16>(&out, g, from, n)
+        return
+    }
+    timesRunN<8>(&out, g, from, n)
+}
+
+fun timesRunN<N: Int>(out: inout List<f32>, g: List<f32>, from: Int, n: Int) {
+    var i = 0
+    while i + N <= n {
+        let u: Simd<f32, N> = Simd.load(out, i)
+        let v: Simd<f32, N> = Simd.load(g, from + i)
+        out.store(i, u * v)
+        i += N
+    }
+    while i < n {
+        out[i] = out[i] * g[from + i]
+        i += 1
+    }
+}
+
+// `relu` (0) of the `n` elements of `a` from `af`, or (1) those elements
+// where `b`'s from `bf` are positive and zeros elsewhere (the adjoint of
+// `relu`): a few operations an element, so only a run long enough to
+// outweigh starting tasks (`CHEAP_SHARED` an element) is shared out.
+fun cheapShared(fn: Int, a: List<f32>, af: Int, b: List<f32>, bf: Int, n: Int): List<f32> {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let most = n / CHEAP_SHARED
+    let parts = if workers < most { workers } else { most }
+    var out = unset(f32(0), n)
+    if parts < 2 {
+        cheapRun(fn, &out, 0, a, af, b, bf, n)
+        return out
+    }
+    let per = (n / parts + LANES - 1) / LANES * LANES
+    let base = unsafe { __bufferHold(out) } ?? fail("an empty run has no parts")
+    var tasks = List<Task<Unit>>()
+    var i0 = 0
+    while i0 < n {
+        let len = if n - i0 < per { n - i0 } else { per }
+        let to = i0
+        tasks.add(async {
+            var part = unset(f32(0), len)
+            cheapRun(fn, &part, 0, a, af + to, b, bf + to, len)
+            unsafe { writeRun(base, to, part, 0, len, 4) }
+        })
+        i0 += len
+    }
+    for t in tasks {
+        await t
+    }
+    unsafe { __bufferRelease(base) }
+    return out
+}
+
+const CHEAP_SHARED = 131072
+
+fun cheapRun(fn: Int, out: inout List<f32>, o: Int, a: List<f32>, af: Int, b: List<f32>, bf: Int, n: Int) {
+    require(o >= 0 and o + n <= out.count and af >= 0 and af + n <= a.count and bf >= 0 and bf + n <= b.count, "a run is outside its lists")
+    let zero: Simd<f32, 16> = Simd.splat(f32(0))
+    let nothing: Simd<i32, 16> = Simd.splat(i32(0))
+    var i = 0
+    if fn == 0 {
+        while i + 16 <= n {
+            let v: Simd<f32, 16> = unsafe { Simd.loadUnchecked(a, af.wrappingAdd(i)) }
+            out.store(o + i, v.max(zero))
+            i += 16
+        }
+        while i < n {
+            let v = a[af + i]
+            out[o + i] = if v > f32(0) { v } else { f32(0) }
+            i += 1
+        }
+    } else {
+        while i + 16 <= n {
+            let g: Simd<f32, 16> = unsafe { Simd.loadUnchecked(a, af.wrappingAdd(i)) }
+            let x: Simd<f32, 16> = unsafe { Simd.loadUnchecked(b, bf.wrappingAdd(i)) }
+            // All ones where `x` is positive (its bits a positive
+            // integer), zeros elsewhere, and `g` through that.
+            let keep = nothing.wrappingSub(x.bits<i32>()) >> 31
+            out.store(o + i, (g.bits<i32>() & keep).bits<f32>())
+            i += 16
+        }
+        while i < n {
+            out[o + i] = if b[bf + i] > f32(0) { a[af + i] } else { f32(0) }
+            i += 1
+        }
+    }
+}
+
 fun lanesRun(fn: Int, out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+    if WIDE {
+        lanesRunN<16>(fn, &out, x, from, n)
+        return
+    }
+    lanesRunN<8>(fn, &out, x, from, n)
+}
+
+fun lanesRunN<N: Int>(fn: Int, out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     match fn {
-        0 -> expRun(&out, x, from, n)
-        1 -> tanhRun(&out, x, from, n)
-        2 -> geluRun(&out, x, from, n)
-        3 -> geluSlopeRun(&out, x, from, n)
-        4 -> geluExactRun(&out, x, from, n)
-        else -> geluExactSlopeRun(&out, x, from, n)
+        0 -> expRun<N>(&out, x, from, n)
+        1 -> tanhRun<N>(&out, x, from, n)
+        2 -> geluRun<N>(&out, x, from, n)
+        3 -> geluSlopeRun<N>(&out, x, from, n)
+        4 -> geluExactRun<N>(&out, x, from, n)
+        else -> geluExactSlopeRun<N>(&out, x, from, n)
     }
 }
 
-fun geluExactRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+fun geluExactRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     let powers = POWERS_OF_TWO
     var i = 0
-    while i + LANES <= n {
-        let v: Simd<f32, 8> = Simd.load(x, from + i)
-        out.store(i, geluExactLanes(v, powers))
-        i += LANES
+    while i + N <= n {
+        let v: Simd<f32, N> = Simd.load(x, from + i)
+        out.store(i, geluExactLanes<N>(v, powers))
+        i += N
     }
     if i < n {
-        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
-        let r = geluExactLanes(v, powers)
+        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
+        let r = geluExactLanes<N>(v, powers)
         for j in 0..<n - i {
             out[i + j] = r.get(j)
         }
     }
 }
 
-fun geluExactSlopeRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+fun geluExactSlopeRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     let powers = POWERS_OF_TWO
     var i = 0
-    while i + LANES <= n {
-        let v: Simd<f32, 8> = Simd.load(x, from + i)
-        out.store(i, geluExactSlopeLanes(v, powers))
-        i += LANES
+    while i + N <= n {
+        let v: Simd<f32, N> = Simd.load(x, from + i)
+        out.store(i, geluExactSlopeLanes<N>(v, powers))
+        i += N
     }
     if i < n {
-        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
-        let r = geluExactSlopeLanes(v, powers)
+        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
+        let r = geluExactSlopeLanes<N>(v, powers)
         for j in 0..<n - i {
             out[i + j] = r.get(j)
         }
     }
 }
 
-fun geluRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+fun geluRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     let powers = POWERS_OF_TWO
     var i = 0
-    while i + LANES <= n {
-        let v: Simd<f32, 8> = Simd.load(x, from + i)
-        out.store(i, geluLanes(v, powers))
-        i += LANES
+    while i + N <= n {
+        let v: Simd<f32, N> = Simd.load(x, from + i)
+        out.store(i, geluLanes<N>(v, powers))
+        i += N
     }
     if i < n {
-        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
-        let r = geluLanes(v, powers)
+        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
+        let r = geluLanes<N>(v, powers)
         for j in 0..<n - i {
             out[i + j] = r.get(j)
         }
     }
 }
 
-fun geluSlopeRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+fun geluSlopeRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     let powers = POWERS_OF_TWO
     var i = 0
-    while i + LANES <= n {
-        let v: Simd<f32, 8> = Simd.load(x, from + i)
-        out.store(i, geluSlopeLanes(v, powers))
-        i += LANES
+    while i + N <= n {
+        let v: Simd<f32, N> = Simd.load(x, from + i)
+        out.store(i, geluSlopeLanes<N>(v, powers))
+        i += N
     }
     if i < n {
-        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
-        let r = geluSlopeLanes(v, powers)
+        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
+        let r = geluSlopeLanes<N>(v, powers)
         for j in 0..<n - i {
             out[i + j] = r.get(j)
         }
     }
 }
+
+// `expLanes` for the softmax loops: called on 8 lanes, where inlined into
+// the loop it runs slower (measured with AVX2, which has 16 vector
+// registers for the loop and the polynomial's constants), and inlined on
+// 16.
+@Inline
+fun softmaxExp<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+    if N == 8 {
+        return expCalled(x, powers)
+    }
+    return expLanes<N>(x, powers)
+}
+
+@NoInline
+fun expCalled<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> = expLanes<N>(x, powers)
 
 // The softmax of each of `rows` rows of `n` elements from `from`, into
 // `out` from 0: the largest element subtracted first, so nothing
 // overflows.
 fun softmaxRows(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int) {
+    if WIDE {
+        softmaxRowsN<16>(&out, x, from, rows, n)
+        return
+    }
+    softmaxRowsN<8>(&out, x, from, rows, n)
+}
+
+fun softmaxRowsN<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int) {
     let powers = POWERS_OF_TWO
     for r in 0..<rows {
         let at = from + r * n
         let o = r * n
         var best = x[at]
         var i = 0
-        if n >= LANES {
-            var m: Simd<f32, 8> = Simd.load(x, at)
-            i = LANES
-            while i + LANES <= n {
-                let v: Simd<f32, 8> = Simd.load(x, at + i)
-                m = m.max(v)
-                i += LANES
+        if n >= N {
+            var m: Simd<f32, N> = Simd.load(x, at)
+            i = N
+            while i + N <= n {
+                let v: Simd<f32, N> = Simd.load(x, at + i)
+                m = whereLess(v, m, m, v)
+                i += N
             }
             best = m.reduceMax()
         }
@@ -2320,15 +2621,26 @@ fun softmaxRows(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int
             }
             i += 1
         }
-        let shift: Simd<f32, 8> = Simd.splat(best)
+        let shift: Simd<f32, N> = Simd.splat(best)
+        // On 8 lanes each vector's sum is added as it comes, as always; on
+        // 16 the vectors are added lane by lane and summed once, which
+        // keeps one long chain of additions out of the loop.
         var total = f32(0)
+        var sums: Simd<f32, N> = Simd.splat(f32(0))
         i = 0
-        while i + LANES <= n {
-            let v: Simd<f32, 8> = Simd.load(x, at + i)
-            let e = expLanes(v - shift, powers)
+        while i + N <= n {
+            let v: Simd<f32, N> = Simd.load(x, at + i)
+            let e = softmaxExp<N>(v - shift, powers)
             out.store(o + i, e)
-            total += e.sum()
-            i += LANES
+            if N == 8 {
+                total += e.sum()
+            } else {
+                sums = sums + e
+            }
+            i += N
+        }
+        if N != 8 and n >= N {
+            total = sums.sum()
         }
         while i < n {
             let e = f32(expOf(f64(x[at + i] - best)))
@@ -2336,12 +2648,12 @@ fun softmaxRows(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int
             total += e
             i += 1
         }
-        let scale: Simd<f32, 8> = Simd.splat(f32(1) / total)
+        let scale: Simd<f32, N> = Simd.splat(f32(1) / total)
         i = 0
-        while i + LANES <= n {
-            let v: Simd<f32, 8> = Simd.load(out, o + i)
+        while i + N <= n {
+            let v: Simd<f32, N> = Simd.load(out, o + i)
             out.store(o + i, v * scale)
-            i += LANES
+            i += N
         }
         let k = f32(1) / total
         while i < n {
@@ -2355,21 +2667,29 @@ fun softmaxRows(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int
 // `n` rows reads only its first `r % n + 1` elements and leaves the rest
 // of `out` (zero) as it is.
 fun softmaxRowsScaled(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
+    if WIDE {
+        softmaxRowsScaledN<16>(&out, x, from, rows, n, scale, causal)
+        return
+    }
+    softmaxRowsScaledN<8>(&out, x, from, rows, n, scale, causal)
+}
+
+fun softmaxRowsScaledN<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
     let powers = POWERS_OF_TWO
-    let k: Simd<f32, 8> = Simd.splat(scale)
+    let k: Simd<f32, N> = Simd.splat(scale)
     for r in 0..<rows {
         let at = from + r * n
         let o = r * n
         let len = if causal { r % n + 1 } else { n }
         var best = x[at] * scale
         var i = 0
-        if len >= LANES {
-            var m: Simd<f32, 8> = Simd.load(x, at)
-            i = LANES
-            while i + LANES <= len {
-                let v: Simd<f32, 8> = Simd.load(x, at + i)
-                m = m.max(v)
-                i += LANES
+        if len >= N {
+            var m: Simd<f32, N> = Simd.load(x, at)
+            i = N
+            while i + N <= len {
+                let v: Simd<f32, N> = Simd.load(x, at + i)
+                m = whereLess(v, m, m, v)
+                i += N
             }
             best = (m * k).reduceMax()
         }
@@ -2380,15 +2700,26 @@ fun softmaxRowsScaled(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, 
             }
             i += 1
         }
-        let shift: Simd<f32, 8> = Simd.splat(best)
+        let shift: Simd<f32, N> = Simd.splat(best)
+        // On 8 lanes each vector's sum is added as it comes, as always; on
+        // 16 the vectors are added lane by lane and summed once, which
+        // keeps one long chain of additions out of the loop.
         var total = f32(0)
+        var sums: Simd<f32, N> = Simd.splat(f32(0))
         i = 0
-        while i + LANES <= len {
-            let v: Simd<f32, 8> = Simd.load(x, at + i)
-            let e = expLanes(v * k - shift, powers)
+        while i + N <= len {
+            let v: Simd<f32, N> = Simd.load(x, at + i)
+            let e = softmaxExp<N>(v * k - shift, powers)
             out.store(o + i, e)
-            total += e.sum()
-            i += LANES
+            if N == 8 {
+                total += e.sum()
+            } else {
+                sums = sums + e
+            }
+            i += N
+        }
+        if N != 8 and len >= N {
+            total = sums.sum()
         }
         while i < len {
             let e = f32(expOf(f64(x[at + i] * scale - best)))
@@ -2396,12 +2727,12 @@ fun softmaxRowsScaled(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, 
             total += e
             i += 1
         }
-        let inverse: Simd<f32, 8> = Simd.splat(f32(1) / total)
+        let inverse: Simd<f32, N> = Simd.splat(f32(1) / total)
         i = 0
-        while i + LANES <= len {
-            let v: Simd<f32, 8> = Simd.load(out, o + i)
+        while i + N <= len {
+            let v: Simd<f32, N> = Simd.load(out, o + i)
             out.store(o + i, v * inverse)
-            i += LANES
+            i += N
         }
         let q = f32(1) / total
         while i < len {
@@ -2413,20 +2744,28 @@ fun softmaxRowsScaled(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, 
 
 // `out = p * (g - sum(g * p)) * scale`, row by row.
 fun softmaxBackwardRows(out: inout List<f32>, p: List<f32>, pf: Int, g: List<f32>, gf: Int, rows: Int, n: Int, scale: f32) {
-    let k: Simd<f32, 8> = Simd.splat(scale)
+    if WIDE {
+        softmaxBackwardRowsN<16>(&out, p, pf, g, gf, rows, n, scale)
+        return
+    }
+    softmaxBackwardRowsN<8>(&out, p, pf, g, gf, rows, n, scale)
+}
+
+fun softmaxBackwardRowsN<N: Int>(out: inout List<f32>, p: List<f32>, pf: Int, g: List<f32>, gf: Int, rows: Int, n: Int, scale: f32) {
+    let k: Simd<f32, N> = Simd.splat(scale)
     for r in 0..<rows {
         let a = pf + r * n
         let b = gf + r * n
         let o = r * n
         var dot = f32(0)
         var i = 0
-        if n >= LANES {
-            var acc: Simd<f32, 8> = Simd.splat(f32(0))
-            while i + LANES <= n {
-                let u: Simd<f32, 8> = Simd.load(p, a + i)
-                let v: Simd<f32, 8> = Simd.load(g, b + i)
+        if n >= N {
+            var acc: Simd<f32, N> = Simd.splat(f32(0))
+            while i + N <= n {
+                let u: Simd<f32, N> = Simd.load(p, a + i)
+                let v: Simd<f32, N> = Simd.load(g, b + i)
                 acc = acc + u * v
-                i += LANES
+                i += N
             }
             dot = acc.sum()
         }
@@ -2434,13 +2773,13 @@ fun softmaxBackwardRows(out: inout List<f32>, p: List<f32>, pf: Int, g: List<f32
             dot += p[a + i] * g[b + i]
             i += 1
         }
-        let d: Simd<f32, 8> = Simd.splat(dot)
+        let d: Simd<f32, N> = Simd.splat(dot)
         i = 0
-        while i + LANES <= n {
-            let u: Simd<f32, 8> = Simd.load(p, a + i)
-            let v: Simd<f32, 8> = Simd.load(g, b + i)
+        while i + N <= n {
+            let u: Simd<f32, N> = Simd.load(p, a + i)
+            let v: Simd<f32, N> = Simd.load(g, b + i)
             out.store(o + i, u * (v - d) * k)
-            i += LANES
+            i += N
         }
         while i < n {
             out[o + i] = p[a + i] * (g[b + i] - dot) * scale
@@ -2469,12 +2808,31 @@ fun combineRun<T: Add + Sub + Mul + Div>(
     n: Int,
     op: Int,
 ) {
+    if WIDE and __sameType<T, f32>() {
+        combineRunN<T, 16>(&out, o, x, xo, sx, y, yo, sy, n, op)
+        return
+    }
+    combineRunN<T, 8>(&out, o, x, xo, sx, y, yo, sy, n, op)
+}
+
+fun combineRunN<T: Add + Sub + Mul + Div, N: Int>(
+    out: inout List<T>,
+    o: Int,
+    x: List<T>,
+    xo: Int,
+    sx: Int,
+    y: List<T>,
+    yo: Int,
+    sy: Int,
+    n: Int,
+    op: Int,
+) {
     var i = 0
     if sx == 1 and (sy == 1 or sy == 0) {
-        let k: Simd<T, 8> = Simd.splat(y[yo])
-        while i + LANES <= n {
-            let u: Simd<T, 8> = Simd.load(x, xo + i)
-            let v: Simd<T, 8> = if sy == 1 { Simd.load(y, yo + i) } else { k }
+        let k: Simd<T, N> = Simd.splat(y[yo])
+        while i + N <= n {
+            let u: Simd<T, N> = Simd.load(x, xo + i)
+            let v: Simd<T, N> = if sy == 1 { Simd.load(y, yo + i) } else { k }
             let r = match op {
                 0 -> u + v
                 1 -> u - v
@@ -2482,12 +2840,12 @@ fun combineRun<T: Add + Sub + Mul + Div>(
                 else -> u / v
             }
             out.store(o + i, r)
-            i += LANES
+            i += N
         }
     } else if sx == 0 and sy == 1 {
-        let k: Simd<T, 8> = Simd.splat(x[xo])
-        while i + LANES <= n {
-            let v: Simd<T, 8> = Simd.load(y, yo + i)
+        let k: Simd<T, N> = Simd.splat(x[xo])
+        while i + N <= n {
+            let v: Simd<T, N> = Simd.load(y, yo + i)
             let r = match op {
                 0 -> k + v
                 1 -> k - v
@@ -2495,7 +2853,7 @@ fun combineRun<T: Add + Sub + Mul + Div>(
                 else -> k / v
             }
             out.store(o + i, r)
-            i += LANES
+            i += N
         }
     }
     while i < n {
@@ -2511,17 +2869,24 @@ fun apply<T: Add + Sub + Mul + Div>(op: Int, x: T, y: T): T = match op {
     else -> x / y
 }
 
-// The sum of `values`, eight lanes at a time.
+// The sum of `values`, a vector of lanes at a time.
 fun total<T: Add + Sub + Mul + Div>(values: List<T>, zero: T): T {
+    if WIDE and __sameType<T, f32>() {
+        return totalN<T, 16>(values, zero)
+    }
+    return totalN<T, 8>(values, zero)
+}
+
+fun totalN<T: Add + Sub + Mul + Div, N: Int>(values: List<T>, zero: T): T {
     var i = 0
     var acc = zero
-    if values.count >= LANES {
-        var lanes: Simd<T, 8> = Simd.load(values, 0)
-        i = LANES
-        while i + LANES <= values.count {
-            let v: Simd<T, 8> = Simd.load(values, i)
+    if values.count >= N {
+        var lanes: Simd<T, N> = Simd.load(values, 0)
+        i = N
+        while i + N <= values.count {
+            let v: Simd<T, N> = Simd.load(values, i)
             lanes = lanes + v
-            i += LANES
+            i += N
         }
         acc = lanes.sum()
     }
@@ -2532,14 +2897,21 @@ fun total<T: Add + Sub + Mul + Div>(values: List<T>, zero: T): T {
     return acc
 }
 
-// `a[i] op b[i]` for every `i`, eight lanes at a time.
+// `a[i] op b[i]` for every `i`, a vector of lanes at a time.
 fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
+    if WIDE and __sameType<T, f32>() {
+        return lanewiseN<T, 16>(a, b, op, zero)
+    }
+    return lanewiseN<T, 8>(a, b, op, zero)
+}
+
+fun lanewiseN<T: Add + Sub + Mul + Div, N: Int>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
     let n = a.count
     var out = unset(zero, n)
     var i = 0
-    while i + LANES <= n {
-        let u: Simd<T, 8> = Simd.load(a, i)
-        let v: Simd<T, 8> = Simd.load(b, i)
+    while i + N <= n {
+        let u: Simd<T, N> = Simd.load(a, i)
+        let v: Simd<T, N> = Simd.load(b, i)
         let r = match op {
             0 -> u + v
             1 -> u - v
@@ -2547,7 +2919,7 @@ fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T)
             else -> u / v
         }
         out.store(i, r)
-        i += LANES
+        i += N
     }
     while i < n {
         out[i] = apply(op, a[i], b[i])
@@ -2556,14 +2928,22 @@ fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T)
     return out
 }
 
-// `c[co + i] += b[bo + i]` for `i` below `n`, eight lanes at a time.
+// `c[co + i] += b[bo + i]` for `i` below `n`, a vector of lanes at a time.
 fun addInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, b: List<T>, bo: Int, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        addIntoN<T, 16>(&c, co, b, bo, n)
+        return
+    }
+    addIntoN<T, 8>(&c, co, b, bo, n)
+}
+
+fun addIntoN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, b: List<T>, bo: Int, n: Int) {
     var i = 0
-    while i + LANES <= n {
-        let u: Simd<T, 8> = Simd.load(c, co + i)
-        let v: Simd<T, 8> = Simd.load(b, bo + i)
+    while i + N <= n {
+        let u: Simd<T, N> = Simd.load(c, co + i)
+        let v: Simd<T, N> = Simd.load(b, bo + i)
         c.store(co + i, u + v)
-        i += LANES
+        i += N
     }
     while i < n {
         c[co + i] = c[co + i] + b[bo + i]

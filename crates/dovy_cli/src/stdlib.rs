@@ -108,6 +108,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),
     ("i18n", "i18n/locale.dovy", include_str!("../../../std/i18n/locale.dovy")),
     ("memory", "memory/budget.dovy", include_str!("../../../std/memory/budget.dovy")),
+    ("runtime", "runtime/runtime.dovy", include_str!("../../../std/runtime/runtime.dovy")),
+    ("perf", "perf/perf.dovy", include_str!("../../../std/perf/perf.dovy")),
     ("net.dns", "net/dns.dovy", include_str!("../../../std/net/dns.dovy")),
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),

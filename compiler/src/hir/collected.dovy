@@ -1221,6 +1221,18 @@ pub class Collected(c: Collector) {
     // The package of `file`, by its number.
     pub fun pkgOf(file: Int): Int = c.pkgs.pkgOf(file)
 
+    // Whether `file` is the runner `dovy test` generates.
+    pub fun isRunner(file: Int): Bool = c.layout.runner >= 0 and file == c.layout.runner
+
+    // The files of the annotations' `apply` blocks (13.6, 13.9).
+    pub fun applyFiles(): List<Int> {
+        var out: List<Int> = []
+        for a in c.applies {
+            out.add(a.file)
+        }
+        return out
+    }
+
     // The package `adt` is declared in.
     pub fun adtPkg(adt: Int): Int = c.pkgs.pkgOf(fileOfAdt(adt))
 
@@ -1279,6 +1291,36 @@ pub class Collected(c: Collector) {
         let index = if field >= 0 then field else if variant >= 0 then variant else 0
         for u in c.program.annotations {
             if u.on == on and u.id == adt and u.ann == ann and (on == ON_ADT or u.index == index) {
+                return u.args
+            }
+        }
+        return null
+    }
+
+    // Whether `f` is made from the block of an `apply` that checks a type
+    // (13.9); the function computing the argument `name` of the use of
+    // such a check on `adt`, or -1.
+    pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
+    pub fun checkArg(template: Int, adt: Int, name: String): Int {
+        let found = c.checkArgs["$template:$adt"] ?? return -1
+        var i = 0
+        while i < found.names.count {
+            if found.names[i] == name {
+                return if i < found.funcs.count then found.funcs[i] else -1
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // The arguments of the annotation `ann` written on a declaration:
+    // `on` is one of the `ON_` constants, `id` the function, type or trait
+    // it is on, and `index` the field, variant or parameter; null when the
+    // declaration does not have it.
+    pub fun annotationArgsOn(on: Int, id: Int, index: Int, ann: Int): List<Int>? {
+        let whole = on == ON_ADT or on == ON_FUNC or on == ON_TRAIT
+        for u in c.program.annotations {
+            if u.on == on and u.id == id and u.ann == ann and (whole or u.index == index) {
                 return u.args
             }
         }

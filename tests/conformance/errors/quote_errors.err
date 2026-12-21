@@ -1,0 +1,16 @@
+error: `nothing` is not known while the annotation generates code
+ --> quote_errors.dovy:8:31
+  |
+8 |             fun oops(): Int = ${target.nothing}
+  |                               ^
+  |
+help: in `@Broken`, for the declaration it is written on
+error: the generated code does not parse (expected a name):
+fun (): Int = 1
+  --> quote_errors.dovy:15:9
+   |
+15 |         target.addMethod(quote {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: in `@Bad`, for the declaration it is written on
+error: could not compile `quote_errors`: 2 errors
