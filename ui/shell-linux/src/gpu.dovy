@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU renderer, opt-in: a shell built with the feature `uivulkan`
+// (`dovy build --features uivulkan`) draws its frames with Vulkan
+// (ui/vulkan) when `DOVY_UI_RENDERER=vulkan`, and with the reference
+// rasterizer otherwise. Without a Vulkan device it says so and keeps the
+// reference rasterizer, so asking for the GPU never stops a window.
+
+@When(feature = "uivulkan")
+import uivulkan.{Gpu, Target, Renderer}
+import ui.{Window, Image, Op, displayList}
+import os
+
+// Whether this run asks for the GPU renderer.
+internal fun gpuAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "vulkan"
+
+/// Draws a window's frames on the GPU.
+@When(feature = "uivulkan")
+internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
+    internal var target: Target? = null
+    internal var frames: Int = 0
+
+    // The frame of `window` at `scale`, or null when the GPU failed (the
+    // shell then draws this frame, and every later one, on the CPU).
+    internal fun frame(window: Window, scale: f32): Image? {
+        let w = max(1, Int((window.width * scale).ceil()))
+        let h = max(1, Int((window.height * scale).ceil()))
+        let old = target
+        if old == null or old.width != w or old.height != h {
+            old?.close()
+            target = null
+            match Target.open(gpu, w, h) {
+                Ok(opened) -> {
+                    target = opened
+                }
+                Err(e) -> {
+                    printError("dovy-ui: the Vulkan target failed (${e.show()}), drawing on the CPU")
+                    return null
+                }
+            }
+        }
+        let into = target ?? return null
+        let ops: List<Op> = window.displayList()
+        if renderer.draw(into, ops, scale) is Err {
+            printError("dovy-ui: a Vulkan frame failed, drawing on the CPU")
+            return null
+        }
+        match into.read() {
+            Ok(img) -> {
+                frames += 1
+                return img
+            }
+            Err(e) -> {
+                printError("dovy-ui: reading a Vulkan frame failed (${e.show()}), drawing on the CPU")
+                return null
+            }
+        }
+    }
+
+    internal fun close() {
+        target?.close()
+        target = null
+        renderer.close()
+        gpu.close()
+    }
+}
+
+// The GPU renderer when this run asks for it and a Vulkan device opens.
+@When(feature = "uivulkan")
+internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
+    if not asked {
+        return null
+    }
+    match Gpu.open() {
+        Ok(gpu) -> {
+            match Renderer.open(gpu) {
+                Ok(r) -> return GpuFrames(gpu, r)
+                Err(e) -> {
+                    printError("dovy-ui: the Vulkan renderer failed to start (${e.show()}), drawing on the CPU")
+                    gpu.close()
+                    return null
+                }
+            }
+        }
+        Err(e) -> {
+            printError("dovy-ui: no Vulkan device (${e.show()}), drawing on the CPU")
+            return null
+        }
+    }
+}
+
+/// Without the feature `uivulkan` there is no GPU renderer.
+@When(not feature("uivulkan"))
+internal class GpuFrames {
+    internal var frames: Int = 0
+    internal fun frame(window: Window, scale: f32): Image? = null
+    internal fun close() {}
+}
+
+@When(not feature("uivulkan"))
+internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
+    if asked {
+        printError("dovy-ui: DOVY_UI_RENDERER=vulkan, but this build leaves the GPU renderer out (build with --features uivulkan); drawing on the CPU")
+    }
+    return null
+}
+
+extend AppWindow {
+    /// Which renderer draws this window's frames: `vulkan` or `cpu`.
+    pub get renderer: String = if gpu != null { "vulkan" } else { "cpu" }
+
+    // The frame to show: drawn by the GPU when it draws this window,
+    // else by the reference rasterizer, only where it changed.
+    internal fun frameImage(scale: f32): Image {
+        let g = gpu
+        if g != null {
+            let img = g.frame(ui, scale)
+            if img != null {
+                return img
+            }
+            g.close()
+            gpu = null
+        }
+        return ui.drawn(scale)
+    }
+}
