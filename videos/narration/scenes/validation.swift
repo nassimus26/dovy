@@ -210,8 +210,8 @@ func scene(_ ctx: CGContext, _ t: Double) {
     title(ctx, t)
     if mobile {
         let shift = CGFloat(ease((t - v2 + 0.4) / 0.45)) * 0
-        codeCard(ctx, t, 50, 650 - shift, 980, 470, fs: 27, lh: 37)
-        answerCard(ctx, t, 50, 1140, 980, fs: 25, lh: 40)
+        codeCard(ctx, t, 50, 640 - shift, 980, 466, fs: 27, lh: 37)
+        answerCard(ctx, t, 50, 1124, 980, fs: 24, lh: 36)
         let c = t < v2 - 0.2 ? ["Constraints on your fields,", "checked when a value is built."] : ["Every problem listed,", "field by field."]
         caption(ctx, c, CGFloat(ease((t - 0.3) / 0.5)))
     } else {

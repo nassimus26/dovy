@@ -46,3 +46,14 @@ Described in the present tense; Grafana is not named in the videos.
 - `scenes/clip.py` with the music-only stretches 85.886, 96.586, 120.606, 130.976 and 307.533 (desktop)
   and 33.28 and 138.634 (mobile), 1.2 s each; then the clip is cut in at the scene boundary with one
   re-encode (libx264 crf 20, stillimage), and `addcues.py` shifts the subtitles.
+
+## Validation, security and plain-program size (21 Dec 2026)
+
+Two scenes after the Spring Boot scenes (desktop at 3:29.233, 25.8 s and 26.3 s; mobile at 1:33.767, 9.6 s and 7.9 s;
+Arabic desktop at 4:11.767, 32.2 s and 34.3 s; Arabic mobile at 1:51.333, 11.2 s and 11.3 s), cut in with `cutin.py`:
+validation (`scenes/validation.swift`, `scenes/make_validation.py`) and security (`scenes/security.swift`,
+`scenes/make_security.py`), both core features. Database versioning is a package, so it has no scene.
+The desktop videos also say a plain program is a file of about one megabyte, after the Java comparison
+(English 5:34.9 and Arabic 6:31.2 before the scenes, `splice.py`, voice `size-a.wav` and Arabic line 96).
+Arabic lines: `../arabic/scenes-2026-12-21.ar.json`, voiced by Hamed. Measured on 21 Dec: a minimal web service
+uses about 5.5 MB of memory on Linux, as the video says.
