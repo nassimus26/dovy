@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU rasterizer against the CPU reference rasterizer, on whatever
+// Vulkan device there is (lavapipe in the cloud). Without one the tests
+// say so and pass.
+
+import ui.{Color}
+
+// The device, or null with a note when there is none.
+fun gpuOrSkip(): Gpu? {
+    return match Gpu.open() {
+        Ok(g)  -> g
+        Err(e) -> {
+            print("no Vulkan device (${e.show()}): GPU test skipped")
+            null
+        }
+    }
+}
+
+test "a Vulkan device opens and an offscreen target is cleared and read back" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    assert(gpu.name != "")
+    let t = Target.open(gpu, 64, 32).ok() ?? fail("no target")
+    t.clear(Color(10, 120, 250, 255)).ok() ?? fail("clear failed")
+    let img = t.read().ok() ?? fail("read failed")
+    assert(img.width == 64 and img.height == 32)
+    assert(img.at(0, 0) == Color(10, 120, 250, 255))
+    assert(img.at(63, 31) == Color(10, 120, 250, 255))
+    t.close()
+    gpu.close()
+}

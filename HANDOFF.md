@@ -1641,8 +1641,15 @@ that compares their dumps.
    MsgWaitForMultipleObjects (built, not run: Wine aborts here).
    AppWindow.wakes counts loop wakes. reload_test's two tests that
    change the global `version` are @Serial now (they raced).
-   Next: the GPU rasterizers (Vulkan could be tried with lavapipe,
-   mesa-vulkan-drivers + glslang-tools) and layers, state/redraw counts
+   Vulkan rasterizer (21 Dec, ui/vulkan, package uivulkan): needs
+   `apt-get install mesa-vulkan-drivers libvulkan-dev glslang-tools`.
+   Handles are u64, structs built with `Raw` at offsets printed from
+   the headers (scratch C program with offsetof; sizes in comments of
+   gpu.dovy calls). Step 1 done: Gpu.open, Target (RGBA8 image +
+   readback buffer), clear/read. Steps left (peer's plan): 2 rects and
+   round rects vs the CPU rasterizer, 3 glyph atlas, pictures, clips,
+   4 Linux shell opt-in flag.
+   Next: the Vulkan steps above, layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
 
