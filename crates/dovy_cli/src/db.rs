@@ -391,7 +391,8 @@ fn placeholders(value: &str, file: &Path) -> Result<String, String> {
     let mut rest = value;
     while let Some(start) = rest.find("${") {
         out.push_str(&rest[..start]);
-        let end = rest[start..].find('}').ok_or_else(|| format!("{}: an unclosed `${{` in `{value}`", file.display()))?;
+        let end =
+            rest[start..].find('}').ok_or_else(|| format!("{}: an unclosed `${{` in `{value}`", file.display()))?;
         let inner = &rest[start + 2..start + end];
         let (name, default) = match inner.strip_prefix("env:").unwrap_or(inner).split_once(':') {
             Some((n, d)) => (n, Some(d)),

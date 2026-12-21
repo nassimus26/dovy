@@ -60,7 +60,10 @@ pub(crate) fn fused(f: &SyntaxNode) -> bool {
 }
 
 fn name_of(f: &SyntaxNode) -> String {
-    f.children().find(|c| c.kind() == SyntaxKind::NAME).map(|n| n.text().to_string().trim().to_string()).unwrap_or_default()
+    f.children()
+        .find(|c| c.kind() == SyntaxKind::NAME)
+        .map(|n| n.text().to_string().trim().to_string())
+        .unwrap_or_default()
 }
 
 /// A written type without its spaces and the `:` before it.
@@ -119,7 +122,10 @@ impl Reader {
             },
             PATH_EXPR => {
                 let name = e.text().to_string().trim().to_string();
-                self.names.get(&name).copied().ok_or((at, format!("`{name}` is not a parameter or a `let` of this function")))
+                self.names
+                    .get(&name)
+                    .copied()
+                    .ok_or((at, format!("`{name}` is not a parameter or a `let` of this function")))
             }
             PREFIX_EXPR => {
                 let Some(inner) = e.children().next() else { return Err((at, ELEMENTWISE.into())) };
@@ -161,7 +167,10 @@ impl Reader {
                             && args[0].descendants().all(|d| matches!(d.kind(), ARG | LITERAL | PREFIX_EXPR))
                             && args[0].descendants().any(|d| d.kind() == LITERAL);
                         if !numeric {
-                            return Err((at, format!("`{}(...)` in a @Fused function takes a number literal", self.elem)));
+                            return Err((
+                                at,
+                                format!("`{}(...)` in a @Fused function takes a number literal", self.elem),
+                            ));
                         }
                         Ok(self.constant(e.text().to_string().trim().to_string()))
                     }
@@ -210,7 +219,10 @@ fn graph(f: &SyntaxNode) -> Result<Graph, Fail> {
         let pname = p.children().find(|c| c.kind() == NAME).map(|n| n.text().to_string().trim().to_string());
         let ty = p.children().find(|c| c.kind() == PATH_TYPE).map(|t| squeezed(&t.text().to_string()));
         let (Some(pname), Some(ty)) = (pname, ty) else {
-            return Err((p.text_range(), format!("a parameter of a @Fused function is a `Tensor<{elem}>` or an `{elem}`")));
+            return Err((
+                p.text_range(),
+                format!("a parameter of a @Fused function is a `Tensor<{elem}>` or an `{elem}`"),
+            ));
         };
         let id = if ty == format!("Tensor<{elem}>") {
             tensors.push(pname.clone());
@@ -219,7 +231,10 @@ fn graph(f: &SyntaxNode) -> Result<Graph, Fail> {
             scalars.push(pname.clone());
             reader.push(Op::Scalar(scalars.len() - 1), false)
         } else {
-            return Err((p.text_range(), format!("a parameter of a @Fused function is a `Tensor<{elem}>` or an `{elem}`")));
+            return Err((
+                p.text_range(),
+                format!("a parameter of a @Fused function is a `Tensor<{elem}>` or an `{elem}`"),
+            ));
         };
         params.push(pname.clone());
         reader.names.insert(pname, id);

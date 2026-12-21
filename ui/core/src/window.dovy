@@ -62,6 +62,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var lastFrame: LastFrame? = null
     // Text sizes the damage boxes were measured with, by size, weight and
     // text: a scroll moves the same lines from frame to frame.
+    // The scrolling containers of the last display list, each with the
+    // range of its operations (`displayList`), which the GPU renderer
+    // moves as a layer when they scroll (30.3).
+    internal var scrollRuns: List<ScrollRun> = []
     internal var damageTextSizes: Map<String, Size> = [:]
     internal var lastWork: FrameWork = FrameWork.Whole
     internal var framesKept: Int = 0

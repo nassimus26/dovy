@@ -2801,16 +2801,28 @@ fn dovyc_manages_migrations_as_dovy_does() {
 
     // The development ledger: validate, undo, repair and baseline.
     assert_eq!(same(&["db", "migrate"]).0, Some(0));
-    assert_eq!(same(&["db", "validate"]), (Some(0), "the development ledger matches the migrations\n".into(), String::new()));
+    assert_eq!(
+        same(&["db", "validate"]),
+        (Some(0), "the development ledger matches the migrations\n".into(), String::new())
+    );
     let (code, _, err) = same(&["db", "undo"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("has no `-- down` section"), "{err}");
-    put("migrations/0002_add_done.sql", "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n");
+    put(
+        "migrations/0002_add_done.sql",
+        "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n",
+    );
     let (code, out, _) = same(&["db", "undo"]);
-    assert_eq!((code, out.as_str()), (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n"));
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n")
+    );
     let (code, _, _) = same(&["db", "migrate"]);
     assert_eq!(code, Some(0));
-    put("migrations/0001_create_todos.sql", "create table todos (id integer primary key, title text not null, done boolean);\n");
+    put(
+        "migrations/0001_create_todos.sql",
+        "create table todos (id integer primary key, title text not null, done boolean);\n",
+    );
     let (code, _, err) = same(&["db", "validate"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("does not match the migrations"), "{err}");

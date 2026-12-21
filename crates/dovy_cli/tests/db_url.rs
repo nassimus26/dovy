@@ -50,12 +50,16 @@ fn project(prefix: &str) -> tempfile::TempDir {
     write(
         root,
         "migrations/0001_shops.sql",
-        &format!("create table {prefix}shops (id integer primary key, name text not null);\n-- down\ndrop table {prefix}shops;\n"),
+        &format!(
+            "create table {prefix}shops (id integer primary key, name text not null);\n-- down\ndrop table {prefix}shops;\n"
+        ),
     );
     write(
         root,
         "migrations/0002_city.sql",
-        &format!("alter table {prefix}shops add column city text;\n-- down\nalter table {prefix}shops drop column city;\n"),
+        &format!(
+            "alter table {prefix}shops add column city text;\n-- down\nalter table {prefix}shops drop column city;\n"
+        ),
     );
     write(
         root,
@@ -67,7 +71,9 @@ fn project(prefix: &str) -> tempfile::TempDir {
     write(
         root,
         "migrations/R_views.sql",
-        &format!("drop view if exists {prefix}lyon;\ncreate view {prefix}lyon as select id, name from {prefix}shops where city = 'Lyon';\n-- down\ndrop view if exists {prefix}lyon;\n"),
+        &format!(
+            "drop view if exists {prefix}lyon;\ncreate view {prefix}lyon as select id, name from {prefix}shops where city = 'Lyon';\n-- down\ndrop view if exists {prefix}lyon;\n"
+        ),
     );
     tmp
 }
@@ -100,7 +106,11 @@ fn migrations_reach_a_sqlite_database() {
     assert!(!v.status.success());
     assert!(out(&v).is_empty() && err(&v).contains("0002_city.sql is not applied"), "{}", err(&v));
     // An applied migration edited: refused, then repaired once reviewed.
-    write(root, "migrations/0001_shops.sql", "create table shops (id integer primary key, name text not null); -- reviewed\n-- down\ndrop table shops;\n");
+    write(
+        root,
+        "migrations/0001_shops.sql",
+        "create table shops (id integer primary key, name text not null); -- reviewed\n-- down\ndrop table shops;\n",
+    );
     let refused = dovy(root, &["db", "migrate"]);
     assert!(!refused.status.success());
     assert!(err(&refused).contains("0001_shops.sql changed after it was applied"), "{}", err(&refused));
@@ -125,7 +135,10 @@ fn clean(url: &str, shop: &Path) {
     write(
         root,
         "migrations/R_clean.sql",
-        &format!("drop view if exists mig_lyon;\ndrop table if exists mig_slow;\ndrop table if exists mig_shops;\ndelete from dovy_migrations where kind = 'baseline';\n-- {}\n", std::process::id()),
+        &format!(
+            "drop view if exists mig_lyon;\ndrop table if exists mig_slow;\ndrop table if exists mig_shops;\ndelete from dovy_migrations where kind = 'baseline';\n-- {}\n",
+            std::process::id()
+        ),
     );
     let r = dovy(root, &["db", "repair", "--url", url]);
     assert!(r.status.success(), "{}", err(&r));
@@ -173,7 +186,9 @@ fn against_a_server(url: &str, sleep: &str) {
     write(
         root,
         "migrations/0004_slow.sql",
-        &format!("{sleep}\ncreate table mig_slow (id integer);\ninsert into mig_slow values (1);\n-- down\ndrop table mig_slow;\n"),
+        &format!(
+            "{sleep}\ncreate table mig_slow (id integer);\ninsert into mig_slow values (1);\n-- down\ndrop table mig_slow;\n"
+        ),
     );
     let spawn = || {
         Command::new(env!("CARGO_BIN_EXE_dovy"))
@@ -207,7 +222,10 @@ fn against_a_server(url: &str, sleep: &str) {
         std::fs::remove_file(root.join("migrations").join(n)).unwrap();
     }
     let r = dovy(root, &["db", "repair", "--url", &url]);
-    assert_eq!(out(&r), "removed 0001_shops.sql, gone from the migrations\nremoved 0002_city.sql, gone from the migrations\n");
+    assert_eq!(
+        out(&r),
+        "removed 0001_shops.sql, gone from the migrations\nremoved 0002_city.sql, gone from the migrations\n"
+    );
     for (n, t) in &saved {
         write(root, &format!("migrations/{n}"), t);
     }
