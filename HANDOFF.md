@@ -1626,8 +1626,17 @@ that compares their dumps.
    "maps and shows" test compares with the configured size.
    Skipped, needs a Mac: the macOS shell (AppKit, NSAccessibility,
    Metal).
-   Next: the inspector tree in the IDEs; the web row's real gap is
-   Phase 7's WebAssembly targets.
+   IDE inspector tree (21 Dec): ui/core inspector.dovy keepForInspector
+   (end of every frame, every 250 ms real time): writes inspectJson to
+   $DOVY_UI_INSPECT when it changed, reads `<file>.select` (a handle
+   key "index_gen") and highlights it. VS Code: src/inspector.ts +
+   inspecttree.ts (pure, tested by scripts/test-inspector.mjs in npm
+   test), view `dovy.inspector` in the Explorer, env set for terminals
+   (environmentVariableCollection) and for `dovy run` tasks and debug.
+   IntelliJ: inspector/DovyInspector.kt tool window polling the file,
+   env added to RUN configurations; NOT compiled (Gradle blocked here).
+   Next: the GPU renderer row (58%), state/redraw counts in the
+   inspector; the web row's real gap is Phase 7's WebAssembly targets.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

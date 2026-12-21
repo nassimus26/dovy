@@ -7,6 +7,15 @@
 // highlight drawn over the frame, the element's box tinted, its padding
 // outlined, its type and size written above it. The IDE plugins show the
 // tree from `inspectJson()`, and pick on the screen with `inspectAt`.
+//
+// A running program reaches the IDE through `DOVY_UI_INSPECT`, a file the
+// IDE names in its terminals' environment: a window writes its tree there
+// when it changes, at most four times a second, and highlights the element
+// whose key the IDE writes to the same name with `.select` added.
+
+import fs
+import os
+import time.{Instant}
 
 /// One element as the inspector shows it.
 pub value InspectNode(
@@ -285,6 +294,48 @@ extend Window {
 
     // The tree as JSON, for the IDE plugins: one object per element with
     // its depth, in tree order.
+    // The tree for the IDE, written when it changed, and the IDE's
+    // selection highlighted. Called at the end of every frame.
+    internal fun keepForInspector() {
+        if not inspectChecked {
+            inspectChecked = true
+            inspectPath = os.env("DOVY_UI_INSPECT") ?? ""
+        }
+        if inspectPath == "" {
+            return
+        }
+        let now = Instant.now().nanos / 1000000
+        if now - inspectLooked < 250 {
+            return
+        }
+        inspectLooked = now
+        let select = "${inspectPath}.select"
+        if fs.exists(select) {
+            let key = (fs.readText(select).ok() ?? "").trim()
+            let _ = fs.remove(select)
+            self.highlight(if key == "" then null else self.handleOfKey(key))
+        }
+        let text = self.inspectToJson()
+        if text != inspectWritten {
+            inspectWritten = text
+            let _ = fs.writeText(inspectPath, text)
+        }
+    }
+
+    // The live element a handle's `key` names, or null when it is gone.
+    internal fun handleOfKey(key: String): Handle? {
+        let parts = key.split("_")
+        if parts.count != 2 {
+            return null
+        }
+        let i = parts[0].toInt() ?? return null
+        let g = parts[1].toInt() ?? return null
+        if i <= 0 or i >= arena.gen.count or Int(arena.gen[i]) != g {
+            return null
+        }
+        return self.handle(u32(i))
+    }
+
     internal fun inspectToJson(): String {
         let out = StringBuilder()
         out.append("[")

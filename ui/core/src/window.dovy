@@ -32,6 +32,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // identity, waiting for its slots; the file it goes to.
     internal var reloaded: Map<String, (String, String, String)> = [:]
     internal var reloadChecked: Bool = false
+    // The file `DOVY_UI_INSPECT` names, for the IDE's inspector tree, the
+    // tree last written there and when the window last looked.
+    internal var inspectChecked: Bool = false
+    internal var inspectPath: String = ""
+    internal var inspectWritten: String = ""
+    internal var inspectLooked: i64 = 0
     internal var reloadPath: String? = null
     internal var reloadWrites: Int = 0
     /// The states a live reload could not keep, as sentences.
@@ -922,6 +928,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             x()
         }
         self.keepForReload()
+        self.keepForInspector()
     }
 
     internal fun rebuild() {
