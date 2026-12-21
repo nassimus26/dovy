@@ -343,8 +343,8 @@ PyTorch on 4 threads over Dovy:
 | Geometric mean | 10.6x | 10.6x |
 | Total memory of the three models | 9.1x | |
 
-So: 13.0x less on the perceptron, 5.0x on the image classifier, 18.2x on
-the transformer; 12.1x on average (9.2x by the total over the three
+So: 13.0x less on the perceptron, 5.0x on the image classifier, 18.3x on
+the transformer; 12.1x on average (9.1x by the total over the three
 models). The image classifier went from 381 MB to 157 MB with the direct
 convolution (no unfolded input).
 
