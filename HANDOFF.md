@@ -1747,6 +1747,18 @@ that compares their dumps.
      (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR; lavapipe saves only the
      32-byte header, kept for real drivers). Dashboard: 4214 -> 13.8 KiB
      up a frame, thread 3.7 -> 0.4 ms (bench/PERF.md).
+     Step 5 DONE (21 Dec, merged): scrolling as a layer. Window.scrollRuns
+     (render.dovy paint: Clip..Unclip of K_SCROLL/K_LAZY), ui/core
+     layer.dovy (moveOf votes the move from ops' anchors; scrollDamage:
+     exposed strip + unmatched content + rest-of-frame ops reaching the
+     container, where they are and moved, unless `even`), GpuFrame.canShift
+     (set by the Vulkan renderer; DOVY_UI_GPU_LAYERS=0 off), .shift,
+     .boxes (up to two boxes drawn apart), .shifted; renderer moveLayer
+     (vkCmdCopyImage twice through `scratch`). Whole pixels only. List
+     scroll: 161 -> 3.5 KiB up, 4K GPU work 36.7 -> 8.8 ms. No layer for
+     animations: no translate/opacity modifier exists; add one with a
+     moving layer if a modifier comes. Metal (Mac lane) does not use
+     GpuFrame, so it is untouched. GPU PLAN complete except D3D12/WebGPU.
      Self-host (21 Dec): fixed the shell-linux signatures (dovyc's
      layoutOf now sets the root package's features), Ptr.prefetch inline
      in dovyc's codegen (selfhost_llvm IR order and ml_loader object),
