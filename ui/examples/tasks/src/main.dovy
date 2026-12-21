@@ -93,6 +93,18 @@ fun toggle(tasks: State<List<Task>>, title: String) {
     tasks.value = tasks.peek().map { t -> if t.title == title then t.copy(done = not t.done) else t }
 }
 
+// The board as `dovy test --previews` and the editors' preview panels
+// draw it: on a desktop window, and on a phone in the dark theme.
+@Preview(name = "board", width = 860, height = 540)
+fun BoardPreview() {
+    TaskBoard(state(sampleTasks()))
+}
+
+@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)
+fun BoardPhonePreview() {
+    TaskBoard(state(sampleTasks()))
+}
+
 fun main(): Result<Unit> {
     uishell.run("Tasks", width = 860, height = 540) {
         let tasks = state(sampleTasks())

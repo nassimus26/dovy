@@ -28,6 +28,14 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var cursorPrev: u32 = 0
     internal var cursorStack: List<u32> = []
     internal var keyStack: List<u64> = []
+    // Live reload (reload.dovy): the state saved before a rebuild, by
+    // identity, waiting for its slots; the file it goes to.
+    internal var reloaded: Map<String, (String, String, String)> = [:]
+    internal var reloadChecked: Bool = false
+    internal var reloadPath: String? = null
+    internal var reloadWrites: Int = 0
+    /// The states a live reload could not keep, as sentences.
+    pub var resetOnReload: List<String> = []
     internal var ordinals: Map<u64, Int> = [:]
     internal var epoch: Int = 0
     internal var dirty: List<u32> = []
@@ -913,6 +921,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         for x in a {
             x()
         }
+        self.keepForReload()
     }
 
     internal fun rebuild() {
