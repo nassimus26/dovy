@@ -1430,13 +1430,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             // Many small products (attention's, one per example and head)
             // are shared out by whole products: each too small to share
             // out by rows.
-            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, not fresh, kind.zero, bytesOf(kind.name))
+            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, not fresh, kind.zero, bytesOf(kind.name), floats(kind.name))
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
         let ac = a.contiguous()
         let bc = b.contiguous()
         for s in 0..<stacks {
-            gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero, bytesOf(kind.name))
+            gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero, bytesOf(kind.name), floats(kind.name))
         }
         return Tensor(c, shape, rowMajor(shape), 0, kind)
     }
@@ -2980,12 +2980,13 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
     n: Int,
     zero: T,
     size: Int,
+    float: Bool,
 ) {
     if not packs(m, k, n) {
         gemm(a, ao, b, bo, &c, co, m, k, n)
         return
     }
-    gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size)
+    gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size, float)
 }
 
 // Whether a product is large enough to pack: a panel narrower than `b`
@@ -3285,13 +3286,14 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
     n: Int,
     zero: T,
     size: Int,
+    float: Bool,
 ) {
     // A buffer of its own, which the tasks write in place.
     c[co] = c[co]
     let workers = Int(unsafe { dovy_rt_worker_count() })
     unsafe {
         let base = __bufferHold(c) ?? fail("an empty product has no parts")
-        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, zero, size, workers)
+        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, zero, size, float, workers)
         __bufferRelease(base)
     }
 }
@@ -3350,6 +3352,7 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
     load: Bool,
     zero: T,
     size: Int,
+    float: Bool,
     parts: Int,
 ) {
     // A tile is 12 rows of two registers (16 `f32` or 8 `f64` each) with
@@ -3359,35 +3362,37 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
                 } else {
-                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
                 }
             } else if n <= 8 {
-                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
             } else {
-                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
             }
         } else if size == 4 {
             if n <= 8 {
-                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
             } else {
-                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
             }
         } else if n <= 4 {
-            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
         } else {
-            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
         }
     }
 }
 
 // `gemmAt` with tiles of `R` rows by `N` lanes. `b` is read where it
 // is when it is small and its rows are runs; otherwise it is packed
-// into panels of `N` columns, zeros past its last column,
-// once for all the tasks, which share the product out by rows; when `c`
-// has too few rows for that, by columns, each task packing its own
-// panels.
+// into panels of `N` columns, zeros past its last column, once for all
+// the parts, which share the product out by rows; when `c` has too few
+// rows for that, by columns, each part packing its own panels. The
+// parts are indices of the runtime's parallel loop (11.1) for `f32` and
+// `f64`, tasks for other numbers; each writes its own rows or columns
+// of `c` in place, and reads its work from a plan (`PLAN_SLOTS`).
 unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     a: List<T>,
     ao: Int,
@@ -3402,6 +3407,7 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     load: Bool,
     zero: T,
     size: Int,
+    float: Bool,
     parts: Int,
 ) {
     let nr = N
@@ -3409,111 +3415,390 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     let tiles = (m + R - 1) / R
     let fetch = m * ldc * size >= FETCH_C
     let bytes = k * n * size
+    // Every element read is checked here, once: the parts read through
+    // addresses.
+    require(ao >= 0 and s.aRow >= 0 and s.aColumn >= 0 and ao + (m - 1) * s.aRow + (k - 1) * s.aColumn < a.count, "a block is short")
+    require(bo >= 0 and s.bRow >= 0 and s.bColumn >= 0 and bo + (k - 1) * s.bRow + (n - 1) * s.bColumn < b.count, "a packed operand is short")
     // Packing pays when its cost is shared by many rows, or when `b` is
     // too large for the caches.
-    let direct = s.bColumn == 1 and s.bRow >= 0 and bo >= 0 and (bytes <= DIRECT_L1 or (bytes <= DIRECT_B and m <= DIRECT_ROWS)) and bo + (k - 1) * s.bRow + panels * nr <= b.count
-    let byWork = m * n * k / TASK_WORK
-    let most = if parts < byWork { parts } else { byWork }
+    let direct = directB(s, bo, b.count, bytes, m, k, panels * nr)
+    let kind = gemmKind(N, R, size, float)
+    let unit = if kind != 0 { PART_WORK } else { TASK_WORK }
+    let byWork = m * n * k / unit
+    let wanted = if parts > 1 { parts * PARTS_EACH } else { 1 }
+    let most = if wanted < byWork { wanted } else { byWork }
     let byRows = tiles >= 2 * most or panels < 2
-    let shared = if byRows { (if most < tiles { most } else { tiles }) } else { (if most < panels { most } else { panels }) }
-    let held = unsafe { __bufferHold(b) } ?? fail("an empty operand")
-    let bAt = unsafe { held.offset(bo * size) }
-    if shared < 2 {
-        unsafe {
-            if direct {
-                blocks<T, N, R>(a, ao, s.aRow, s.aColumn, bAt, s.bRow, false, 0, 0, m, 0, panels, c, ldc, n, k, load, fetch, zero, size)
-            } else {
-                let buffer = PACKS.take(k * panels * nr * size + 64) ?? unset(u8(0), k * panels * nr * size + 64)
-                let base = __bufferHold(buffer) ?? fail("an empty panel")
-                let at = base.offset((64 - base.address % 64) % 64)
-                packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, 0, panels, at, zero, size)
-                blocks<T, N, R>(a, ao, s.aRow, s.aColumn, at, nr, true, 0, 0, m, 0, panels, c, ldc, n, k, load, fetch, zero, size)
-                __bufferRelease(base)
-                PACKS.give(buffer)
-            }
-            __bufferRelease(held)
+    let shared0 = if byRows { (if most < tiles { most } else { tiles }) } else { (if most < panels { most } else { panels }) }
+    let shared = if shared0 < 1 { 1 } else { shared0 }
+    let per = if byRows { (tiles + shared - 1) / shared * R } else { (panels + shared - 1) / shared }
+    let count = if byRows { (m + per - 1) / per } else { (panels + per - 1) / per }
+    let packBytes = if direct { 0 } else { (k * panels * nr * size + 63) / 64 * 64 }
+    let each = (blockScratch(nr, R, size, k) + 63) / 64 * 64
+    let need = packBytes + count * each + 64
+    let buffer = PACKS.take(need) ?? unset(u8(0), need)
+    unsafe {
+        let ah = __bufferHold(a) ?? fail("an empty operand")
+        let bh = __bufferHold(b) ?? fail("an empty operand")
+        let held = __bufferHold(buffer) ?? fail("an empty panel")
+        let base = held.offset((64 - held.address % 64) % 64)
+        let plan = malloc(u64(PLAN_SLOTS * 8)) ?? fail("out of memory")
+        setSlot(plan, 0, kind)
+        setPtr(plan, 2, ah)
+        setSlot(plan, 3, ao)
+        setSlot(plan, 4, s.aRow)
+        setSlot(plan, 5, s.aColumn)
+        setPtr(plan, 6, bh)
+        setSlot(plan, 7, bo)
+        setSlot(plan, 8, s.bRow)
+        setSlot(plan, 9, s.bColumn)
+        setPtr(plan, 10, if direct { bh.offset(bo * size) } else { base })
+        setSlot(plan, 11, if direct { 1 } else { 0 })
+        setPtr(plan, 12, c)
+        setSlot(plan, 13, ldc)
+        setSlot(plan, 14, m)
+        setSlot(plan, 15, k)
+        setSlot(plan, 16, n)
+        setSlot(plan, 17, if load { 1 } else { 0 })
+        setSlot(plan, 18, if fetch { 1 } else { 0 })
+        setPtr(plan, 20, base.offset(packBytes))
+        setSlot(plan, 21, each)
+        setSlot(plan, 22, panels)
+        if byRows and not direct {
+            // `b` packed once, by as many parts as share the product
+            // when it is large.
+            let packers = if k * n >= PACK_SHARED { (if shared < panels { shared } else { panels }) } else { 1 }
+            let perPack = (panels + packers - 1) / packers
+            setSlot(plan, 1, PART_PACK)
+            setSlot(plan, 19, perPack)
+            runParts<T, N, R>(plan, (panels + perPack - 1) / perPack, kind, zero, size)
         }
+        setSlot(plan, 1, if byRows { PART_ROWS } else { PART_COLUMNS })
+        setSlot(plan, 19, per)
+        runParts<T, N, R>(plan, count, kind, zero, size)
+        free(plan)
+        __bufferRelease(held)
+        __bufferRelease(bh)
+        __bufferRelease(ah)
+    }
+    PACKS.give(buffer)
+}
+
+// Whether `b` (read through `s` from `bo`, `count` elements in its list,
+// `bytes` bytes in the product) is read where it is, unpacked: its rows
+// are runs, it stays in the caches, and its panels (`width` columns,
+// past its last one) are all in its list.
+fun directB(s: Strides, bo: Int, count: Int, bytes: Int, m: Int, k: Int, width: Int): Bool =
+    s.bColumn == 1 and s.bRow >= 0 and bo >= 0 and (bytes <= DIRECT_L1 or (bytes <= DIRECT_B and m <= DIRECT_ROWS)) and bo + (k - 1) * s.bRow + width <= count
+
+// The fewest multiply-adds worth a part of their own on the parallel
+// loop, about 5 µs of one core's work: a part costs a few microseconds
+// to hand out.
+const PART_WORK = 393216
+// Parts per worker at most: a few more parts than workers even out the
+// carriers that come late, while each part still goes along the panels
+// of `b` for many rows.
+const PARTS_EACH = 2
+
+// What a part of a product does (slot 1 of its plan): pack panels of
+// `b`, work out rows of `c`, columns of `c` (packing their own panels),
+// or whole products of a batch.
+const PART_PACK = 0
+const PART_ROWS = 1
+const PART_COLUMNS = 2
+const PART_STACKS = 3
+// The slots of a plan, eight bytes each: 0 the kind (`gemmKind`), 1 what
+// the parts do, 2-5 the address of `a`'s first element, the offset and
+// steps of `a`, 6-9 the same for `b`, 10 the address of the panels of `b`
+// (or of `b` where it is read directly), 11 whether it is, 12-16 the
+// address of `c`, its row length, `m`, `k` and `n`, 17 whether `c` holds
+// what the sums start from, 18 whether tiles fetch ahead, 19 rows,
+// panels or products per part, 20-21 the address of the parts' scratch
+// space and its bytes per part, 22 the panels of `b`, 23-25 for batches:
+// the address of each product's offsets in `a` and `b` and whether its
+// `b` is read where it is, the products, and the bytes between products
+// in `c`.
+const PLAN_SLOTS = 26
+
+// The products whose parts run on the parallel loop, by element type
+// (`f32` or `f64`: floats of `size` bytes) and tile: 1 to 8, the
+// kernels `gemmPart` knows; 0 for others.
+fun gemmKind(nr: Int, rows: Int, size: Int, float: Bool): Int = match {
+    not float -> 0
+    size == 4 -> if nr == 16 and rows == 24 { 1 } else if nr == 32 and rows == 12 { 2 } else if nr == 8 and rows == 12 { 3 } else if nr == 16 and rows == 6 { 4 } else { 0 }
+    size == 8 -> if nr == 8 and rows == 24 { 5 } else if nr == 16 and rows == 12 { 6 } else if nr == 4 and rows == 12 { 7 } else if nr == 8 and rows == 6 { 8 } else { 0 }
+    else -> 0
+}
+
+// Whether a tensor kind named `name` has the products of `gemmPart`.
+fun floats(name: String): Bool = name == "f32" or name == "f64"
+
+unsafe fun setSlot(plan: Ptr<u8>, i: Int, v: Int) {
+    unsafe { plan.offset(i * 8).cast<i64>().write(v) }
+}
+
+unsafe fun setPtr(plan: Ptr<u8>, i: Int, p: Ptr<u8>) {
+    unsafe { plan.offset(i * 8).cast<Ptr<u8>>().write(p) }
+}
+
+unsafe fun slot(plan: Ptr<u8>, i: Int): Int = unsafe { plan.offset(i * 8).cast<i64>().read() }
+
+unsafe fun slotPtr(plan: Ptr<u8>, i: Int): Ptr<u8> = unsafe { plan.offset(i * 8).cast<Ptr<u8>>().read() }
+
+// Parts `0..<count` of the product the plan describes: on the parallel
+// loop when `gemmPart` knows its kind, as tasks otherwise.
+unsafe fun runParts<T: Add + Sub + Mul + Div, N: Int, R: Int>(plan: Ptr<u8>, count: Int, kind: Int, zero: T, size: Int) {
+    if count < 2 {
+        for i in 0..<count {
+            unsafe { gemmPartOf<T, N, R>(plan, i, zero, size) }
+        }
+        return
+    }
+    if kind != 0 {
+        unsafe { dovy_rt_parallel(gemmPart, plan.cast<Unit>(), count) }
         return
     }
     var tasks = List<Task<Unit>>()
-    if byRows {
-        // Rows in whole tiles, as evenly as they go, all reading one `b`.
-        let buffer = if direct { [u8(0)] } else { PACKS.take(k * panels * nr * size + 64) ?? unset(u8(0), k * panels * nr * size + 64) }
-        let base = unsafe { __bufferHold(buffer) } ?? fail("an empty panel")
-        let at = if direct { bAt } else { unsafe { base.offset((64 - base.address % 64) % 64) } }
-        if not direct {
-            let packers = if k * n >= PACK_SHARED { (if shared < panels { shared } else { panels }) } else { 1 }
-            if packers < 2 {
-                unsafe { packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, 0, panels, at, zero, size) }
-            } else {
-                let per = (panels + packers - 1) / packers
-                var j0 = 0
-                while j0 < panels {
-                    let j1 = if j0 + per < panels { j0 + per } else { panels }
-                    let first = j0
-                    tasks.add(async {
-                        unsafe { packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, first, j1, at, zero, size) }
-                    })
-                    j0 = j1
-                }
-                for t in tasks {
-                    await t
-                }
-                tasks = List<Task<Unit>>()
-            }
-        }
-        let brs = if direct { s.bRow } else { nr }
-        let per = (tiles + shared - 1) / shared * R
-        var i0 = 0
-        while i0 < m {
-            let i1 = if i0 + per < m { i0 + per } else { m }
-            let first = i0
-            tasks.add(async {
-                unsafe { blocks<T, N, R>(a, ao, s.aRow, s.aColumn, at, brs, not direct, 0, first, i1, 0, panels, c, ldc, n, k, load, fetch, zero, size) }
-            })
-            i0 = i1
-        }
-        for t in tasks {
-            await t
-        }
-        unsafe {
-            __bufferRelease(base)
-            __bufferRelease(held)
-        }
-        if not direct {
-            PACKS.give(buffer)
-        }
-        return
-    }
-    // Columns in whole panels, each task packing its own.
-    let per = (panels + shared - 1) / shared
-    var j0 = 0
-    while j0 < panels {
-        let j1 = if j0 + per < panels { j0 + per } else { panels }
-        let first = j0
+    for i in 0..<count {
         tasks.add(async {
-            unsafe {
-                if direct {
-                    blocks<T, N, R>(a, ao, s.aRow, s.aColumn, bAt, s.bRow, false, 0, 0, m, first, j1, c, ldc, n, k, load, fetch, zero, size)
-                } else {
-                    let need = k * (j1 - first) * nr * size + 64
-                    let buffer = PACKS.take(need) ?? unset(u8(0), need)
-                    let base = __bufferHold(buffer) ?? fail("an empty panel")
-                    let at = base.offset((64 - base.address % 64) % 64)
-                    packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, first, j1, first, j1, at, zero, size)
-                    blocks<T, N, R>(a, ao, s.aRow, s.aColumn, at, nr, true, first, 0, m, first, j1, c, ldc, n, k, load, fetch, zero, size)
-                    __bufferRelease(base)
-                    PACKS.give(buffer)
-                }
-            }
+            unsafe { gemmPartOf<T, N, R>(plan, i, zero, size) }
         })
-        j0 = j1
     }
     for t in tasks {
         await t
     }
-    unsafe { __bufferRelease(held) }
 }
+
+// Part `i` of the product whose plan is at `arg`, an index of the
+// parallel loop: through addresses only, it neither allocates nor waits.
+fun gemmPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let kind = slot(p, 0)
+        if kind == 1 {
+            gemmPartOf<f32, 16, 24>(p, i, f32(0), 4)
+        } else if kind == 2 {
+            gemmPartOf<f32, 32, 12>(p, i, f32(0), 4)
+        } else if kind == 3 {
+            gemmPartOf<f32, 8, 12>(p, i, f32(0), 4)
+        } else if kind == 4 {
+            gemmPartOf<f32, 16, 6>(p, i, f32(0), 4)
+        } else if kind == 5 {
+            gemmPartOf<f64, 8, 24>(p, i, 0.0, 8)
+        } else if kind == 6 {
+            gemmPartOf<f64, 16, 12>(p, i, 0.0, 8)
+        } else if kind == 7 {
+            gemmPartOf<f64, 4, 12>(p, i, 0.0, 8)
+        } else if kind == 8 {
+            gemmPartOf<f64, 8, 6>(p, i, 0.0, 8)
+        }
+    }
+}
+
+// Part `i` of the product whose plan is at `p` (`PLAN_SLOTS`).
+unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: Int, zero: T, size: Int) {
+    let nr = N
+    unsafe {
+        let op = slot(p, 1)
+        let a = slotPtr(p, 2)
+        let ao = slot(p, 3)
+        let ars = slot(p, 4)
+        let acs = slot(p, 5)
+        let bs = slotPtr(p, 6)
+        let bo = slot(p, 7)
+        let bRow = slot(p, 8)
+        let bColumn = slot(p, 9)
+        let bp = slotPtr(p, 10)
+        let direct = slot(p, 11) != 0
+        let c = slotPtr(p, 12)
+        let ldc = slot(p, 13)
+        let m = slot(p, 14)
+        let k = slot(p, 15)
+        let n = slot(p, 16)
+        let load = slot(p, 17) != 0
+        let fetch = slot(p, 18) != 0
+        let per = slot(p, 19)
+        let scratch = slotPtr(p, 20).offset(i * slot(p, 21))
+        let panels = slot(p, 22)
+        let from = i * per
+        if op == PART_PACK {
+            let j1 = if from + per < panels { from + per } else { panels }
+            packPanels<T, N>(bs, bo, bRow, bColumn, k, n, 0, panels, from, j1, bp, zero, size)
+        } else if op == PART_ROWS {
+            let i1 = if from + per < m { from + per } else { m }
+            blocks<T, N, R>(a, ao, ars, acs, bp, if direct { bRow } else { nr }, not direct, 0, from, i1, 0, panels, c, ldc, n, k, load, fetch, zero, size, scratch)
+        } else if op == PART_COLUMNS {
+            let j1 = if from + per < panels { from + per } else { panels }
+            if direct {
+                blocks<T, N, R>(a, ao, ars, acs, bp, bRow, false, 0, 0, m, from, j1, c, ldc, n, k, load, fetch, zero, size, scratch)
+            } else {
+                // Its own panels, where they would be among all of them.
+                let own = bp.offset(k * from * nr * size)
+                packPanels<T, N>(bs, bo, bRow, bColumn, k, n, from, j1, from, j1, own, zero, size)
+                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, fetch, zero, size, scratch)
+            }
+        } else {
+            // Whole products of a batch, each with the panels of its `b`
+            // packed in this part's scratch space, after the blocks'.
+            let table = slotPtr(p, 23)
+            let stacks = slot(p, 24)
+            let step = slot(p, 25)
+            let packAt = scratch.offset((blockScratch(nr, R, size, k) + 63) / 64 * 64)
+            let until = if from + per < stacks { from + per } else { stacks }
+            for st in from..<until {
+                let sao = table.offset(st * 24).cast<i64>().read()
+                let sbo = table.offset(st * 24 + 8).cast<i64>().read()
+                let sdirect = table.offset(st * 24 + 16).cast<i64>().read() != 0
+                let cs = c.offset(st * step)
+                if sdirect {
+                    blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, fetch, zero, size, scratch)
+                } else {
+                    packPanels<T, N>(bs, sbo, bRow, bColumn, k, n, 0, panels, 0, panels, packAt, zero, size)
+                    blocks<T, N, R>(a, sao, ars, acs, packAt, nr, true, 0, 0, m, 0, panels, cs, ldc, n, k, load, fetch, zero, size, scratch)
+                }
+            }
+        }
+    }
+}
+
+// The products of a batch with tiles of `R` rows by `N` lanes, product
+// `s` from `aStarts[s]` in `a` and `bStarts[s]` in `b` (all read through
+// `s`), into `c` at the address `c`, product `s` at element `s * m * n`:
+// whole products are the parts of one parallel loop, `per` each.
+unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
+    a: List<T>,
+    aStarts: List<Int>,
+    b: List<T>,
+    bStarts: List<Int>,
+    s: Strides,
+    c: Ptr<u8>,
+    m: Int,
+    k: Int,
+    n: Int,
+    load: Bool,
+    zero: T,
+    size: Int,
+    float: Bool,
+    per: Int,
+) {
+    let nr = N
+    let panels = (n + nr - 1) / nr
+    let stacks = aStarts.count
+    let bytes = k * n * size
+    for st in 0..<stacks {
+        let ao = aStarts[st]
+        let bo = bStarts[st]
+        require(ao >= 0 and s.aRow >= 0 and s.aColumn >= 0 and ao + (m - 1) * s.aRow + (k - 1) * s.aColumn < a.count, "a block is short")
+        require(bo >= 0 and s.bRow >= 0 and s.bColumn >= 0 and bo + (k - 1) * s.bRow + (n - 1) * s.bColumn < b.count, "a packed operand is short")
+    }
+    let count = (stacks + per - 1) / per
+    let each = (blockScratch(nr, R, size, k) + 63) / 64 * 64 + (k * panels * nr * size + 63) / 64 * 64
+    let need = count * each + 64
+    let buffer = PACKS.take(need) ?? unset(u8(0), need)
+    let kind = gemmKind(N, R, size, float)
+    unsafe {
+        let ah = __bufferHold(a) ?? fail("an empty operand")
+        let bh = __bufferHold(b) ?? fail("an empty operand")
+        let held = __bufferHold(buffer) ?? fail("an empty panel")
+        let base = held.offset((64 - held.address % 64) % 64)
+        let plan = malloc(u64(PLAN_SLOTS * 8 + stacks * 24)) ?? fail("out of memory")
+        let table = plan.offset(PLAN_SLOTS * 8)
+        for st in 0..<stacks {
+            table.offset(st * 24).cast<i64>().write(aStarts[st])
+            table.offset(st * 24 + 8).cast<i64>().write(bStarts[st])
+            table.offset(st * 24 + 16).cast<i64>().write(if directB(s, bStarts[st], b.count, bytes, m, k, panels * nr) { 1 } else { 0 })
+        }
+        setSlot(plan, 0, kind)
+        setSlot(plan, 1, PART_STACKS)
+        setPtr(plan, 2, ah)
+        setSlot(plan, 3, 0)
+        setSlot(plan, 4, s.aRow)
+        setSlot(plan, 5, s.aColumn)
+        setPtr(plan, 6, bh)
+        setSlot(plan, 7, 0)
+        setSlot(plan, 8, s.bRow)
+        setSlot(plan, 9, s.bColumn)
+        setPtr(plan, 10, bh)
+        setSlot(plan, 11, 0)
+        setPtr(plan, 12, c)
+        setSlot(plan, 13, n)
+        setSlot(plan, 14, m)
+        setSlot(plan, 15, k)
+        setSlot(plan, 16, n)
+        setSlot(plan, 17, if load { 1 } else { 0 })
+        setSlot(plan, 18, if m * n * size >= FETCH_C { 1 } else { 0 })
+        setSlot(plan, 19, per)
+        setPtr(plan, 20, base)
+        setSlot(plan, 21, each)
+        setSlot(plan, 22, panels)
+        setPtr(plan, 23, table)
+        setSlot(plan, 24, stacks)
+        setSlot(plan, 25, m * n * size)
+        runParts<T, N, R>(plan, count, kind, zero, size)
+        free(plan)
+        __bufferRelease(held)
+        __bufferRelease(bh)
+        __bufferRelease(ah)
+    }
+    PACKS.give(buffer)
+}
+
+// `stackBlocks` with the tiles `gemmAt` takes for `n` and the size of a
+// `T`.
+unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    aStarts: List<Int>,
+    b: List<T>,
+    bStarts: List<Int>,
+    s: Strides,
+    c: Ptr<u8>,
+    m: Int,
+    k: Int,
+    n: Int,
+    load: Bool,
+    zero: T,
+    size: Int,
+    float: Bool,
+    per: Int,
+) {
+    unsafe {
+        if WIDE {
+            if size == 4 {
+                if n <= 16 {
+                    stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                } else {
+                    stackBlocks<T, 32, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                }
+            } else if n <= 8 {
+                stackBlocks<T, 8, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+            } else {
+                stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+            }
+        } else if size == 4 {
+            if n <= 8 {
+                stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+            } else {
+                stackBlocks<T, 16, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+            }
+        } else if n <= 4 {
+            stackBlocks<T, 4, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+        } else {
+            stackBlocks<T, 8, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+        }
+    }
+}
+
+@Foreign
+unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg: Ptr<Unit>?, count: Int)
+
+@Foreign
+unsafe fun malloc(n: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
 
 // Buffers for packed operands, kept between products: a large buffer
 // allocated anew for each product would come from the system each time
@@ -3556,7 +3841,7 @@ const PACK_KEPT_BYTES = 67108864
 // its panel `j` `(j - jb) * kn * N` further, one row of the panel
 // after another, zeros past the last column of `b`.
 unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
-    b: List<T>,
+    b: Ptr<u8>,
     bo: Int,
     brs: Int,
     bcs: Int,
@@ -3574,71 +3859,69 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
     let w = (je - jb) * nr
     // Whole panels of a `b` whose rows are runs: `full` of them.
     let full = if bcs == 1 { (if j1 * nr <= n { j1 } else { n / nr }) } else { j0 }
+    // The caller checks that the elements of `b` are there.
     require(bo >= 0 and brs >= 0 and bcs >= 0, "a packed operand is out of shape")
-    if full > j0 {
-        require(bo + (k - 1) * brs + full * nr <= b.count, "a packed operand is short")
-    }
     var pk = 0
     while pk < k {
         let kn = if k - pk < KC { k - pk } else { KC }
         // Row by row, each row of `b` read in order across the panels.
         for p in 0..<kn {
-            let from = bo + (pk + p) * brs
+            let row = unsafe { b.offset((bo + (pk + p) * brs) * size) }
             for j in j0..<full {
                 let to = (pk * w + (j - jb) * kn * nr + p * nr) * size
                 unsafe {
-                    let v: Simd<T, N> = Simd.loadUnchecked(b, from.wrappingAdd(j * nr))
+                    let v: Simd<T, N> = Simd.loadPtr(row.offset(j * nr * size).cast<T>())
                     v.storePtr(dst.offset(to).cast<T>())
                 }
             }
         }
         // The rest (a transposed `b`, or its last, narrower panel): each
         // column read along its run, written down the panel.
-        if j1 > full {
-            let lastColumn = if j1 * nr < n { j1 * nr } else { n }
-            require(bo + (pk + kn - 1) * brs + (lastColumn - 1) * bcs < b.count, "a packed operand is short")
-        }
         for j in full..<j1 {
             let to0 = pk * w + (j - jb) * kn * nr
             let cols = if n - j * nr < nr { n - j * nr } else { nr }
-            // Four columns at a time, each read along its run (without
-            // checks, checked above) and written down the panel: the
+            // Four columns at a time, each read along its run (checked by
+            // the caller) and written down the panel: the
             // values for a row of the panel go to one cache line.
+            // Steps in bytes, along a column and between columns.
+            let down = brs * size
+            let s1 = bcs * size
+            let s2 = 2 * s1
+            let s3 = 3 * s1
+            let across = nr * size
             var q = 0
             while q + 4 <= cols {
-                var from = bo + pk * brs + (j * nr + q) * bcs
+                var from = unsafe { b.offset((bo + pk * brs + (j * nr + q) * bcs) * size) }
                 var to = unsafe { dst.offset((to0 + q) * size) }
-                let s2 = 2 * bcs
-                let s3 = 3 * bcs
                 for _ in 0..<kn {
                     unsafe {
-                        let v0: Simd<T, 1> = Simd.splat(b.getUnchecked(from))
-                        let v1: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(bcs)))
-                        let v2: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(s2)))
-                        let v3: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(s3)))
+                        let v0: Simd<T, 1> = Simd.loadPtr(from.cast<T>())
+                        let v1: Simd<T, 1> = Simd.loadPtr(from.offset(s1).cast<T>())
+                        let v2: Simd<T, 1> = Simd.loadPtr(from.offset(s2).cast<T>())
+                        let v3: Simd<T, 1> = Simd.loadPtr(from.offset(s3).cast<T>())
                         v0.storePtr(to.cast<T>())
                         v1.storePtr(to.offset(size).cast<T>())
                         v2.storePtr(to.offset(2 * size).cast<T>())
                         v3.storePtr(to.offset(3 * size).cast<T>())
-                        to = to.offset(nr * size)
+                        to = to.offset(across)
+                        from = from.offset(down)
                     }
-                    from = from.wrappingAdd(brs)
                 }
                 q += 4
             }
             while q < nr {
                 let column = j * nr + q
                 if column < n {
-                    // Checked above: the run is read without checks.
-                    var from = bo + pk * brs + column * bcs
+                    // Checked by the caller.
+                    var from = unsafe { b.offset((bo + pk * brs + column * bcs) * size) }
                     var to = unsafe { dst.offset((to0 + q) * size) }
                     for _ in 0..<kn {
                         unsafe {
-                            let v: Simd<T, 1> = Simd.splat(b.getUnchecked(from))
+                            let v: Simd<T, 1> = Simd.loadPtr(from.cast<T>())
                             v.storePtr(to.cast<T>())
-                            to = to.offset(nr * size)
+                            to = to.offset(across)
+                            from = from.offset(down)
                         }
-                        from = from.wrappingAdd(brs)
                     }
                 } else {
                     let v: Simd<T, 1> = Simd.splat(zero)
@@ -3659,9 +3942,14 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
 // element; counted in elements from there, panel `j` for the block from
 // `pk` (`kn` rows, `brs` apart) starts at `pk * brs + j * N` when `b` is
 // read where it is, and at `pk * w + (j - jb) * kn * N` when `packed`
-// (`w` the width of the panels `jb..` packed, rows `N` apart). A tile past the last column of `c` goes through a full one.
+// (`w` the width of the panels `jb..` packed, rows `N` apart). A tile
+// past the last column of `c` goes through a full one. `a` is the
+// address of its element 0 and the caller has checked that the rows read
+// are there; `scratch` holds `blockScratch` bytes from a 64-byte
+// boundary. Nothing is allocated, nothing waits: a part of the parallel
+// loop runs this.
 unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
-    a: List<T>,
+    a: Ptr<u8>,
     ao: Int,
     ars: Int,
     acs: Int,
@@ -3681,20 +3969,17 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     fetch: Bool,
     zero: T,
     size: Int,
+    scratch: Ptr<u8>,
 ) {
     let nr = N
     let w = (j1 - jb) * nr
     let rowBytes = ldc * size
-    let edge = unset(zero, R * nr)
     // Rows of `a` are packed when many panels read them: one pointer
     // then reaches every row of a tile.
     let packA = j1 - j0 >= PACK_A_PANELS
-    let aBytes = if packA { R * (if k < KC { k } else { KC }) * size + 64 } else { 1 }
-    let abuf = if packA { PACKS.take(aBytes) ?? unset(u8(0), aBytes) } else { [u8(0)] }
     unsafe {
-        let ep = __bufferHold(edge) ?? fail("an empty tile")
-        let ab = __bufferHold(abuf) ?? fail("an empty block")
-        let ap = ab.offset((64 - ab.address % 64) % 64)
+        let ep = scratch
+        let ap = scratch.offset(edgeBytes(N, R, size))
         var pk = 0
         while pk < k {
             let kn = if k - pk < KC { k - pk } else { KC }
@@ -3749,13 +4034,15 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
             }
             pk += KC
         }
-        __bufferRelease(ep)
-        __bufferRelease(ab)
-    }
-    if packA {
-        PACKS.give(abuf)
     }
 }
+
+// The bytes of the edge tile of `blocks`, a whole number of cache lines.
+fun edgeBytes(nr: Int, rows: Int, size: Int): Int = (rows * nr * size + 63) / 64 * 64
+
+// The bytes of scratch space `blocks` works in, from a 64-byte
+// boundary: its edge tile, then the rows of `a` it packs.
+fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, rows, size) + rows * (if k < KC { k } else { KC }) * size
 
 // `tileA` for the size of a `T`, known to it as a constant.
 unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, next: Ptr<u8>, fetch: Bool, zero: T, size: Int) {
@@ -3774,93 +4061,92 @@ unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows
 // for `kn` steps, to the address `to`, as `tileA` reads them: step by
 // step, the `R` values of a step side by side, rows past `rows` copies
 // of the last. `S` is the size of a `T`.
-unsafe fun packRows<T, R: Int, S: Int>(a: List<T>, ai: Int, ars: Int, acs: Int, rows: Int, kn: Int, to: Ptr<u8>) {
-    let last = if kn > 0 { (rows - 1) * ars + (kn - 1) * acs } else { 0 }
-    require(rows >= 1 and rows <= R and ars >= 0 and acs >= 0 and ai >= 0 and ai + last < a.count, "a block is short")
-    let d1 = (if rows > 1 { 1 } else { rows - 1 }) * ars
-    let d2 = (if rows > 2 { 2 } else { rows - 1 }) * ars
-    let d3 = (if rows > 3 { 3 } else { rows - 1 }) * ars
-    let d4 = (if rows > 4 { 4 } else { rows - 1 }) * ars
-    let d5 = (if rows > 5 { 5 } else { rows - 1 }) * ars
-    let d6 = (if rows > 6 { 6 } else { rows - 1 }) * ars
-    let d7 = (if rows > 7 { 7 } else { rows - 1 }) * ars
-    let d8 = (if rows > 8 { 8 } else { rows - 1 }) * ars
-    let d9 = (if rows > 9 { 9 } else { rows - 1 }) * ars
-    let d10 = (if rows > 10 { 10 } else { rows - 1 }) * ars
-    let d11 = (if rows > 11 { 11 } else { rows - 1 }) * ars
-    let d12 = (if rows > 12 { 12 } else { rows - 1 }) * ars
-    let d13 = (if rows > 13 { 13 } else { rows - 1 }) * ars
-    let d14 = (if rows > 14 { 14 } else { rows - 1 }) * ars
-    let d15 = (if rows > 15 { 15 } else { rows - 1 }) * ars
-    let d16 = (if rows > 16 { 16 } else { rows - 1 }) * ars
-    let d17 = (if rows > 17 { 17 } else { rows - 1 }) * ars
-    let d18 = (if rows > 18 { 18 } else { rows - 1 }) * ars
-    let d19 = (if rows > 19 { 19 } else { rows - 1 }) * ars
-    let d20 = (if rows > 20 { 20 } else { rows - 1 }) * ars
-    let d21 = (if rows > 21 { 21 } else { rows - 1 }) * ars
-    let d22 = (if rows > 22 { 22 } else { rows - 1 }) * ars
-    let d23 = (if rows > 23 { 23 } else { rows - 1 }) * ars
-    var x = ai
+unsafe fun packRows<T, R: Int, S: Int>(a: Ptr<u8>, ai: Int, ars: Int, acs: Int, rows: Int, kn: Int, to: Ptr<u8>) {
+    require(rows >= 1 and rows <= R and ars >= 0 and acs >= 0 and ai >= 0, "a block is out of shape")
+    let d1 = (if rows > 1 { 1 } else { rows - 1 }) * ars * S
+    let d2 = (if rows > 2 { 2 } else { rows - 1 }) * ars * S
+    let d3 = (if rows > 3 { 3 } else { rows - 1 }) * ars * S
+    let d4 = (if rows > 4 { 4 } else { rows - 1 }) * ars * S
+    let d5 = (if rows > 5 { 5 } else { rows - 1 }) * ars * S
+    let d6 = (if rows > 6 { 6 } else { rows - 1 }) * ars * S
+    let d7 = (if rows > 7 { 7 } else { rows - 1 }) * ars * S
+    let d8 = (if rows > 8 { 8 } else { rows - 1 }) * ars * S
+    let d9 = (if rows > 9 { 9 } else { rows - 1 }) * ars * S
+    let d10 = (if rows > 10 { 10 } else { rows - 1 }) * ars * S
+    let d11 = (if rows > 11 { 11 } else { rows - 1 }) * ars * S
+    let d12 = (if rows > 12 { 12 } else { rows - 1 }) * ars * S
+    let d13 = (if rows > 13 { 13 } else { rows - 1 }) * ars * S
+    let d14 = (if rows > 14 { 14 } else { rows - 1 }) * ars * S
+    let d15 = (if rows > 15 { 15 } else { rows - 1 }) * ars * S
+    let d16 = (if rows > 16 { 16 } else { rows - 1 }) * ars * S
+    let d17 = (if rows > 17 { 17 } else { rows - 1 }) * ars * S
+    let d18 = (if rows > 18 { 18 } else { rows - 1 }) * ars * S
+    let d19 = (if rows > 19 { 19 } else { rows - 1 }) * ars * S
+    let d20 = (if rows > 20 { 20 } else { rows - 1 }) * ars * S
+    let d21 = (if rows > 21 { 21 } else { rows - 1 }) * ars * S
+    let d22 = (if rows > 22 { 22 } else { rows - 1 }) * ars * S
+    let d23 = (if rows > 23 { 23 } else { rows - 1 }) * ars * S
+    var x = unsafe { a.offset(ai * S) }
     var q = to
     for _ in 0..<kn {
         unsafe {
-            let v0: Simd<T, 1> = Simd.splat(a.getUnchecked(x))
+            let v0: Simd<T, 1> = Simd.loadPtr(x.cast<T>())
             v0.storePtr(q.offset(0 * S).cast<T>())
-            let v1: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d1)))
+            let v1: Simd<T, 1> = Simd.loadPtr(x.offset(d1).cast<T>())
             v1.storePtr(q.offset(1 * S).cast<T>())
-            let v2: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d2)))
+            let v2: Simd<T, 1> = Simd.loadPtr(x.offset(d2).cast<T>())
             v2.storePtr(q.offset(2 * S).cast<T>())
-            let v3: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d3)))
+            let v3: Simd<T, 1> = Simd.loadPtr(x.offset(d3).cast<T>())
             v3.storePtr(q.offset(3 * S).cast<T>())
-            let v4: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d4)))
+            let v4: Simd<T, 1> = Simd.loadPtr(x.offset(d4).cast<T>())
             v4.storePtr(q.offset(4 * S).cast<T>())
-            let v5: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d5)))
+            let v5: Simd<T, 1> = Simd.loadPtr(x.offset(d5).cast<T>())
             v5.storePtr(q.offset(5 * S).cast<T>())
             if R > 6 {
-                let v6: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d6)))
+                let v6: Simd<T, 1> = Simd.loadPtr(x.offset(d6).cast<T>())
                 v6.storePtr(q.offset(6 * S).cast<T>())
-                let v7: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d7)))
+                let v7: Simd<T, 1> = Simd.loadPtr(x.offset(d7).cast<T>())
                 v7.storePtr(q.offset(7 * S).cast<T>())
-                let v8: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d8)))
+                let v8: Simd<T, 1> = Simd.loadPtr(x.offset(d8).cast<T>())
                 v8.storePtr(q.offset(8 * S).cast<T>())
-                let v9: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d9)))
+                let v9: Simd<T, 1> = Simd.loadPtr(x.offset(d9).cast<T>())
                 v9.storePtr(q.offset(9 * S).cast<T>())
-                let v10: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d10)))
+                let v10: Simd<T, 1> = Simd.loadPtr(x.offset(d10).cast<T>())
                 v10.storePtr(q.offset(10 * S).cast<T>())
-                let v11: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d11)))
+                let v11: Simd<T, 1> = Simd.loadPtr(x.offset(d11).cast<T>())
                 v11.storePtr(q.offset(11 * S).cast<T>())
             }
             if R > 12 {
-                let v12: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d12)))
+                let v12: Simd<T, 1> = Simd.loadPtr(x.offset(d12).cast<T>())
                 v12.storePtr(q.offset(12 * S).cast<T>())
-                let v13: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d13)))
+                let v13: Simd<T, 1> = Simd.loadPtr(x.offset(d13).cast<T>())
                 v13.storePtr(q.offset(13 * S).cast<T>())
-                let v14: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d14)))
+                let v14: Simd<T, 1> = Simd.loadPtr(x.offset(d14).cast<T>())
                 v14.storePtr(q.offset(14 * S).cast<T>())
-                let v15: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d15)))
+                let v15: Simd<T, 1> = Simd.loadPtr(x.offset(d15).cast<T>())
                 v15.storePtr(q.offset(15 * S).cast<T>())
-                let v16: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d16)))
+                let v16: Simd<T, 1> = Simd.loadPtr(x.offset(d16).cast<T>())
                 v16.storePtr(q.offset(16 * S).cast<T>())
-                let v17: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d17)))
+                let v17: Simd<T, 1> = Simd.loadPtr(x.offset(d17).cast<T>())
                 v17.storePtr(q.offset(17 * S).cast<T>())
             }
             if R > 18 {
-                let v18: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d18)))
+                let v18: Simd<T, 1> = Simd.loadPtr(x.offset(d18).cast<T>())
                 v18.storePtr(q.offset(18 * S).cast<T>())
-                let v19: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d19)))
+                let v19: Simd<T, 1> = Simd.loadPtr(x.offset(d19).cast<T>())
                 v19.storePtr(q.offset(19 * S).cast<T>())
-                let v20: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d20)))
+                let v20: Simd<T, 1> = Simd.loadPtr(x.offset(d20).cast<T>())
                 v20.storePtr(q.offset(20 * S).cast<T>())
-                let v21: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d21)))
+                let v21: Simd<T, 1> = Simd.loadPtr(x.offset(d21).cast<T>())
                 v21.storePtr(q.offset(21 * S).cast<T>())
-                let v22: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d22)))
+                let v22: Simd<T, 1> = Simd.loadPtr(x.offset(d22).cast<T>())
                 v22.storePtr(q.offset(22 * S).cast<T>())
-                let v23: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d23)))
+                let v23: Simd<T, 1> = Simd.loadPtr(x.offset(d23).cast<T>())
                 v23.storePtr(q.offset(23 * S).cast<T>())
             }
             q = q.offset(R * S)
         }
-        x = x.wrappingAdd(acs)
+        x = unsafe { x.offset(acs * S) }
     }
 }
 
@@ -3908,6 +4194,7 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     load: Bool,
     zero: T,
     size: Int,
+    float: Bool,
 ) {
     let workers = Int(unsafe { dovy_rt_worker_count() })
     let each = m * n * k
@@ -3945,22 +4232,26 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     // A buffer of its own, which the products write in place.
     c[0] = c[0]
     let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
-    if parts < 2 or each >= TASK_WORK {
-        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, load, zero, size, workers) }
+    // Whole products as the parts of one parallel loop, unless there are
+    // too few of them to go round and each is large enough to be shared
+    // out by rows itself.
+    let byPart = stacks * each / PART_WORK
+    let wanted = workers * PARTS_EACH
+    let fewest = if wanted < byPart { wanted } else { byPart }
+    let shared = if stacks < fewest { stacks } else { fewest }
+    if workers < 2 or shared < 2 or (each >= TASK_WORK and stacks < 2 * workers) {
+        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, load, zero, size, float, workers) }
     } else {
-        var tasks = List<Task<Unit>>()
-        var s0 = 0
-        while s0 < stacks {
-            let s1 = if s0 + per < stacks { s0 + per } else { stacks }
-            let first = s0
-            tasks.add(async {
-                unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, first, s1, base, m, k, n, load, zero, size, 1) }
-            })
-            s0 = s1
+        let r = batch.count
+        var aStarts: List<Int> = []
+        var bStarts: List<Int> = []
+        for st in 0..<stacks {
+            let (ao, bo) = stackStarts(st, batch, aStart, aSteps, bStart, bSteps)
+            aStarts.add(ao)
+            bStarts.add(bo)
         }
-        for t in tasks {
-            await t
-        }
+        let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
+        unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, load, zero, size, float, (stacks + shared - 1) / shared) }
     }
     unsafe { __bufferRelease(base) }
 }
@@ -4029,13 +4320,14 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     load: Bool,
     zero: T,
     size: Int,
+    float: Bool,
     parts: Int,
 ) {
     let r = batch.count
     for s in from..<until {
         let (ao, bo) = stackStarts(s, batch, aStart, aSteps, bStart, bSteps)
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(s * m * n * size), n, m, k, n, load, zero, size, parts) }
+        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(s * m * n * size), n, m, k, n, load, zero, size, float, parts) }
     }
 }
 
@@ -4501,7 +4793,7 @@ unsafe fun tileA<T: Add + Sub + Mul + Div, N: Int, R: Int, S: Int>(
 // registers, 6 where it has 16 (24 and 12 rows of one register for a
 // narrow `c`): 24 or 12 sums in flight.
 unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
-    a: List<T>,
+    a: Ptr<u8>,
     ao: Int,
     ars: Int,
     acs: Int,
@@ -4517,33 +4809,31 @@ unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     zero: T,
     size: Int,
 ) {
-    // Checked once here, so the loop below reads `a` without checks.
-    let last = if kn > 0 { (rows - 1) * ars + (kn - 1) * acs } else { 0 }
+    // The caller checks that the rows of `a` are there.
     require(rows >= 1 and rows <= R and ars >= 0 and acs >= 0 and brs >= 0 and kn >= 0, "a tile is out of shape")
-    require(ao >= 0 and ao + last < a.count, "a block is short")
-    let d1 = (if rows > 1 { 1 } else { rows - 1 }) * ars
-    let d2 = (if rows > 2 { 2 } else { rows - 1 }) * ars
-    let d3 = (if rows > 3 { 3 } else { rows - 1 }) * ars
-    let d4 = (if rows > 4 { 4 } else { rows - 1 }) * ars
-    let d5 = (if rows > 5 { 5 } else { rows - 1 }) * ars
-    let d6 = (if rows > 6 { 6 } else { rows - 1 }) * ars
-    let d7 = (if rows > 7 { 7 } else { rows - 1 }) * ars
-    let d8 = (if rows > 8 { 8 } else { rows - 1 }) * ars
-    let d9 = (if rows > 9 { 9 } else { rows - 1 }) * ars
-    let d10 = (if rows > 10 { 10 } else { rows - 1 }) * ars
-    let d11 = (if rows > 11 { 11 } else { rows - 1 }) * ars
-    let d12 = (if rows > 12 { 12 } else { rows - 1 }) * ars
-    let d13 = (if rows > 13 { 13 } else { rows - 1 }) * ars
-    let d14 = (if rows > 14 { 14 } else { rows - 1 }) * ars
-    let d15 = (if rows > 15 { 15 } else { rows - 1 }) * ars
-    let d16 = (if rows > 16 { 16 } else { rows - 1 }) * ars
-    let d17 = (if rows > 17 { 17 } else { rows - 1 }) * ars
-    let d18 = (if rows > 18 { 18 } else { rows - 1 }) * ars
-    let d19 = (if rows > 19 { 19 } else { rows - 1 }) * ars
-    let d20 = (if rows > 20 { 20 } else { rows - 1 }) * ars
-    let d21 = (if rows > 21 { 21 } else { rows - 1 }) * ars
-    let d22 = (if rows > 22 { 22 } else { rows - 1 }) * ars
-    let d23 = (if rows > 23 { 23 } else { rows - 1 }) * ars
+    let d1 = (if rows > 1 { 1 } else { rows - 1 }) * ars * size
+    let d2 = (if rows > 2 { 2 } else { rows - 1 }) * ars * size
+    let d3 = (if rows > 3 { 3 } else { rows - 1 }) * ars * size
+    let d4 = (if rows > 4 { 4 } else { rows - 1 }) * ars * size
+    let d5 = (if rows > 5 { 5 } else { rows - 1 }) * ars * size
+    let d6 = (if rows > 6 { 6 } else { rows - 1 }) * ars * size
+    let d7 = (if rows > 7 { 7 } else { rows - 1 }) * ars * size
+    let d8 = (if rows > 8 { 8 } else { rows - 1 }) * ars * size
+    let d9 = (if rows > 9 { 9 } else { rows - 1 }) * ars * size
+    let d10 = (if rows > 10 { 10 } else { rows - 1 }) * ars * size
+    let d11 = (if rows > 11 { 11 } else { rows - 1 }) * ars * size
+    let d12 = (if rows > 12 { 12 } else { rows - 1 }) * ars * size
+    let d13 = (if rows > 13 { 13 } else { rows - 1 }) * ars * size
+    let d14 = (if rows > 14 { 14 } else { rows - 1 }) * ars * size
+    let d15 = (if rows > 15 { 15 } else { rows - 1 }) * ars * size
+    let d16 = (if rows > 16 { 16 } else { rows - 1 }) * ars * size
+    let d17 = (if rows > 17 { 17 } else { rows - 1 }) * ars * size
+    let d18 = (if rows > 18 { 18 } else { rows - 1 }) * ars * size
+    let d19 = (if rows > 19 { 19 } else { rows - 1 }) * ars * size
+    let d20 = (if rows > 20 { 20 } else { rows - 1 }) * ars * size
+    let d21 = (if rows > 21 { 21 } else { rows - 1 }) * ars * size
+    let d22 = (if rows > 22 { 22 } else { rows - 1 }) * ars * size
+    let d23 = (if rows > 23 { 23 } else { rows - 1 }) * ars * size
     let width = N * size
     // The next tile's rows, fetched while this one is summed, so that
     // its loads below do not wait on memory.
@@ -4811,7 +5101,8 @@ unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     // The rows of `b` a few steps ahead are fetched as it goes: it
     // comes from the second cache, faster than it would by itself.
     let ahead = AHEAD * brs
-    var x = ao
+    let step = acs * size
+    var x = unsafe { a.offset(ao * size) }
     var pb = b
     for _ in 0..<kn {
         unsafe {
@@ -4820,61 +5111,85 @@ unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
             if width > 64 {
                 pb.offset(ahead + 64).prefetch()
             }
-            let s0: Simd<T, N> = Simd.splat(a.getUnchecked(x))
+            let a0: Simd<T, 1> = Simd.loadPtr(x.cast<T>())
+            let s0: Simd<T, N> = Simd.splat(a0.get(0))
             c0 = if fused { v.fma(s0, c0) } else { c0 + v * s0 }
-            let s1: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d1)))
+            let a1: Simd<T, 1> = Simd.loadPtr(x.offset(d1).cast<T>())
+            let s1: Simd<T, N> = Simd.splat(a1.get(0))
             c1 = if fused { v.fma(s1, c1) } else { c1 + v * s1 }
-            let s2: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d2)))
+            let a2: Simd<T, 1> = Simd.loadPtr(x.offset(d2).cast<T>())
+            let s2: Simd<T, N> = Simd.splat(a2.get(0))
             c2 = if fused { v.fma(s2, c2) } else { c2 + v * s2 }
-            let s3: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d3)))
+            let a3: Simd<T, 1> = Simd.loadPtr(x.offset(d3).cast<T>())
+            let s3: Simd<T, N> = Simd.splat(a3.get(0))
             c3 = if fused { v.fma(s3, c3) } else { c3 + v * s3 }
-            let s4: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d4)))
+            let a4: Simd<T, 1> = Simd.loadPtr(x.offset(d4).cast<T>())
+            let s4: Simd<T, N> = Simd.splat(a4.get(0))
             c4 = if fused { v.fma(s4, c4) } else { c4 + v * s4 }
-            let s5: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d5)))
+            let a5: Simd<T, 1> = Simd.loadPtr(x.offset(d5).cast<T>())
+            let s5: Simd<T, N> = Simd.splat(a5.get(0))
             c5 = if fused { v.fma(s5, c5) } else { c5 + v * s5 }
             if R > 6 {
-                let s6: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d6)))
+                let a6: Simd<T, 1> = Simd.loadPtr(x.offset(d6).cast<T>())
+                let s6: Simd<T, N> = Simd.splat(a6.get(0))
                 c6 = if fused { v.fma(s6, c6) } else { c6 + v * s6 }
-                let s7: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d7)))
+                let a7: Simd<T, 1> = Simd.loadPtr(x.offset(d7).cast<T>())
+                let s7: Simd<T, N> = Simd.splat(a7.get(0))
                 c7 = if fused { v.fma(s7, c7) } else { c7 + v * s7 }
-                let s8: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d8)))
+                let a8: Simd<T, 1> = Simd.loadPtr(x.offset(d8).cast<T>())
+                let s8: Simd<T, N> = Simd.splat(a8.get(0))
                 c8 = if fused { v.fma(s8, c8) } else { c8 + v * s8 }
-                let s9: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d9)))
+                let a9: Simd<T, 1> = Simd.loadPtr(x.offset(d9).cast<T>())
+                let s9: Simd<T, N> = Simd.splat(a9.get(0))
                 c9 = if fused { v.fma(s9, c9) } else { c9 + v * s9 }
-                let s10: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d10)))
+                let a10: Simd<T, 1> = Simd.loadPtr(x.offset(d10).cast<T>())
+                let s10: Simd<T, N> = Simd.splat(a10.get(0))
                 c10 = if fused { v.fma(s10, c10) } else { c10 + v * s10 }
-                let s11: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d11)))
+                let a11: Simd<T, 1> = Simd.loadPtr(x.offset(d11).cast<T>())
+                let s11: Simd<T, N> = Simd.splat(a11.get(0))
                 c11 = if fused { v.fma(s11, c11) } else { c11 + v * s11 }
             }
             if R > 12 {
-                let s12: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d12)))
+                let a12: Simd<T, 1> = Simd.loadPtr(x.offset(d12).cast<T>())
+                let s12: Simd<T, N> = Simd.splat(a12.get(0))
                 c12 = if fused { v.fma(s12, c12) } else { c12 + v * s12 }
-                let s13: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d13)))
+                let a13: Simd<T, 1> = Simd.loadPtr(x.offset(d13).cast<T>())
+                let s13: Simd<T, N> = Simd.splat(a13.get(0))
                 c13 = if fused { v.fma(s13, c13) } else { c13 + v * s13 }
-                let s14: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d14)))
+                let a14: Simd<T, 1> = Simd.loadPtr(x.offset(d14).cast<T>())
+                let s14: Simd<T, N> = Simd.splat(a14.get(0))
                 c14 = if fused { v.fma(s14, c14) } else { c14 + v * s14 }
-                let s15: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d15)))
+                let a15: Simd<T, 1> = Simd.loadPtr(x.offset(d15).cast<T>())
+                let s15: Simd<T, N> = Simd.splat(a15.get(0))
                 c15 = if fused { v.fma(s15, c15) } else { c15 + v * s15 }
-                let s16: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d16)))
+                let a16: Simd<T, 1> = Simd.loadPtr(x.offset(d16).cast<T>())
+                let s16: Simd<T, N> = Simd.splat(a16.get(0))
                 c16 = if fused { v.fma(s16, c16) } else { c16 + v * s16 }
-                let s17: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d17)))
+                let a17: Simd<T, 1> = Simd.loadPtr(x.offset(d17).cast<T>())
+                let s17: Simd<T, N> = Simd.splat(a17.get(0))
                 c17 = if fused { v.fma(s17, c17) } else { c17 + v * s17 }
             }
             if R > 18 {
-                let s18: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d18)))
+                let a18: Simd<T, 1> = Simd.loadPtr(x.offset(d18).cast<T>())
+                let s18: Simd<T, N> = Simd.splat(a18.get(0))
                 c18 = if fused { v.fma(s18, c18) } else { c18 + v * s18 }
-                let s19: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d19)))
+                let a19: Simd<T, 1> = Simd.loadPtr(x.offset(d19).cast<T>())
+                let s19: Simd<T, N> = Simd.splat(a19.get(0))
                 c19 = if fused { v.fma(s19, c19) } else { c19 + v * s19 }
-                let s20: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d20)))
+                let a20: Simd<T, 1> = Simd.loadPtr(x.offset(d20).cast<T>())
+                let s20: Simd<T, N> = Simd.splat(a20.get(0))
                 c20 = if fused { v.fma(s20, c20) } else { c20 + v * s20 }
-                let s21: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d21)))
+                let a21: Simd<T, 1> = Simd.loadPtr(x.offset(d21).cast<T>())
+                let s21: Simd<T, N> = Simd.splat(a21.get(0))
                 c21 = if fused { v.fma(s21, c21) } else { c21 + v * s21 }
-                let s22: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d22)))
+                let a22: Simd<T, 1> = Simd.loadPtr(x.offset(d22).cast<T>())
+                let s22: Simd<T, N> = Simd.splat(a22.get(0))
                 c22 = if fused { v.fma(s22, c22) } else { c22 + v * s22 }
-                let s23: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d23)))
+                let a23: Simd<T, 1> = Simd.loadPtr(x.offset(d23).cast<T>())
+                let s23: Simd<T, N> = Simd.splat(a23.get(0))
                 c23 = if fused { v.fma(s23, c23) } else { c23 + v * s23 }
             }
-            x = x.wrappingAdd(acs)
+            x = x.offset(step)
             pb = pb.offset(brs)
         }
     }
