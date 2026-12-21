@@ -1018,3 +1018,20 @@ Checks for this entry: dev conformance `autodiff,ml_,tensor,parallel,
 task,channel,quote` passed; release `autodiff_tensor,ml_attention,
 ml_transformer,parallel_loop` passed; `dovy_hir` unit tests 29 passed;
 self-hosted comparison of written members passed.
+
+## 2026-12-21: copies of views on the parallel loop
+
+`gathered` (what `contiguous`, and any kernel given a transposed view,
+copy through: the split and merge of attention heads) ran on one
+thread. For `f32` views from 64 Ki elements it now gives each position
+along the first axis to the parallel loop; a transposed matrix keeps
+its tiled copy. Same bytes as before on 1 and 4 threads (a program
+comparing digests of eight views with the old binary).
+
+`bench/ai/large`, alternated, quiet machine: step 0.57-0.61 s before,
+0.52-0.59 s after; PyTorch the same hour 0.52-0.55 s. Small
+transformer unchanged within noise (batch inference 3.3-4.1 ms both).
+
+Checks: dev conformance `tensor,ml_,autodiff,learn` passed; release
+`ml_attention,ml_transformer,tensor_matmul,autodiff_tensor,ml_norm`
+passed.
