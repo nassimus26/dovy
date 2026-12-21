@@ -5,7 +5,7 @@
 // Vulkan device there is (lavapipe in the cloud). Without one the tests
 // say so and pass.
 
-import ui.{Color, Op, Rect, Image, Icons, Weight}
+import ui.{Color, Op, Rect, Image, Icons, Weight, Window}
 
 // The device, or null with a note when there is none.
 fun gpuOrSkip(): Gpu? {
@@ -201,6 +201,45 @@ test "clips on the GPU nest and cut every kind of operation where the reference 
         let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
         print("clips at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
         assert(d.most <= 1)
+    }
+    r.close()
+    gpu.close()
+}
+
+test "frames drawn again only where they changed are a whole frame's pixels, and a frame with no change is not submitted" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let win = Window("damage") {}
+    let paper = Op.Fill(Rect(0, 0, 300, 160), Color(255, 255, 255, 255))
+    let frame = { x: f32, label: String ->
+        [
+            paper,
+            Op.Fill(Rect(x, 20, 60, 30), Color(30, 90, 200, 255)),
+            Op.Stroke(Rect(200, 20, 80, 40), Color(0, 0, 0, 255), 2),
+            Op.Glyphs(20, 100, label, 14, Color(20, 20, 20, 255)),
+            Op.Text(160, 120, "kept as it was", 14, Weight.Regular, Color(0, 120, 0, 255)),
+        ]
+    }
+    for scale in [f32(1), f32(1.5)] {
+        let t = Target.open(gpu, Int((300 * scale).ceil()), Int((160 * scale).ceil())).ok() ?? fail("no target")
+        r.draw(t, frame(10, "Clicked 0"), scale, win).ok() ?? fail("draw failed")
+        assert(r.frame.damage == null)
+        let steps: List<(f32, String)> = [(14, "Clicked 0"), (14, "Clicked 1"), (40, "Clicked 12")]
+        for (x, label) in steps {
+            let ops = frame(x, label)
+            r.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            assert(r.frame.damage != null)
+            let g = t.read().ok() ?? fail("read failed")
+            let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+            print("damage at $scale: ${d.pixels} pixels differ")
+            assert(d.pixels == 0)
+        }
+        // The same list once more: nothing submitted.
+        let before = gpu.submissions
+        r.draw(t, frame(40, "Clicked 12"), scale, win).ok() ?? fail("draw failed")
+        assert(r.frame.kept)
+        assert(gpu.submissions == before)
+        t.close()
     }
     r.close()
     gpu.close()

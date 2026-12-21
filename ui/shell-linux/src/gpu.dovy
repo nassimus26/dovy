@@ -14,7 +14,9 @@
 
 @When(feature = "uivulkan")
 import uivulkan.{Gpu, Target, Renderer, Swapchain}
-import ui.{Window, Image, Op, displayList}
+import ui.{Window, Image}
+@When(feature = "uivulkan")
+import ui.{Op, displayList}
 import os
 
 // Whether this run asks for the GPU renderer.
@@ -74,11 +76,14 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
         }
         let into = target ?? return false
         let ops: List<Op> = window.displayList()
-        if renderer.show(into, to, ops, scale) is Err {
+        if renderer.show(into, to, ops, scale, window) is Err {
             printError("dovy-ui: a Vulkan frame failed, drawing on the CPU")
             return false
         }
-        frames += 1
+        // A frame where nothing changed was neither drawn nor presented.
+        if not renderer.frame.kept {
+            frames += 1
+        }
         return true
     }
 
@@ -129,7 +134,9 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
             chain = null
             return false
         }
-        presentedDirect += 1
+        if not renderer.frame.kept {
+            presentedDirect += 1
+        }
         lastDirect = true
         return true
     }

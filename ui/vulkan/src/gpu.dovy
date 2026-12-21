@@ -39,8 +39,11 @@ pub class Gpu {
     /// The window-system extensions of the instance, among
     /// `VK_KHR_surface`, `VK_KHR_xlib_surface` and `VK_KHR_wayland_surface`.
     pub var surfaces: List<String> = []
-    /// Whether the device presents to windows (`VK_KHR_swapchain`).
+    /// Whether the device presents to windows (`VK_KHR_swapchain`), and
+    /// tells them which part of a frame changed
+    /// (`VK_KHR_incremental_present`).
     pub var swapchains: Bool = false
+    pub var incrementalPresent: Bool = false
     /// What went between the CPU and the GPU so far, for benchmarks:
     /// submissions to the queue, bytes the CPU wrote for the GPU
     /// (vertices, lines, textures) and bytes read back from it.
@@ -113,10 +116,19 @@ pub class Gpu {
         // One queue.
         let priority = Raw(4).f32At(0, 1)
         let queueInfo = Raw(40).u32At(0, ST_DEVICE_QUEUE_CREATE_INFO).u32At(20, family).u32At(24, 1).ptrAt(32, priority.at)
-        swapchains = surfaces.contains("VK_KHR_surface") and deviceExtensions(physical).contains("VK_KHR_swapchain")
-        let deviceNames = cStrings(if swapchains then ["VK_KHR_swapchain"] else [])
+        let offered = deviceExtensions(physical)
+        swapchains = surfaces.contains("VK_KHR_surface") and offered.contains("VK_KHR_swapchain")
+        incrementalPresent = swapchains and offered.contains("VK_KHR_incremental_present")
+        var wanted: List<String> = []
+        if swapchains {
+            wanted.add("VK_KHR_swapchain")
+        }
+        if incrementalPresent {
+            wanted.add("VK_KHR_incremental_present")
+        }
+        let deviceNames = cStrings(wanted)
         let deviceInfo = Raw(72).u32At(0, ST_DEVICE_CREATE_INFO).u32At(20, 1).ptrAt(24, queueInfo.at)
-            .u32At(48, if swapchains then 1 else 0).ptrAt(56, deviceNames.at)
+            .u32At(48, u32(wanted.count)).ptrAt(56, deviceNames.at)
         check("vkCreateDevice", unsafe { vkCreateDevice(physical, deviceInfo.at, null, out.at) })?
         device = out.readU64(0)
         unsafe {

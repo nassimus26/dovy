@@ -6,6 +6,8 @@
 // server shows. A frame drawn into a `Target` is copied into the next
 // image on the GPU and presented, without coming back to the CPU.
 
+import ui.{GpuClip}
+
 /// Images a window shows, presented in turn.
 pub class Swapchain(pub gpu: Gpu) {
     internal var surface: u64 = 0
@@ -20,8 +22,10 @@ pub class Swapchain(pub gpu: Gpu) {
     /// The size of the images, in pixels.
     pub var width: Int = 0
     pub var height: Int = 0
-    /// How many frames were presented.
+    /// How many frames were presented, and how many of them with only
+    /// their damage given to the window system.
     pub var presented: Int = 0
+    pub var damaged: Int = 0
 
     /// A swapchain for the X11 window `window` of the Xlib `display`.
     pub static fun xlib(gpu: Gpu, display: Ptr<Unit>?, window: u64, width: Int, height: Int): Result<Swapchain, VulkanError> {
@@ -241,14 +245,33 @@ pub class Swapchain(pub gpu: Gpu) {
 
     // Presents image `index` once its frame is done on the GPU (its `done`
     // semaphore): the CPU does not wait.
-    internal fun queuePresent(index: Int): Result<Unit, VulkanError> {
+    // With `damage`, the window system is told only that box changed
+    // (VK_KHR_incremental_present, when the device has it: on Wayland it
+    // becomes wl_surface.damage_buffer).
+    internal fun queuePresent(index: Int, damage: GpuClip? = null): Result<Unit, VulkanError> {
         let chains = Raw(8).u64At(0, swapchain)
         let indices = Raw(4).u32At(0, u32(index))
         let waits = Raw(8).u64At(0, done[index])
         let info = Raw(64).u32At(0, ST_PRESENT_INFO).u32At(16, 1).ptrAt(24, waits.at).u32At(32, 1).ptrAt(40, chains.at).ptrAt(48, indices.at)
+        let rect = Raw(20)
+        let region = Raw(16)
+        let regions = Raw(32)
+        if damage != null and gpu.incrementalPresent {
+            let w = min(damage.x1, width) - damage.x0
+            let h = min(damage.y1, height) - damage.y0
+            if w > 0 and h > 0 {
+                rect.i32At(0, damage.x0).i32At(4, damage.y0).u32At(8, u32(w)).u32At(12, u32(h))
+                region.u32At(0, 1).ptrAt(8, rect.at)
+                regions.u32At(0, ST_PRESENT_REGIONS).u32At(16, 1).ptrAt(24, region.at)
+                info.ptrAt(8, regions.at)
+            }
+        }
         let r = Int(unsafe { vkQueuePresentKHR(gpu.queue, info.at) })
-        for raw in [chains, indices, waits, info] {
+        for raw in [chains, indices, waits, info, rect, region, regions] {
             raw.release()
+        }
+        if damage != null and gpu.incrementalPresent {
+            damaged += 1
         }
         if r == OUT_OF_DATE or r == SUBOPTIMAL {
             stale = true
