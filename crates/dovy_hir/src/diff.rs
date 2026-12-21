@@ -2803,9 +2803,8 @@ impl Writer<'_> {
                 continue;
             }
             let g = format!("__g{}", c.n);
-            let used: Vec<usize> = (0..c.positions.len())
-                .filter(|i| steps.iter().any(|l| mentions(l, &format!("{g}.{i}"))))
-                .collect();
+            let used: Vec<usize> =
+                (0..c.positions.len()).filter(|i| steps.iter().any(|l| mentions(l, &format!("{g}.{i}")))).collect();
             if used.is_empty() || used.len() == c.positions.len() {
                 continue;
             }
@@ -2822,7 +2821,11 @@ impl Writer<'_> {
             let old_ty = grads_type(&c.tys);
             let new_ty = grads_type(&used.iter().map(|&i| c.tys[i].clone()).collect::<Vec<_>>());
             let tuple = |z: Vec<&String>| {
-                if z.len() == 1 { z[0].clone() } else { format!("({})", z.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) }
+                if z.len() == 1 {
+                    z[0].clone()
+                } else {
+                    format!("({})", z.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                }
             };
             let old_zero = tuple(c.zeros.iter().collect());
             let new_zero = tuple(used.iter().map(|&i| &c.zeros[i]).collect());
