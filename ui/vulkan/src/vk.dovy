@@ -5,98 +5,245 @@
 // handles are pointers, the others integers; both pass the same way), and
 // the structures the API reads are laid out by hand in C's layout, their
 // offsets those of the Vulkan headers on 64-bit systems (`Raw`).
+//
+// The Vulkan loader (`libvulkan.so.1`) is opened at run time, and each
+// entry point looked up once, when first called: a program built with the
+// GPU renderer starts on a machine without Vulkan, and draws with the CPU
+// (`vulkanPresent`).
 
-@Foreign
-internal unsafe fun vkCreateInstance(info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+@Foreign("dlopen")
+internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
 
-@Foreign
-internal unsafe fun vkDestroyInstance(instance: u64, alloc: Ptr<u8>?)
+@Foreign("dlsym")
+internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
 
-@Foreign
-internal unsafe fun vkEnumeratePhysicalDevices(instance: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+// The address of `name` in the Vulkan loader (null without one), in a
+// slot of its own to be read as the function's type.
+internal fun vulkanSymbol(name: String): Ptr<u8> {
+    let slot = unsafe { calloc(1, 8) ?? fail("out of memory") }
+    let lib = unsafe { dlopen("libvulkan.so.1".toC(), 2) ?? dlopen("libvulkan.so".toC(), 2) }
+    if lib != null {
+        let at = unsafe { dlsym(lib, name.toC()) }
+        unsafe { slot.cast<Ptr<Unit>?>().write(at) }
+    }
+    return slot
+}
 
-@Foreign
-internal unsafe fun vkGetPhysicalDeviceProperties(gpu: u64, out: Ptr<u8>?)
+/// Whether a Vulkan loader is on this machine.
+pub fun vulkanPresent(): Bool = pCreateInstance != null
 
-@Foreign
-internal unsafe fun vkGetPhysicalDeviceQueueFamilyProperties(gpu: u64, count: Ptr<u8>?, out: Ptr<u8>?)
+internal type FnCreateInstance = @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateInstance: FnCreateInstance? = unsafe { vulkanSymbol("vkCreateInstance").cast<FnCreateInstance?>().read() }
+internal unsafe fun vkCreateInstance(info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateInstance ?? fail("no vkCreateInstance in the Vulkan library")
+    return unsafe { f(info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkGetPhysicalDeviceMemoryProperties(gpu: u64, out: Ptr<u8>?)
+internal type FnDestroyInstance = @Convention(C) (u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyInstance: FnDestroyInstance? = unsafe { vulkanSymbol("vkDestroyInstance").cast<FnDestroyInstance?>().read() }
+internal unsafe fun vkDestroyInstance(instance: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyInstance ?? fail("no vkDestroyInstance in the Vulkan library")
+    unsafe { f(instance, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCreateDevice(gpu: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnEnumeratePhysicalDevices = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pEnumeratePhysicalDevices: FnEnumeratePhysicalDevices? = unsafe { vulkanSymbol("vkEnumeratePhysicalDevices").cast<FnEnumeratePhysicalDevices?>().read() }
+internal unsafe fun vkEnumeratePhysicalDevices(instance: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pEnumeratePhysicalDevices ?? fail("no vkEnumeratePhysicalDevices in the Vulkan library")
+    return unsafe { f(instance, count, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyDevice(device: u64, alloc: Ptr<u8>?)
+internal type FnGetPhysicalDeviceProperties = @Convention(C) (u64, Ptr<u8>?) -> Unit
+internal lazy let pGetPhysicalDeviceProperties: FnGetPhysicalDeviceProperties? = unsafe { vulkanSymbol("vkGetPhysicalDeviceProperties").cast<FnGetPhysicalDeviceProperties?>().read() }
+internal unsafe fun vkGetPhysicalDeviceProperties(gpu: u64, out: Ptr<u8>?) {
+    let f = pGetPhysicalDeviceProperties ?? fail("no vkGetPhysicalDeviceProperties in the Vulkan library")
+    unsafe { f(gpu, out) }
+}
 
-@Foreign
-internal unsafe fun vkDeviceWaitIdle(device: u64): c.Int
+internal type FnGetPhysicalDeviceQueueFamilyProperties = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?) -> Unit
+internal lazy let pGetPhysicalDeviceQueueFamilyProperties: FnGetPhysicalDeviceQueueFamilyProperties? = unsafe { vulkanSymbol("vkGetPhysicalDeviceQueueFamilyProperties").cast<FnGetPhysicalDeviceQueueFamilyProperties?>().read() }
+internal unsafe fun vkGetPhysicalDeviceQueueFamilyProperties(gpu: u64, count: Ptr<u8>?, out: Ptr<u8>?) {
+    let f = pGetPhysicalDeviceQueueFamilyProperties ?? fail("no vkGetPhysicalDeviceQueueFamilyProperties in the Vulkan library")
+    unsafe { f(gpu, count, out) }
+}
 
-@Foreign
-internal unsafe fun vkGetDeviceQueue(device: u64, family: u32, index: u32, out: Ptr<u8>?)
+internal type FnGetPhysicalDeviceMemoryProperties = @Convention(C) (u64, Ptr<u8>?) -> Unit
+internal lazy let pGetPhysicalDeviceMemoryProperties: FnGetPhysicalDeviceMemoryProperties? = unsafe { vulkanSymbol("vkGetPhysicalDeviceMemoryProperties").cast<FnGetPhysicalDeviceMemoryProperties?>().read() }
+internal unsafe fun vkGetPhysicalDeviceMemoryProperties(gpu: u64, out: Ptr<u8>?) {
+    let f = pGetPhysicalDeviceMemoryProperties ?? fail("no vkGetPhysicalDeviceMemoryProperties in the Vulkan library")
+    unsafe { f(gpu, out) }
+}
 
-@Foreign
-internal unsafe fun vkCreateCommandPool(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateDevice = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateDevice: FnCreateDevice? = unsafe { vulkanSymbol("vkCreateDevice").cast<FnCreateDevice?>().read() }
+internal unsafe fun vkCreateDevice(gpu: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateDevice ?? fail("no vkCreateDevice in the Vulkan library")
+    return unsafe { f(gpu, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyCommandPool(device: u64, pool: u64, alloc: Ptr<u8>?)
+internal type FnDestroyDevice = @Convention(C) (u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyDevice: FnDestroyDevice? = unsafe { vulkanSymbol("vkDestroyDevice").cast<FnDestroyDevice?>().read() }
+internal unsafe fun vkDestroyDevice(device: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyDevice ?? fail("no vkDestroyDevice in the Vulkan library")
+    unsafe { f(device, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkAllocateCommandBuffers(device: u64, info: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnDeviceWaitIdle = @Convention(C) (u64) -> c.Int
+internal lazy let pDeviceWaitIdle: FnDeviceWaitIdle? = unsafe { vulkanSymbol("vkDeviceWaitIdle").cast<FnDeviceWaitIdle?>().read() }
+internal unsafe fun vkDeviceWaitIdle(device: u64): c.Int {
+    let f = pDeviceWaitIdle ?? fail("no vkDeviceWaitIdle in the Vulkan library")
+    return unsafe { f(device) }
+}
 
-@Foreign
-internal unsafe fun vkCreateImage(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnGetDeviceQueue = @Convention(C) (u64, u32, u32, Ptr<u8>?) -> Unit
+internal lazy let pGetDeviceQueue: FnGetDeviceQueue? = unsafe { vulkanSymbol("vkGetDeviceQueue").cast<FnGetDeviceQueue?>().read() }
+internal unsafe fun vkGetDeviceQueue(device: u64, family: u32, index: u32, out: Ptr<u8>?) {
+    let f = pGetDeviceQueue ?? fail("no vkGetDeviceQueue in the Vulkan library")
+    unsafe { f(device, family, index, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyImage(device: u64, image: u64, alloc: Ptr<u8>?)
+internal type FnCreateCommandPool = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateCommandPool: FnCreateCommandPool? = unsafe { vulkanSymbol("vkCreateCommandPool").cast<FnCreateCommandPool?>().read() }
+internal unsafe fun vkCreateCommandPool(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateCommandPool ?? fail("no vkCreateCommandPool in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkGetImageMemoryRequirements(device: u64, image: u64, out: Ptr<u8>?)
+internal type FnDestroyCommandPool = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyCommandPool: FnDestroyCommandPool? = unsafe { vulkanSymbol("vkDestroyCommandPool").cast<FnDestroyCommandPool?>().read() }
+internal unsafe fun vkDestroyCommandPool(device: u64, pool: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyCommandPool ?? fail("no vkDestroyCommandPool in the Vulkan library")
+    unsafe { f(device, pool, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkAllocateMemory(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnAllocateCommandBuffers = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pAllocateCommandBuffers: FnAllocateCommandBuffers? = unsafe { vulkanSymbol("vkAllocateCommandBuffers").cast<FnAllocateCommandBuffers?>().read() }
+internal unsafe fun vkAllocateCommandBuffers(device: u64, info: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pAllocateCommandBuffers ?? fail("no vkAllocateCommandBuffers in the Vulkan library")
+    return unsafe { f(device, info, out) }
+}
 
-@Foreign
-internal unsafe fun vkFreeMemory(device: u64, memory: u64, alloc: Ptr<u8>?)
+internal type FnCreateImage = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateImage: FnCreateImage? = unsafe { vulkanSymbol("vkCreateImage").cast<FnCreateImage?>().read() }
+internal unsafe fun vkCreateImage(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateImage ?? fail("no vkCreateImage in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkBindImageMemory(device: u64, image: u64, memory: u64, offset: u64): c.Int
+internal type FnDestroyImage = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyImage: FnDestroyImage? = unsafe { vulkanSymbol("vkDestroyImage").cast<FnDestroyImage?>().read() }
+internal unsafe fun vkDestroyImage(device: u64, image: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyImage ?? fail("no vkDestroyImage in the Vulkan library")
+    unsafe { f(device, image, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCreateImageView(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnGetImageMemoryRequirements = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pGetImageMemoryRequirements: FnGetImageMemoryRequirements? = unsafe { vulkanSymbol("vkGetImageMemoryRequirements").cast<FnGetImageMemoryRequirements?>().read() }
+internal unsafe fun vkGetImageMemoryRequirements(device: u64, image: u64, out: Ptr<u8>?) {
+    let f = pGetImageMemoryRequirements ?? fail("no vkGetImageMemoryRequirements in the Vulkan library")
+    unsafe { f(device, image, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyImageView(device: u64, view: u64, alloc: Ptr<u8>?)
+internal type FnAllocateMemory = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pAllocateMemory: FnAllocateMemory? = unsafe { vulkanSymbol("vkAllocateMemory").cast<FnAllocateMemory?>().read() }
+internal unsafe fun vkAllocateMemory(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pAllocateMemory ?? fail("no vkAllocateMemory in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkCreateBuffer(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnFreeMemory = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pFreeMemory: FnFreeMemory? = unsafe { vulkanSymbol("vkFreeMemory").cast<FnFreeMemory?>().read() }
+internal unsafe fun vkFreeMemory(device: u64, memory: u64, alloc: Ptr<u8>?) {
+    let f = pFreeMemory ?? fail("no vkFreeMemory in the Vulkan library")
+    unsafe { f(device, memory, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyBuffer(device: u64, buffer: u64, alloc: Ptr<u8>?)
+internal type FnBindImageMemory = @Convention(C) (u64, u64, u64, u64) -> c.Int
+internal lazy let pBindImageMemory: FnBindImageMemory? = unsafe { vulkanSymbol("vkBindImageMemory").cast<FnBindImageMemory?>().read() }
+internal unsafe fun vkBindImageMemory(device: u64, image: u64, memory: u64, offset: u64): c.Int {
+    let f = pBindImageMemory ?? fail("no vkBindImageMemory in the Vulkan library")
+    return unsafe { f(device, image, memory, offset) }
+}
 
-@Foreign
-internal unsafe fun vkGetBufferMemoryRequirements(device: u64, buffer: u64, out: Ptr<u8>?)
+internal type FnCreateImageView = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateImageView: FnCreateImageView? = unsafe { vulkanSymbol("vkCreateImageView").cast<FnCreateImageView?>().read() }
+internal unsafe fun vkCreateImageView(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateImageView ?? fail("no vkCreateImageView in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkBindBufferMemory(device: u64, buffer: u64, memory: u64, offset: u64): c.Int
+internal type FnDestroyImageView = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyImageView: FnDestroyImageView? = unsafe { vulkanSymbol("vkDestroyImageView").cast<FnDestroyImageView?>().read() }
+internal unsafe fun vkDestroyImageView(device: u64, view: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyImageView ?? fail("no vkDestroyImageView in the Vulkan library")
+    unsafe { f(device, view, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkMapMemory(device: u64, memory: u64, offset: u64, size: u64, flags: u32, out: Ptr<u8>?): c.Int
+internal type FnCreateBuffer = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateBuffer: FnCreateBuffer? = unsafe { vulkanSymbol("vkCreateBuffer").cast<FnCreateBuffer?>().read() }
+internal unsafe fun vkCreateBuffer(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateBuffer ?? fail("no vkCreateBuffer in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkUnmapMemory(device: u64, memory: u64)
+internal type FnDestroyBuffer = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyBuffer: FnDestroyBuffer? = unsafe { vulkanSymbol("vkDestroyBuffer").cast<FnDestroyBuffer?>().read() }
+internal unsafe fun vkDestroyBuffer(device: u64, buffer: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyBuffer ?? fail("no vkDestroyBuffer in the Vulkan library")
+    unsafe { f(device, buffer, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkBeginCommandBuffer(cmd: u64, info: Ptr<u8>?): c.Int
+internal type FnGetBufferMemoryRequirements = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pGetBufferMemoryRequirements: FnGetBufferMemoryRequirements? = unsafe { vulkanSymbol("vkGetBufferMemoryRequirements").cast<FnGetBufferMemoryRequirements?>().read() }
+internal unsafe fun vkGetBufferMemoryRequirements(device: u64, buffer: u64, out: Ptr<u8>?) {
+    let f = pGetBufferMemoryRequirements ?? fail("no vkGetBufferMemoryRequirements in the Vulkan library")
+    unsafe { f(device, buffer, out) }
+}
 
-@Foreign
-internal unsafe fun vkEndCommandBuffer(cmd: u64): c.Int
+internal type FnBindBufferMemory = @Convention(C) (u64, u64, u64, u64) -> c.Int
+internal lazy let pBindBufferMemory: FnBindBufferMemory? = unsafe { vulkanSymbol("vkBindBufferMemory").cast<FnBindBufferMemory?>().read() }
+internal unsafe fun vkBindBufferMemory(device: u64, buffer: u64, memory: u64, offset: u64): c.Int {
+    let f = pBindBufferMemory ?? fail("no vkBindBufferMemory in the Vulkan library")
+    return unsafe { f(device, buffer, memory, offset) }
+}
 
-@Foreign
-internal unsafe fun vkResetCommandBuffer(cmd: u64, flags: u32): c.Int
+internal type FnMapMemory = @Convention(C) (u64, u64, u64, u64, u32, Ptr<u8>?) -> c.Int
+internal lazy let pMapMemory: FnMapMemory? = unsafe { vulkanSymbol("vkMapMemory").cast<FnMapMemory?>().read() }
+internal unsafe fun vkMapMemory(device: u64, memory: u64, offset: u64, size: u64, flags: u32, out: Ptr<u8>?): c.Int {
+    let f = pMapMemory ?? fail("no vkMapMemory in the Vulkan library")
+    return unsafe { f(device, memory, offset, size, flags, out) }
+}
 
-@Foreign
+internal type FnUnmapMemory = @Convention(C) (u64, u64) -> Unit
+internal lazy let pUnmapMemory: FnUnmapMemory? = unsafe { vulkanSymbol("vkUnmapMemory").cast<FnUnmapMemory?>().read() }
+internal unsafe fun vkUnmapMemory(device: u64, memory: u64) {
+    let f = pUnmapMemory ?? fail("no vkUnmapMemory in the Vulkan library")
+    unsafe { f(device, memory) }
+}
+
+internal type FnBeginCommandBuffer = @Convention(C) (u64, Ptr<u8>?) -> c.Int
+internal lazy let pBeginCommandBuffer: FnBeginCommandBuffer? = unsafe { vulkanSymbol("vkBeginCommandBuffer").cast<FnBeginCommandBuffer?>().read() }
+internal unsafe fun vkBeginCommandBuffer(cmd: u64, info: Ptr<u8>?): c.Int {
+    let f = pBeginCommandBuffer ?? fail("no vkBeginCommandBuffer in the Vulkan library")
+    return unsafe { f(cmd, info) }
+}
+
+internal type FnEndCommandBuffer = @Convention(C) (u64) -> c.Int
+internal lazy let pEndCommandBuffer: FnEndCommandBuffer? = unsafe { vulkanSymbol("vkEndCommandBuffer").cast<FnEndCommandBuffer?>().read() }
+internal unsafe fun vkEndCommandBuffer(cmd: u64): c.Int {
+    let f = pEndCommandBuffer ?? fail("no vkEndCommandBuffer in the Vulkan library")
+    return unsafe { f(cmd) }
+}
+
+internal type FnResetCommandBuffer = @Convention(C) (u64, u32) -> c.Int
+internal lazy let pResetCommandBuffer: FnResetCommandBuffer? = unsafe { vulkanSymbol("vkResetCommandBuffer").cast<FnResetCommandBuffer?>().read() }
+internal unsafe fun vkResetCommandBuffer(cmd: u64, flags: u32): c.Int {
+    let f = pResetCommandBuffer ?? fail("no vkResetCommandBuffer in the Vulkan library")
+    return unsafe { f(cmd, flags) }
+}
+
+internal type FnCmdPipelineBarrier = @Convention(C) (u64, u32, u32, u32, u32, Ptr<u8>?, u32, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdPipelineBarrier: FnCmdPipelineBarrier? = unsafe { vulkanSymbol("vkCmdPipelineBarrier").cast<FnCmdPipelineBarrier?>().read() }
 internal unsafe fun vkCmdPipelineBarrier(
     cmd: u64,
     srcStage: u32,
@@ -108,96 +255,216 @@ internal unsafe fun vkCmdPipelineBarrier(
     buffers: Ptr<u8>?,
     imageCount: u32,
     images: Ptr<u8>?,
-)
+) {
+    let f = pCmdPipelineBarrier ?? fail("no vkCmdPipelineBarrier in the Vulkan library")
+    unsafe { f(cmd, srcStage, dstStage, deps, memoryCount, memory, bufferCount, buffers, imageCount, images) }
+}
 
-@Foreign
-internal unsafe fun vkCmdClearColorImage(cmd: u64, image: u64, layout: u32, color: Ptr<u8>?, count: u32, ranges: Ptr<u8>?)
+internal type FnCmdClearColorImage = @Convention(C) (u64, u64, u32, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdClearColorImage: FnCmdClearColorImage? = unsafe { vulkanSymbol("vkCmdClearColorImage").cast<FnCmdClearColorImage?>().read() }
+internal unsafe fun vkCmdClearColorImage(cmd: u64, image: u64, layout: u32, color: Ptr<u8>?, count: u32, ranges: Ptr<u8>?) {
+    let f = pCmdClearColorImage ?? fail("no vkCmdClearColorImage in the Vulkan library")
+    unsafe { f(cmd, image, layout, color, count, ranges) }
+}
 
-@Foreign
-internal unsafe fun vkCmdCopyImageToBuffer(cmd: u64, image: u64, layout: u32, buffer: u64, count: u32, regions: Ptr<u8>?)
+internal type FnCmdCopyImageToBuffer = @Convention(C) (u64, u64, u32, u64, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdCopyImageToBuffer: FnCmdCopyImageToBuffer? = unsafe { vulkanSymbol("vkCmdCopyImageToBuffer").cast<FnCmdCopyImageToBuffer?>().read() }
+internal unsafe fun vkCmdCopyImageToBuffer(cmd: u64, image: u64, layout: u32, buffer: u64, count: u32, regions: Ptr<u8>?) {
+    let f = pCmdCopyImageToBuffer ?? fail("no vkCmdCopyImageToBuffer in the Vulkan library")
+    unsafe { f(cmd, image, layout, buffer, count, regions) }
+}
 
-@Foreign
-internal unsafe fun vkCmdCopyBufferToImage(cmd: u64, buffer: u64, image: u64, layout: u32, count: u32, regions: Ptr<u8>?)
+internal type FnCmdCopyBufferToImage = @Convention(C) (u64, u64, u64, u32, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdCopyBufferToImage: FnCmdCopyBufferToImage? = unsafe { vulkanSymbol("vkCmdCopyBufferToImage").cast<FnCmdCopyBufferToImage?>().read() }
+internal unsafe fun vkCmdCopyBufferToImage(cmd: u64, buffer: u64, image: u64, layout: u32, count: u32, regions: Ptr<u8>?) {
+    let f = pCmdCopyBufferToImage ?? fail("no vkCmdCopyBufferToImage in the Vulkan library")
+    unsafe { f(cmd, buffer, image, layout, count, regions) }
+}
 
-@Foreign
-internal unsafe fun vkQueueSubmit(queue: u64, count: u32, submits: Ptr<u8>?, fence: u64): c.Int
+internal type FnQueueSubmit = @Convention(C) (u64, u32, Ptr<u8>?, u64) -> c.Int
+internal lazy let pQueueSubmit: FnQueueSubmit? = unsafe { vulkanSymbol("vkQueueSubmit").cast<FnQueueSubmit?>().read() }
+internal unsafe fun vkQueueSubmit(queue: u64, count: u32, submits: Ptr<u8>?, fence: u64): c.Int {
+    let f = pQueueSubmit ?? fail("no vkQueueSubmit in the Vulkan library")
+    return unsafe { f(queue, count, submits, fence) }
+}
 
-@Foreign
-internal unsafe fun vkQueueWaitIdle(queue: u64): c.Int
+internal type FnQueueWaitIdle = @Convention(C) (u64) -> c.Int
+internal lazy let pQueueWaitIdle: FnQueueWaitIdle? = unsafe { vulkanSymbol("vkQueueWaitIdle").cast<FnQueueWaitIdle?>().read() }
+internal unsafe fun vkQueueWaitIdle(queue: u64): c.Int {
+    let f = pQueueWaitIdle ?? fail("no vkQueueWaitIdle in the Vulkan library")
+    return unsafe { f(queue) }
+}
 
-@Foreign
-internal unsafe fun vkCreateRenderPass(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateRenderPass = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateRenderPass: FnCreateRenderPass? = unsafe { vulkanSymbol("vkCreateRenderPass").cast<FnCreateRenderPass?>().read() }
+internal unsafe fun vkCreateRenderPass(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateRenderPass ?? fail("no vkCreateRenderPass in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyRenderPass(device: u64, pass: u64, alloc: Ptr<u8>?)
+internal type FnDestroyRenderPass = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyRenderPass: FnDestroyRenderPass? = unsafe { vulkanSymbol("vkDestroyRenderPass").cast<FnDestroyRenderPass?>().read() }
+internal unsafe fun vkDestroyRenderPass(device: u64, pass: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyRenderPass ?? fail("no vkDestroyRenderPass in the Vulkan library")
+    unsafe { f(device, pass, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCreateFramebuffer(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateFramebuffer = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateFramebuffer: FnCreateFramebuffer? = unsafe { vulkanSymbol("vkCreateFramebuffer").cast<FnCreateFramebuffer?>().read() }
+internal unsafe fun vkCreateFramebuffer(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateFramebuffer ?? fail("no vkCreateFramebuffer in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyFramebuffer(device: u64, fb: u64, alloc: Ptr<u8>?)
+internal type FnDestroyFramebuffer = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyFramebuffer: FnDestroyFramebuffer? = unsafe { vulkanSymbol("vkDestroyFramebuffer").cast<FnDestroyFramebuffer?>().read() }
+internal unsafe fun vkDestroyFramebuffer(device: u64, fb: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyFramebuffer ?? fail("no vkDestroyFramebuffer in the Vulkan library")
+    unsafe { f(device, fb, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCreateShaderModule(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateShaderModule = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateShaderModule: FnCreateShaderModule? = unsafe { vulkanSymbol("vkCreateShaderModule").cast<FnCreateShaderModule?>().read() }
+internal unsafe fun vkCreateShaderModule(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateShaderModule ?? fail("no vkCreateShaderModule in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyShaderModule(device: u64, module: u64, alloc: Ptr<u8>?)
+internal type FnDestroyShaderModule = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyShaderModule: FnDestroyShaderModule? = unsafe { vulkanSymbol("vkDestroyShaderModule").cast<FnDestroyShaderModule?>().read() }
+internal unsafe fun vkDestroyShaderModule(device: u64, module: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyShaderModule ?? fail("no vkDestroyShaderModule in the Vulkan library")
+    unsafe { f(device, module, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCreatePipelineLayout(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreatePipelineLayout = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreatePipelineLayout: FnCreatePipelineLayout? = unsafe { vulkanSymbol("vkCreatePipelineLayout").cast<FnCreatePipelineLayout?>().read() }
+internal unsafe fun vkCreatePipelineLayout(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreatePipelineLayout ?? fail("no vkCreatePipelineLayout in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyPipelineLayout(device: u64, layout: u64, alloc: Ptr<u8>?)
+internal type FnDestroyPipelineLayout = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyPipelineLayout: FnDestroyPipelineLayout? = unsafe { vulkanSymbol("vkDestroyPipelineLayout").cast<FnDestroyPipelineLayout?>().read() }
+internal unsafe fun vkDestroyPipelineLayout(device: u64, layout: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyPipelineLayout ?? fail("no vkDestroyPipelineLayout in the Vulkan library")
+    unsafe { f(device, layout, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCreateGraphicsPipelines(device: u64, cache: u64, count: u32, infos: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateGraphicsPipelines = @Convention(C) (u64, u64, u32, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateGraphicsPipelines: FnCreateGraphicsPipelines? = unsafe { vulkanSymbol("vkCreateGraphicsPipelines").cast<FnCreateGraphicsPipelines?>().read() }
+internal unsafe fun vkCreateGraphicsPipelines(device: u64, cache: u64, count: u32, infos: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateGraphicsPipelines ?? fail("no vkCreateGraphicsPipelines in the Vulkan library")
+    return unsafe { f(device, cache, count, infos, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyPipeline(device: u64, pipeline: u64, alloc: Ptr<u8>?)
+internal type FnDestroyPipeline = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyPipeline: FnDestroyPipeline? = unsafe { vulkanSymbol("vkDestroyPipeline").cast<FnDestroyPipeline?>().read() }
+internal unsafe fun vkDestroyPipeline(device: u64, pipeline: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyPipeline ?? fail("no vkDestroyPipeline in the Vulkan library")
+    unsafe { f(device, pipeline, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCmdBeginRenderPass(cmd: u64, info: Ptr<u8>?, contents: u32)
+internal type FnCmdBeginRenderPass = @Convention(C) (u64, Ptr<u8>?, u32) -> Unit
+internal lazy let pCmdBeginRenderPass: FnCmdBeginRenderPass? = unsafe { vulkanSymbol("vkCmdBeginRenderPass").cast<FnCmdBeginRenderPass?>().read() }
+internal unsafe fun vkCmdBeginRenderPass(cmd: u64, info: Ptr<u8>?, contents: u32) {
+    let f = pCmdBeginRenderPass ?? fail("no vkCmdBeginRenderPass in the Vulkan library")
+    unsafe { f(cmd, info, contents) }
+}
 
-@Foreign
-internal unsafe fun vkCmdEndRenderPass(cmd: u64)
+internal type FnCmdEndRenderPass = @Convention(C) (u64) -> Unit
+internal lazy let pCmdEndRenderPass: FnCmdEndRenderPass? = unsafe { vulkanSymbol("vkCmdEndRenderPass").cast<FnCmdEndRenderPass?>().read() }
+internal unsafe fun vkCmdEndRenderPass(cmd: u64) {
+    let f = pCmdEndRenderPass ?? fail("no vkCmdEndRenderPass in the Vulkan library")
+    unsafe { f(cmd) }
+}
 
-@Foreign
-internal unsafe fun vkCmdBindPipeline(cmd: u64, point: u32, pipeline: u64)
+internal type FnCmdBindPipeline = @Convention(C) (u64, u32, u64) -> Unit
+internal lazy let pCmdBindPipeline: FnCmdBindPipeline? = unsafe { vulkanSymbol("vkCmdBindPipeline").cast<FnCmdBindPipeline?>().read() }
+internal unsafe fun vkCmdBindPipeline(cmd: u64, point: u32, pipeline: u64) {
+    let f = pCmdBindPipeline ?? fail("no vkCmdBindPipeline in the Vulkan library")
+    unsafe { f(cmd, point, pipeline) }
+}
 
-@Foreign
-internal unsafe fun vkCmdBindVertexBuffers(cmd: u64, first: u32, count: u32, buffers: Ptr<u8>?, offsets: Ptr<u8>?)
+internal type FnCmdBindVertexBuffers = @Convention(C) (u64, u32, u32, Ptr<u8>?, Ptr<u8>?) -> Unit
+internal lazy let pCmdBindVertexBuffers: FnCmdBindVertexBuffers? = unsafe { vulkanSymbol("vkCmdBindVertexBuffers").cast<FnCmdBindVertexBuffers?>().read() }
+internal unsafe fun vkCmdBindVertexBuffers(cmd: u64, first: u32, count: u32, buffers: Ptr<u8>?, offsets: Ptr<u8>?) {
+    let f = pCmdBindVertexBuffers ?? fail("no vkCmdBindVertexBuffers in the Vulkan library")
+    unsafe { f(cmd, first, count, buffers, offsets) }
+}
 
-@Foreign
-internal unsafe fun vkCmdPushConstants(cmd: u64, layout: u64, stages: u32, offset: u32, size: u32, values: Ptr<u8>?)
+internal type FnCmdPushConstants = @Convention(C) (u64, u64, u32, u32, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdPushConstants: FnCmdPushConstants? = unsafe { vulkanSymbol("vkCmdPushConstants").cast<FnCmdPushConstants?>().read() }
+internal unsafe fun vkCmdPushConstants(cmd: u64, layout: u64, stages: u32, offset: u32, size: u32, values: Ptr<u8>?) {
+    let f = pCmdPushConstants ?? fail("no vkCmdPushConstants in the Vulkan library")
+    unsafe { f(cmd, layout, stages, offset, size, values) }
+}
 
-@Foreign
-internal unsafe fun vkCmdSetViewport(cmd: u64, first: u32, count: u32, viewports: Ptr<u8>?)
+internal type FnCmdSetViewport = @Convention(C) (u64, u32, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdSetViewport: FnCmdSetViewport? = unsafe { vulkanSymbol("vkCmdSetViewport").cast<FnCmdSetViewport?>().read() }
+internal unsafe fun vkCmdSetViewport(cmd: u64, first: u32, count: u32, viewports: Ptr<u8>?) {
+    let f = pCmdSetViewport ?? fail("no vkCmdSetViewport in the Vulkan library")
+    unsafe { f(cmd, first, count, viewports) }
+}
 
-@Foreign
-internal unsafe fun vkCmdSetScissor(cmd: u64, first: u32, count: u32, rects: Ptr<u8>?)
+internal type FnCmdSetScissor = @Convention(C) (u64, u32, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdSetScissor: FnCmdSetScissor? = unsafe { vulkanSymbol("vkCmdSetScissor").cast<FnCmdSetScissor?>().read() }
+internal unsafe fun vkCmdSetScissor(cmd: u64, first: u32, count: u32, rects: Ptr<u8>?) {
+    let f = pCmdSetScissor ?? fail("no vkCmdSetScissor in the Vulkan library")
+    unsafe { f(cmd, first, count, rects) }
+}
 
-@Foreign
-internal unsafe fun vkCmdDraw(cmd: u64, vertices: u32, instances: u32, firstVertex: u32, firstInstance: u32)
+internal type FnCmdDraw = @Convention(C) (u64, u32, u32, u32, u32) -> Unit
+internal lazy let pCmdDraw: FnCmdDraw? = unsafe { vulkanSymbol("vkCmdDraw").cast<FnCmdDraw?>().read() }
+internal unsafe fun vkCmdDraw(cmd: u64, vertices: u32, instances: u32, firstVertex: u32, firstInstance: u32) {
+    let f = pCmdDraw ?? fail("no vkCmdDraw in the Vulkan library")
+    unsafe { f(cmd, vertices, instances, firstVertex, firstInstance) }
+}
 
-@Foreign
-internal unsafe fun vkCreateDescriptorSetLayout(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateDescriptorSetLayout = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateDescriptorSetLayout: FnCreateDescriptorSetLayout? = unsafe { vulkanSymbol("vkCreateDescriptorSetLayout").cast<FnCreateDescriptorSetLayout?>().read() }
+internal unsafe fun vkCreateDescriptorSetLayout(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateDescriptorSetLayout ?? fail("no vkCreateDescriptorSetLayout in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyDescriptorSetLayout(device: u64, layout: u64, alloc: Ptr<u8>?)
+internal type FnDestroyDescriptorSetLayout = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyDescriptorSetLayout: FnDestroyDescriptorSetLayout? = unsafe { vulkanSymbol("vkDestroyDescriptorSetLayout").cast<FnDestroyDescriptorSetLayout?>().read() }
+internal unsafe fun vkDestroyDescriptorSetLayout(device: u64, layout: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyDescriptorSetLayout ?? fail("no vkDestroyDescriptorSetLayout in the Vulkan library")
+    unsafe { f(device, layout, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkCreateDescriptorPool(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateDescriptorPool = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateDescriptorPool: FnCreateDescriptorPool? = unsafe { vulkanSymbol("vkCreateDescriptorPool").cast<FnCreateDescriptorPool?>().read() }
+internal unsafe fun vkCreateDescriptorPool(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateDescriptorPool ?? fail("no vkCreateDescriptorPool in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyDescriptorPool(device: u64, pool: u64, alloc: Ptr<u8>?)
+internal type FnDestroyDescriptorPool = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyDescriptorPool: FnDestroyDescriptorPool? = unsafe { vulkanSymbol("vkDestroyDescriptorPool").cast<FnDestroyDescriptorPool?>().read() }
+internal unsafe fun vkDestroyDescriptorPool(device: u64, pool: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyDescriptorPool ?? fail("no vkDestroyDescriptorPool in the Vulkan library")
+    unsafe { f(device, pool, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkAllocateDescriptorSets(device: u64, info: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnAllocateDescriptorSets = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pAllocateDescriptorSets: FnAllocateDescriptorSets? = unsafe { vulkanSymbol("vkAllocateDescriptorSets").cast<FnAllocateDescriptorSets?>().read() }
+internal unsafe fun vkAllocateDescriptorSets(device: u64, info: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pAllocateDescriptorSets ?? fail("no vkAllocateDescriptorSets in the Vulkan library")
+    return unsafe { f(device, info, out) }
+}
 
-@Foreign
-internal unsafe fun vkUpdateDescriptorSets(device: u64, writeCount: u32, writes: Ptr<u8>?, copyCount: u32, copies: Ptr<u8>?)
+internal type FnUpdateDescriptorSets = @Convention(C) (u64, u32, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+internal lazy let pUpdateDescriptorSets: FnUpdateDescriptorSets? = unsafe { vulkanSymbol("vkUpdateDescriptorSets").cast<FnUpdateDescriptorSets?>().read() }
+internal unsafe fun vkUpdateDescriptorSets(device: u64, writeCount: u32, writes: Ptr<u8>?, copyCount: u32, copies: Ptr<u8>?) {
+    let f = pUpdateDescriptorSets ?? fail("no vkUpdateDescriptorSets in the Vulkan library")
+    unsafe { f(device, writeCount, writes, copyCount, copies) }
+}
 
-@Foreign
+internal type FnCmdBindDescriptorSets = @Convention(C) (u64, u32, u64, u32, u32, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdBindDescriptorSets: FnCmdBindDescriptorSets? = unsafe { vulkanSymbol("vkCmdBindDescriptorSets").cast<FnCmdBindDescriptorSets?>().read() }
 internal unsafe fun vkCmdBindDescriptorSets(
     cmd: u64,
     point: u32,
@@ -207,13 +474,24 @@ internal unsafe fun vkCmdBindDescriptorSets(
     sets: Ptr<u8>?,
     dynamicCount: u32,
     dynamicOffsets: Ptr<u8>?,
-)
+) {
+    let f = pCmdBindDescriptorSets ?? fail("no vkCmdBindDescriptorSets in the Vulkan library")
+    unsafe { f(cmd, point, layout, firstSet, count, sets, dynamicCount, dynamicOffsets) }
+}
 
-@Foreign
-internal unsafe fun vkCreateSampler(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateSampler = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateSampler: FnCreateSampler? = unsafe { vulkanSymbol("vkCreateSampler").cast<FnCreateSampler?>().read() }
+internal unsafe fun vkCreateSampler(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateSampler ?? fail("no vkCreateSampler in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroySampler(device: u64, sampler: u64, alloc: Ptr<u8>?)
+internal type FnDestroySampler = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroySampler: FnDestroySampler? = unsafe { vulkanSymbol("vkDestroySampler").cast<FnDestroySampler?>().read() }
+internal unsafe fun vkDestroySampler(device: u64, sampler: u64, alloc: Ptr<u8>?) {
+    let f = pDestroySampler ?? fail("no vkDestroySampler in the Vulkan library")
+    unsafe { f(device, sampler, alloc) }
+}
 
 // libc.
 @Foreign
@@ -231,71 +509,159 @@ internal unsafe fun strdup(s: c.Str): Ptr<u8>?
 // Window-system integration (VK_KHR_surface, VK_KHR_xlib_surface,
 // VK_KHR_wayland_surface, VK_KHR_swapchain), exported by the loader.
 
-@Foreign
-internal unsafe fun vkEnumerateInstanceExtensionProperties(layer: Ptr<u8>?, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnEnumerateInstanceExtensionProperties = @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pEnumerateInstanceExtensionProperties: FnEnumerateInstanceExtensionProperties? = unsafe { vulkanSymbol("vkEnumerateInstanceExtensionProperties").cast<FnEnumerateInstanceExtensionProperties?>().read() }
+internal unsafe fun vkEnumerateInstanceExtensionProperties(layer: Ptr<u8>?, count: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pEnumerateInstanceExtensionProperties ?? fail("no vkEnumerateInstanceExtensionProperties in the Vulkan library")
+    return unsafe { f(layer, count, out) }
+}
 
-@Foreign
-internal unsafe fun vkEnumerateDeviceExtensionProperties(gpu: u64, layer: Ptr<u8>?, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnEnumerateDeviceExtensionProperties = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pEnumerateDeviceExtensionProperties: FnEnumerateDeviceExtensionProperties? = unsafe { vulkanSymbol("vkEnumerateDeviceExtensionProperties").cast<FnEnumerateDeviceExtensionProperties?>().read() }
+internal unsafe fun vkEnumerateDeviceExtensionProperties(gpu: u64, layer: Ptr<u8>?, count: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pEnumerateDeviceExtensionProperties ?? fail("no vkEnumerateDeviceExtensionProperties in the Vulkan library")
+    return unsafe { f(gpu, layer, count, out) }
+}
 
-@Foreign
-internal unsafe fun vkCreateXlibSurfaceKHR(instance: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateXlibSurfaceKHR = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateXlibSurfaceKHR: FnCreateXlibSurfaceKHR? = unsafe { vulkanSymbol("vkCreateXlibSurfaceKHR").cast<FnCreateXlibSurfaceKHR?>().read() }
+internal unsafe fun vkCreateXlibSurfaceKHR(instance: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateXlibSurfaceKHR ?? fail("no vkCreateXlibSurfaceKHR in the Vulkan library")
+    return unsafe { f(instance, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkCreateWaylandSurfaceKHR(instance: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateWaylandSurfaceKHR = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateWaylandSurfaceKHR: FnCreateWaylandSurfaceKHR? = unsafe { vulkanSymbol("vkCreateWaylandSurfaceKHR").cast<FnCreateWaylandSurfaceKHR?>().read() }
+internal unsafe fun vkCreateWaylandSurfaceKHR(instance: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateWaylandSurfaceKHR ?? fail("no vkCreateWaylandSurfaceKHR in the Vulkan library")
+    return unsafe { f(instance, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroySurfaceKHR(instance: u64, surface: u64, alloc: Ptr<u8>?)
+internal type FnDestroySurfaceKHR = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroySurfaceKHR: FnDestroySurfaceKHR? = unsafe { vulkanSymbol("vkDestroySurfaceKHR").cast<FnDestroySurfaceKHR?>().read() }
+internal unsafe fun vkDestroySurfaceKHR(instance: u64, surface: u64, alloc: Ptr<u8>?) {
+    let f = pDestroySurfaceKHR ?? fail("no vkDestroySurfaceKHR in the Vulkan library")
+    unsafe { f(instance, surface, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkGetPhysicalDeviceSurfaceSupportKHR(gpu: u64, family: u32, surface: u64, out: Ptr<u8>?): c.Int
+internal type FnGetPhysicalDeviceSurfaceSupportKHR = @Convention(C) (u64, u32, u64, Ptr<u8>?) -> c.Int
+internal lazy let pGetPhysicalDeviceSurfaceSupportKHR: FnGetPhysicalDeviceSurfaceSupportKHR? = unsafe { vulkanSymbol("vkGetPhysicalDeviceSurfaceSupportKHR").cast<FnGetPhysicalDeviceSurfaceSupportKHR?>().read() }
+internal unsafe fun vkGetPhysicalDeviceSurfaceSupportKHR(gpu: u64, family: u32, surface: u64, out: Ptr<u8>?): c.Int {
+    let f = pGetPhysicalDeviceSurfaceSupportKHR ?? fail("no vkGetPhysicalDeviceSurfaceSupportKHR in the Vulkan library")
+    return unsafe { f(gpu, family, surface, out) }
+}
 
-@Foreign
-internal unsafe fun vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu: u64, surface: u64, out: Ptr<u8>?): c.Int
+internal type FnGetPhysicalDeviceSurfaceCapabilitiesKHR = @Convention(C) (u64, u64, Ptr<u8>?) -> c.Int
+internal lazy let pGetPhysicalDeviceSurfaceCapabilitiesKHR: FnGetPhysicalDeviceSurfaceCapabilitiesKHR? = unsafe { vulkanSymbol("vkGetPhysicalDeviceSurfaceCapabilitiesKHR").cast<FnGetPhysicalDeviceSurfaceCapabilitiesKHR?>().read() }
+internal unsafe fun vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu: u64, surface: u64, out: Ptr<u8>?): c.Int {
+    let f = pGetPhysicalDeviceSurfaceCapabilitiesKHR ?? fail("no vkGetPhysicalDeviceSurfaceCapabilitiesKHR in the Vulkan library")
+    return unsafe { f(gpu, surface, out) }
+}
 
-@Foreign
-internal unsafe fun vkGetPhysicalDeviceSurfaceFormatsKHR(gpu: u64, surface: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnGetPhysicalDeviceSurfaceFormatsKHR = @Convention(C) (u64, u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pGetPhysicalDeviceSurfaceFormatsKHR: FnGetPhysicalDeviceSurfaceFormatsKHR? = unsafe { vulkanSymbol("vkGetPhysicalDeviceSurfaceFormatsKHR").cast<FnGetPhysicalDeviceSurfaceFormatsKHR?>().read() }
+internal unsafe fun vkGetPhysicalDeviceSurfaceFormatsKHR(gpu: u64, surface: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pGetPhysicalDeviceSurfaceFormatsKHR ?? fail("no vkGetPhysicalDeviceSurfaceFormatsKHR in the Vulkan library")
+    return unsafe { f(gpu, surface, count, out) }
+}
 
-@Foreign
-internal unsafe fun vkGetPhysicalDeviceSurfacePresentModesKHR(gpu: u64, surface: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnGetPhysicalDeviceSurfacePresentModesKHR = @Convention(C) (u64, u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pGetPhysicalDeviceSurfacePresentModesKHR: FnGetPhysicalDeviceSurfacePresentModesKHR? = unsafe { vulkanSymbol("vkGetPhysicalDeviceSurfacePresentModesKHR").cast<FnGetPhysicalDeviceSurfacePresentModesKHR?>().read() }
+internal unsafe fun vkGetPhysicalDeviceSurfacePresentModesKHR(gpu: u64, surface: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pGetPhysicalDeviceSurfacePresentModesKHR ?? fail("no vkGetPhysicalDeviceSurfacePresentModesKHR in the Vulkan library")
+    return unsafe { f(gpu, surface, count, out) }
+}
 
-@Foreign
-internal unsafe fun vkCreateSwapchainKHR(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateSwapchainKHR = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateSwapchainKHR: FnCreateSwapchainKHR? = unsafe { vulkanSymbol("vkCreateSwapchainKHR").cast<FnCreateSwapchainKHR?>().read() }
+internal unsafe fun vkCreateSwapchainKHR(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateSwapchainKHR ?? fail("no vkCreateSwapchainKHR in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroySwapchainKHR(device: u64, swapchain: u64, alloc: Ptr<u8>?)
+internal type FnDestroySwapchainKHR = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroySwapchainKHR: FnDestroySwapchainKHR? = unsafe { vulkanSymbol("vkDestroySwapchainKHR").cast<FnDestroySwapchainKHR?>().read() }
+internal unsafe fun vkDestroySwapchainKHR(device: u64, swapchain: u64, alloc: Ptr<u8>?) {
+    let f = pDestroySwapchainKHR ?? fail("no vkDestroySwapchainKHR in the Vulkan library")
+    unsafe { f(device, swapchain, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkGetSwapchainImagesKHR(device: u64, swapchain: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnGetSwapchainImagesKHR = @Convention(C) (u64, u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pGetSwapchainImagesKHR: FnGetSwapchainImagesKHR? = unsafe { vulkanSymbol("vkGetSwapchainImagesKHR").cast<FnGetSwapchainImagesKHR?>().read() }
+internal unsafe fun vkGetSwapchainImagesKHR(device: u64, swapchain: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pGetSwapchainImagesKHR ?? fail("no vkGetSwapchainImagesKHR in the Vulkan library")
+    return unsafe { f(device, swapchain, count, out) }
+}
 
-@Foreign
-internal unsafe fun vkAcquireNextImageKHR(device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, index: Ptr<u8>?): c.Int
+internal type FnAcquireNextImageKHR = @Convention(C) (u64, u64, u64, u64, u64, Ptr<u8>?) -> c.Int
+internal lazy let pAcquireNextImageKHR: FnAcquireNextImageKHR? = unsafe { vulkanSymbol("vkAcquireNextImageKHR").cast<FnAcquireNextImageKHR?>().read() }
+internal unsafe fun vkAcquireNextImageKHR(device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, index: Ptr<u8>?): c.Int {
+    let f = pAcquireNextImageKHR ?? fail("no vkAcquireNextImageKHR in the Vulkan library")
+    return unsafe { f(device, swapchain, timeout, semaphore, fence, index) }
+}
 
-@Foreign
-internal unsafe fun vkQueuePresentKHR(queue: u64, info: Ptr<u8>?): c.Int
+internal type FnQueuePresentKHR = @Convention(C) (u64, Ptr<u8>?) -> c.Int
+internal lazy let pQueuePresentKHR: FnQueuePresentKHR? = unsafe { vulkanSymbol("vkQueuePresentKHR").cast<FnQueuePresentKHR?>().read() }
+internal unsafe fun vkQueuePresentKHR(queue: u64, info: Ptr<u8>?): c.Int {
+    let f = pQueuePresentKHR ?? fail("no vkQueuePresentKHR in the Vulkan library")
+    return unsafe { f(queue, info) }
+}
 
-@Foreign
-internal unsafe fun vkCreateFence(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateFence = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateFence: FnCreateFence? = unsafe { vulkanSymbol("vkCreateFence").cast<FnCreateFence?>().read() }
+internal unsafe fun vkCreateFence(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateFence ?? fail("no vkCreateFence in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroyFence(device: u64, fence: u64, alloc: Ptr<u8>?)
+internal type FnDestroyFence = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyFence: FnDestroyFence? = unsafe { vulkanSymbol("vkDestroyFence").cast<FnDestroyFence?>().read() }
+internal unsafe fun vkDestroyFence(device: u64, fence: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyFence ?? fail("no vkDestroyFence in the Vulkan library")
+    unsafe { f(device, fence, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkWaitForFences(device: u64, count: u32, fences: Ptr<u8>?, all: u32, timeout: u64): c.Int
+internal type FnWaitForFences = @Convention(C) (u64, u32, Ptr<u8>?, u32, u64) -> c.Int
+internal lazy let pWaitForFences: FnWaitForFences? = unsafe { vulkanSymbol("vkWaitForFences").cast<FnWaitForFences?>().read() }
+internal unsafe fun vkWaitForFences(device: u64, count: u32, fences: Ptr<u8>?, all: u32, timeout: u64): c.Int {
+    let f = pWaitForFences ?? fail("no vkWaitForFences in the Vulkan library")
+    return unsafe { f(device, count, fences, all, timeout) }
+}
 
-@Foreign
-internal unsafe fun vkResetFences(device: u64, count: u32, fences: Ptr<u8>?): c.Int
+internal type FnResetFences = @Convention(C) (u64, u32, Ptr<u8>?) -> c.Int
+internal lazy let pResetFences: FnResetFences? = unsafe { vulkanSymbol("vkResetFences").cast<FnResetFences?>().read() }
+internal unsafe fun vkResetFences(device: u64, count: u32, fences: Ptr<u8>?): c.Int {
+    let f = pResetFences ?? fail("no vkResetFences in the Vulkan library")
+    return unsafe { f(device, count, fences) }
+}
 
-@Foreign
-internal unsafe fun vkCreateSemaphore(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+internal type FnCreateSemaphore = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateSemaphore: FnCreateSemaphore? = unsafe { vulkanSymbol("vkCreateSemaphore").cast<FnCreateSemaphore?>().read() }
+internal unsafe fun vkCreateSemaphore(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateSemaphore ?? fail("no vkCreateSemaphore in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
 
-@Foreign
-internal unsafe fun vkDestroySemaphore(device: u64, semaphore: u64, alloc: Ptr<u8>?)
+internal type FnDestroySemaphore = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroySemaphore: FnDestroySemaphore? = unsafe { vulkanSymbol("vkDestroySemaphore").cast<FnDestroySemaphore?>().read() }
+internal unsafe fun vkDestroySemaphore(device: u64, semaphore: u64, alloc: Ptr<u8>?) {
+    let f = pDestroySemaphore ?? fail("no vkDestroySemaphore in the Vulkan library")
+    unsafe { f(device, semaphore, alloc) }
+}
 
-@Foreign
-internal unsafe fun vkGetFenceStatus(device: u64, fence: u64): c.Int
+internal type FnGetFenceStatus = @Convention(C) (u64, u64) -> c.Int
+internal lazy let pGetFenceStatus: FnGetFenceStatus? = unsafe { vulkanSymbol("vkGetFenceStatus").cast<FnGetFenceStatus?>().read() }
+internal unsafe fun vkGetFenceStatus(device: u64, fence: u64): c.Int {
+    let f = pGetFenceStatus ?? fail("no vkGetFenceStatus in the Vulkan library")
+    return unsafe { f(device, fence) }
+}
 
-@Foreign
-internal unsafe fun vkCmdBlitImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?, filter: u32)
+internal type FnCmdBlitImage = @Convention(C) (u64, u64, u32, u64, u32, u32, Ptr<u8>?, u32) -> Unit
+internal lazy let pCmdBlitImage: FnCmdBlitImage? = unsafe { vulkanSymbol("vkCmdBlitImage").cast<FnCmdBlitImage?>().read() }
+internal unsafe fun vkCmdBlitImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?, filter: u32) {
+    let f = pCmdBlitImage ?? fail("no vkCmdBlitImage in the Vulkan library")
+    unsafe { f(cmd, src, srcLayout, dst, dstLayout, count, regions, filter) }
+}
 
 // Structure types (`VkStructureType`).
 internal const ST_FENCE_CREATE_INFO: u32 = 8
@@ -441,7 +807,7 @@ internal class Raw(internal let size: Int) {
 
 /// A Vulkan call that failed, with its result code.
 pub class VulkanError(pub call: String, pub code: Int) {
-    pub fun show(): String = "$call failed with VkResult $code"
+    pub fun show(): String = if code == -1 then call else "$call failed with VkResult $code"
 }
 
 // Fails with the call's name unless it returned VK_SUCCESS.

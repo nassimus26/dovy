@@ -1731,10 +1731,17 @@ that compares their dumps.
      Path.quadTo counts) only for pixels touching a corner square; pure
      SDF was off by up to 58 levels (reference flattens to 1/5 px). An
      outline wider than half the box still goes through lines (kind 3).
-     Tolerance: shapes <= 1 level, shadows <= 2. Next: GPU by default
-     needs libvulkan loaded at run time (vk.dovy is @Foreign = link time;
-     dlopen like ui/metal's objc.dovy), a driver deny-list hook, then
-     DOVY_UI_RENDERER default vulkan with CPU fallback. Was: one renderer interface (front: batching,
+     Tolerance: shapes <= 1 level, shadows <= 2. GPU DEFAULT (done):
+     vk.dovy entry points are `lazy let pX: FnX? = vulkanSymbol(...)`
+     (dlopen libvulkan.so.1, no c-dependency), vulkanPresent(); Gpu.open
+     checks it and driverDenied(name, vendor, device, driver) (built-in
+     deniedDrivers() empty, DOVY_UI_GPU_DENY names/`vvvv:dddd`).
+     shell-linux [features] default = ["uivulkan"]; gpuAsked() unless
+     DOVY_UI_RENDERER=cpu. Suite checked: default (GPU), =cpu,
+     --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
+     hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
+     one note a window). Tests of the CPU path call onCpu(app). Next:
+     step 5 layers, step 6 persistent buffers + VkPipelineCache. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on

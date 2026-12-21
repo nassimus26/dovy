@@ -7,6 +7,8 @@
 // used one submission at a time; buffers the CPU writes and reads, and
 // images in the GPU's memory.
 
+import os
+
 /// A buffer the CPU can see, kept mapped.
 pub class GpuBuffer(internal let buffer: u64, internal let memory: u64, pub size: Int, internal let mapped: Ptr<u8>) {}
 
@@ -55,6 +57,9 @@ pub class Gpu {
 
     /// Opens the first device with a graphics queue, or says why not.
     pub static fun open(): Result<Gpu, VulkanError> {
+        if not vulkanPresent() {
+            return Err(VulkanError("no Vulkan loader (libvulkan.so.1) on this machine", -1))
+        }
         let g = Gpu()
         g.start()?
         return Ok(g)
@@ -112,6 +117,10 @@ pub class Gpu {
             vkGetPhysicalDeviceProperties(physical, props.at)
             name = String.fromC(props.at.offset(20))
             vkGetPhysicalDeviceMemoryProperties(physical, memory.at)
+        }
+        let why = driverDenied(name, props.readU32(8), props.readU32(12), props.readU32(4))
+        if why != null {
+            return Err(VulkanError("the GPU driver of $name is not used: $why", -1))
         }
         // One queue.
         let priority = Raw(4).f32At(0, 1)
@@ -389,3 +398,45 @@ fun cStrings(names: List<String>): Raw {
     }
     return r
 }
+
+/// A driver known to misbehave with the GPU renderer: windows on it are
+/// drawn by the CPU. `device` 0 stands for every device of the vendor,
+/// `below` 0 for every driver version, else the versions before it.
+pub value DeniedDriver(pub vendor: u32, pub device: u32, pub below: u32, pub why: String) {}
+
+/// The drivers kept off the GPU renderer (none known yet).
+pub fun deniedDrivers(): List<DeniedDriver> = []
+
+/// Why the driver of the device `name` (PCI `vendor` and `device`, driver
+/// version `driver`) is not used, or null: on `deniedDrivers`, or named by
+/// `DOVY_UI_GPU_DENY`, a list split by commas of parts of device names or
+/// `vendor:device` in hexadecimal (`10de:1c82`).
+pub fun driverDenied(name: String, vendor: u32, device: u32, driver: u32, named: String = os.env("DOVY_UI_GPU_DENY") ?? ""): String? {
+    for d in deniedDrivers() {
+        if d.vendor == vendor and (d.device == 0 or d.device == device) and (d.below == 0 or driver < d.below) {
+            return d.why
+        }
+    }
+    let lower = name.lower()
+    for part in named.split(",") {
+        let p = part.trim().lower()
+        if p.isEmpty {
+            continue
+        }
+        if lower.contains(p) or p == "${hex4(vendor)}:${hex4(device)}" {
+            return "named by DOVY_UI_GPU_DENY"
+        }
+    }
+    return null
+}
+
+fun hex4(v: u32): String {
+    let digits = "0123456789abcdef"
+    var out = ""
+    for i in 0..<4 {
+        let d = Int((v >> u32(12 - 4 * i)) & 15)
+        out = out + digits.drop(d).take(1)
+    }
+    return out
+}
+

@@ -264,3 +264,12 @@ test "frames drawn again only where they changed are a whole frame's pixels, and
     gpu.close()
 }
 
+test "a driver on the deny-list, or named by DOVY_UI_GPU_DENY, is not used" {
+    // None is known yet: every driver is used.
+    assert(driverDenied("llvmpipe (LLVM 20.1.2, 256 bits)", 0x10005, 0, 1, "") == null)
+    // Named by a part of the device's name, or by vendor and device.
+    assert(driverDenied("llvmpipe (LLVM 20.1.2, 256 bits)", 0x10005, 0, 1, "nouveau, LLVMpipe") != null)
+    assert(driverDenied("NVIDIA GeForce GTX 1070", 0x10de, 0x1b81, 1, "10de:1b81") != null)
+    assert(driverDenied("NVIDIA GeForce GTX 1070", 0x10de, 0x1b81, 1, "10de:1c82") == null)
+}
+
