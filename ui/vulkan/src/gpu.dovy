@@ -218,7 +218,7 @@ pub class Gpu {
         let b = Raw(72)
             .u32At(0, ST_IMAGE_MEMORY_BARRIER)
             .u32At(16, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE)
-            .u32At(20, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE | ACCESS_COLOR_WRITE | ACCESS_SHADER_READ)
+            .u32At(20, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE | ACCESS_COLOR_READ | ACCESS_COLOR_WRITE | ACCESS_SHADER_READ)
             .u32At(24, img.layout)
             .u32At(28, layout)
             .u32At(32, 0xFFFFFFFF)
@@ -228,7 +228,9 @@ pub class Gpu {
             .u32At(56, 1)
             .u32At(64, 1)
         unsafe {
-            vkCmdPipelineBarrier(cmd, STAGE_TRANSFER | STAGE_COLOR_OUTPUT, STAGE_TRANSFER | STAGE_COLOR_OUTPUT | STAGE_FRAGMENT, 0, 0, null, 0, null, 1, b.at)
+            // Earlier reads by the fragment shader too, so a texture is not
+            // written again under a draw that still reads it.
+            vkCmdPipelineBarrier(cmd, STAGE_TRANSFER | STAGE_COLOR_OUTPUT | STAGE_FRAGMENT, STAGE_TRANSFER | STAGE_COLOR_OUTPUT | STAGE_FRAGMENT, 0, 0, null, 0, null, 1, b.at)
         }
         b.release()
         img.layout = layout

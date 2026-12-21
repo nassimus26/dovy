@@ -365,6 +365,7 @@ internal const STAGE_TRANSFER: u32 = 0x1000
 internal const STAGE_BOTTOM: u32 = 0x2000
 internal const STAGE_HOST: u32 = 0x4000
 internal const ACCESS_SHADER_READ: u32 = 0x20
+internal const ACCESS_COLOR_READ: u32 = 0x80
 internal const ACCESS_COLOR_WRITE: u32 = 0x100
 internal const ACCESS_TRANSFER_READ: u32 = 0x800
 internal const ACCESS_TRANSFER_WRITE: u32 = 0x1000

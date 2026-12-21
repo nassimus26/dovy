@@ -1687,7 +1687,17 @@ that compares their dumps.
    step only if it measurably wins in ui/bench):
    0 measure (done: ui/bench, package uibench, `FRAMES=20 dovy run
      --release`; Gpu.submissions/bytesUp/bytesDown counters; baseline
-     in bench/PERF.md). 1 one renderer interface (front: batching,
+     in bench/PERF.md). 1 (done) one renderer interface: ui/core
+     gpuframe.dovy GpuFrame (front: build(ops,w,h,scale) -> verts,
+     lines, batches w/ GpuClip, pictures/pictureAt, atlas +
+     atlasChanged/atlasUploaded), trait GpuBackend {beginFrame, upload,
+     drawBatches, present}, drawFrame(); uivulkan Renderer implements it
+     (Renderer.draw sets `current` target then drawFrame). Bench: no
+     change (within 3%). Validation: apt-get install
+     vulkan-validationlayers; ui/vulkan/validate.sh runs uivulkan +
+     shell (--features uivulkan) with sync validation, fails on any
+     message (found and fixed a RAW hazard: transition lacked
+     COLOR_ATTACHMENT_READ). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
