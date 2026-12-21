@@ -1646,9 +1646,15 @@ that compares their dumps.
    Handles are u64, structs built with `Raw` at offsets printed from
    the headers (scratch C program with offsetof; sizes in comments of
    gpu.dovy calls). Step 1 done: Gpu.open, Target (RGBA8 image +
-   readback buffer), clear/read. Steps left (peer's plan): 2 rects and
-   round rects vs the CPU rasterizer, 3 glyph atlas, pictures, clips,
-   4 Linux shell opt-in flag.
+   readback buffer), clear/read. Step 2 done: Renderer (one pipeline,
+   shaders/ui.vert+ui.frag, `shaders/build.sh` makes the committed
+   .spv). Boxes: quads on edge()-rounded pixels, exact. Shapes: the CPU's
+   own flattened lines (`Image.shapeLines`, new pub in ui/core) in a
+   storage buffer; ui.frag computes per pixel the same signed-area sum
+   in closed form (mean of clamp(edge - x)); f32 vs f64 gives <=1 level
+   off on some pixels (shadows, icons). Clips = scissor batches
+   (already in, untested until step 3). Steps left: 3 glyph atlas and
+   pictures (plus clip tests), 4 Linux shell opt-in flag.
    Next: the Vulkan steps above, layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.

@@ -508,12 +508,20 @@ pub class Image(pub width: Int, pub height: Int) {
     }
 
     internal fun round(r: Rect, radius: f32, c: Color) {
+        paintMask(shapeMask(roundPath(r, radius)), 0, 0, c)
+    }
+
+    internal fun roundPath(r: Rect, radius: f32): Path {
         let p = Path()
         p.roundRect(pxOf(r.x), pxOf(r.y), pxOf(r.w), pxOf(r.h), pxOf(radius))
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     internal fun roundStroke(r: Rect, radius: f32, c: Color, w: f32) {
+        paintMask(shapeMask(roundStrokePath(r, radius, w)), 0, 0, c)
+    }
+
+    internal fun roundStrokePath(r: Rect, radius: f32, w: f32): Path {
         let p = Path()
         let t = pxOf(w)
         p.roundRect(pxOf(r.x), pxOf(r.y), pxOf(r.w), pxOf(r.h), pxOf(radius))
@@ -524,7 +532,7 @@ pub class Image(pub width: Int, pub height: Int) {
             pxOf(r.h) - 2 * t,
             max(0.0, pxOf(radius) - t),
         )
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     // A soft shadow as layers of rounded rectangles growing outward, each
@@ -549,6 +557,10 @@ pub class Image(pub width: Int, pub height: Int) {
     // its circles as rings, its dots filled, all wound the same way so
     // that where they overlap they stay filled.
     internal fun icon(r: Rect, i: Icons, c: Color) {
+        paintMask(shapeMask(iconPath(r, i)), 0, 0, c)
+    }
+
+    internal fun iconPath(r: Rect, i: Icons): Path {
         let s = pxOf(r.w) / 24
         let ox = pxOf(r.x)
         let oy = pxOf(r.y)
@@ -582,7 +594,7 @@ pub class Image(pub width: Int, pub height: Int) {
             p.circle(ox + f64(dots[k]) * s, oy + f64(dots[k + 1]) * s, f64(dots[k + 2]) * s)
             k += 3
         }
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     // `img` scaled into `r`, each pixel the bilinear mix of the four
@@ -632,6 +644,10 @@ pub class Image(pub width: Int, pub height: Int) {
         if pts.count < 6 {
             return
         }
+        paintMask(shapeMask(polygonPath(pts)), 0, 0, c)
+    }
+
+    internal fun polygonPath(pts: List<f32>): Path {
         let p = Path()
         p.moveTo(pxOf(pts[0]), pxOf(pts[1]))
         var i = 2
@@ -640,7 +656,7 @@ pub class Image(pub width: Int, pub height: Int) {
             i += 2
         }
         p.close()
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     /// The pixels that differ from `other`'s, or -1 when the sizes differ.
@@ -734,6 +750,33 @@ pub class Image(pub width: Int, pub height: Int) {
     }
 
     /// An image read from a PNG file of 8-bit RGB or RGBA, or null.
+    /// The reference rasterizer's drawing of `ops` on white, `scale`
+    /// pixels per dp: what another renderer is compared with.
+    pub static fun drawing(width: Int, height: Int, ops: List<Op>, scale: f32 = 1): Image {
+        let img = Image(width, height)
+        img.scale = f64(scale)
+        img.draw(ops)
+        return img
+    }
+
+    /// The lines of the shape the reference rasterizer fills for `op`, in
+    /// pixels at `scale`, four numbers each (from x, from y, to x, to y),
+    /// filled where they wind around a point: what another renderer fills
+    /// to get the same coverage. Empty for operations that are not shapes.
+    pub static fun shapeLines(op: Op, scale: f32 = 1): List<f64> {
+        let img = Image(0, 0)
+        img.scale = f64(scale)
+        let p = match op {
+            Round(r, radius, _)          -> img.roundPath(r, radius)
+            RoundStroke(r, radius, _, w) -> img.roundStrokePath(r, radius, w)
+            Polygon(pts, _)              -> if pts.count < 6 then Path() else img.polygonPath(pts)
+            Icon(r, i, _)                -> img.iconPath(r, i)
+            else                         -> Path()
+        }
+        p.close()
+        return p.lines
+    }
+
     /// An image of `pixels`, four bytes each, red, green, blue and alpha,
     /// row by row: what a GPU renderer read back.
     pub static fun fromRgba(width: Int, height: Int, pixels: List<u8>): Image {
