@@ -175,6 +175,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("ml", "ml/embeddings.dovy", include_str!("../../../std/ml/embeddings.dovy")),
     ("ml", "ml/tools.dovy", include_str!("../../../std/ml/tools.dovy")),
     ("ml", "ml/quant.dovy", include_str!("../../../std/ml/quant.dovy")),
+    ("ml", "ml/functions.dovy", include_str!("../../../std/ml/functions.dovy")),
     ("learn", "learn/learn.dovy", include_str!("../../../std/learn/learn.dovy")),
     ("learn", "learn/linalg.dovy", include_str!("../../../std/learn/linalg.dovy")),
     ("learn", "learn/metrics.dovy", include_str!("../../../std/learn/metrics.dovy")),

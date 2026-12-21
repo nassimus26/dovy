@@ -38,6 +38,7 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `GLU(dim)`, `SwiGLU(dim)`, `GeGLU(dim)` | even along `dim` | The halves `a` and `b`: `a * sigmoid(b)`, `a * silu(b)`, `a * gelu(b)` |
 | `Residual(layer)` | any | Adds its input to the layer's output |
 | `Sequential([...])` | | Chains layers |
+| `normalize(x, p, dim)`, `cosineSimilarity(a, b, dim)`, `pairwiseDistance(a, b, p)`, `gumbelSoftmax(logits, tau, hard)`, `affineGrid(theta, size)`, `gridSample(x, grid, mode, padding, alignCorners)`, `dropout2d(x, p)`, `functionalCall(model, ["weight": w], x)` | | `torch.nn.functional`'s functions; each gives its result and its pullback |
 | `quantizePerChannel(w, axis, bits)`, `quantizePerGroup(w, groupSize, bits)`, `QuantizedLinear.fromLinear(linear, bits, groupSize)`, `QATLinear(in, out)`, `FakeQuantize(observer)`, `toFloat8(x, Float8.E4M3, scale)`, `float8Product(a, b)`, `unpackInt4(qweight, qzeros, scales, inputs, outputs, groupSize, packing)` | | Quantization as PyTorch computes it: scales and zero points from min-max observers, rounding half to even, the straight-through gradient |
 | `ModuleList([...])`, `ModuleDict(["name": layer])`, `Identity()`, `Bilinear(in1, in2, outputs, useBias)` | | Containers named `0.weight` and `name.weight`, as PyTorch's; `Bilinear` takes two inputs (`forward2`, `apply2`) |
 | `freeze(layer)`, `unfreeze`, `trainable(model)`, `Hooked(layer, before, after, onGradient)` | | Frozen parameters gather no gradient; build the optimizer over `trainable(model)`; hooks watch without changing |
@@ -51,7 +52,7 @@ Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its pa
 
 ### Coming next: the rest of PyTorch's layers
 
-The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: mixture of experts, FP8 products on FP8 hardware, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: mixture of experts, FP8 products on FP8 hardware, and the layers that hold weights as functions taking them. Each is tested against PyTorch's output and loads from its checkpoints.
 
 ## Running on every device, and using what one device does best
 

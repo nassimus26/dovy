@@ -2507,8 +2507,9 @@ that compares their dumps.
    `run/ml_model_tools`). Left: `model.to(device)`, hooks that replace.
    11 quantization done (`std/ml/quant.dovy`; `run/ml_quantization`).
    Left: FP8 on FP8 units, reading GPTQ/AWQ files directly.
-   Next:
-   11 quantization, 12 ml.functional; then 27.7's portable parts.
+   12 ml.functional done (`std/ml/functions.dovy`; `run/ml_functional_more`).
+   Left: weight-taking layer functions, 3-D grids, bicubic.
+   Next: 27.7's portable parts (Device.backend, dev.has, @Op dispatch).
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
