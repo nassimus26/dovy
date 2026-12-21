@@ -262,8 +262,12 @@ test "on Wayland, frames presented through a Vulkan swapchain reach the composit
     app.gpu = g
     app.present(true)
     assert(g.presentedDirect == 1)
+    // Asked again with nothing changed: nothing drawn, submitted or
+    // presented; the compositor keeps showing the last frame.
+    let submitted = g.submissions
     app.present(true)
-    assert(g.presentedDirect == 2)
+    assert(g.presentedDirect == 1)
+    assert(g.submissions == submitted)
     // What sway shows of the window is the GPU's frame.
     let first = compositorShot("gpu wayland")
     if first == null {
@@ -413,6 +417,15 @@ test "on a Wayland compositor the window maps and shows what the renderer drew" 
     screen.find(byText("Clicked 0")).click()
     assert(until(app) { app.presented > before })
     assert(screen.find(byText("Clicked 1")).all().count == 1)
+    // On the CPU only the box the click changed went to the compositor,
+    // and what it shows (on sway) is still the whole frame.
+    if app.renderer == "cpu" {
+        assert((app.wl?.damagedFrames ?? 0) > 0)
+        if compositorShot("wayland") != null {
+            let drawn = app.window.drawn().rgba()
+            assert(until(app) { compositorShot("wayland") == drawn })
+        }
+    }
     app.close()
     assert(not app.open)
 }

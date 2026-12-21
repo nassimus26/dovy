@@ -10,7 +10,7 @@
 // blended source-over with the colour.
 
 
-import ui.{Op, GlyphAtlas, GpuFrame, GpuBackend, GpuError, drawFrame, GPU_VERTEX_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
+import ui.{Op, Window, GlyphAtlas, GpuFrame, GpuBackend, GpuError, drawFrame, GPU_VERTEX_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
 
 internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
 internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
@@ -37,6 +37,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     // The swapchain the frame being drawn goes to, and its image.
     internal var chain: Swapchain? = null
     internal var chainImage: Int = -1
+    // The target the last frame was drawn into: it keeps that frame, so
+    // the next one draws only what changed.
+    internal var lastTarget: Target? = null
     /// The frame being drawn, kept between frames with its glyph atlas.
     pub let frame: GpuFrame = GpuFrame()
     // The target of the frame being drawn.
@@ -267,15 +270,25 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     /// Draws `ops` on white into `t`, `scale` pixels per dp.
     /// The frame is submitted and drawn while the CPU goes on: reading
     /// the target (`Target.read`) waits for it.
-    pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1): Result<Unit, VulkanError> = self.show(t, null, ops, scale)
+    /// With the `window` that made `ops`, only what changed since the last
+    /// frame drawn into `t` is drawn again.
+    pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1, window: Window? = null): Result<Unit, VulkanError> = self.show(t, null, ops, scale, window)
 
     /// Draws `ops` into `t` and presents it through `to`, in one
     /// submission the CPU does not wait for; with `to` null, only draws.
-    pub fun show(t: Target, to: Swapchain?, ops: List<Op>, scale: f32 = 1): Result<Unit, VulkanError> {
+    /// With the `window` that made `ops`, only what changed is drawn and
+    /// handed to the window system, and a frame where nothing changed is
+    /// neither submitted nor presented.
+    pub fun show(t: Target, to: Swapchain?, ops: List<Op>, scale: f32 = 1, window: Window? = null): Result<Unit, VulkanError> {
+        let last = lastTarget
+        if last == null or not (last === t) {
+            frame.invalidate()
+        }
+        lastTarget = t
         current = t
         chain = to
         chainImage = -1
-        let done = drawFrame(self, frame, ops, t.width, t.height, f64(scale))
+        let done = drawFrame(self, frame, ops, t.width, t.height, f64(scale), window)
         current = null
         chain = null
         return match done {
@@ -286,7 +299,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // The back end (`ui.GpuBackend`), on the target `draw` gave.
 
-    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError> {
+    fun beginFrame(frame: GpuFrame): Result<Unit, GpuError> {
+        let width = frame.width
+        let height = frame.height
         let t = current ?? return Err(GpuError("no target to draw into"))
         let img = t.color ?? return Err(GpuError("the target has no image"))
         if t.width != width or t.height != height {
@@ -303,6 +318,10 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             chainImage = gpuValue(c.acquireFor(t, sl.acquired))?
         }
         gpuStep(gpu.beginOn(sl.cmd))?
+        // Drawn over the last frame, inside the damage only.
+        if frame.damage != null {
+            return Ok(())
+        }
         // White, as the reference rasterizer starts.
         gpu.transition(img, LAYOUT_TRANSFER_DST)
         let white = Raw(16).f32At(0, 1).f32At(4, 1).f32At(8, 1).f32At(12, 1)
@@ -370,7 +389,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         }
         gpuStep(c.recordCopy(t, chainImage))?
         gpuStep(gpu.submitFrame(sl.acquired, c.done[chainImage], sl.fence))?
-        return gpuStep(c.queuePresent(chainImage))
+        return gpuStep(c.queuePresent(chainImage, frame.damage))
     }
 
     // The vertices and lines into the GPU's buffers, grown when they no

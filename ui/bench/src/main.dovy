@@ -7,9 +7,10 @@
 //
 // - cpu: `Window.drawn`, the reference rasterizer, which draws again only
 //   the box that changed, as the Linux shell does;
-// - gpu: the Vulkan renderer drawing the whole frame into a target, as a
-//   frame presented through a swapchain costs (the present itself left
-//   out);
+// - gpu: the Vulkan renderer drawing the frame into a target, as a frame
+//   presented through a swapchain costs (the present itself left out);
+//   like the cpu way it draws again only the box that changed, and a
+//   frame with no change is not submitted;
 // - gpu at 60 Hz: the same, frames started 16.7 ms apart as a display
 //   paces them: the GPU has time to finish, so the CPU need not wait;
 // - gpu+read: the same, read back to the CPU, as the shell's fallback.
@@ -236,17 +237,17 @@ fun main() {
             line(screen, size, "cpu", cpu, frames)
             let g = measure(win, frames, poke.bump, gpu) {
                 let ops: List<Op> = win.displayList()
-                renderer.draw(t, ops, scale).ok() ?? fail("draw failed")
+                renderer.draw(t, ops, scale, win).ok() ?? fail("draw failed")
             }
             line(screen, size, "gpu", g, frames)
             let paced = measure(win, frames, poke.bump, gpu, paced = true) {
                 let ops: List<Op> = win.displayList()
-                renderer.draw(t, ops, scale).ok() ?? fail("draw failed")
+                renderer.draw(t, ops, scale, win).ok() ?? fail("draw failed")
             }
             line(screen, size, "gpu at 60 Hz", paced, frames)
             let gr = measure(win, frames, poke.bump, gpu) {
                 let ops: List<Op> = win.displayList()
-                renderer.draw(t, ops, scale).ok() ?? fail("draw failed")
+                renderer.draw(t, ops, scale, win).ok() ?? fail("draw failed")
                 t.read().ok() ?? fail("read failed")
             }
             line(screen, size, "gpu+read", gr, frames)

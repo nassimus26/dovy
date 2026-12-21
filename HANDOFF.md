@@ -1707,7 +1707,20 @@ that compares their dumps.
      submitFrame(wait acquired, signal done[image], fence), queuePresent
      waits done[image]. Gpu.begin/submit (one-off + vkQueueWaitIdle) only
      for setup and Target.read/clear. Bench has "gpu at 60 Hz" + CPU
-     waits; PERF.md entry. Was: one renderer interface (front: batching,
+     waits; PERF.md entry. 3 (done) damage: GpuFrame.build(ops, w, h,
+     scale, window) compares with the last display list
+     (Window.damageBetween, extracted from drawnFrame; text sizes cached
+     per window in damageTextSizes, which made the comparison ~0.3 ms
+     instead of 2.5 ms), sets `damage` (pixel GpuClip, +-1 margin) or
+     `kept`; skips ops outside except clips; more than half the frame ->
+     whole; after 3 such frames in a row, 8 frames are not compared
+     (`untracked`). Renderer clears only when damage == null, invalidates
+     the frame when the target changes; drawFrame returns early when kept
+     (nothing submitted or presented). Swapchain.queuePresent passes the
+     box with VkPresentRegionsKHR when Gpu.incrementalPresent. Wayland
+     CPU frames send wl_surface.damage_buffer (surface v>=4) with
+     FrameWork.Partial; GPU frames full damage on the wl side (the WSI
+     does its own). Bench passes the window. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on

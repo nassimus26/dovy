@@ -27,6 +27,10 @@ pub const GPU_VERTEX_FLOATS: Int = 14
 /// The side of the pictures' texture, and of the glyph atlas.
 pub const GPU_PICTURES_SIDE: Int = 2048
 pub const GPU_ATLAS_SIDE: Int = 1024
+// Frames changed over most of the window before comparing pauses, and
+// the frames of a pause.
+const PAUSE_AFTER: Int = 3
+const PAUSE_FRAMES: Int = 8
 
 /// A box of whole pixels: a batch's scissor.
 pub value GpuClip(pub x0: Int, pub y0: Int, pub x1: Int, pub y1: Int) {
@@ -66,6 +70,30 @@ pub class GpuFrame {
     var shelfH: Int = 0
     var clips: List<GpuClip> = []
     var full: GpuClip = GpuClip(0, 0, 0, 0)
+    /// The box of pixels this frame draws again over the last one, which
+    /// the back end keeps (null: the whole frame, cleared first). Empty
+    /// when nothing changed (`kept`).
+    pub var damage: GpuClip? = null
+    /// Whether nothing changed since the last frame: nothing to draw.
+    pub var kept: Bool = false
+    // The last frame's display list and keys, and whether the back end
+    // still holds its pixels.
+    var lastOps: List<Op> = []
+    var lastKeys: List<String> = []
+    var lastWidth: Int = -1
+    var lastHeight: Int = -1
+    var lastScale: f64 = -1
+    var valid: Bool = false
+    // Comparing display lists costs the CPU about as much as recording a
+    // frame; when frames keep changing over most of the window (a scroll)
+    // it buys nothing. After `PAUSE_AFTER` such frames in a row the lists
+    // are not compared for `PAUSE_FRAMES` frames, which are drawn whole,
+    // then compared again.
+    var wholeRun: Int = 0
+    var pauseLeft: Int = 0
+    /// Frames drawn whole without comparing display lists, as frames kept
+    /// changing over most of the window.
+    pub var untracked: Int = 0
 
     /// Whether the atlas changed since `atlasUploaded` was last called: a
     /// back end copies it to its texture then.
@@ -77,9 +105,69 @@ pub class GpuFrame {
         atlasCount = atlas.count
     }
 
+    /// Notes that the back end no longer holds the last frame's pixels (a
+    /// new target): the next frame is drawn whole.
+    pub fun invalidate() {
+        valid = false
+    }
+
     /// Builds the frame of `ops`, `width` by `height` pixels at `scale`
-    /// pixels per dp.
-    pub fun build(ops: List<Op>, width: Int, height: Int, scale: f64) {
+    /// pixels per dp. With the `window` that made `ops`, only what
+    /// changed since the last frame is drawn (`damage`), as the reference
+    /// rasterizer does: the operations that reach into the box around
+    /// what is new or gone, scissored to it, the same pixels as a whole
+    /// frame's, since each pixel's coverage depends on the operations over
+    /// it alone.
+    pub fun build(ops: List<Op>, width: Int, height: Int, scale: f64, window: Window? = null) {
+        damage = null
+        kept = false
+        var damageDp: Rect? = null
+        // The last frame of a pause takes the keys again, for the next to
+        // compare with.
+        let track = window != null and pauseLeft <= 1
+        if window != null and pauseLeft > 0 {
+            pauseLeft -= 1
+            if not track {
+                untracked += 1
+            }
+        }
+        let keys: List<String> = if track then ops.map { opKey(it) } else []
+        if track and window != null and valid and width == lastWidth and height == lastHeight and scale == lastScale {
+            let changed = window.damageBetween(lastOps, lastKeys, ops, keys)
+            var big = false
+            if changed == null {
+                kept = true
+            } else {
+                let d = changed
+                let px = GpuClip(
+                    max(0, Int((f64(d.x) * scale).floor()) - 1),
+                    max(0, Int((f64(d.y) * scale).floor()) - 1),
+                    min(width, Int((f64(d.x + d.w) * scale).ceil()) + 1),
+                    min(height, Int((f64(d.y + d.h) * scale).ceil()) + 1),
+                )
+                if px.isEmpty {
+                    kept = true
+                } else if (px.x1 - px.x0) * (px.y1 - px.y0) * 2 <= width * height {
+                    // Most of the frame is drawn whole: it costs no more.
+                    damage = px
+                    damageDp = d
+                } else {
+                    big = true
+                }
+            }
+            wholeRun = if big then wholeRun + 1 else 0
+            if wholeRun >= PAUSE_AFTER {
+                pauseLeft = PAUSE_FRAMES
+                // One more such frame after the pause starts the next.
+                wholeRun = PAUSE_AFTER - 1
+            }
+        }
+        lastOps = ops
+        lastKeys = keys
+        lastWidth = width
+        lastHeight = height
+        lastScale = scale
+        valid = track
         self.width = width
         self.height = height
         self.scale = scale
@@ -92,9 +180,22 @@ pub class GpuFrame {
         shelfH = 0
         batches = []
         clips = []
-        full = GpuClip(0, 0, width, height)
+        full = damage ?? GpuClip(0, 0, width, height)
+        if kept {
+            damage = GpuClip(0, 0, 0, 0)
+            return
+        }
         batches.add(GpuBatch(0, 0, full))
+        let within = damageDp
         for op in ops {
+            // Outside the damage, an operation changes nothing (a clip is
+            // kept, for the operations inside it and its end).
+            if window != null and within != null and not isClip(op) {
+                let b = window.opBounds(op)
+                if b != null and not overlaps(b, within) {
+                    continue
+                }
+            }
             match op {
                 Fill(r, c)                   -> self.fill(r, c)
                 Stroke(r, c, w)              -> self.stroke(r, c, w)
@@ -269,11 +370,21 @@ pub class GpuFrame {
     }
 }
 
+fun isClip(op: Op): Bool = match op {
+    Clip(_) -> true
+    else -> false
+}
+
 /// What a GPU API (Vulkan, Metal, WebGPU) does to draw a `GpuFrame`: the
 /// whole interface of a back end. `drawFrame` calls the four in order.
 pub trait GpuBackend {
-    /// Starts a frame of `width` by `height` pixels, cleared to white.
-    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError>
+    /// Starts `frame`, `frame.width` by `frame.height` pixels: cleared to
+    /// white when it is drawn whole (`frame.damage` null), else drawn over
+    /// the last frame, which the back end keeps, only inside
+    /// `frame.damage` (every batch is already scissored to it). A back end
+    /// that cannot keep the last frame calls `frame.invalidate()` before
+    /// `drawFrame`.
+    fun beginFrame(frame: GpuFrame): Result<Unit, GpuError>
     /// Copies what the frame needs to the GPU: its vertices and lines, the
     /// atlas when it changed (`GpuFrame.atlasChanged`), its pictures.
     fun upload(frame: GpuFrame): Result<Unit, GpuError>
@@ -284,10 +395,15 @@ pub trait GpuBackend {
 }
 
 /// Draws `ops` with `backend`, through `frame`: `width` by `height` pixels
-/// at `scale` pixels per dp.
-pub fun drawFrame(backend: any GpuBackend, frame: GpuFrame, ops: List<Op>, width: Int, height: Int, scale: f64): Result<Unit, GpuError> {
-    frame.build(ops, width, height, scale)
-    backend.beginFrame(width, height)?
+/// at `scale` pixels per dp; with the `window` that made `ops`, only what
+/// changed since the last frame, and nothing when nothing did.
+pub fun drawFrame(backend: any GpuBackend, frame: GpuFrame, ops: List<Op>, width: Int, height: Int, scale: f64, window: Window? = null): Result<Unit, GpuError> {
+    frame.build(ops, width, height, scale, window)
+    // Nothing changed: the last frame stands, nothing to submit or show.
+    if frame.kept {
+        return Ok(())
+    }
+    backend.beginFrame(frame)?
     backend.upload(frame)?
     backend.drawBatches(frame)?
     return backend.present()

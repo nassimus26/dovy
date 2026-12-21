@@ -569,6 +569,54 @@ own per frame, checking the fence), within this machine's swings on most
 rows; to be watched in the next steps. The shell's test now
 checks one submission per frame through the swapchain. Kept.
 
+## 2026-12-21: Dovy-UI on the GPU: only what changed is drawn again
+
+With its window, the GPU front end (`ui/core` `GpuFrame`) now compares the
+display list with the last frame's, as the reference rasterizer does, and
+draws again only the operations that reach into the box around what is
+new or gone, scissored to it, over the pixels the target kept: the same
+pixels as a whole frame's (checked against whole frames in
+`vulkan_test.dovy`). A frame with no change is neither submitted nor
+presented. The box goes to the compositor with the present
+(`VK_KHR_incremental_present` where offered), and the Wayland shell's CPU
+frames now pass theirs with `wl_surface.damage_buffer` instead of the
+whole surface. Comparing costs the CPU: the text sizes of the boxes are
+now cached per window (a scroll moves the same lines), which brought the
+comparison of the list's 187 operations from about 2.5 ms to 0.3 ms; and
+when frames keep changing over most of the window, comparing pauses for 8
+frames after 3 in a row.
+
+`ui/bench`, the GPU ways now given the window, as the shells do (frame
+time, median / thread CPU / process CPU, ms; before is main with the
+frames drawn whole, run on the same machine minutes apart):
+
+| Screen | Size | Way | Before | After |
+|---|---|---|---|---|
+| list | 1080p | gpu | 8.29 / 2.96 / 26.7 | 4.24 / 3.61 / 14.59 |
+| list | 1080p | gpu at 60 Hz | 3.39 / 3.36 / 3.65 | 4.15 / 3.83 / 3.83 |
+| form | 1080p | gpu | 7.06 / 0.43 / 25.09 | 0.51 / 0.25 / 2.66 |
+| form | 1080p | gpu at 60 Hz | 0.48 / 0.5 / 0.5 | 0.43 / 0.46 / 0.46 |
+| dashboard | 1080p | gpu | 61.54 / 3.05 / 239.75 | 47.07 / 3.32 / 183.75 |
+| dashboard | 1080p | gpu at 60 Hz | 64.08 / 3.03 / 246.23 | 51.37 / 3.49 / 200.69 |
+| list | 4K | gpu | 28.96 / 3.27 / 99.15 | 11.33 / 3.9 / 41.3 |
+| list | 4K | gpu at 60 Hz | 30.73 / 4.1 / 110.19 | 3.56 / 3.58 / 4.62 |
+| form | 4K | gpu | 29.4 / 0.49 / 103.57 | 1.44 / 0.25 / 9.79 |
+| form | 4K | gpu at 60 Hz | 28.31 / 0.5 / 101.92 | 0.44 / 0.46 / 0.46 |
+| dashboard | 4K | gpu | 416.9 / 3.05 / 1611.37 | 301.51 / 3.05 / 1174.01 |
+| dashboard | 4K | gpu at 60 Hz | 407.08 / 2.69 / 1627.24 | 304.42 / 3.24 / 1207.45 |
+
+The GPU's work (the process's other threads on lavapipe) falls by a
+quarter to nine tenths, and the list at 4K now keeps up at 60 Hz with no
+CPU wait (30.7 ms a frame before, 3.6 after). The list at 1080p is the one
+row without a gain: its scroll changes the rows, which hold nearly all its
+vertices, so the box saves little, and the comparison adds about 0.3 ms on
+the interface thread, within this machine's swings (the cpu way of the
+same row moved from 11.7 to 9.5 ms between runs). Scrolling is what step 5
+(layers) is for. The dashboard still copies its 4.2 MiB of pictures up
+every frame: for step 6. Tests: `ui/core` 202, `uivulkan` 7, the Linux
+shell 22 on the four display setups with and without `--features
+uivulkan`, `validate.sh` with no message. Kept.
+
 ## 2026-12-21: ConcurrentMap on flat bins
 
 `ConcurrentMap` was 16 persistent hash tries: a `get` cost 463 ns against
