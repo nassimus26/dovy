@@ -1,0 +1,17 @@
+attention, plain: true true true true
+attention, causal: true true true true
+attention, causal, more keys: true true true true
+attention, grouped-query: true true true true
+attention, multi-query: true true true true
+attention, scale: true true true true
+attention, mask: true true true true
+rotary, halves: true true
+rotary, halves, offset 3, base 500: true true
+rotary, interleaved: true true
+rotary, interleaved, offset 5: true true
+alibi, 4 heads: true true
+alibi, 6 heads: true true
+GroupedQueryAttention(8, 4, 2): true true true true true true
+GroupedQueryAttention(8, 4, 1, rotary = true): true true true true true true
+GroupedQueryAttention(8, 2, 2, causal = false, rotary = true): true true true true true true
+GroupedQueryAttention(8, 2, 1, rotary = true, window = 2): true true true true true true

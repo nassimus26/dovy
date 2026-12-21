@@ -22,6 +22,9 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `Embedding(count, size, seed)` | indices | |
 | `PositionalEmbedding(positions, size, seed)` | `[batch, positions, size]` | |
 | `MultiHeadAttention(size, heads, causal, seed)` | `[batch, positions, size]` | Batch first, separate query, key and value projections; causal by default |
+| `scaledDotProductAttention(query, key, value, mask, causal, scale)` and its `...Apply` with the pullback | `[batch, heads, positions, d]` | PyTorch's call; fewer key and value heads than query heads is grouped-query attention (`enable_gqa`); `mask` is additive (`MASKED`, `slidingWindowMask`, `alibiBias`) |
+| `GroupedQueryAttention(size, heads, kvHeads, causal, rotary, window, ropeBase, useBias)` | `[batch, positions, size]` | LLaMA-style attention: `q_proj`, `k_proj`, `v_proj`, `o_proj` without biases; `step(x, cache)` generates through a `KVCache` |
+| `RotaryEmbedding(dim, base, interleaved)` | `[..., positions, dim]` | `rotate(x, offset)` and `backward(grad, offset)`; halves as Hugging Face's `rotate_half`, or neighbouring pairs when `interleaved` |
 | `Dropout(rate, seed)` | any | Off after `train(false)` |
 | `ReLU`, `Tanh`, `GELU`, `SiLU`, `Sigmoid` | any | |
 | `LeakyReLU(negativeSlope)`, `PReLU(numParameters, init)`, `ELU(alpha)`, `SELU`, `CELU(alpha)`, `ReLU6`, `Hardtanh(minVal, maxVal)`, `Hardswish`, `Hardsigmoid`, `Mish`, `Softplus(beta, threshold)`, `Softsign`, `Tanhshrink`, `LogSigmoid` | any | PyTorch's arguments and defaults; `PReLU` learns one slope, or one per channel (axis 1) under the name `weight` |
@@ -42,7 +45,7 @@ Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its pa
 
 ### Coming next: the rest of PyTorch's layers
 
-The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
 
 ## Running on every device, and using what one device does best
 

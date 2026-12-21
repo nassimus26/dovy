@@ -2490,7 +2490,12 @@ that compares their dumps.
    window lists in `f64`; `MaxPool2d`/`AvgPool2d` keep their fast path and
    go to it only for the new options; `run/ml_pooling`). Left: fractional
    max pooling, `area`/`nearest-exact`, `antialias`.
-   Next: 7 fused attention,
+   7 attention as one call done (`std/ml/sdpa.dovy`:
+   `scaledDotProductAttention` on batched products, GQA, rotary, ALiBi,
+   sliding windows, `KVCache`, `GroupedQueryAttention`;
+   `run/ml_attention_fused`). Left: the fused kernel itself, block-sparse
+   masks, `Transformer`/`TransformerEncoder`/`TransformerDecoder`, MoE.
+   Next:
    8 RNN and packed sequences, 9 EmbeddingBag, 10 model tools,
    11 quantization, 12 ml.functional; then 27.7's portable parts.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;

@@ -156,6 +156,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("ml.cluster", "ml/cluster/zero.dovy"),
     StdFile("ml", "ml/functional.dovy"),
     StdFile("ml", "ml/pooling.dovy"),
+    StdFile("ml", "ml/sdpa.dovy"),
     StdFile("learn", "learn/learn.dovy"),
     StdFile("learn", "learn/linalg.dovy"),
     StdFile("learn", "learn/metrics.dovy"),
