@@ -19,7 +19,8 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `Upsample(size, scaleFactor, mode, alignCorners)`, `interpolate(x, ...)` | `[N, C, ...]` | `Interpolation.Nearest`, `Linear`, `Bilinear`, `Bicubic` (PyTorch's `A = -0.75`), `Trilinear` |
 | `PixelUnshuffle(r)`, `ZeroPad2d`, `ConstantPad2d`, `ReflectionPad1d/2d/3d`, `ReplicationPad1d/2d/3d`, `CircularPad2d`, `pad(x, padding, mode, value)` | `[N, C, ...]` | Paddings from the last dimension back, as `F.pad`: `[left, right, top, bottom]` |
 | `LayerNorm(size)` | `[..., size]` | |
-| `Embedding(count, size, seed)` | indices | |
+| `Embedding(count, size, seed, padding, maxNorm, normType, scaleGradByFreq, sparse)` | indices | PyTorch's options; with `sparse`, the gradient is the rows read (`sparseGrad`, a `RowGradient`) for `SparseAdam` |
+| `EmbeddingBag(count, size, mode, maxNorm, normType, padding, includeLastOffset, seed)` | `bag(ids, offsets, perSampleWeights)`, or `[bags, n]` ids | `BagMode.Sum`, `Mean`, `Max`; `oneHot(indices, classes)` gives `f32` rows |
 | `PositionalEmbedding(positions, size, seed)` | `[batch, positions, size]` | |
 | `MultiHeadAttention(size, heads, causal, seed)` | `[batch, positions, size]` | Batch first, separate query, key and value projections; causal by default |
 | `scaledDotProductAttention(query, key, value, mask, causal, scale)` and its `...Apply` with the pullback | `[batch, heads, positions, d]` | PyTorch's call; fewer key and value heads than query heads is grouped-query attention (`enable_gqa`); `mask` is additive (`MASKED`, `slidingWindowMask`, `alibiBias`) |
@@ -45,7 +46,7 @@ Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its pa
 
 ### Coming next: the rest of PyTorch's layers
 
-The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: mixture of experts, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: mixture of experts, int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
 
 ## Running on every device, and using what one device does best
 

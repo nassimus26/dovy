@@ -380,15 +380,34 @@ pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer 
 // holds ids as numbers, of any shape `[...]`; the output is `[..., size]`.
 // Initialized normal with variance 1, as in PyTorch. With `padding`, that
 // id's row starts at zero and gets no gradient, as PyTorch's
-// `padding_idx`: the vector of a padded position stays zero.
-pub class Embedding(count: Int, size: Int, seed: Int = 0, padding: Int? = null) : Layer {
+// `padding_idx`: the vector of a padded position stays zero. PyTorch's
+// other options: `maxNorm` scales each row read whose `normType` norm is
+// above it down to it, in the table; `scaleGradByFreq` divides each
+// row's gradient by how often the batch read it; `sparse` gathers the
+// gradient as the rows read, in `sparseGrad` (a `RowGradient`), for
+// `SparseAdam`, instead of in `weight.grad`.
+pub class Embedding(
+    count: Int,
+    size: Int,
+    seed: Int = 0,
+    padding: Int? = null,
+    maxNorm: f32? = null,
+    normType: f32 = f32(2),
+    scaleGradByFreq: Bool = false,
+    pub sparse: Bool = false,
+) : Layer {
     pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
+    pub var sparseGrad: RowGradient? = null
     var ids: List<Int> = []
     var shape: List<Int> = []
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         ids = x.toList().map { Int(it) }
         shape = x.shape
+        let limit = maxNorm
+        if limit != null {
+            renormRows(weight, ids, limit, normType)
+        }
         var out = shape
         out.add(size)
         return weight.value.rows(ids).reshaped(out)
@@ -405,7 +424,23 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0, padding: Int? = null) 
     }
 
     fun backThrough(grad: Tensor<f32>, ids: List<Int>, shape: List<Int>): Tensor<f32> {
-        let g = grad.reshaped([ids.count, size]).toList()
+        var g = grad.reshaped([ids.count, size]).toList()
+        if scaleGradByFreq {
+            var seen: Map<Int, Int> = [:]
+            for id in ids {
+                seen[id] = (seen[id] ?? 0) + 1
+            }
+            for (r, id) in ids.indexed() {
+                let n = f32(seen[id] ?? 1)
+                for k in 0..<size {
+                    g[r * size + k] = g[r * size + k] / n
+                }
+            }
+        }
+        if sparse {
+            sparseGrad = rowSums(sparseGrad, ids, g, size, padding)
+            return zeros(shape)
+        }
         var sums: List<f32> = []
         sums.reserve(count * size)
         for i in 0..<(count * size) {

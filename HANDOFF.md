@@ -2499,7 +2499,11 @@ that compares their dumps.
    direction of `RNN`, `GRU`, `LSTM`; a finished row keeps its state, so
    packed sequences need no sorting; `run/ml_recurrent`). Left: dropout
    between layers, `proj_size`.
-   Next: 9 EmbeddingBag, 10 model tools,
+   9 embeddings done (`std/ml/embeddings.dovy`: `EmbeddingBag`,
+   `oneHot`, `RowGradient`, `SparseAdam`; `Embedding` gained `maxNorm`,
+   `scaleGradByFreq`, `sparse`; `run/ml_embeddings`). Left: sparse
+   gradients for SGD and Adagrad.
+   Next: 10 model tools,
    11 quantization, 12 ml.functional; then 27.7's portable parts.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
