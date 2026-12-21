@@ -221,6 +221,9 @@
 <li><code>unsafe</code> is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.</li>
 <li>Reads with no checks: <code>list.getUnchecked(i)</code> and <code>Simd.loadUnchecked(list, start)</code> are <code>unsafe fun</code>s that read as <code>list[i]</code> and <code>Simd.load</code> do, with no bounds check, for inner loops whose indices the code proves in range once before the loop, as <code>std/tensor</code>'s matrix-product kernels do with a <code>require</code>. Their offsets step with <code>wrappingAdd</code>, which is never checked either. Outside the range they read whatever memory is there.</li>
 </ul>
+<ul>
+<li>Vectors through a raw pointer: <code>Simd.loadPtr(p)</code> reads the <code>N</code> elements from the address <code>p: Ptr&lt;T&gt;</code> on, and <code>v.storePtr(p)</code> writes the lanes there, both <code>unsafe</code> and unchecked, with no alignment required. With <code>__bufferHold(list)</code> they let tasks read and write their own parts of one list's elements in place, as <code>std/tensor</code>'s matrix products do with the result. <code>p.prefetch()</code> asks for the cache line at <code>p</code> ahead of its reads: optimized code emits the processor's prefetch instruction, other builds do nothing; it never faults, whatever the address. Generic code steps a <code>Ptr&lt;u8&gt;</code> by bytes and casts it (<code>base.offset(i * size).cast&lt;T&gt;()</code>), since <code>Ptr&lt;T&gt;.offset</code> needs <code>T: CLayout</code>.</li>
+</ul>
 <h2 id="109-controlling-layout">10.9 Controlling layout</h2>
 <div class="table"><table>
 <tr><th>Annotation</th><th>Effect</th></tr>
