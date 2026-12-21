@@ -2350,6 +2350,29 @@ that compares their dumps.
    gives PyTorch's losses to 6 digits for 20 steps and its final 0.873,
    and over seeds both span about 0.80 to 0.87 (PyTorch's seed 1 is a
    lucky draw).
+   20-21 Dec, the port's priority gaps (peer order: G31, G20, G21, then the
+   14.10 layer families, then the portable parts of 27.7). G31 done:
+   autodiff of batched and broadcast `@` (`matmulAdjointLeft/Right` in
+   `std/tensor`, `run/autodiff_batched_matmul`); exact GELU on vector lanes.
+   G20 done (training-memory row 97%): `Conv2d` keeps its input, not the
+   unfolded columns, and unfolds parts of the batch on every core within
+   `unfoldLimit` (`run/ml_conv_chunks`); `bench/ai/memory` measures peak
+   memory against PyTorch (conv net 889 MB vs 935; two transformer blocks
+   392 MB vs 1058). G21 (matrix products on every core), first part done:
+   NC blocking in `gemmRows` (KC 256, MC 96, NCP 32 panels), and tasks
+   write their parts into the result through `__bufferHold` + `memcpy`
+   (`owned`, `writeRun`, `startProduct`; decision of 21 Dec;
+   `run/tensor_shared_parts`): 2048x512x2048 at 200 GMAC/s on 4 cores vs
+   130 (PyTorch 238). Left for G21: one thread runs at ~50 GMAC/s against
+   PyTorch's 86. The 6x32 kernel alone reaches ~80 on data in cache (C
+   with the same loop: 90), so the loss is in feeding it: `c` tiles
+   loaded from memory at every call (there is no prefetch intrinsic: a
+   `List.__prefetch` in both compilers would be the fix), and a power-of-
+   two row stride of `c`. Also serial: `Tensor.accumulate`, LayerNorm and
+   the copies in `Conv2d`'s parts (`writeRun` is private to `std/tensor`).
+   Measure on a quiet machine only: the suites double every time.
+   Tools: `bench/ai/memory/run.py`; one product: a scratch program timing
+   `x @ w.t`, `g.t @ x`, `g @ w` at 2048x512x2048.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
