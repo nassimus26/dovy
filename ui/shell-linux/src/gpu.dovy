@@ -35,6 +35,9 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
     internal var presentedDirect: Int = 0
     // Whether the last frame shown went through the swapchain.
     internal var lastDirect: Bool = false
+    // What went to the GPU so far, and how often the CPU blocked on it.
+    internal get submissions: Int = gpu.submissions
+    internal get waits: Int = gpu.waits
 
     // The pixels of the last frame presented through the swapchain, red,
     // green, blue and alpha; null when the last frame went another way.
@@ -48,7 +51,11 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
 
     // Draws the frame of `window` at `scale` into the target; false when
     // the GPU failed.
-    internal fun draw(window: Window, scale: f32): Bool {
+    internal fun draw(window: Window, scale: f32): Bool = self.drawTo(window, scale, null)
+
+    // Draws the frame into the target and, with `to`, presents it there, in
+    // one submission the CPU does not wait for.
+    internal fun drawTo(window: Window, scale: f32, to: Swapchain?): Bool {
         let w = max(1, Int((window.width * scale).ceil()))
         let h = max(1, Int((window.height * scale).ceil()))
         let old = target
@@ -67,7 +74,7 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
         }
         let into = target ?? return false
         let ops: List<Op> = window.displayList()
-        if renderer.draw(into, ops, scale) is Err {
+        if renderer.show(into, to, ops, scale) is Err {
             printError("dovy-ui: a Vulkan frame failed, drawing on the CPU")
             return false
         }
@@ -116,11 +123,7 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
             }
         }
         let c = chain ?? return false
-        if not self.draw(window, scale) {
-            return false
-        }
-        let into = target ?? return false
-        if c.present(into) is Err {
+        if not self.drawTo(window, scale, c) {
             printError("dovy-ui: presenting a Vulkan frame failed, reading frames back")
             c.close()
             chain = null
@@ -195,6 +198,8 @@ internal class GpuFrames {
     internal var direct: Bool = false
     internal var frames: Int = 0
     internal var presentedDirect: Int = 0
+    internal get submissions: Int = 0
+    internal get waits: Int = 0
     internal fun presentedPixels(): List<u8>? = null
     internal fun frame(window: Window, scale: f32): Image? = null
     internal fun presentX11(window: Window, scale: f32, display: Ptr<Unit>?, xid: u64): Bool = false

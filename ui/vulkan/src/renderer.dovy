@@ -24,16 +24,19 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     internal var pipeline: u64 = 0
     internal var vert: u64 = 0
     internal var frag: u64 = 0
-    internal var vertices: GpuBuffer? = null
-    internal var lineBuffer: GpuBuffer? = null
     internal var setLayout: u64 = 0
     internal var descriptorPool: u64 = 0
-    internal var set: u64 = 0
     internal var sampler: u64 = 0
     internal var atlasImage: GpuImage? = null
-    internal var atlasStaging: GpuBuffer? = null
     internal var picturesImage: GpuImage? = null
-    internal var picturesStaging: GpuBuffer? = null
+    // Two frames in flight: the CPU records one while the GPU draws the
+    // other, and waits only for the frame before last.
+    internal var slots: List<FrameSlot> = []
+    internal var slotAt: Int = 0
+    internal var slot: FrameSlot? = null
+    // The swapchain the frame being drawn goes to, and its image.
+    internal var chain: Swapchain? = null
+    internal var chainImage: Int = -1
     /// The frame being drawn, kept between frames with its glyph atlas.
     pub let frame: GpuFrame = GpuFrame()
     // The target of the frame being drawn.
@@ -88,14 +91,23 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let setInfo = Raw(32).u32At(0, ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO).u32At(20, 3).ptrAt(24, bindings.at)
         check("vkCreateDescriptorSetLayout", unsafe { vkCreateDescriptorSetLayout(d, setInfo.at, null, out.at) })?
         setLayout = out.readU64(0)
-        let sizes = Raw(16).u32At(0, DESCRIPTOR_STORAGE_BUFFER).u32At(4, 1).u32At(8, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).u32At(12, 2)
-        let poolInfo = Raw(40).u32At(0, ST_DESCRIPTOR_POOL_CREATE_INFO).u32At(20, 1).u32At(24, 2).ptrAt(32, sizes.at)
+        let sizes = Raw(16).u32At(0, DESCRIPTOR_STORAGE_BUFFER).u32At(4, u32(FRAMES_IN_FLIGHT)).u32At(8, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).u32At(12, u32(2 * FRAMES_IN_FLIGHT))
+        let poolInfo = Raw(40).u32At(0, ST_DESCRIPTOR_POOL_CREATE_INFO).u32At(20, u32(FRAMES_IN_FLIGHT)).u32At(24, 2).ptrAt(32, sizes.at)
         check("vkCreateDescriptorPool", unsafe { vkCreateDescriptorPool(d, poolInfo.at, null, out.at) })?
         descriptorPool = out.readU64(0)
-        let layouts = Raw(8).u64At(0, setLayout)
-        let allocInfo = Raw(40).u32At(0, ST_DESCRIPTOR_SET_ALLOCATE_INFO).u64At(16, descriptorPool).u32At(24, 1).ptrAt(32, layouts.at)
-        check("vkAllocateDescriptorSets", unsafe { vkAllocateDescriptorSets(d, allocInfo.at, out.at) })?
-        set = out.readU64(0)
+        // A set of descriptors and a command buffer for each frame in
+        // flight.
+        let layouts = Raw(8 * FRAMES_IN_FLIGHT)
+        for i in 0..<FRAMES_IN_FLIGHT {
+            layouts.u64At(i * 8, setLayout)
+        }
+        let sets = Raw(8 * FRAMES_IN_FLIGHT)
+        let allocInfo = Raw(40).u32At(0, ST_DESCRIPTOR_SET_ALLOCATE_INFO).u64At(16, descriptorPool).u32At(24, u32(FRAMES_IN_FLIGHT)).ptrAt(32, layouts.at)
+        check("vkAllocateDescriptorSets", unsafe { vkAllocateDescriptorSets(d, allocInfo.at, sets.at) })?
+        for i in 0..<FRAMES_IN_FLIGHT {
+            slots.add(FrameSlot(gpu.commandBuffer()?, gpu.fence(true)?, gpu.semaphore()?, sets.readU64(i * 8)))
+        }
+        sets.release()
         // The frame's size in pixels, pushed to the vertex shader.
         let push = Raw(12).u32At(0, SHADER_VERTEX).u32At(4, 0).u32At(8, 8)
         let layoutInfo = Raw(48).u32At(0, ST_PIPELINE_LAYOUT_CREATE_INFO).u32At(20, 1).ptrAt(24, layouts.at).u32At(32, 1).ptrAt(40, push.at)
@@ -164,13 +176,16 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let infos = Raw(48)
             .u64At(0, sampler).u64At(8, a.view).u32At(16, LAYOUT_SHADER_READ_ONLY)
             .u64At(24, sampler).u64At(32, p.view).u32At(40, LAYOUT_SHADER_READ_ONLY)
-        let writes = Raw(128)
-            .u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, set).u32At(24, 1).u32At(32, 1).u32At(36, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).ptrAt(40, infos.at)
-            .u32At(64, ST_WRITE_DESCRIPTOR_SET).u64At(80, set).u32At(88, 2).u32At(96, 1).u32At(100, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).ptrAt(104, unsafe { infos.at.offset(24) })
-        unsafe {
-            vkUpdateDescriptorSets(d, 2, writes.at, 0, null)
+        for sl in slots {
+            let writes = Raw(128)
+                .u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, sl.set).u32At(24, 1).u32At(32, 1).u32At(36, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).ptrAt(40, infos.at)
+                .u32At(64, ST_WRITE_DESCRIPTOR_SET).u64At(80, sl.set).u32At(88, 2).u32At(96, 1).u32At(100, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).ptrAt(104, unsafe { infos.at.offset(24) })
+            unsafe {
+                vkUpdateDescriptorSets(d, 2, writes.at, 0, null)
+            }
+            writes.release()
         }
-        for raw in [out, samplerInfo, infos, writes] {
+        for raw in [out, samplerInfo, infos] {
             raw.release()
         }
         return Ok(())
@@ -179,13 +194,14 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     // Copies what changed of the glyph atlas, and the frame's pictures, to
     // their textures; recorded before the render pass.
     internal fun uploadTextures(f: GpuFrame): Result<Unit, VulkanError> {
+        let sl = slot ?? return Err(VulkanError("no frame begun", -1))
         let a = atlasImage ?? return Err(VulkanError("no atlas", -1))
         if f.atlasChanged {
             f.atlasUploaded()
-            if atlasStaging == null {
-                atlasStaging = gpu.buffer(ATLAS_SIDE * ATLAS_SIDE, BUFFER_TRANSFER_SRC)?
+            if sl.atlasStaging == null {
+                sl.atlasStaging = gpu.buffer(ATLAS_SIDE * ATLAS_SIDE, BUFFER_TRANSFER_SRC)?
             }
-            let st = atlasStaging ?? return Err(VulkanError("no staging buffer", -1))
+            let st = sl.atlasStaging ?? return Err(VulkanError("no staging buffer", -1))
             let px = f.atlas.pixels
             gpu.bytesUp += px.count
             unsafe {
@@ -205,10 +221,10 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             return Ok(())
         }
         let p = picturesImage ?? return Err(VulkanError("no pictures texture", -1))
-        if picturesStaging == null {
-            picturesStaging = gpu.buffer(PICTURES_SIDE * PICTURES_SIDE * 4, BUFFER_TRANSFER_SRC)?
+        if sl.picturesStaging == null {
+            sl.picturesStaging = gpu.buffer(PICTURES_SIDE * PICTURES_SIDE * 4, BUFFER_TRANSFER_SRC)?
         }
-        let st = picturesStaging ?? return Err(VulkanError("no staging buffer", -1))
+        let st = sl.picturesStaging ?? return Err(VulkanError("no staging buffer", -1))
         gpu.transition(p, LAYOUT_TRANSFER_DST)
         var offset = 0
         for k in 0..<f.pictures.count {
@@ -249,10 +265,19 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     }
 
     /// Draws `ops` on white into `t`, `scale` pixels per dp.
-    pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1): Result<Unit, VulkanError> {
+    /// The frame is submitted and drawn while the CPU goes on: reading
+    /// the target (`Target.read`) waits for it.
+    pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1): Result<Unit, VulkanError> = self.show(t, null, ops, scale)
+
+    /// Draws `ops` into `t` and presents it through `to`, in one
+    /// submission the CPU does not wait for; with `to` null, only draws.
+    pub fun show(t: Target, to: Swapchain?, ops: List<Op>, scale: f32 = 1): Result<Unit, VulkanError> {
         current = t
+        chain = to
+        chainImage = -1
         let done = drawFrame(self, frame, ops, t.width, t.height, f64(scale))
         current = null
+        chain = null
         return match done {
             Ok(_) -> Ok(())
             Err(e) -> Err(VulkanError(e.message, -1))
@@ -267,7 +292,17 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         if t.width != width or t.height != height {
             return Err(GpuError("the target is ${t.width} by ${t.height}, not $width by $height"))
         }
-        gpuStep(gpu.begin())?
+        // The slot of the frame before last: waited for (it is done, unless
+        // the GPU is two frames behind), then recorded again.
+        let sl = slots[slotAt]
+        slotAt = (slotAt + 1) % slots.count
+        gpuStep(gpu.waitFence(sl.fence))?
+        slot = sl
+        let c = chain
+        if c != null {
+            chainImage = gpuValue(c.acquireFor(t, sl.acquired))?
+        }
+        gpuStep(gpu.beginOn(sl.cmd))?
         // White, as the reference rasterizer starts.
         gpu.transition(img, LAYOUT_TRANSFER_DST)
         let white = Raw(16).f32At(0, 1).f32At(4, 1).f32At(8, 1).f32At(12, 1)
@@ -301,11 +336,11 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             vkCmdBeginRenderPass(gpu.cmd, begin.at, 0)
             vkCmdBindPipeline(gpu.cmd, 0, pipeline)
             vkCmdPushConstants(gpu.cmd, layout, SHADER_VERTEX, 0, 8, size.at)
-            let sets = Raw(8).u64At(0, set)
+            let sets = Raw(8).u64At(0, (slot ?? fail("no frame begun")).set)
             vkCmdBindDescriptorSets(gpu.cmd, 0, layout, 0, 1, sets.at, 0, null)
             sets.release()
             vkCmdSetViewport(gpu.cmd, 0, 1, view.at)
-            let vb = vertices
+            let vb = slot?.vertices
             if vb != null {
                 bufs.u64At(0, vb.buffer)
                 vkCmdBindVertexBuffers(gpu.cmd, 0, 1, bufs.at, offsets.at)
@@ -326,15 +361,26 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         return Ok(())
     }
 
-    fun present(): Result<Unit, GpuError> = gpuStep(gpu.submit())
+    fun present(): Result<Unit, GpuError> {
+        let sl = slot ?? return Err(GpuError("no frame begun"))
+        let c = chain
+        let t = current ?? return Err(GpuError("no target"))
+        if c == null or chainImage < 0 {
+            return gpuStep(gpu.submitFrame(0, 0, sl.fence))
+        }
+        gpuStep(c.recordCopy(t, chainImage))?
+        gpuStep(gpu.submitFrame(sl.acquired, c.done[chainImage], sl.fence))?
+        return gpuStep(c.queuePresent(chainImage))
+    }
 
     // The vertices and lines into the GPU's buffers, grown when they no
     // longer fit.
     internal fun uploadBuffers(f: GpuFrame): Result<Unit, VulkanError> {
+        let sl = slot ?? return Err(VulkanError("no frame begun", -1))
         let verts = f.verts
         let lines = f.lines
         let bytes = max(verts.count * 4, 4)
-        let old = vertices
+        let old = sl.vertices
         if old == null or old.size < bytes {
             if old != null {
                 unsafe {
@@ -344,9 +390,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                     vkFreeMemory(gpu.device, old.memory, null)
                 }
             }
-            vertices = gpu.buffer(max(bytes * 2, 65536), BUFFER_VERTEX)?
+            sl.vertices = gpu.buffer(max(bytes * 2, 65536), BUFFER_VERTEX)?
         }
-        let vb = vertices ?? return Err(VulkanError("no vertex buffer", -1))
+        let vb = sl.vertices ?? return Err(VulkanError("no vertex buffer", -1))
         gpu.bytesUp += verts.count * 4 + lines.count * 4
         unsafe {
             let p = vb.mapped.cast<f32>()
@@ -357,7 +403,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         // The lines, and the descriptor pointing at their buffer when it
         // was made again.
         let lineBytes = max(lines.count * 4, 16)
-        let oldLines = lineBuffer
+        let oldLines = sl.lineBuffer
         if oldLines == null or oldLines.size < lineBytes {
             if oldLines != null {
                 unsafe {
@@ -368,9 +414,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                 }
             }
             let made = gpu.buffer(max(lineBytes * 2, 65536), BUFFER_STORAGE)?
-            lineBuffer = made
+            sl.lineBuffer = made
             let info = Raw(24).u64At(0, made.buffer).u64At(8, 0).u64At(16, u64(made.size))
-            let write = Raw(64).u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, set).u32At(24, 0).u32At(32, 1)
+            let write = Raw(64).u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, sl.set).u32At(24, 0).u32At(32, 1)
                 .u32At(36, DESCRIPTOR_STORAGE_BUFFER).ptrAt(48, info.at)
             unsafe {
                 vkUpdateDescriptorSets(gpu.device, 1, write.at, 0, null)
@@ -378,7 +424,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             info.release()
             write.release()
         }
-        let lb = lineBuffer ?? return Err(VulkanError("no line buffer", -1))
+        let lb = sl.lineBuffer ?? return Err(VulkanError("no line buffer", -1))
         unsafe {
             let p = lb.mapped.cast<f32>()
             for i in 0..<lines.count {
@@ -393,24 +439,16 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let d = gpu.device
         unsafe {
             vkDeviceWaitIdle(d)
-            let vb = vertices
-            if vb != null {
-                vkUnmapMemory(d, vb.memory)
-                vkDestroyBuffer(d, vb.buffer, null)
-                vkFreeMemory(d, vb.memory, null)
-            }
-            let lb = lineBuffer
-            if lb != null {
-                vkUnmapMemory(d, lb.memory)
-                vkDestroyBuffer(d, lb.buffer, null)
-                vkFreeMemory(d, lb.memory, null)
-            }
-            for b in [atlasStaging, picturesStaging] {
-                if b != null {
-                    vkUnmapMemory(d, b.memory)
-                    vkDestroyBuffer(d, b.buffer, null)
-                    vkFreeMemory(d, b.memory, null)
+            for sl in slots {
+                for b in [sl.vertices, sl.lineBuffer, sl.atlasStaging, sl.picturesStaging] {
+                    if b != null {
+                        vkUnmapMemory(d, b.memory)
+                        vkDestroyBuffer(d, b.buffer, null)
+                        vkFreeMemory(d, b.memory, null)
+                    }
                 }
+                vkDestroyFence(d, sl.fence, null)
+                vkDestroySemaphore(d, sl.acquired, null)
             }
             for img in [atlasImage, picturesImage] {
                 if img != null {
@@ -428,9 +466,22 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             vkDestroyShaderModule(d, frag, null)
             vkDestroyRenderPass(d, pass, null)
         }
-        vertices = null
-        lineBuffer = null
+        slots = []
     }
+}
+
+// The frames in flight: the CPU records one while the GPU draws the
+// other.
+internal const FRAMES_IN_FLIGHT: Int = 2
+
+// What one frame in flight owns: its command buffer, the fence the GPU
+// signals when the frame is drawn, the semaphore its swapchain image is
+// acquired with, its descriptors, and the buffers the CPU writes for it.
+internal class FrameSlot(internal let cmd: u64, internal let fence: u64, internal let acquired: u64, internal let set: u64) {
+    internal var vertices: GpuBuffer? = null
+    internal var lineBuffer: GpuBuffer? = null
+    internal var atlasStaging: GpuBuffer? = null
+    internal var picturesStaging: GpuBuffer? = null
 }
 
 // A Vulkan step's result as the front end's.

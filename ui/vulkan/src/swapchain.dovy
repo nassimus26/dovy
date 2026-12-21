@@ -13,7 +13,9 @@ pub class Swapchain(pub gpu: Gpu) {
     internal var images: List<u64> = []
     internal var format: u32 = 0
     internal var mode: u32 = PRESENT_FIFO
-    internal var fence: u64 = 0
+    // One semaphore per image, signalled when the frame copied into it is
+    // done and waited on by its present.
+    internal var done: List<u64> = []
     internal var stale: Bool = false
     /// The size of the images, in pixels.
     pub var width: Int = 0
@@ -96,9 +98,6 @@ pub class Swapchain(pub gpu: Gpu) {
         mode = if offered.contains(PRESENT_MAILBOX) then PRESENT_MAILBOX
             else if offered.contains(PRESENT_IMMEDIATE) then PRESENT_IMMEDIATE
             else PRESENT_FIFO
-        let fenceInfo = Raw(24).u32At(0, ST_FENCE_CREATE_INFO)
-        check("vkCreateFence", unsafe { vkCreateFence(gpu.device, fenceInfo.at, null, out.at) })?
-        fence = out.readU64(0)
         return self.build(wantW, wantH)
     }
 
@@ -170,39 +169,59 @@ pub class Swapchain(pub gpu: Gpu) {
         for i in 0..<Int(count.readU32(0)) {
             images.add(list.readU64(i * 8))
         }
+        // The device is idle here (above): the old semaphores can go.
+        for sem in done {
+            unsafe {
+                vkDestroySemaphore(gpu.device, sem, null)
+            }
+        }
+        done = []
+        for _ in images {
+            done.add(gpu.semaphore()?)
+        }
         width = w
         height = h
         stale = false
         return Ok(())
     }
 
-    /// Shows what was drawn into `t` in the window: copied on the GPU into
-    /// the next image, which is presented. The window takes the target's
-    /// size, unless the window system fixes it (an X11 window's size): then
-    /// the part of the frame that fits is shown.
-    pub fun present(t: Target): Result<Unit, VulkanError> {
+    // The image the frame drawn into `t` goes to, acquired signalling
+    // `semaphore` (the frame's submission waits on it): made again first
+    // when the window changed. -1 when there is none to draw to now (a
+    // minimized window): the frame is drawn and not presented.
+    internal fun acquireFor(t: Target, semaphore: u64): Result<Int, VulkanError> {
+        if stale or t.width != width or t.height != height {
+            self.build(t.width, t.height)?
+            if stale {
+                return Ok(-1)
+            }
+        }
+        let index = Raw(4)
+        var r = Int(unsafe { vkAcquireNextImageKHR(gpu.device, swapchain, 0xFFFFFFFFFFFFFFFF, semaphore, 0, index.at) })
+        if r == OUT_OF_DATE {
+            self.build(t.width, t.height)?
+            if stale {
+                return Ok(-1)
+            }
+            r = Int(unsafe { vkAcquireNextImageKHR(gpu.device, swapchain, 0xFFFFFFFFFFFFFFFF, semaphore, 0, index.at) })
+        }
+        if r == SUBOPTIMAL {
+            stale = true
+        } else if r != 0 {
+            return Err(VulkanError("vkAcquireNextImageKHR", r))
+        }
+        return Ok(Int(index.readU32(0)))
+    }
+
+    // Records the copy of `t` into image `index`, made ready to present.
+    // The window takes the target's size, unless the window system fixes
+    // it (an X11 window's size): then the part of the frame that fits is
+    // shown.
+    internal fun recordCopy(t: Target, index: Int): Result<Unit, VulkanError> {
         let img = t.color ?? return Err(VulkanError("no target", -1))
-        if stale or (t.width != width or t.height != height) {
-            self.build(t.width, t.height)?
-            if stale {
-                return Ok(())
-            }
-        }
-        var index = self.acquire()?
-        if index < 0 {
-            self.build(t.width, t.height)?
-            if stale {
-                return Ok(())
-            }
-            index = self.acquire()?
-            if index < 0 {
-                return Err(VulkanError("vkAcquireNextImageKHR: the window changed again", OUT_OF_DATE))
-            }
-        }
         let dst = images[index]
         let w = min(width, t.width)
         let h = min(height, t.height)
-        gpu.begin()?
         gpu.transition(img, LAYOUT_TRANSFER_SRC)
         self.barrier(dst, LAYOUT_UNDEFINED, LAYOUT_TRANSFER_DST, 0, ACCESS_TRANSFER_WRITE)
         // The same size on both sides: a copy that swaps the channels
@@ -215,13 +234,22 @@ pub class Swapchain(pub gpu: Gpu) {
         unsafe {
             vkCmdBlitImage(gpu.cmd, img.image, LAYOUT_TRANSFER_SRC, dst, LAYOUT_TRANSFER_DST, 1, region.at, 0)
         }
-        self.barrier(dst, LAYOUT_TRANSFER_DST, LAYOUT_PRESENT_SRC, ACCESS_TRANSFER_WRITE, 0)
-        gpu.submit()?
         region.release()
+        self.barrier(dst, LAYOUT_TRANSFER_DST, LAYOUT_PRESENT_SRC, ACCESS_TRANSFER_WRITE, 0)
+        return Ok(())
+    }
+
+    // Presents image `index` once its frame is done on the GPU (its `done`
+    // semaphore): the CPU does not wait.
+    internal fun queuePresent(index: Int): Result<Unit, VulkanError> {
         let chains = Raw(8).u64At(0, swapchain)
         let indices = Raw(4).u32At(0, u32(index))
-        let info = Raw(64).u32At(0, ST_PRESENT_INFO).u32At(32, 1).ptrAt(40, chains.at).ptrAt(48, indices.at)
+        let waits = Raw(8).u64At(0, done[index])
+        let info = Raw(64).u32At(0, ST_PRESENT_INFO).u32At(16, 1).ptrAt(24, waits.at).u32At(32, 1).ptrAt(40, chains.at).ptrAt(48, indices.at)
         let r = Int(unsafe { vkQueuePresentKHR(gpu.queue, info.at) })
+        for raw in [chains, indices, waits, info] {
+            raw.release()
+        }
         if r == OUT_OF_DATE or r == SUBOPTIMAL {
             stale = true
         } else if r != 0 {
@@ -229,26 +257,6 @@ pub class Swapchain(pub gpu: Gpu) {
         }
         presented += 1
         return Ok(())
-    }
-
-    // The index of the next image to draw into, waited for; -1 when the
-    // window changed and the swapchain must be built again.
-    internal fun acquire(): Result<Int, VulkanError> {
-        let index = Raw(4)
-        let r = Int(unsafe { vkAcquireNextImageKHR(gpu.device, swapchain, 0xFFFFFFFFFFFFFFFF, 0, fence, index.at) })
-        if r == OUT_OF_DATE {
-            return Ok(-1)
-        }
-        if r != 0 and r != SUBOPTIMAL {
-            return Err(VulkanError("vkAcquireNextImageKHR", r))
-        }
-        let fences = Raw(8).u64At(0, fence)
-        check("vkWaitForFences", unsafe { vkWaitForFences(gpu.device, 1, fences.at, 1, 0xFFFFFFFFFFFFFFFF) })?
-        check("vkResetFences", unsafe { vkResetFences(gpu.device, 1, fences.at) })?
-        if r == SUBOPTIMAL {
-            stale = true
-        }
-        return Ok(Int(index.readU32(0)))
     }
 
     // Moves the swapchain image `image` from `from` to `to`.
@@ -280,8 +288,8 @@ pub class Swapchain(pub gpu: Gpu) {
                 if swapchain != 0 {
                     vkDestroySwapchainKHR(d, swapchain, null)
                 }
-                if fence != 0 {
-                    vkDestroyFence(d, fence, null)
+                for sem in done {
+                    vkDestroySemaphore(d, sem, null)
                 }
             }
             if surface != 0 {
@@ -289,7 +297,7 @@ pub class Swapchain(pub gpu: Gpu) {
             }
         }
         swapchain = 0
-        fence = 0
+        done = []
         surface = 0
         images = []
     }
