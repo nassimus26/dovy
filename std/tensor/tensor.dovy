@@ -918,8 +918,8 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let c = input.contiguous()
         let x = __as<List<T>, List<f32>>(c.data)
         let n = count
-        var out = lanesShared(fn, x, c.start, n)
-        timesRun(&out, g, s, n)
+        var out = unset(f32(0), n)
+        elementsInto(fn + 8, &out, x, c.start, g, s, n, LANES_GROUP)
         return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
     }
 
@@ -1280,8 +1280,8 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let n = dims[rank - 1]
         if __sameType<T, f32>() and isContiguous and n > 0 {
             let x = __as<List<T>, List<f32>>(data)
-            var out = repeated(f32(0), count)
-            softmaxRowsScaled(&out, x, start, count / n, n, f32(kind.toFloat(scale)), causal)
+            var out = unset(f32(0), count)
+            rowsInto(ELEMENT_SOFTMAX_SCALED, &out, x, start, x, start, count / n, n, f32(kind.toFloat(scale)), causal)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         if not causal {
@@ -1309,7 +1309,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let p = __as<List<T>, List<f32>>(data)
             let g = __as<List<T>, List<f32>>(grad.data)
             var out = unset(f32(0), count)
-            softmaxBackwardRows(&out, p, start, g, grad.start, count / n, n, f32(kind.toFloat(scale)))
+            rowsInto(ELEMENT_SOFTMAX_BACK, &out, p, start, g, grad.start, count / n, n, f32(kind.toFloat(scale)), false)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         return self * (grad - (grad * self).sum(-1, keep = true)) * Tensor([scale], [], [], 0, kind)
@@ -1430,13 +1430,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             // Many small products (attention's, one per example and head)
             // are shared out by whole products: each too small to share
             // out by rows.
-            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, not fresh, kind.zero, bytesOf(kind.name), floats(kind.name))
+            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, not fresh, kind.zero, bytesOf(kind.name))
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
         let ac = a.contiguous()
         let bc = b.contiguous()
         for s in 0..<stacks {
-            gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero, bytesOf(kind.name), floats(kind.name))
+            gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero, bytesOf(kind.name))
         }
         return Tensor(c, shape, rowMajor(shape), 0, kind)
     }
@@ -1633,7 +1633,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let x = __as<List<T>, List<f32>>(data)
             let n = dims[a]
             var out = unset(f32(0), count)
-            softmaxRows(&out, x, start, count / n, n)
+            rowsInto(ELEMENT_SOFTMAX, &out, x, start, x, start, count / n, n, f32(1), false)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         let n = dims[a]
@@ -2094,25 +2094,6 @@ fun scaleIntoN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, k: T
 // `x / ln 2` and `|r| <= ln 2 / 2`, and `tanh` from `exp(2|x|)`, or a
 // polynomial near 0 where that would cancel.
 
-// 2^(i - 127) for i in 0..<256: the scale of `exp`, read by lane.
-lazy let POWERS_OF_TWO: List<f32> = powersOfTwo()
-
-fun powersOfTwo(): List<f32> {
-    var p = 1.0
-    for _ in 0..<127 {
-        p = p / 2.0
-    }
-    // `exp` reads 1 to 254 (2^-126 to 2^127); the ends, which `f32`
-    // holds only as a subnormal and as infinity, are never read.
-    var out: List<f32> = [f32(0)]
-    for i in 1..<255 {
-        p = p * 2.0
-        out.add(f32(p))
-    }
-    out.add(f32(1) / f32(0))
-    return out
-}
-
 // The comparisons and choices of the lane functions. On 8 lanes they are
 // `Simd`'s own methods. On 16 they are written with arithmetic and bit
 // operations on whole vectors: `min`, `max`, `abs` and `Mask.select` of
@@ -2194,7 +2175,7 @@ fun lanesAbs<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
 }
 
 @Inline
-fun expLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun expLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     // NaN stays NaN; the others are kept where the result is finite and
     // not below the smallest normal.
     let zero: Simd<f32, N> = Simd.splat(f32(0))
@@ -2225,12 +2206,12 @@ fun expLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
 }
 
 @Inline
-fun tanhLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun tanhLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let one: Simd<f32, N> = Simd.splat(f32(1))
     let two: Simd<f32, N> = Simd.splat(f32(2))
     let a = lanesAbs(x)
     // Far: 1 - 2 / (e^(2|x|) + 1), with the sign of x.
-    let e = expLanes<N>(a * two, powers)
+    let e = expLanes<N>(a * two)
     let far = one - two / (e + one)
     let signed = whereLess(x, Simd.splat(f32(0)), far * Simd.splat(f32(-1)), far)
     // Near 0: an odd polynomial.
@@ -2245,20 +2226,20 @@ fun tanhLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
 }
 
 @Inline
-fun geluLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun geluLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let half: Simd<f32, N> = Simd.splat(f32(0.5))
     let u = (x + x * x * x * Simd.splat(f32(0.044715))) * Simd.splat(f32(0.7978845608028654))
-    return half * x * (Simd.splat(f32(1)) + tanhLanes<N>(u, powers))
+    return half * x * (Simd.splat(f32(1)) + tanhLanes<N>(u))
 }
 
 // d/dx of `gelu`: `(1 + t) / 2 + x / 2 * (1 - t^2) * du/dx`.
 @Inline
-fun geluSlopeLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun geluSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let half: Simd<f32, N> = Simd.splat(f32(0.5))
     let one: Simd<f32, N> = Simd.splat(f32(1))
     let c: Simd<f32, N> = Simd.splat(f32(0.7978845608028654))
     let u = (x + x * x * x * Simd.splat(f32(0.044715))) * c
-    let t = tanhLanes<N>(u, powers)
+    let t = tanhLanes<N>(u)
     let du = c * (one + x * x * Simd.splat(f32(3.0 * 0.044715)))
     return half * (one + t) + half * x * (one - t * t) * du
 }
@@ -2266,7 +2247,7 @@ fun geluSlopeLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
 // `erf` in lanes: Abramowitz and Stegun's 7.1.26, within 1.5e-7 of the
 // exact value, odd in `x`.
 @Inline
-fun erfLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun erfLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let one: Simd<f32, N> = Simd.splat(f32(1))
     let a = lanesAbs(x)
     let t = one / (one + a * Simd.splat(f32(0.3275911)))
@@ -2275,24 +2256,24 @@ fun erfLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
     p = p * t + Simd.splat(f32(1.421413741))
     p = p * t + Simd.splat(f32(-0.284496736))
     p = p * t + Simd.splat(f32(0.254829592))
-    let y = one - p * t * expLanes<N>(Simd.splat(f32(0)) - a * a, powers)
+    let y = one - p * t * expLanes<N>(Simd.splat(f32(0)) - a * a)
     return whereLess(x, Simd.splat(f32(0)), y * Simd.splat(f32(-1)), y)
 }
 
 // Exact GELU in lanes: `x / 2 * (1 + erf(x / sqrt(2)))`.
 @Inline
-fun geluExactLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun geluExactLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let half: Simd<f32, N> = Simd.splat(f32(0.5))
-    return half * x * (Simd.splat(f32(1)) + erfLanes<N>(x * Simd.splat(f32(0.7071067811865476)), powers))
+    return half * x * (Simd.splat(f32(1)) + erfLanes<N>(x * Simd.splat(f32(0.7071067811865476))))
 }
 
 // d/dx of exact GELU: `Phi(x) + x * phi(x)`.
 @Inline
-fun geluExactSlopeLanes<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun geluExactSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let half: Simd<f32, N> = Simd.splat(f32(0.5))
     let c: Simd<f32, N> = Simd.splat(f32(0.3989422804014327))
-    let phi = c * expLanes<N>(Simd.splat(f32(-0.5)) * x * x, powers)
-    return half * (Simd.splat(f32(1)) + erfLanes<N>(x * Simd.splat(f32(0.7071067811865476)), powers)) + x * phi
+    let phi = c * expLanes<N>(Simd.splat(f32(-0.5)) * x * x)
+    return half * (Simd.splat(f32(1)) + erfLanes<N>(x * Simd.splat(f32(0.7071067811865476)))) + x * phi
 }
 
 fun geluScalar(v: f64): f64 = 0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v)))
@@ -2315,260 +2296,61 @@ fun geluSlopeScalar(v: f64): f64 {
     return 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * du
 }
 
-// `out[i] = f(x[from + i])` for `i` below `n`; the tail through a vector
-// padded with zeros.
-fun expRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    let powers = POWERS_OF_TWO
-    var i = 0
-    while i + N <= n {
-        let v: Simd<f32, N> = Simd.load(x, from + i)
-        out.store(i, expLanes<N>(v, powers))
-        i += N
-    }
-    if i < n {
-        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
-        let r = expLanes<N>(v, powers)
-        for j in 0..<n - i {
-            out[i + j] = r.get(j)
-        }
-    }
-}
-
-fun tanhRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    let powers = POWERS_OF_TWO
-    var i = 0
-    while i + N <= n {
-        let v: Simd<f32, N> = Simd.load(x, from + i)
-        out.store(i, tanhLanes<N>(v, powers))
-        i += N
-    }
-    if i < n {
-        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
-        let r = tanhLanes<N>(v, powers)
-        for j in 0..<n - i {
-            out[i + j] = r.get(j)
-        }
-    }
-}
-
 // `exp` (0), `tanh` (1), `gelu` (2), `gelu'` (3), exact `gelu` (4) or its
-// slope (5) of the `n` elements of
-// `x` from `from`. Each element takes tens of operations, so a long run is
-// shared out in parts of at least `LANES_SHARED` elements, which tasks
-// work out at once; the parts are then copied together.
+// slope (5) of the `n` elements of `x` from `from`. Each element takes
+// tens of operations, so a long run is shared out in groups
+// (`LANES_GROUP`) on the parallel loop, each writing its part of the
+// result in place.
 fun lanesShared(fn: Int, x: List<f32>, from: Int, n: Int): List<f32> {
-    let workers = Int(unsafe { dovy_rt_worker_count() })
-    let most = n / LANES_SHARED
-    let parts = if workers < most { workers } else { most }
-    if parts < 2 {
-        var out = unset(f32(0), n)
-        lanesRun(fn, &out, x, from, n)
-        return out
-    }
-    // Whole vectors in every part but the last.
-    let lanes = if WIDE { 16 } else { 8 }
-    let per = (n / parts + lanes - 1) / lanes * lanes
-    // Each task writes its part into `out` itself.
     var out = unset(f32(0), n)
-    let base = unsafe { __bufferHold(out) } ?? fail("an empty run has no parts")
-    var tasks = List<Task<Unit>>()
-    var i0 = 0
-    while i0 < n {
-        let len = if n - i0 < per { n - i0 } else { per }
-        let at = from + i0
-        let to = i0
-        tasks.add(async {
-            var part = unset(f32(0), len)
-            lanesRun(fn, &part, x, at, len)
-            unsafe { writeRun(base, to, part, 0, len, 4) }
-        })
-        i0 += len
-    }
-    for t in tasks {
-        await t
-    }
-    unsafe { __bufferRelease(base) }
+    elementsInto(fn, &out, x, from, x, from, n, LANES_GROUP)
     return out
-}
-
-const LANES_SHARED = 32768
-
-// `out[i] = out[i] * g[from + i]` for `i` below `n`.
-fun timesRun(out: inout List<f32>, g: List<f32>, from: Int, n: Int) {
-    if WIDE {
-        timesRunN<16>(&out, g, from, n)
-        return
-    }
-    timesRunN<8>(&out, g, from, n)
-}
-
-fun timesRunN<N: Int>(out: inout List<f32>, g: List<f32>, from: Int, n: Int) {
-    var i = 0
-    while i + N <= n {
-        let u: Simd<f32, N> = Simd.load(out, i)
-        let v: Simd<f32, N> = Simd.load(g, from + i)
-        out.store(i, u * v)
-        i += N
-    }
-    while i < n {
-        out[i] = out[i] * g[from + i]
-        i += 1
-    }
 }
 
 // `relu` (0) of the `n` elements of `a` from `af`, or (1) those elements
 // where `b`'s from `bf` are positive and zeros elsewhere (the adjoint of
-// `relu`): a few operations an element, so only a run long enough to
-// outweigh starting tasks (`CHEAP_SHARED` an element) is shared out.
+// `relu`): a few operations an element, so only long runs are shared out
+// (`CHEAP_GROUP`).
 fun cheapShared(fn: Int, a: List<f32>, af: Int, b: List<f32>, bf: Int, n: Int): List<f32> {
-    let workers = Int(unsafe { dovy_rt_worker_count() })
-    let most = n / CHEAP_SHARED
-    let parts = if workers < most { workers } else { most }
     var out = unset(f32(0), n)
-    if parts < 2 {
-        cheapRun(fn, &out, 0, a, af, b, bf, n)
-        return out
-    }
-    let per = (n / parts + LANES - 1) / LANES * LANES
-    let base = unsafe { __bufferHold(out) } ?? fail("an empty run has no parts")
-    var tasks = List<Task<Unit>>()
-    var i0 = 0
-    while i0 < n {
-        let len = if n - i0 < per { n - i0 } else { per }
-        let to = i0
-        tasks.add(async {
-            var part = unset(f32(0), len)
-            cheapRun(fn, &part, 0, a, af + to, b, bf + to, len)
-            unsafe { writeRun(base, to, part, 0, len, 4) }
-        })
-        i0 += len
-    }
-    for t in tasks {
-        await t
-    }
-    unsafe { __bufferRelease(base) }
+    elementsInto(ELEMENT_RELU + fn, &out, a, af, b, bf, n, CHEAP_GROUP)
     return out
 }
 
-const CHEAP_SHARED = 131072
-
-fun cheapRun(fn: Int, out: inout List<f32>, o: Int, a: List<f32>, af: Int, b: List<f32>, bf: Int, n: Int) {
-    require(o >= 0 and o + n <= out.count and af >= 0 and af + n <= a.count and bf >= 0 and bf + n <= b.count, "a run is outside its lists")
-    let zero: Simd<f32, 16> = Simd.splat(f32(0))
-    let nothing: Simd<i32, 16> = Simd.splat(i32(0))
-    var i = 0
-    if fn == 0 {
-        while i + 16 <= n {
-            let v: Simd<f32, 16> = unsafe { Simd.loadUnchecked(a, af.wrappingAdd(i)) }
-            out.store(o + i, v.max(zero))
-            i += 16
-        }
-        while i < n {
-            let v = a[af + i]
-            out[o + i] = if v > f32(0) { v } else { f32(0) }
-            i += 1
-        }
-    } else {
-        while i + 16 <= n {
-            let g: Simd<f32, 16> = unsafe { Simd.loadUnchecked(a, af.wrappingAdd(i)) }
-            let x: Simd<f32, 16> = unsafe { Simd.loadUnchecked(b, bf.wrappingAdd(i)) }
-            // All ones where `x` is positive (its bits a positive
-            // integer), zeros elsewhere, and `g` through that.
-            let keep = nothing.wrappingSub(x.bits<i32>()) >> 31
-            out.store(o + i, (g.bits<i32>() & keep).bits<f32>())
-            i += 16
-        }
-        while i < n {
-            out[o + i] = if b[bf + i] > f32(0) { a[af + i] } else { f32(0) }
-            i += 1
-        }
-    }
-}
-
-fun lanesRun(fn: Int, out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    if WIDE {
-        lanesRunN<16>(fn, &out, x, from, n)
+// The `n` elements of `x` from `xf` (and of `y` from `yf`) into `out`
+// from 0, as `op` of `elementPart` says, in groups of `per`.
+fun elementsInto(op: Int, out: inout List<f32>, x: List<f32>, xf: Int, y: List<f32>, yf: Int, n: Int, per: Int) {
+    if n <= 0 {
         return
     }
-    lanesRunN<8>(fn, &out, x, from, n)
-}
-
-fun lanesRunN<N: Int>(fn: Int, out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    match fn {
-        0 -> expRun<N>(&out, x, from, n)
-        1 -> tanhRun<N>(&out, x, from, n)
-        2 -> geluRun<N>(&out, x, from, n)
-        3 -> geluSlopeRun<N>(&out, x, from, n)
-        4 -> geluExactRun<N>(&out, x, from, n)
-        else -> geluExactSlopeRun<N>(&out, x, from, n)
+    require(xf >= 0 and xf + n <= x.count and yf >= 0 and yf + n <= y.count and n <= out.count, "a run is outside its lists")
+    unsafe {
+        let xh = __bufferHold(x) ?? fail("an empty run")
+        let yh = __bufferHold(y) ?? fail("an empty run")
+        let oh = __bufferHold(out) ?? fail("an empty run")
+        shareElements(op, oh, xh.offset(xf * 4), yh.offset(yf * 4), n, per, 0, f32(0), false)
+        __bufferRelease(oh)
+        __bufferRelease(yh)
+        __bufferRelease(xh)
     }
 }
 
-fun geluExactRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    let powers = POWERS_OF_TWO
-    var i = 0
-    while i + N <= n {
-        let v: Simd<f32, N> = Simd.load(x, from + i)
-        out.store(i, geluExactLanes<N>(v, powers))
-        i += N
+// The softmax rows of `elementPart` (`op`), `rows` rows of `n` elements
+// of `x` from `xf` (and of `y` from `yf`), into `out` from 0, in groups
+// of rows on the parallel loop.
+fun rowsInto(op: Int, out: inout List<f32>, x: List<f32>, xf: Int, y: List<f32>, yf: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
+    if rows <= 0 or n <= 0 {
+        return
     }
-    if i < n {
-        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
-        let r = geluExactLanes<N>(v, powers)
-        for j in 0..<n - i {
-            out[i + j] = r.get(j)
-        }
-    }
-}
-
-fun geluExactSlopeRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    let powers = POWERS_OF_TWO
-    var i = 0
-    while i + N <= n {
-        let v: Simd<f32, N> = Simd.load(x, from + i)
-        out.store(i, geluExactSlopeLanes<N>(v, powers))
-        i += N
-    }
-    if i < n {
-        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
-        let r = geluExactSlopeLanes<N>(v, powers)
-        for j in 0..<n - i {
-            out[i + j] = r.get(j)
-        }
-    }
-}
-
-fun geluRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    let powers = POWERS_OF_TWO
-    var i = 0
-    while i + N <= n {
-        let v: Simd<f32, N> = Simd.load(x, from + i)
-        out.store(i, geluLanes<N>(v, powers))
-        i += N
-    }
-    if i < n {
-        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
-        let r = geluLanes<N>(v, powers)
-        for j in 0..<n - i {
-            out[i + j] = r.get(j)
-        }
-    }
-}
-
-fun geluSlopeRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
-    let powers = POWERS_OF_TWO
-    var i = 0
-    while i + N <= n {
-        let v: Simd<f32, N> = Simd.load(x, from + i)
-        out.store(i, geluSlopeLanes<N>(v, powers))
-        i += N
-    }
-    if i < n {
-        let v: Simd<f32, N> = Simd.loadPartial(x, from + i)
-        let r = geluSlopeLanes<N>(v, powers)
-        for j in 0..<n - i {
-            out[i + j] = r.get(j)
-        }
+    require(xf >= 0 and xf + rows * n <= x.count and yf >= 0 and yf + rows * n <= y.count and rows * n <= out.count, "rows are outside their lists")
+    unsafe {
+        let xh = __bufferHold(x) ?? fail("an empty run")
+        let yh = __bufferHold(y) ?? fail("an empty run")
+        let oh = __bufferHold(out) ?? fail("an empty run")
+        shareElements(op, oh, xh.offset(xf * 4), yh.offset(yf * 4), rows, softmaxGroup(n), n, scale, causal)
+        __bufferRelease(oh)
+        __bufferRelease(yh)
+        __bufferRelease(xh)
     }
 }
 
@@ -2577,216 +2359,309 @@ fun geluSlopeRun<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, n: Int) 
 // registers for the loop and the polynomial's constants), and inlined on
 // 16.
 @Inline
-fun softmaxExp<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> {
+fun softmaxExp<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     if N == 8 {
-        return expCalled(x, powers)
+        return expCalled(x)
     }
-    return expLanes<N>(x, powers)
+    return expLanes<N>(x)
 }
 
 @NoInline
-fun expCalled<N: Int>(x: Simd<f32, N>, powers: List<f32>): Simd<f32, N> = expLanes<N>(x, powers)
+fun expCalled<N: Int>(x: Simd<f32, N>): Simd<f32, N> = expLanes<N>(x)
 
-// The softmax of each of `rows` rows of `n` elements from `from`, into
-// `out` from 0: the largest element subtracted first, so nothing
-// overflows.
-fun softmaxRows(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int) {
-    if WIDE {
-        softmaxRowsN<16>(&out, x, from, rows, n)
+// --- Element-wise work on the parallel loop ---
+//
+// Long runs of elements, and rows (softmax), are shared out in groups of
+// a fixed size, each group one index of the runtime's parallel loop
+// (11.1), which works through addresses and neither allocates nor waits.
+// Each element, or row, is worked out alone, by the same operations
+// whatever the groups, so the result does not depend on how many
+// carriers there are.
+
+// The elements in a group: of the lane functions (tens of operations an
+// element), of `relu` and its adjoint (a few), and the elements of the
+// rows in a group of softmax rows.
+const LANES_GROUP = 16384
+const CHEAP_GROUP = 65536
+const ROWS_GROUP = 16384
+
+// What the indices of an element loop do (slot 0 of its plan): the lane
+// functions of `lanesShared` (0 to 5; plus 8, their slope times a
+// gradient), `relu` (16) and its adjoint (17), softmax rows (32), scaled
+// (33), and their adjoint (34).
+const ELEMENT_RELU = 16
+const ELEMENT_RELU_BACK = 17
+const ELEMENT_SOFTMAX = 32
+const ELEMENT_SOFTMAX_SCALED = 33
+const ELEMENT_SOFTMAX_BACK = 34
+// A plan: 0 what, 1-3 the addresses of `out`, `x` and `y` (the second
+// operand), 4 the elements (or rows), 5 per index, 6 the row length, 7
+// the scale (an `f32`), 8 whether causal.
+const ELEMENT_SLOTS = 9
+
+// `count` elements (or rows of `n`) of `x` and `y` into `out`, as `op`
+// says, `per` an index of the parallel loop.
+unsafe fun shareElements(op: Int, out: Ptr<u8>, x: Ptr<u8>, y: Ptr<u8>, count: Int, per: Int, n: Int, scale: f32, causal: Bool) {
+    if count <= 0 {
         return
     }
-    softmaxRowsN<8>(&out, x, from, rows, n)
+    let parts = (count + per - 1) / per
+    unsafe {
+        let plan = malloc(u64(ELEMENT_SLOTS * 8)) ?? fail("out of memory")
+        setSlot(plan, 0, op)
+        setPtr(plan, 1, out)
+        setPtr(plan, 2, x)
+        setPtr(plan, 3, y)
+        setSlot(plan, 4, count)
+        setSlot(plan, 5, per)
+        setSlot(plan, 6, n)
+        plan.offset(56).cast<f32>().write(scale)
+        setSlot(plan, 8, if causal { 1 } else { 0 })
+        if parts < 2 {
+            elementPart(plan.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(elementPart, plan.cast<Unit>(), parts)
+        }
+        free(plan)
+    }
 }
 
-fun softmaxRowsN<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int) {
-    let powers = POWERS_OF_TWO
-    for r in 0..<rows {
-        let at = from + r * n
-        let o = r * n
-        var best = x[at]
-        var i = 0
-        if n >= N {
-            var m: Simd<f32, N> = Simd.load(x, at)
-            i = N
-            while i + N <= n {
-                let v: Simd<f32, N> = Simd.load(x, at + i)
-                m = whereLess(v, m, m, v)
-                i += N
-            }
-            best = m.reduceMax()
-        }
-        while i < n {
-            if x[at + i] > best {
-                best = x[at + i]
-            }
-            i += 1
-        }
-        let shift: Simd<f32, N> = Simd.splat(best)
-        // On 8 lanes each vector's sum is added as it comes, as always; on
-        // 16 the vectors are added lane by lane and summed once, which
-        // keeps one long chain of additions out of the loop.
-        var total = f32(0)
-        var sums: Simd<f32, N> = Simd.splat(f32(0))
-        i = 0
-        while i + N <= n {
-            let v: Simd<f32, N> = Simd.load(x, at + i)
-            let e = softmaxExp<N>(v - shift, powers)
-            out.store(o + i, e)
-            if N == 8 {
-                total += e.sum()
+// Index `i` of the element loop whose plan is at `arg`.
+fun elementPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let op = slot(p, 0)
+        let count = slot(p, 4)
+        let per = slot(p, 5)
+        let from = i * per
+        let len = if count - from < per { count - from } else { per }
+        let out = slotPtr(p, 1).cast<f32>()
+        let x = slotPtr(p, 2).cast<f32>()
+        let y = slotPtr(p, 3).cast<f32>()
+        if op < ELEMENT_RELU {
+            if WIDE {
+                lanesAt<16>(op, out.offset(from), x.offset(from), y.offset(from), len)
             } else {
-                sums = sums + e
+                lanesAt<8>(op, out.offset(from), x.offset(from), y.offset(from), len)
             }
-            i += N
-        }
-        if N != 8 and n >= N {
-            total = sums.sum()
-        }
-        while i < n {
-            let e = f32(expOf(f64(x[at + i] - best)))
-            out[o + i] = e
-            total += e
-            i += 1
-        }
-        let scale: Simd<f32, N> = Simd.splat(f32(1) / total)
-        i = 0
-        while i + N <= n {
-            let v: Simd<f32, N> = Simd.load(out, o + i)
-            out.store(o + i, v * scale)
-            i += N
-        }
-        let k = f32(1) / total
-        while i < n {
-            out[o + i] = out[o + i] * k
-            i += 1
-        }
-    }
-}
-
-// `softmaxRows` of `x * scale`; with `causal`, row `r` of each square of
-// `n` rows reads only its first `r % n + 1` elements and leaves the rest
-// of `out` (zero) as it is.
-fun softmaxRowsScaled(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
-    if WIDE {
-        softmaxRowsScaledN<16>(&out, x, from, rows, n, scale, causal)
-        return
-    }
-    softmaxRowsScaledN<8>(&out, x, from, rows, n, scale, causal)
-}
-
-fun softmaxRowsScaledN<N: Int>(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
-    let powers = POWERS_OF_TWO
-    let k: Simd<f32, N> = Simd.splat(scale)
-    for r in 0..<rows {
-        let at = from + r * n
-        let o = r * n
-        let len = if causal { r % n + 1 } else { n }
-        var best = x[at] * scale
-        var i = 0
-        if len >= N {
-            var m: Simd<f32, N> = Simd.load(x, at)
-            i = N
-            while i + N <= len {
-                let v: Simd<f32, N> = Simd.load(x, at + i)
-                m = whereLess(v, m, m, v)
-                i += N
-            }
-            best = (m * k).reduceMax()
-        }
-        while i < len {
-            let v = x[at + i] * scale
-            if v > best {
-                best = v
-            }
-            i += 1
-        }
-        let shift: Simd<f32, N> = Simd.splat(best)
-        // On 8 lanes each vector's sum is added as it comes, as always; on
-        // 16 the vectors are added lane by lane and summed once, which
-        // keeps one long chain of additions out of the loop.
-        var total = f32(0)
-        var sums: Simd<f32, N> = Simd.splat(f32(0))
-        i = 0
-        while i + N <= len {
-            let v: Simd<f32, N> = Simd.load(x, at + i)
-            let e = softmaxExp<N>(v * k - shift, powers)
-            out.store(o + i, e)
-            if N == 8 {
-                total += e.sum()
+        } else if op < ELEMENT_SOFTMAX {
+            cheapAt(op, out.offset(from), x.offset(from), y.offset(from), len)
+        } else {
+            let n = slot(p, 6)
+            let scale = p.offset(56).cast<f32>().read()
+            let causal = slot(p, 8) != 0
+            if WIDE {
+                softmaxAt<16>(op, out, x, y, from, len, n, scale, causal)
             } else {
-                sums = sums + e
+                softmaxAt<8>(op, out, x, y, from, len, n, scale, causal)
             }
-            i += N
-        }
-        if N != 8 and len >= N {
-            total = sums.sum()
-        }
-        while i < len {
-            let e = f32(expOf(f64(x[at + i] * scale - best)))
-            out[o + i] = e
-            total += e
-            i += 1
-        }
-        let inverse: Simd<f32, N> = Simd.splat(f32(1) / total)
-        i = 0
-        while i + N <= len {
-            let v: Simd<f32, N> = Simd.load(out, o + i)
-            out.store(o + i, v * inverse)
-            i += N
-        }
-        let q = f32(1) / total
-        while i < len {
-            out[o + i] = out[o + i] * q
-            i += 1
         }
     }
 }
 
-// `out = p * (g - sum(g * p)) * scale`, row by row.
-fun softmaxBackwardRows(out: inout List<f32>, p: List<f32>, pf: Int, g: List<f32>, gf: Int, rows: Int, n: Int, scale: f32) {
-    if WIDE {
-        softmaxBackwardRowsN<16>(&out, p, pf, g, gf, rows, n, scale)
-        return
-    }
-    softmaxBackwardRowsN<8>(&out, p, pf, g, gf, rows, n, scale)
-}
-
-fun softmaxBackwardRowsN<N: Int>(out: inout List<f32>, p: List<f32>, pf: Int, g: List<f32>, gf: Int, rows: Int, n: Int, scale: f32) {
-    let k: Simd<f32, N> = Simd.splat(scale)
-    for r in 0..<rows {
-        let a = pf + r * n
-        let b = gf + r * n
-        let o = r * n
-        var dot = f32(0)
-        var i = 0
-        if n >= N {
-            var acc: Simd<f32, N> = Simd.splat(f32(0))
-            while i + N <= n {
-                let u: Simd<f32, N> = Simd.load(p, a + i)
-                let v: Simd<f32, N> = Simd.load(g, b + i)
-                acc = acc + u * v
-                i += N
-            }
-            dot = acc.sum()
-        }
-        while i < n {
-            dot += p[a + i] * g[b + i]
-            i += 1
-        }
-        let d: Simd<f32, N> = Simd.splat(dot)
-        i = 0
+// Lane function `fn` (`lanesShared`'s, or 8 more for its slope times
+// `g`) of the `n` elements at `x`, into `out`. The last elements, fewer
+// than a vector, each go through a vector of their own: every lane gives
+// what it would anywhere.
+unsafe fun lanesAt<N: Int>(fn: Int, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: Int) {
+    let times = fn >= 8
+    let f = if times { fn - 8 } else { fn }
+    var i = 0
+    unsafe {
         while i + N <= n {
-            let u: Simd<f32, N> = Simd.load(p, a + i)
-            let v: Simd<f32, N> = Simd.load(g, b + i)
-            out.store(o + i, u * (v - d) * k)
+            let v: Simd<f32, N> = Simd.loadPtr(x.offset(i))
+            let r = laneFunction<N>(f, v)
+            if times {
+                let w: Simd<f32, N> = Simd.loadPtr(g.offset(i))
+                (r * w).storePtr(out.offset(i))
+            } else {
+                r.storePtr(out.offset(i))
+            }
             i += N
         }
         while i < n {
-            out[o + i] = p[a + i] * (g[b + i] - dot) * scale
+            let v: Simd<f32, N> = Simd.splat(x.offset(i).read())
+            let r = laneFunction<N>(f, v).get(0)
+            out.offset(i).write(if times { r * g.offset(i).read() } else { r })
             i += 1
         }
     }
 }
+
+// `exp` (0), `tanh` (1), `gelu` (2), `gelu'` (3), exact `gelu` (4) or its
+// slope (5) of each lane.
+fun laneFunction<N: Int>(fn: Int, v: Simd<f32, N>): Simd<f32, N> = match fn {
+    0 -> expLanes<N>(v)
+    1 -> tanhLanes<N>(v)
+    2 -> geluLanes<N>(v)
+    3 -> geluSlopeLanes<N>(v)
+    4 -> geluExactLanes<N>(v)
+    else -> geluExactSlopeLanes<N>(v)
+}
+
+// `relu` of the `n` elements at `a` (`ELEMENT_RELU`), or those elements
+// where `b`'s are positive and zeros elsewhere (`ELEMENT_RELU_BACK`),
+// into `out`.
+unsafe fun cheapAt(op: Int, out: Ptr<f32>, a: Ptr<f32>, b: Ptr<f32>, n: Int) {
+    let zero: Simd<f32, 16> = Simd.splat(f32(0))
+    let nothing: Simd<i32, 16> = Simd.splat(i32(0))
+    var i = 0
+    unsafe {
+        if op == ELEMENT_RELU {
+            while i + 16 <= n {
+                let v: Simd<f32, 16> = Simd.loadPtr(a.offset(i))
+                v.max(zero).storePtr(out.offset(i))
+                i += 16
+            }
+            while i < n {
+                let v = a.offset(i).read()
+                out.offset(i).write(if v > f32(0) { v } else { f32(0) })
+                i += 1
+            }
+        } else {
+            while i + 16 <= n {
+                let g: Simd<f32, 16> = Simd.loadPtr(a.offset(i))
+                let x: Simd<f32, 16> = Simd.loadPtr(b.offset(i))
+                // All ones where `x` is positive (its bits a positive
+                // integer), zeros elsewhere, and `g` through that.
+                let keep = nothing.wrappingSub(x.bits<i32>()) >> 31
+                (g.bits<i32>() & keep).bits<f32>().storePtr(out.offset(i))
+                i += 16
+            }
+            while i < n {
+                out.offset(i).write(if b.offset(i).read() > f32(0) { a.offset(i).read() } else { f32(0) })
+                i += 1
+            }
+        }
+    }
+}
+
+// Rows `from..<from + rows` of `n` elements: the softmax of `x`'s
+// (`ELEMENT_SOFTMAX`), of `x`'s times `scale` (`ELEMENT_SOFTMAX_SCALED`;
+// with `causal`, row `r` of each square of `n` rows reads only its first
+// `r % n + 1` elements and gives the others zero), or the adjoint
+// `p * (g - sum(g * p)) * scale` with `p` at `x` and `g` at `y`
+// (`ELEMENT_SOFTMAX_BACK`), into `out`. The operations, and their order,
+// are those of the softmax in one row whatever the rows around it.
+unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
+    let k: Simd<f32, N> = Simd.splat(scale)
+    let scaled = op == ELEMENT_SOFTMAX_SCALED
+    for row in from..<from + rows {
+        unsafe {
+            let xr = x.offset(row * n)
+            let o = out.offset(row * n)
+            if op == ELEMENT_SOFTMAX_BACK {
+                let gr = y.offset(row * n)
+                var dot = f32(0)
+                var i = 0
+                if n >= N {
+                    var acc: Simd<f32, N> = Simd.splat(f32(0))
+                    while i + N <= n {
+                        let u: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
+                        let v: Simd<f32, N> = Simd.loadPtr(gr.offset(i))
+                        acc = acc + u * v
+                        i += N
+                    }
+                    dot = acc.sum()
+                }
+                while i < n {
+                    dot += xr.offset(i).read() * gr.offset(i).read()
+                    i += 1
+                }
+                let d: Simd<f32, N> = Simd.splat(dot)
+                i = 0
+                while i + N <= n {
+                    let u: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
+                    let v: Simd<f32, N> = Simd.loadPtr(gr.offset(i))
+                    (u * (v - d) * k).storePtr(o.offset(i))
+                    i += N
+                }
+                while i < n {
+                    o.offset(i).write(xr.offset(i).read() * (gr.offset(i).read() - dot) * scale)
+                    i += 1
+                }
+            } else {
+                let len = if scaled and causal { row % n + 1 } else { n }
+                var best = if scaled { xr.read() * scale } else { xr.read() }
+                var i = 0
+                if len >= N {
+                    var m: Simd<f32, N> = Simd.loadPtr(xr)
+                    i = N
+                    while i + N <= len {
+                        let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
+                        m = whereLess(v, m, m, v)
+                        i += N
+                    }
+                    best = if scaled { (m * k).reduceMax() } else { m.reduceMax() }
+                }
+                while i < len {
+                    let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
+                    if v > best {
+                        best = v
+                    }
+                    i += 1
+                }
+                let shift: Simd<f32, N> = Simd.splat(best)
+                // On 8 lanes each vector's sum is added as it comes, as
+                // always; on 16 the vectors are added lane by lane and
+                // summed once, which keeps one long chain of additions
+                // out of the loop.
+                var total = f32(0)
+                var sums: Simd<f32, N> = Simd.splat(f32(0))
+                i = 0
+                while i + N <= len {
+                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
+                    let e = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
+                    e.storePtr(o.offset(i))
+                    if N == 8 {
+                        total += e.sum()
+                    } else {
+                        sums = sums + e
+                    }
+                    i += N
+                }
+                if N != 8 and len >= N {
+                    total = sums.sum()
+                }
+                while i < len {
+                    let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
+                    let e = f32(expOf(f64(v - best)))
+                    o.offset(i).write(e)
+                    total += e
+                    i += 1
+                }
+                let inverse: Simd<f32, N> = Simd.splat(f32(1) / total)
+                i = 0
+                while i + N <= len {
+                    let v: Simd<f32, N> = Simd.loadPtr(o.offset(i))
+                    (v * inverse).storePtr(o.offset(i))
+                    i += N
+                }
+                let q = f32(1) / total
+                while i < len {
+                    o.offset(i).write(o.offset(i).read() * q)
+                    i += 1
+                }
+                // The keys a causal row does not see: no weight.
+                let none: Simd<f32, N> = Simd.splat(f32(0))
+                while i + N <= n {
+                    none.storePtr(o.offset(i))
+                    i += N
+                }
+                while i < n {
+                    o.offset(i).write(f32(0))
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+// The rows in a group of softmax rows of `n` elements.
+fun softmaxGroup(n: Int): Int = if n >= ROWS_GROUP { 1 } else { (ROWS_GROUP + n - 1) / n }
 
 // `out[o + i] = src[from + i]` for `i` below `n`.
 fun copyRun<T: Add + Sub + Mul + Div>(out: inout List<T>, o: Int, src: List<T>, from: Int, n: Int) {
@@ -2980,13 +2855,12 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
     n: Int,
     zero: T,
     size: Int,
-    float: Bool,
 ) {
     if not packs(m, k, n) {
         gemm(a, ao, b, bo, &c, co, m, k, n)
         return
     }
-    gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size, float)
+    gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size)
 }
 
 // Whether a product is large enough to pack: a panel narrower than `b`
@@ -3286,14 +3160,13 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
     n: Int,
     zero: T,
     size: Int,
-    float: Bool,
 ) {
     // A buffer of its own, which the tasks write in place.
     c[co] = c[co]
     let workers = Int(unsafe { dovy_rt_worker_count() })
     unsafe {
         let base = __bufferHold(c) ?? fail("an empty product has no parts")
-        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, zero, size, float, workers)
+        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, zero, size, workers)
         __bufferRelease(base)
     }
 }
@@ -3352,7 +3225,6 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
     load: Bool,
     zero: T,
     size: Int,
-    float: Bool,
     parts: Int,
 ) {
     // A tile is 12 rows of two registers (16 `f32` or 8 `f64` each) with
@@ -3362,25 +3234,25 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
                 } else {
-                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
                 }
             } else if n <= 8 {
-                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             } else {
-                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             }
         } else if size == 4 {
             if n <= 8 {
-                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             } else {
-                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             }
         } else if n <= 4 {
-            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
         } else {
-            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, float, parts)
+            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
         }
     }
 }
@@ -3407,7 +3279,6 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     load: Bool,
     zero: T,
     size: Int,
-    float: Bool,
     parts: Int,
 ) {
     let nr = N
@@ -3422,7 +3293,7 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     // Packing pays when its cost is shared by many rows, or when `b` is
     // too large for the caches.
     let direct = directB(s, bo, b.count, bytes, m, k, panels * nr)
-    let kind = gemmKind(N, R, size, float)
+    let kind = productKind<T>(N, R)
     let unit = if kind != 0 { PART_WORK } else { TASK_WORK }
     let byWork = m * n * k / unit
     let wanted = if parts > 1 { parts * PARTS_EACH } else { 1 }
@@ -3506,7 +3377,7 @@ const PART_PACK = 0
 const PART_ROWS = 1
 const PART_COLUMNS = 2
 const PART_STACKS = 3
-// The slots of a plan, eight bytes each: 0 the kind (`gemmKind`), 1 what
+// The slots of a plan, eight bytes each: 0 the kind (`productKind`), 1 what
 // the parts do, 2-5 the address of `a`'s first element, the offset and
 // steps of `a`, 6-9 the same for `b`, 10 the address of the panels of `b`
 // (or of `b` where it is read directly), 11 whether it is, 12-16 the
@@ -3520,17 +3391,12 @@ const PART_STACKS = 3
 const PLAN_SLOTS = 26
 
 // The products whose parts run on the parallel loop, by element type
-// (`f32` or `f64`: floats of `size` bytes) and tile: 1 to 8, the
-// kernels `gemmPart` knows; 0 for others.
-fun gemmKind(nr: Int, rows: Int, size: Int, float: Bool): Int = match {
-    not float -> 0
-    size == 4 -> if nr == 16 and rows == 24 { 1 } else if nr == 32 and rows == 12 { 2 } else if nr == 8 and rows == 12 { 3 } else if nr == 16 and rows == 6 { 4 } else { 0 }
-    size == 8 -> if nr == 8 and rows == 24 { 5 } else if nr == 16 and rows == 12 { 6 } else if nr == 4 and rows == 12 { 7 } else if nr == 8 and rows == 6 { 8 } else { 0 }
+// and tile: 1 to 8, the kernels `gemmPart` knows; 0 for others.
+fun productKind<T>(nr: Int, rows: Int): Int = match {
+    __sameType<T, f32>() -> if nr == 16 and rows == 24 { 1 } else if nr == 32 and rows == 12 { 2 } else if nr == 8 and rows == 12 { 3 } else if nr == 16 and rows == 6 { 4 } else { 0 }
+    __sameType<T, f64>() -> if nr == 8 and rows == 24 { 5 } else if nr == 16 and rows == 12 { 6 } else if nr == 4 and rows == 12 { 7 } else if nr == 8 and rows == 6 { 8 } else { 0 }
     else -> 0
 }
-
-// Whether a tensor kind named `name` has the products of `gemmPart`.
-fun floats(name: String): Bool = name == "f32" or name == "f64"
 
 unsafe fun setSlot(plan: Ptr<u8>, i: Int, v: Int) {
     unsafe { plan.offset(i * 8).cast<i64>().write(v) }
@@ -3680,7 +3546,6 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     load: Bool,
     zero: T,
     size: Int,
-    float: Bool,
     per: Int,
 ) {
     let nr = N
@@ -3697,7 +3562,7 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     let each = (blockScratch(nr, R, size, k) + 63) / 64 * 64 + (k * panels * nr * size + 63) / 64 * 64
     let need = count * each + 64
     let buffer = PACKS.take(need) ?? unset(u8(0), need)
-    let kind = gemmKind(N, R, size, float)
+    let kind = productKind<T>(N, R)
     unsafe {
         let ah = __bufferHold(a) ?? fail("an empty operand")
         let bh = __bufferHold(b) ?? fail("an empty operand")
@@ -3760,32 +3625,31 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
     load: Bool,
     zero: T,
     size: Int,
-    float: Bool,
     per: Int,
 ) {
     unsafe {
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                    stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
                 } else {
-                    stackBlocks<T, 32, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                    stackBlocks<T, 32, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
                 }
             } else if n <= 8 {
-                stackBlocks<T, 8, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                stackBlocks<T, 8, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
             } else {
-                stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
             }
         } else if size == 4 {
             if n <= 8 {
-                stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
             } else {
-                stackBlocks<T, 16, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+                stackBlocks<T, 16, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
             }
         } else if n <= 4 {
-            stackBlocks<T, 4, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+            stackBlocks<T, 4, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
         } else {
-            stackBlocks<T, 8, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, float, per)
+            stackBlocks<T, 8, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
         }
     }
 }
@@ -4194,7 +4058,6 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     load: Bool,
     zero: T,
     size: Int,
-    float: Bool,
 ) {
     let workers = Int(unsafe { dovy_rt_worker_count() })
     let each = m * n * k
@@ -4240,7 +4103,7 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     let fewest = if wanted < byPart { wanted } else { byPart }
     let shared = if stacks < fewest { stacks } else { fewest }
     if workers < 2 or shared < 2 or (each >= TASK_WORK and stacks < 2 * workers) {
-        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, load, zero, size, float, workers) }
+        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, load, zero, size, workers) }
     } else {
         let r = batch.count
         var aStarts: List<Int> = []
@@ -4251,7 +4114,7 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
             bStarts.add(bo)
         }
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, load, zero, size, float, (stacks + shared - 1) / shared) }
+        unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, load, zero, size, (stacks + shared - 1) / shared) }
     }
     unsafe { __bufferRelease(base) }
 }
@@ -4320,14 +4183,13 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     load: Bool,
     zero: T,
     size: Int,
-    float: Bool,
     parts: Int,
 ) {
     let r = batch.count
     for s in from..<until {
         let (ao, bo) = stackStarts(s, batch, aStart, aSteps, bStart, bSteps)
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(s * m * n * size), n, m, k, n, load, zero, size, float, parts) }
+        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(s * m * n * size), n, m, k, n, load, zero, size, parts) }
     }
 }
 
