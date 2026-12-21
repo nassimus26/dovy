@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A window's CAMetalLayer: set on the window's content view (a
+// layer-hosting view), BGRA, sRGB, only ever drawn to (framebufferOnly),
+// its drawable size the view's size in pixels. Three drawables: one on
+// the screen and two frames in flight.
+
+/// The layer a window's frames are presented on.
+pub class Surface(pub gpu: Gpu, pub var layer: Id) {
+    /// The drawable size, in pixels.
+    pub var width: Int = 0
+    pub var height: Int = 0
+
+    /// A layer for `view` (an `NSView`), `width` by `height` pixels at
+    /// `scale` pixels per point.
+    pub static fun attach(gpu: Gpu, view: Id, width: Int, height: Int, scale: f32): Result<Surface, MetalError> {
+        let rt = gpu.rt
+        let cls = rt.cls("CAMetalLayer")
+        if cls == null {
+            return Err(MetalError("no CAMetalLayer"))
+        }
+        let layer = rt.send(rt.send(cls, "layer"), "retain")
+        let _ = rt.send1(layer, "setDevice:", gpu.device)
+        let _ = rt.sendU(layer, "setPixelFormat:", PIXEL_BGRA8)
+        let _ = rt.sendB(layer, "setFramebufferOnly:", true)
+        let _ = rt.sendU(layer, "setMaximumDrawableCount:", 3)
+        let make = rt.colorSpace
+        if make != null and rt.srgbName != null {
+            let space = unsafe { make(rt.srgbName) }
+            let _ = rt.send1(layer, "setColorspace:", space)
+        }
+        let _ = unsafe { rt.f(layer, rt.sel("setContentsScale:"), f64(scale)) }
+        // A layer-hosting view: the layer first, then wantsLayer.
+        let _ = rt.send1(view, "setLayer:", layer)
+        let _ = rt.sendB(view, "setWantsLayer:", true)
+        let s = Surface(gpu, layer)
+        s.resize(width, height, scale)
+        return Ok(s)
+    }
+
+    /// Follows the view's new size in pixels.
+    pub fun resize(width: Int, height: Int, scale: f32) {
+        if width == self.width and height == self.height {
+            return
+        }
+        self.width = max(1, width)
+        self.height = max(1, height)
+        let rt = gpu.rt
+        let _ = unsafe { rt.f(layer, rt.sel("setContentsScale:"), f64(scale)) }
+        let _ = unsafe { rt.ff(layer, rt.sel("setDrawableSize:"), f64(self.width), f64(self.height)) }
+    }
+
+    /// Lets go of the layer.
+    pub fun close() {
+        gpu.rt.release(layer)
+        layer = null
+    }
+}

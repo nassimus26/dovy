@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU: the system's default Metal device, one command queue, the UI
+// pipeline and a shared event that counts finished frames. The shaders
+// are compiled from `shaders/ui.metal` when the device opens (this Mac's
+// Xcode has no offline Metal compiler installed), and the compiled
+// pipeline is kept in an MTLBinaryArchive under ~/Library/Caches, so a
+// later run builds its pipeline from the archive instead of compiling it.
+
+import fs
+import os
+
+internal const PIXEL_BGRA8: u64 = 80
+internal const PIXEL_R8: u64 = 10
+internal const BLEND_ONE: u64 = 1
+internal const BLEND_SOURCE_ALPHA: u64 = 4
+internal const BLEND_ONE_MINUS_SOURCE_ALPHA: u64 = 5
+internal const STATUS_ERROR: u64 = 5
+
+/// A Metal device ready to draw Dovy-UI frames.
+pub class Gpu(pub rt: Objc) {
+    pub var device: Id = null
+    pub var queue: Id = null
+    internal var library: Id = null
+    internal var pipeline: Id = null
+    /// Signalled with each frame's number when the GPU has finished it.
+    internal var event: Id = null
+    /// Whether the CPU and GPU share memory (Apple silicon): textures are
+    /// then shared too, else managed.
+    pub var unified: Bool = true
+    /// The device's name (`Apple M1`...).
+    pub var name: String = ""
+    /// Whether the pipeline came from the binary archive, so nothing was
+    /// compiled for it.
+    pub var fromArchive: Bool = false
+
+    /// Opens the default device and builds the pipeline, or says why not.
+    pub static fun open(): Result<Gpu, MetalError> {
+        let rt = loadObjc()?
+        let g = Gpu(rt)
+        rt.pool {
+            g.start()
+        }?
+        return Ok(g)
+    }
+
+    internal fun start(): Result<Unit, MetalError> {
+        let create = rt.createDevice ?? return Err(MetalError("no Metal framework"))
+        device = unsafe { create() }
+        if device == null {
+            return Err(MetalError("no Metal device"))
+        }
+        name = rt.text(rt.send(device, "name"))
+        unified = rt.getU(device, "hasUnifiedMemory") != 0
+        queue = rt.send(device, "newCommandQueue")
+        event = rt.send(device, "newSharedEvent")
+        if queue == null or event == null {
+            return Err(MetalError("no Metal command queue"))
+        }
+        let source = embedBytes("../shaders/ui.metal").decodeUtf8() ?? ""
+        let err = Raw(8)
+        library = unsafe { rt.oooo(device, rt.sel("newLibraryWithSource:options:error:"), rt.string(source), null, err.id) }
+        if library == null {
+            let why = rt.describe(err.readPtr(0))
+            err.release()
+            return Err(MetalError("the UI shaders did not compile: $why"))
+        }
+        let vertex = rt.send1(library, "newFunctionWithName:", rt.string("ui_vertex"))
+        let fragment = rt.send1(library, "newFunctionWithName:", rt.string("ui_fragment"))
+        let desc = rt.make("MTLRenderPipelineDescriptor")
+        let _ = rt.send1(desc, "setVertexFunction:", vertex)
+        let _ = rt.send1(desc, "setFragmentFunction:", fragment)
+        let color = rt.sendU(rt.send(desc, "colorAttachments"), "objectAtIndexedSubscript:", 0)
+        // Source-over with straight colour: rgb by alpha, alpha added.
+        let _ = rt.sendU(color, "setPixelFormat:", PIXEL_BGRA8)
+        let _ = rt.sendB(color, "setBlendingEnabled:", true)
+        let _ = rt.sendU(color, "setSourceRGBBlendFactor:", BLEND_SOURCE_ALPHA)
+        let _ = rt.sendU(color, "setDestinationRGBBlendFactor:", BLEND_ONE_MINUS_SOURCE_ALPHA)
+        let _ = rt.sendU(color, "setSourceAlphaBlendFactor:", BLEND_ONE)
+        let _ = rt.sendU(color, "setDestinationAlphaBlendFactor:", BLEND_ONE_MINUS_SOURCE_ALPHA)
+        // The archive of earlier runs, or a new one to fill.
+        let path = archivePath(source)
+        let archive = self.openArchive(path)
+        if archive != null {
+            let _ = rt.send1(desc, "setBinaryArchives:", rt.send1(rt.cls("NSArray"), "arrayWithObject:", archive))
+        }
+        pipeline = unsafe { rt.ooo(device, rt.sel("newRenderPipelineStateWithDescriptor:error:"), desc, err.id) }
+        if pipeline == null {
+            let why = rt.describe(err.readPtr(0))
+            err.release()
+            return Err(MetalError("the UI pipeline failed: $why"))
+        }
+        if archive != null and not fromArchive and path != "" {
+            // Keep the compiled pipeline for the next run; failing to is
+            // no reason to stop.
+            let added = unsafe { rt.boo(archive, rt.sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, err.id) }
+            if added != 0 {
+                let url = rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(path))
+                let _ = unsafe { rt.boo(archive, rt.sel("serializeToURL:error:"), url, err.id) }
+            }
+        }
+        rt.release(archive)
+        rt.release(desc)
+        rt.release(vertex)
+        rt.release(fragment)
+        err.release()
+        return Ok(())
+    }
+
+    // The binary archive at `path` when one is there and loads, else a new
+    // empty one (or null when the system has none).
+    internal fun openArchive(path: String): Id {
+        if rt.cls("MTLBinaryArchiveDescriptor") == null {
+            return null
+        }
+        let err = Raw(8)
+        if path != "" and fs.exists(path) {
+            let desc = rt.make("MTLBinaryArchiveDescriptor")
+            let _ = rt.send1(desc, "setUrl:", rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(path)))
+            let found = unsafe { rt.ooo(device, rt.sel("newBinaryArchiveWithDescriptor:error:"), desc, err.id) }
+            rt.release(desc)
+            if found != null {
+                fromArchive = true
+                err.release()
+                return found
+            }
+            // A stale or damaged archive: made again below.
+            let _ = fs.remove(path)
+        }
+        let desc = rt.make("MTLBinaryArchiveDescriptor")
+        let made = unsafe { rt.ooo(device, rt.sel("newBinaryArchiveWithDescriptor:error:"), desc, err.id) }
+        rt.release(desc)
+        err.release()
+        return made
+    }
+
+    /// The number of the last frame the GPU finished.
+    pub get finished: u64 = rt.getU(event, "signaledValue")
+
+    /// Lets go of the device's objects.
+    pub fun close() {
+        rt.release(pipeline)
+        rt.release(library)
+        rt.release(event)
+        rt.release(queue)
+        rt.release(device)
+        pipeline = null
+        library = null
+        event = null
+        queue = null
+        device = null
+    }
+}
+
+// Where the pipeline archive of `source` is kept: named by a hash of the
+// shaders, so a changed shader starts a new archive. Empty when there is
+// no home directory to keep it in.
+internal fun archivePath(source: String): String {
+    let home = os.env("HOME") ?? return ""
+    let dir = "$home/Library/Caches/dovy-ui"
+    if not fs.exists(dir) and fs.createDir(dir, parents = true) is Err {
+        return ""
+    }
+    var h: u64 = 0xcbf29ce484222325
+    for b in source.bytes() {
+        h = (h ^ u64(b)).wrappingMul(0x100000001b3)
+    }
+    return "$dir/metal-ui-$h.metalar"
+}

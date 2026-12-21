@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's GPU rasterizer on Metal (roadmap 5.5, chapter 30.3), for macOS
+# on Apple silicon (iOS later): the display list `ui/core` builds, drawn by
+# the GPU into a CAMetalLayer's drawables, or into a texture for tests,
+# with the same pixels as the CPU reference rasterizer. Native Metal, never
+# MoltenVK. Metal, QuartzCore and the Objective-C runtime are loaded when a
+# renderer opens (dlopen), so a build links nothing extra and a machine
+# without Metal falls back to the CPU instead of failing to start.
+[package]
+name = "uimetal"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
