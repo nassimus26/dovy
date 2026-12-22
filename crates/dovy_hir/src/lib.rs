@@ -699,7 +699,37 @@ impl Hir {
     /// Whether values of `ty` can be used from two fibers at once without
     /// a data race (chapter 11.5).
     pub fn shareable(&self, ty: Ty) -> bool {
-        self.shareable_with(&mut self.tys.clone(), ty)
+        match self.shareable_at_sight(ty) {
+            Some(known) => known,
+            None => self.shareable_with(&mut self.tys.clone(), ty),
+        }
+    }
+
+    /// `shareable`, where the answer needs no type the table lacks: a
+    /// copy of the table for each capture of each closure was a tenth of
+    /// the time taken to check a small program.
+    fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
+        match ty {
+            Ty::Nullable(_) => self.shareable_at_sight(self.tys.inner(ty)?),
+            Ty::Dyn(_) => Some(false),
+            Ty::Fn(_) => Some(self.tys.fn_is_shared(ty)),
+            Ty::Adt(_) | Ty::App(_) => {
+                let (id, args) = self.tys.adt_of(ty)?;
+                let def = self.adt(id);
+                if Some(id) == self.task {
+                    return Some(false);
+                }
+                if Some(id) == self.provider || Some(id) == self.cfn {
+                    return Some(true);
+                }
+                match def.kind {
+                    AdtKind::Class if !def.shared => Some(false),
+                    AdtKind::Class if def.trusted || args.is_empty() => Some(true),
+                    _ => None,
+                }
+            }
+            _ => Some(true),
+        }
     }
 
     /// The help for a value of `ty` that is not safe to share: `plain`,

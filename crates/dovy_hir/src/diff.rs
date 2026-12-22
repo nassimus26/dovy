@@ -145,7 +145,7 @@ fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
 /// Whether a file differentiates anything: its functions, by name, come
 /// before those of files that do not, where two share a name.
 fn differentiates(p: &dovy_syntax::Parse) -> bool {
-    let text = p.syntax().text().to_string();
+    let text = p.text();
     text.contains("@Differentiable") || text.contains("@Derivative")
 }
 
@@ -3484,7 +3484,7 @@ fn call_sites(
 /// `@Differentiable` function.
 pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy_syntax::Parse>, Vec<(usize, Fail)>)> {
     if !files.iter().any(|p| {
-        let text = p.syntax().text().to_string();
+        let text = p.text();
         text.contains("@Differentiable") || text.contains("@Derivative")
     }) {
         return None;
@@ -3689,7 +3689,7 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             if sites.is_empty() && extra.is_empty() {
                 return p.clone();
             }
-            let mut text = p.syntax().text().to_string();
+            let mut text = p.text().to_string();
             for (range, with) in sites.iter().rev() {
                 text.replace_range(usize::from(range.start())..usize::from(range.end()), with);
             }

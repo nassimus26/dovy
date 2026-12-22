@@ -277,7 +277,7 @@ pub(crate) fn script_adapters(parse: &dovy_syntax::Parse) -> String {
 /// `import script` when the file does not import it.
 pub(crate) fn script_generated(parse: &dovy_syntax::Parse) -> String {
     let mut out = script_api_functions(parse) + &script_adapters(parse);
-    let imported = parse.syntax().text().to_string().lines().any(|l| l.trim() == "import script");
+    let imported = parse.text().lines().any(|l| l.trim() == "import script");
     if !out.is_empty() && !imported {
         out.push_str("import script\n");
     }
