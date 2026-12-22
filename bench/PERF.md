@@ -1994,3 +1994,38 @@ far wider than that).
 
 New test `ml_attention_unmasked`: unmasked against the same mask given, in
 output and gradients; its expected output is the previous compiler's.
+
+## 22 December: failure handlers are a chain, not one per call
+
+A release build of `tests/conformance/run/ml_functional.dovy` (175
+lines) took 9 min 42 s, 99.8% of it in LLVM and almost all of that one
+thread writing machine code for one function. Its `main` was 171,000
+lines of IR before any optimization and 720,000 after, of which 22,000
+were calls that release a reference and 4,300 that release a string.
+
+The cause is in the lowering, in both compilers: a call that can fail
+has a handler that releases everything owned at that point and raises
+the failure again, and there was one such handler, written out in
+full, for each different set of owned values. A function that makes n
+values one after another had n handlers of 1, 2, .. n releases: its
+code grew with the square of its length, and the back end's block
+merging (27% of its time in the earlier measurement) is itself worse
+than linear in the size of a function.
+
+What is owned is a stack (the variables of the open scopes, then the
+temporaries), so the handlers are now a chain: the handler of a stack
+releases its top and goes on to the handler of the rest, shared with
+every call made before; the handler of nothing raises the failure
+again (`crates/dovy_mir/src/lower/unwind.rs`,
+`compiler/src/lower/function.dovy`). The same releases run in the same
+order when a call fails.
+
+Release builds, main and then with the change (wall, this machine
+while a test suite ran on it, so read the ratios):
+
+| program | before | after | binary |
+|---|---|---|---|
+| `ml_functional.dovy` | 9 min 42 s | 24 s | 7.59 to 6.31 MB |
+| `ml_layers_more.dovy` | 88 s | 45 s | 7.71 to 6.95 MB |
+| `bench/ai/dovy/lm.dovy` | 46 s | 24 s | 6.44 to 6.09 MB |
+| `bench/ai/seq/seq_train.dovy` | 45 s | 36 s | 5.41 to 5.09 MB |

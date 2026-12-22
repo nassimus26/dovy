@@ -2639,7 +2639,10 @@ mod tests {
         // Empty a handler of its releases: the failure leaves owning them.
         let used: HashSet<u32> = f.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| s.unwind).map(|h| h.0).collect();
         let h = (0..f.blocks.len())
-            .find(|&i| used.contains(&(i as u32)) && f.blocks[i].stmts.len() > 2)
+            .find(|&i| {
+                used.contains(&(i as u32))
+                    && f.blocks[i].stmts.iter().any(|s| is_rt(s, RuntimeFn::ReleaseStr) || is_rt(s, RuntimeFn::Release))
+            })
             .expect("a handler with releases");
         f.blocks[h].stmts.retain(|s| !is_rt(s, RuntimeFn::ReleaseStr) && !is_rt(s, RuntimeFn::Release));
         let e = check(&p, &f).errors.first().cloned().expect("a leak on failure");

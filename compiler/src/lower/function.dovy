@@ -848,6 +848,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     fun placeKey(p: Place): String = "${if p.deref then "d" else "l"}${p.local}.${p.offset}"
 
     // The handler for a failure raised here, if anything here is owned.
+    //
+    // Handlers are a chain: what is owned is a stack (the variables of the
+    // open scopes, then the temporaries), and the handler of a stack
+    // releases its top and goes on to the handler of the rest, which the
+    // calls before it share; the handler of nothing raises the failure
+    // again. One block for each stack the function has, so their size
+    // grows with the function's, not with calls times values owned.
     internal fun handler(): Int? {
         if inHandler {
             return null
@@ -855,39 +862,57 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if owned.count == 0 and vars.count == 0 {
             return null
         }
-        var key = StringBuilder()
-        for o in owned {
-            key.append(placeKey(o.place))
-            key.append(":")
-            key.append(tkey(o.ty))
-            key.append(",")
-        }
-        key.append("|")
-        for v in vars {
-            key.append("${v.local}:${tkey(v.ty)},")
-        }
-        let k = key.build()
-        let known = handlers[k]
-        if known != null {
-            return known
-        }
         let exn = exnLocal()
         let back = cur
-        let b = newBlock()
-        cur = b
         inHandler = true
-        // The handler leaves what is owned as it is for the code after.
+        // The handlers leave what is owned as it is for the code after.
         let keptOwned = owned
         let keptVars = vars
-        unwind(0, 0)
-        owned = keptOwned
-        vars = keptVars
-        push(Stmt.Call(null, rt(RuntimeFn.Rethrow), [Operand.Copy(localPlace(exn, MTy.Ptr))]))
-        setTerm(Terminator.Unreachable)
+        let count = keptVars.count + keptOwned.count
+        var key = StringBuilder()
+        var below = -1
+        for k in 0..count {
+            if k > 0 {
+                if k - 1 < keptVars.count {
+                    let v = keptVars[k - 1]
+                    key.append("v${v.local}:${tkey(v.ty)},")
+                } else {
+                    let o = keptOwned[k - 1 - keptVars.count]
+                    key.append("o")
+                    key.append(placeKey(o.place))
+                    key.append(":")
+                    key.append(tkey(o.ty))
+                    key.append(",")
+                }
+            }
+            let name = key.build()
+            let known = handlers[name]
+            if known != null {
+                below = known
+                continue
+            }
+            let b = newBlock()
+            cur = b
+            if below < 0 {
+                push(Stmt.Call(null, rt(RuntimeFn.Rethrow), [Operand.Copy(localPlace(exn, MTy.Ptr))]))
+                setTerm(Terminator.Unreachable)
+            } else {
+                if k - 1 < keptVars.count {
+                    releaseVar(keptVars[k - 1].local, keptVars[k - 1].ty)
+                } else {
+                    let o = keptOwned[k - 1 - keptVars.count]
+                    release(at(o.place), o.ty)
+                }
+                setTerm(Terminator.Goto(below))
+            }
+            owned = keptOwned
+            vars = keptVars
+            handlers[name] = b
+            below = b
+        }
         inHandler = false
         cur = back
-        handlers[k] = b
-        return b
+        return below
     }
 
     // --------------------------------------------------------------- order
