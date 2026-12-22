@@ -1399,3 +1399,59 @@ expected output re-recorded.
 The port's model on main at 3e7b208 (before this entry's change), measured
 by its lane: 5.88 s an update against PyTorch's 7.63 s, 14.02 s against
 14.60 s; 1.56 GB against 3.29 GB, 2.12 GB against 4.81 GB.
+
+## 22 December: large blocks come back without page faults
+
+The lane porting a multi-task model reported about 7% of its time in
+the kernel's page faults and memory accounting; the small decoder of
+`bench/ai/seq/seq_train` took 300,000 page faults in ten steps (0.65 s
+of system time). A block above 256 bytes comes from `malloc`, and on
+glibc one above the mapping threshold (128 KiB at first) is its own
+mapping: freed, it is unmapped, and the next tensor of that size faults
+every page in again. The threshold adapts, but only up and one freed
+block at a time, and a model's tensors come in many sizes; the runtime's
+own list of kept blocks holds 8 MiB or an eighth of the peak.
+
+Tried first, and dropped: keeping more blocks in the runtime's list (a
+quarter or half of the peak, 256 slots). Fewer faults on the decoder
+(300k to 176k, to 83k) but more on the image classifier and the larger
+transformer, and a higher peak.
+
+Kept: at the start of `dovy_rt_main`, on glibc, `mallopt` sets the
+mapping threshold to 32 MiB (the most it takes) and the trim threshold
+to 128 MiB, unless `GLIBC_TUNABLES` is set. Freed blocks then stay in
+the heap, mapped, and are found again by size.
+
+Not kept: a single arena (`M_ARENA_MAX` 1). It lowered the faults and
+the peak a little more (the classifier 162 to 143 MB), but a program of
+eight tasks making lists of 2 to 130 KiB at the same time went from
+2.2 s to 7.7 s on four carriers: every allocation above the thread
+cache took the one lock. With the two thresholds alone that program
+runs in 2.0 s.
+
+| page faults, thousands (peak MB) | before | after |
+|---|---|---|
+| decoder and GRU (`seq_train`, 10 steps) | 300 (254) | 63 (252) |
+| image (GroupNorm, strided convolutions) | 35 (98) | 23 (97) |
+| small transformer | 25 (39) | 10 (46) |
+| perceptron | 32 (60) | 23 (72) |
+| image classifier | 51 (157) | 40 (162) |
+| larger transformer, 6 steps | 238 (837) | 211 (831) |
+
+The price is in the second column of the small ones: 7 and 12 MB more
+at the peak on the small transformer and the perceptron (their workers'
+arenas keep what they freed).
+
+| ms a step, minimum of alternated runs | before | after |
+|---|---|---|
+| decoder, four threads (first step, then the rest) | 139.3, 127.3 | 129.3, 104.3 |
+| decoder, one thread | 385.9, 338.6 | 364.1, 306.4 |
+| GRU, four threads | 25.0 | 24.8 |
+| image, one thread | 79.1 | 77.2 |
+| the others | within the noise | |
+
+Tests: the whole dev conformance suite passed on the build kept. On the
+build with the single arena one program (`seq_inferred`) failed once in
+the full run with status 70; alone it passed 240 times under either
+setting (one and four carriers) and it passed in the second full run.
+Not explained: to watch.
