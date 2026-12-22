@@ -3112,10 +3112,29 @@ that compares their dumps.
    the glue's `bufferAddress`; `reachabilityFence` after the call.
    The iOS .xcframework and its Swift interface are left for a Mac lane (no
    Swift toolchain or Xcode here).
-   Left (recommended order): C++ bindings (Phase 8 row, `import cpp`, 15.6);
-   a callback calling its library again (untested: the carrier is inside a C
-   call); Maven Central's portal upload (a bundle POST, not PUTs); macOS/Windows
-   runs.
+   (i) C++ bindings, 15.6 (Phase 8 mobile/C++ row 20% -> 35%):
+   `import cpp "x.hpp" as x`, `crates/dovy_cli/src/cppbridge.rs` and
+   `compiler/src/driver/cppbridge.dovy` (same text byte for byte; each its own
+   cache key), helpers in `std/cppbridge` (error slot, length-prefixed
+   strings/lists from malloc). clang++ `-ast-dump=json` of a one-line
+   `#include` file, with `-include-pch` of a PCH made from the header's own
+   `#include <...>` lines (146 MB of JSON for `<string>` becomes 0.5 MB; when
+   the PCH fails, a conditional include, the full dump is read). Only the
+   header's own decls: clang names a node's file only when it changes from the
+   last location printed anywhere, so `track`/`trackRest` follow every loc and
+   range in order. Shims: `extern "C"` per function with a `uint8_t **` error
+   out-param, try/catch -> `what()`; classes as `pub(read) class X(var handle)
+   : Closeable` (delete in close, which runs at the last reference too).
+   Bindings are `unsafe` (spec 15.9). Links the shims' object and -lstdc++
+   (-lc++ on Apple). Tests: conformance `run/cpp_import` and
+   `errors/cpp_import` (header copied beside each), selfhost_unit's `bind/cpp`
+   fixture. Not tested: macOS, Windows, cross builds (the PCH and target flags
+   should work but are unverified).
+   Left (recommended order): C++ `std::shared_ptr`, enums, inheritance,
+   explicit template instances, callbacks (`std::function`); `dovy bind cpp`;
+   a Java callback calling its library again (untested: the carrier is inside
+   a C call); Maven Central's portal upload (a bundle POST, not PUTs);
+   macOS/Windows runs of the Java library (none of either here).
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
