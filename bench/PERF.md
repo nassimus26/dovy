@@ -2663,3 +2663,47 @@ a call for 0.30, those of 6240x104 0.15 to 0.20 for 0.80: together about 1.5%
 of the tensor time instead of 6.2%.
 
 New test `tensor_column_sums`: each column against a plain loop, exactly.
+## 22 December: small products (attention's) and dot products at addresses
+
+Stacks of small products, the shapes of attention over short sequences
+and of a decoder that writes one token at a time, against NumPy on
+OpenBLAS (microseconds for the whole stack, one thread; `b.t` is a
+transposed view, as in `q @ k.transposed(-1, -2)`):
+
+| stack | before | after | OpenBLAS |
+|---|---|---|---|
+| 192 of `[6, 64] @ [64, 6]` | 219 | 71 | 48 |
+| 192 of `[6, 64] @ b.t` | 140 | 67 | 30 |
+| 192 of `[6, 6] @ [6, 64]` | 120 | 34 | 23 |
+| 192 of `[10, 64] @ [64, 40]` | 286 | 235 | 242 |
+| 192 of `[10, 64] @ b.t` | 1154 | 487 | 276 |
+| 16 of `[8, 64] @ b.t`, 314 columns | 308 | 215 | 206 |
+| 16 of `[1, 64] @ b.t`, 314 columns | 59 | 39 | 21 |
+
+Two changes in `std/tensor/tensor.dovy`:
+
+- `smallProductAt`: a product of `f32` of at most 262,144 multiply-adds
+  whose `b` has its rows as runs and stays in the first cache is summed
+  four rows at a time in registers, `b` read where it is, the columns
+  by registers of 16, 8, 4, 2 and 1 lanes so that nothing is copied or
+  padded. It took the tiles' road before: a plan, a buffer from the
+  pool, a copy of the last tile, 7,800 instructions for a product of
+  2,304 multiply-adds. Each element is summed in the order of `p` as a
+  tile sums it: the same bits.
+- `dots32`: the dot products of `f32` (a transposed `b` with few rows
+  or few columns) at addresses. `dotBlock` wrote each part to a list of
+  its own, added to `c` after, through checked indexing (`addDot` alone
+  was a fifth of the instructions); the sums now go where they belong,
+  12 columns at a time for every run of `k`, shared out by columns or
+  by rows with tasks that write in place. The multiply-adds are fused
+  where the processor has it, as the tiles' are: a build for the
+  baseline processor gives the bits it gave (70 shapes compared, 1, 2
+  and 4 threads), a `--cpu native` one rounds each product once.
+
+Tried and dropped: copying a transposed `b` so that small products
+with it go the first road too (384 elements copied one by one cost as
+much as the product), and working such a product out on its side.
+
+Left: a dot product pays as much for adding its 8 lanes up as for its
+64 steps (two thirds of what is left against OpenBLAS on the
+transposed stacks); stacks of them are shared out through lists.
