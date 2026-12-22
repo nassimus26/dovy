@@ -3313,10 +3313,25 @@ that compares their dumps.
    `Device.openRocm`, `best()` tries it after CUDA, `DOVY_HIP_LIBRARY`.
    Test: `kernels_compile_to_amd_code_objects_and_run_through_rocm`
    (tests/gpu/hip/standin.c plays a gfx90a GPU and runs the host form;
-   tests/gpu/hip/rocm.dovy + .out). Next on the row: WebGPU (WGSL writer,
-   run for real in headless Chromium's WebGPU on SwiftShader, as the UI
-   lane does), then Vulkan (SPIR-V: LLVM 18 here has no SPIR-V target;
-   no Vulkan driver installed, mesa-vulkan-drivers gives lavapipe).
+   tests/gpu/hip/rocm.dovy + .out).
+   (p) WebGPU (22 Dec; row 10% -> 18%, Phase 8 23% -> 25%, overall
+   100.2 -> 100.4): crates/dovy_codegen_gpu/src/wgsl.rs, written only to
+   DOVY_EMIT_KERNELS (`name.wgsl` / `name.wgsl.txt`), not embedded (no
+   stub: a browser program needs the wasm target first). Model: binding 0
+   `array<atomic<u32>>` holds every slice (host packs from byte 16,
+   16-aligned), binding 1 the args words (8 bytes per scalar, slice =
+   address + count, Bytes rounded to 8, then threads), binding 2 an
+   atomic<i32> the host sets to i32 max, failing threads atomicMin their
+   index; addresses are i32 with DOVY_PRIVATE (0x2000_0000) / DOVY_SHARED
+   (0x4000_0000) tags, loads/stores via dovy_ldw/stw/stsub; ints in i32
+   (I64 within 32 bits, else the thread fails; 64-bit constants past 32
+   bits refuse the kernel); `override dovy_block_size`. Barriers refused
+   (WGSL uniformity). Test `kernels_compile_to_wgsl_and_run_on_webgpu_as_
+   on_the_cpu` runs tests/gpu/webgpu/run.js (node + playwright, NODE_PATH
+   from `npm root -g`, chromium --enable-unsafe-webgpu on an
+   http://localhost page). Next: Vulkan (SPIR-V: LLVM 18 here has no
+   SPIR-V target; no Vulkan driver installed; mesa-vulkan-drivers gives
+   lavapipe), or dovyc GPU codegen.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

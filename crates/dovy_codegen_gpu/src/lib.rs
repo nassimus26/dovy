@@ -26,6 +26,7 @@
 pub mod amdgpu;
 pub mod msl;
 pub mod ptx;
+pub mod wgsl;
 
 use std::collections::HashMap;
 
