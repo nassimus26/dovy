@@ -2987,12 +2987,27 @@ that compares their dumps.
    Exported enums without payloads are Java enums (the ordinal as an `i32`
    on the wire). On 20 Dec the coordinator moved this lane to Dovy-UI
    (5.5) before the rest; this work is committed and merged as it stands.
-   Left (recommended order): other exported classes as handles (`AutoCloseable` + `Cleaner`,
-   a handle table in `javalib`); callbacks (`(String) -> Bool` as generated
-   functional interfaces through FFM upcall stubs); primitive arrays for
-   `List<Int>`/`List<f64>` and `ByteBuffer` for read-only `Bytes`; the
+   22 Dec (the Android lane's session, `claude/compassionate-goldberg-6n6pn1`), in both
+   compilers: (a) JNI glue: `release` 17 to 21, or an Android target, makes `<Class>Native`
+   the `NATIVE_JNI` template (loading `lib<name>` then `lib<name>_jni`, from
+   `dovy.library.<artifact>`'s directory, the jar's cache directory, or `System.loadLibrary`
+   on Dalvik) plus the shared wire classes (`WIRE_START` splits the FFM template); the C
+   glue (`jni_glue`/`jniGlueOf`, one native `callNative(index, byte[], size)`) is built by
+   `jni_library`/`jniLibraryOf` with the target's C compiler beside the library
+   (`-l<name>`, rpath `$ORIGIN`/`@loader_path`) and put in the jar; Dovy code never sees a
+   JNIEnv (a Dovy export runs on a fiber of a pool thread). `tests/java.rs` runs it on the
+   oldest JDK (`jdk_from(17)`, JDK 21 here). (b) Exported `shared class`es (`Ty::Class`,
+   `Kind::{Constructor, Method, StaticOf, Drop}`): a `shared class __JavaHandles<C>` per
+   class in the glue, the Java class `AutoCloseable` with a `Cleaner` (`<Class>Native.Cleaning`),
+   drop functions after all others. Non-shared classes are refused (a shared table cannot
+   hold them), as are methods named close/handle/read/write. (c) Lists of `Int`, `i64`,
+   `i32`, `i16`, `f64`, `f32` have an array form (`java_methods`/`javaMethodsOf`), the same
+   wire, bulk copies in `In`/`Out`. Row 30% -> 55%.
+   Left (recommended order): callbacks (`(String) -> Bool` as generated
+   functional interfaces through FFM upcall stubs);
+   `ByteBuffer` for read-only `Bytes`; the
    targets of `[lib.java] targets` in one jar (cross builds of the C library
-   per target); JNI glue for release < 22 and Android AARs;
+   per target); Android AARs;
    `dovy publish --maven`; a Kotlin caller and macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
