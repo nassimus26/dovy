@@ -114,6 +114,52 @@ fn a_java_library_builds_the_same() {
     let out = publish_over_http(&exe, &project, &home, port);
     assert!(out.status.success(), "{}", text(&out));
     check_deployed(&seen.lock().unwrap(), &project);
+    // `[lib.java] targets`: dovyc cross-builds linux-arm64's library and glue
+    // into the jar too, where this dovy carries that target's runtime.
+    let targets = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("targets").output().unwrap();
+    if String::from_utf8_lossy(&targets.stdout).lines().any(|l| l.starts_with("linux-arm64 ") && l.contains("ready"))
+        && cfg!(target_arch = "x86_64")
+    {
+        let cross = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "--target", "linux-arm64", "hello.dovy"])
+            .current_dir(&runtime)
+            .output()
+            .unwrap();
+        assert!(cross.status.success(), "{}", text(&cross));
+        let old = jdk_from(17).unwrap();
+        let mt = dir.join("mt");
+        write(
+            &mt.join("dovy.toml"),
+            "[package]\nname = \"mt\"\nversion = \"0.1.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nrelease = 17\ntargets = [\"linux-x64\", \"linux-arm64\"]\n",
+        );
+        write(&mt.join("src/lib.dovy"), "@Export\npub fun add(a: Int, b: Int): Int = a + b\n");
+        let out = dir.join("mt-out");
+        let m = Command::new(&exe)
+            .arg("build")
+            .arg(".")
+            .arg("-o")
+            .arg(&out)
+            .args(["--std"])
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(runtime.join(".dovy-build"))
+            .current_dir(&mt)
+            .env("JAVA_HOME", &old)
+            .output()
+            .unwrap();
+        assert!(m.status.success(), "{}", text(&m));
+        let entries = Command::new(old.join("bin/jar")).arg("--list").arg("--file").arg(out.join("java/mt-0.1.0.jar")).output().unwrap();
+        let entries = String::from_utf8_lossy(&entries.stdout).into_owned();
+        for want in ["linux-x64/libmt.so", "linux-x64/libmt_jni.so", "linux-arm64/libmt.so", "linux-arm64/libmt_jni.so"] {
+            assert!(entries.contains(&format!("META-INF/native/{want}")), "{want} is not in dovyc's jar:\n{entries}");
+        }
+        let elf = std::fs::read(out.join("targets/linux-arm64/libmt.so")).unwrap();
+        assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183);
+    } else {
+        eprintln!("skipped the jar of every target: linux-arm64 is not ready here");
+    }
     // Release 17: the classes call through JNI glue, the same C file.
     if let Some(old) = jdk_from(17) {
         let project = project_for(&dir.join("jni"), Some(17));

@@ -3008,12 +3008,18 @@ that compares their dumps.
    tests publish to a directory (gpg-signed too), to a local HTTP server in the test
    (`javacommon::maven_server`), and compare both compilers' layouts. (e) A Kotlin caller:
    `editors/gradle-android` `kotlinCallsADovyJavaLibrary` (release 17, JNI, JDK 21).
-   Row 30% -> 70%.
+   (f) `[lib.java] targets`: the build cross-builds each other target with itself and
+   `DOVY_JAVA_NATIVE_ONLY=1` (stops after the C library and JNI glue), `build_jar`/
+   `buildJavaJar` take `(target, files)` pairs; dovyc reads the target's runtime from
+   `<runtime>/<target>` (where `dovy build --target` extracts it, `.dovy-build/<t>/`).
+   Tested with linux-arm64 only where the dovy carries its runtime: build it with
+   `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and apt `gcc-aarch64-linux-gnu
+   libc6-dev-arm64-cross qemu-user` (the test runs the Arm library under qemu).
+   Row 30% -> 80%.
    Left (recommended order): callbacks (`(String) -> Bool` as generated
    functional interfaces through FFM upcall stubs);
-   `ByteBuffer` for read-only `Bytes`; the
-   targets of `[lib.java] targets` in one jar (cross builds of the C library
-   per target); Android AARs; Maven Central's portal upload (a bundle
+   `ByteBuffer` for read-only `Bytes`;
+   Android AARs; Maven Central's portal upload (a bundle
    POST, not PUTs); macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
