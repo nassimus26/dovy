@@ -11,7 +11,8 @@
 // The format is little-endian: `Int`, `u64` and `i64` take 8 bytes, `i32`,
 // `u32` and `Char` 4, `i16` and `u16` 2, `i8`, `u8` and `Bool` 1; `f64` and
 // `f32` their bits in 8 and 4; `String` and `Bytes` an `i32` length then
-// their UTF-8 or raw bytes; `T?` a byte, 1 when a `T` follows; `List<T>` an
+// their UTF-8 or raw bytes (or, for `Bytes`, -1 then the address and length of
+// a direct `ByteBuffer`); `T?` a byte, 1 when a `T` follows; `List<T>` an
 // `i32` count then the items; `Map<K, V>` a count then the keys and values
 // in turn; an exported value its fields in order. The answer starts with
 // its whole length (8 bytes) and a status byte: 0 then the result, 1 then
@@ -91,9 +92,16 @@ pub class Reader(data: Bytes) {
         return __f32FromBits(v)
     }
 
+    // `Bytes`; a length of -1 is a direct `ByteBuffer` Java passed in
+    // place, then its address and its length: read once from its memory.
     pub fun getBytes(): Bytes {
         let n = data.readI32(at)
         at += 4
+        if n == -1 {
+            let address = getInt()
+            let length = getInt()
+            return copyIn(pointerAt(address), length)
+        }
         let b = data.slice(at, at + n)
         at += n
         return b
@@ -220,6 +228,19 @@ fun problem(status: Int, text: String): Writer {
     return w
 }
 
+// The pointer at `address`, read back from memory that holds it.
+fun pointerAt(address: Int): Ptr<u8>? {
+    var cell = ByteBuffer()
+    _ = cell.addI64(address)
+    let b = cell.toBytes()
+    unsafe {
+        let p = __bufferHold(b.toList()) ?? fail("no memory for an address")
+        let q = p.cast<Ptr<u8>>().read()
+        __bufferRelease(p)
+        return q
+    }
+}
+
 fun copyIn(input: Ptr<u8>?, length: Int): Bytes {
     let b = Bytes.zeros(length)
     if length > 0 and input != null {
@@ -243,4 +264,54 @@ fun copyOut(out: ByteBuffer): Ptr<u8>? {
         __bufferRelease(src)
         return p
     }
+}
+
+// Callbacks. A Java function passed to an exported function crosses as an
+// id; the Dovy side calls it through one C function the generated classes
+// install once: an upcall stub of the Foreign Function and Memory API, or
+// the JNI glue's function, which attaches the calling thread to the JVM.
+// It takes the id and the arguments in the format above, and answers a
+// buffer of `malloc` that starts like a function's answer: its length, then
+// status 0 and the result, or 1 and the text of what the Java code threw.
+pub shared class __Dispatch() {
+    var f: (@Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?)? = null
+
+    pub fun set(g: @Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?) {
+        f = g
+    }
+
+    pub fun get(): (@Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?)? = f
+}
+
+lazy let dispatch = __Dispatch()
+
+// Install the function callbacks are called through.
+pub fun __setDispatch(g: @Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?) {
+    dispatch.set(g)
+}
+
+// Call the Java callback `id` with the arguments written in `w`; the reader
+// of its result. What the Java code threw fails here, and so the exported
+// function's call, which Java then throws again.
+pub fun __callback(id: Int, w: Writer): Reader {
+    let g = dispatch.get() ?? fail("no Java callbacks were installed")
+    let data = w.bytes()
+    let n = data.count
+    var answer: Ptr<u8>? = null
+    unsafe {
+        let p = __bufferHold(data.toList())
+        answer = g(id, p, n)
+        __bufferRelease(p)
+    }
+    if answer == null {
+        fail("the Java callback gave no answer")
+    }
+    let length = Reader(copyIn(answer, 8)).getInt()
+    let r = Reader(copyIn(answer, length))
+    unsafe { free(answer) }
+    _ = r.getInt()
+    if r.getU8() != u8(0) {
+        fail("the Java callback threw ${r.getString()}")
+    }
+    return r
 }

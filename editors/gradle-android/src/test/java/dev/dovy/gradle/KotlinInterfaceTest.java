@@ -185,6 +185,17 @@ public class KotlinInterfaceTest {
                     return t
                 }
 
+                @Export
+                pub fun countIf(xs: List<Int>, test: (Int) -> Bool): Int {
+                    var n = 0
+                    for x in xs {
+                        if test(x) {
+                            n += 1
+                        }
+                    }
+                    return n
+                }
+
                 value Bad(pub message: String) : Error
 
                 @Export
@@ -226,7 +237,8 @@ public class KotlinInterfaceTest {
                         // The generated Kotlin interface: Kotlin's types and kotlin.Result.
                         val k = area(listOf(Rect(1, 2))) + sumAll(longArrayOf(4))
                         val r = check(-1).exceptionOrNull()?.message + "," + check(3).getOrThrow()
-                        return "$total $sum $msg $s $k $r"
+                        val c = Shapes.countIf(listOf(1L, 2L, 3L)) { it > 2 }.toString() + countIf(listOf(1L, 2L, 3L)) { it > 1 }
+                        return "$total $sum $msg $s $k $r $c"
                     }
                 }
                 """);
@@ -240,7 +252,7 @@ public class KotlinInterfaceTest {
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL(), jar.toUri().toURL()},
                 getClass().getClassLoader())) {
             Method m = loader.loadClass("check.JCall").getMethod("run");
-            assertEquals("7 6 negative 8 6 negative,3", m.invoke(null));
+            assertEquals("7 6 negative 8 6 negative,3 12", m.invoke(null));
         }
     }
 

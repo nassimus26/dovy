@@ -89,6 +89,10 @@ fn a_java_library_reports_what_does_not_cross() {
             "@Export\npub shared class Box(v: Int) {\n    pub fun close() {}\n}\n",
             "the Java class of an exported class has its own `close`",
         ),
+        // A callback is a parameter, of plain types.
+        ("@Export\npub fun make(): (Int) -> Int = { x -> x }\n", "`(Int) -> Int` does not cross to Java yet"),
+        ("@Export\npub fun twice(f: ((Int) -> Int) -> Int): Int = 0\n", "a callback does not take or give functions"),
+        ("@Export\npub shared class Box(f: (Int) -> Int)\n", "`(Int) -> Int` does not cross to Java yet"),
     ] {
         write(&project.join("src/lib.dovy"), source);
         let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
