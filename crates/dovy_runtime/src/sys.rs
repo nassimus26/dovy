@@ -29,6 +29,8 @@ mod imp {
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         fn mallopt(param: c_int, value: c_int) -> c_int;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        fn malloc_trim(pad: usize) -> c_int;
         fn setenv(name: *const core::ffi::c_char, value: *const core::ffi::c_char, overwrite: c_int) -> c_int;
         fn access(path: *const core::ffi::c_char, mode: c_int) -> c_int;
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -109,6 +111,16 @@ mod imp {
     /// slower on four carriers.
     /// Left alone when `GLIBC_TUNABLES` is set: the person running the
     /// program chose.
+    /// Gives the free memory of the C library's heap back to the system,
+    /// where the library has a call for it.
+    pub fn trim() {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        // SAFETY: `malloc_trim` takes any value.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+
     pub fn tune_allocator() {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         // SAFETY: `mallopt` takes any values and `getenv` a C string.
@@ -1218,6 +1230,8 @@ mod imp {
 
     /// Nothing to set here.
     pub fn tune_allocator() {}
+
+    pub fn trim() {}
 
     pub fn alloc(size: usize) -> *mut u8 {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on
