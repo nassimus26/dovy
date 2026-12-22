@@ -3256,6 +3256,23 @@ that compares their dumps.
    wrong result type), and `dovyc_binds_a_cpp_header_as_dovy_does` compares
    the callbacks header too. Left: callbacks over bound classes, a failure
    inside a callback aborts (it cannot cross into C++).
+   (m) C++ results, optionals, vectors of classes (22 Dec; row 58% -> 64%,
+   Phase 8 18% -> 19%, overall 99.6 -> 99.7), both compilers, same text: a
+   function whose qualType does not end in `noexcept` has `throws` and its
+   binding gives `Result<T, cppbridge.CppError>` (`CppError(text, type)`,
+   `__thrown(cppE)`; the shim's catch writes `type NUL what()` through
+   `dovy_cpp_threw_typed`, the type demangled by `abi::__cxa_demangle`, or
+   MSVC's name without `class `); the implicit constructor and `implement`
+   always give a `Result`. `Ty::Opt` (CT_OPT): a `_has` flag plus the inner
+   value in, a length-prefixed one-element buffer (or a handle) out, null
+   when empty; the C++ type inside is rebuilt from the bound type
+   (`opt_inner`), since clang spells it relative to its namespace.
+   `Ty::Objs` (CT_OBJS): a `std::vector` of a bound class (copies, via
+   `dovy_cpp_objs`) or of `shared_ptr`s (`dovy_cpp_shareds`), handles
+   through `cppbridge.__holdHandles`/`__takeHandles`, results via
+   `dovy_cpp_hold_all`. Tests: `run/cpp_results`, `errors/cpp_results`; the
+   older cpp tests use `?`. Note: `dovyc_migrates_python_as_dovy_does`
+   failed once under the parallel selfhost_unit run and passed alone.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
