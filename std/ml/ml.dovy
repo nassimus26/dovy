@@ -31,6 +31,15 @@ pub class Parameter(pub var value: Tensor<f32>) {
         grad.accumulate(g)
     }
 
+    // Adds `a @ b` to the gradient in place: the product is summed where
+    // the gradient is, not made and then added.
+    pub fun accumulateProduct(a: Tensor<f32>, b: Tensor<f32>) {
+        if not requiresGrad {
+            return
+        }
+        grad.accumulateProduct(a, b)
+    }
+
     // Zeros the gradient in place, keeping its buffer for the next step.
     pub fun zeroGrad() {
         if grad.shape == value.shape {
@@ -159,7 +168,11 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
     fun backThrough(grad: Tensor<f32>, input: Tensor<f32>, shape: List<Int>): Tensor<f32> {
         let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
-        weight.accumulate(product(g.t, input, precision))
+        if precision == Precision.F32 {
+            weight.accumulateProduct(g.t, input)
+        } else {
+            weight.accumulate(product(g.t, input, precision))
+        }
         bias.accumulate(g.sum(0))
         let dx = product(g, weight.value, precision)
         return if shape.count == 2 { dx } else { dx.reshaped(shape) }
@@ -167,7 +180,11 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
     pub override fun backwardParameters(grad: Tensor<f32>) {
         let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
-        weight.accumulate(product(g.t, input, precision))
+        if precision == Precision.F32 {
+            weight.accumulateProduct(g.t, input)
+        } else {
+            weight.accumulate(product(g.t, input, precision))
+        }
         bias.accumulate(g.sum(0))
     }
 

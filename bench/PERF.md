@@ -2663,3 +2663,114 @@ a call for 0.30, those of 6240x104 0.15 to 0.20 for 0.80: together about 1.5%
 of the tensor time instead of 6.2%.
 
 New test `tensor_column_sums`: each column against a plain loop, exactly.
+## 22 December: small products (attention's) and dot products at addresses
+
+Stacks of small products, the shapes of attention over short sequences
+and of a decoder that writes one token at a time, against NumPy on
+OpenBLAS (microseconds for the whole stack, one thread; `b.t` is a
+transposed view, as in `q @ k.transposed(-1, -2)`):
+
+| stack | before | after | OpenBLAS |
+|---|---|---|---|
+| 192 of `[6, 64] @ [64, 6]` | 219 | 71 | 48 |
+| 192 of `[6, 64] @ b.t` | 140 | 67 | 30 |
+| 192 of `[6, 6] @ [6, 64]` | 120 | 34 | 23 |
+| 192 of `[10, 64] @ [64, 40]` | 286 | 235 | 242 |
+| 192 of `[10, 64] @ b.t` | 1154 | 487 | 276 |
+| 16 of `[8, 64] @ b.t`, 314 columns | 308 | 215 | 206 |
+| 16 of `[1, 64] @ b.t`, 314 columns | 59 | 39 | 21 |
+
+Two changes in `std/tensor/tensor.dovy`:
+
+- `smallProductAt`: a product of `f32` of at most 262,144 multiply-adds
+  whose `b` has its rows as runs and stays in the first cache is summed
+  four rows at a time in registers, `b` read where it is, the columns
+  by registers of 16, 8, 4, 2 and 1 lanes so that nothing is copied or
+  padded. It took the tiles' road before: a plan, a buffer from the
+  pool, a copy of the last tile, 7,800 instructions for a product of
+  2,304 multiply-adds. Each element is summed in the order of `p` as a
+  tile sums it: the same bits.
+- `dots32`: the dot products of `f32` (a transposed `b` with few rows
+  or few columns) at addresses. `dotBlock` wrote each part to a list of
+  its own, added to `c` after, through checked indexing (`addDot` alone
+  was a fifth of the instructions); the sums now go where they belong,
+  12 columns at a time for every run of `k`, shared out by columns or
+  by rows with tasks that write in place. The multiply-adds are fused
+  where the processor has it, as the tiles' are: a build for the
+  baseline processor gives the bits it gave (70 shapes compared, 1, 2
+  and 4 threads), a `--cpu native` one rounds each product once.
+
+Tried and dropped: copying a transposed `b` so that small products
+with it go the first road too (384 elements copied one by one cost as
+much as the product), and working such a product out on its side.
+
+Left: a dot product pays as much for adding its 8 lanes up as for its
+64 steps (two thirds of what is left against OpenBLAS on the
+transposed stacks); stacks of them are shared out through lists.
+
+## 22 December: a weight's gradient summed where it is
+
+The port's profile has, for every step of a GRU at a batch of 2,
+`a.t @ b` of `[256, 2]` by 639 (0.11 ms) and then `a += b` of the same
+163,584 elements (0.11 to 0.13 ms): an outer product written to a
+fresh 650 KB block, read again to be added to the gradient, and
+dropped. `Tensor.accumulateProduct(a, b)` (and `Parameter`'s) sums
+`a @ b` into the tensor: the tiles start from what it holds.
+Microseconds, four threads, three gradients in turn:
+
+| gradient | `accumulate(a @ b)` | `accumulateProduct(a, b)` |
+|---|---|---|
+| `[256, 2]` by 639 | 64 | 28 |
+| `[213, 2]` by 639 | 75 | 35 |
+| `[512, 2]` by 512 | 275 | 58 |
+| `[312, 3840]` by 104 | 1675 | 1529 |
+| `[512, 768]` by 512 | 1608 | 1286 |
+
+`Linear` (at `f32`), `GRU`, `LSTM` and their cells use it. A gradient
+that was zero gets the bits it got (the sums start from zero either
+way), which is every gradient of a layer applied once a step: the
+`ml_` and `autodiff_` programs print what they printed. A weight used
+several times a step now adds each product's terms to the running
+sum, not the products to each other.
+
+## 22 December: weight gradients (`a.t @ b`, `k` the rows of a batch)
+
+The profile showed them at 25 to 45 GMAC/s in the decoder, the forward
+products of the same sizes at 56 to 85. Three causes, for 104x2304 by 104:
+
+- The last panel of `b`, 8 columns of 32, and the last tile of `a`, 8 rows
+  of 12, were packed one number at a time, padding included. Now whole
+  vectors, the padding first.
+- On several threads the product was shared by columns: four uneven parts,
+  each packing all of `a` again. A long `k` (1024 or more) with a small
+  result (65,536 numbers at most) is now summed as 8 runs of `k`, each from
+  zero, added up in order: a part touches its own rows of both operands.
+
+This changes the last bits of such products (2.4e-6 of the largest number at
+most in 9 shapes). The runs depend on the shape alone, so 1, 2, 3 and 4
+threads give the same bits, as do the ways to write the same product; no
+expected output of the suite changed. The sums are closer to those of `f64`:
+root mean square error 1.5e-5 for 4.1e-5 (104x2304x104), 4.0e-5 for 1.1e-4
+(k of 6240).
+
+ps a multiply-add, best of 7 to 9 shuffled runs; the packing alone, then with the runs:
+
+| Product | Threads | Before | Packing | And runs | PyTorch |
+|---|---|---|---|---|---|
+| 104x2304 by 104 | 1 | 32.2 | 26.1 | 27.1 | 20.4 |
+| 104x6240 by 104 | 1 | 34.3 | 27.6 | 27.0 | 21.1 |
+| 64x512 by 64 | 1 | 34.4 | 27.5 | (no runs) | 17.2 |
+| 104x2304 by 104 | 4 | 9.8 | 9.4 | 8.2 | 5.2 |
+| 104x6240 by 104 | 4 | 10.8 | 15.6 | 7.3 | 5.3 |
+| 104x2304 by 416 | 4 | 10.9 | 10.0 | 5.6 | 5.2 |
+| 416x2304 by 104 | 4 | 10.0 | 10.7 | 7.2 | 5.4 |
+
+("Before" on four threads is from another set of runs: compare within a pair
+of columns.) One thread with the runs: 0.92 to 1.09 of the packing alone.
+Decoder step, 14 shuffled rounds: 0.93 on four threads (medians 231 to
+213 ms); 8 rounds on one: 0.97, noise.
+
+Not kept: both operands packed once and a grid of tiles by panels shared out
+(same bits as before): 1.39 times slower for 104x2304 by 104, 1.11 by 416.
+Each core then reads what another packed. Nor the runs for a result of
+700x104: 1.10. Still 1.3 to 1.6 times PyTorch's time for the narrow ones.
