@@ -7,7 +7,7 @@
 // handled by a window. The application on a device or the emulator is
 // checked by `emulator-check.sh` (ui/examples/hello-android).
 
-import ui.{Window, InputEvent, GesturePhase, Insets, Key, Text, Button, TextField, Checkbox, Slider, Column, Type, state}
+import ui.{device, Window, InputEvent, GesturePhase, Insets, Key, Text, Button, TextField, Checkbox, Slider, Column, Type, state}
 
 test "the shell refuses to run anywhere but Android, with a reason" {
     if onAndroid() {
@@ -286,6 +286,40 @@ test "the notes the Java side sends size the window and lay it inside the insets
     // Without a surface nothing is presented, and no renderer was opened.
     assert app.presented == 0
     assert app.renderer == "cpu"
+}
+
+test "the keyboard's height and the safe area reach device() as the input method comes and goes" {
+    var keyboard: f32 = -1
+    var safeTop: f32 = -1
+    var touch = false
+    var runs = 0
+    let w = Window("t") {
+        let d = device()
+        keyboard = d.keyboard
+        safeTop = d.safeArea.top
+        touch = d.touch
+        runs += 1
+        Text("k")
+    }
+    let app = AppWindow(w)
+    app.deliver(Note.Size(1080, 2400, 2.625, 1))
+    app.deliver(Note.Inset(SystemInsets(Insets(63, 0, 126, 0), Insets(84, 0, 0, 0), 0)))
+    w.settle()
+    // The cutout is deeper than the status bar: the safe area takes the larger.
+    assert safeTop == 32
+    assert keyboard == 0
+    assert touch
+    let before = runs
+    // The input method shows: 840 px at 2.625 is 320 dp.
+    app.deliver(Note.Inset(SystemInsets(Insets(63, 0, 126, 0), Insets(84, 0, 0, 0), 840)))
+    w.settle()
+    assert keyboard == 320
+    assert runs > before
+    assert w.deviceFacts.keyboard == 320
+    // And hides.
+    app.deliver(Note.Inset(SystemInsets(Insets(63, 0, 126, 0), Insets(84, 0, 0, 0), 0)))
+    w.settle()
+    assert keyboard == 0
 }
 
 test "a tap through the touch path clicks the button under it" {
