@@ -26,6 +26,9 @@ enum Ty {
     Value(String),
     /// An exported enum without payloads.
     Enum(String),
+    /// An exported `shared class`: a handle Java holds in an
+    /// `AutoCloseable` object.
+    Class(String),
     Unit,
 }
 
@@ -42,7 +45,7 @@ impl Ty {
             Ty::Nullable(t) => format!("{}?", t.dovy()),
             Ty::List(t) => format!("List<{}>", t.dovy()),
             Ty::Map(k, v) => format!("Map<{}, {}>", k.dovy(), v.dovy()),
-            Ty::Value(n) | Ty::Enum(n) => n.clone(),
+            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => n.clone(),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -58,6 +61,7 @@ impl Ty {
             Ty::Map(k, v) => format!("M{}_{}", k.mangle(), v.mangle()),
             Ty::Value(n) => format!("V{n}"),
             Ty::Enum(n) => format!("E{n}"),
+            Ty::Class(n) => format!("C{n}"),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -105,7 +109,7 @@ impl Ty {
             Ty::Nullable(t) => return t.java(true),
             Ty::List(t) => return format!("java.util.List<{}>", t.java(true)),
             Ty::Map(k, v) => return format!("java.util.Map<{}, {}>", k.java(true), v.java(true)),
-            Ty::Value(n) | Ty::Enum(n) => return n.clone(),
+            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => return n.clone(),
             Ty::Unit => return "void".into(),
         };
         if boxed { boxed_name.into() } else { prim.into() }
@@ -113,12 +117,13 @@ impl Ty {
 }
 
 /// A type written in a signature: `List<Int>`, `Span?`.
-fn ty_of(node: &dovy_syntax::SyntaxNode, values: &[String], enums: &[String]) -> Result<Ty, String> {
+fn ty_of(node: &dovy_syntax::SyntaxNode, names: &Names) -> Result<Ty, String> {
+    let (values, enums) = (&names.values, &names.enums);
     use dovy_syntax::SyntaxKind::*;
     match node.kind() {
         NULLABLE_TYPE => {
             let inner = node.children().next().ok_or("a nullable type without its type")?;
-            let t = ty_of(&inner, values, enums)?;
+            let t = ty_of(&inner, names)?;
             if matches!(t, Ty::Nullable(_)) {
                 return Err(format!("`{}` is nullable twice", node.text()));
             }
@@ -138,21 +143,45 @@ fn ty_of(node: &dovy_syntax::SyntaxNode, values: &[String], enums: &[String]) ->
                 ("String", 0) => Ok(Ty::Str),
                 ("Bytes", 0) => Ok(Ty::Bytes),
                 ("Unit", 0) => Ok(Ty::Unit),
-                ("List", 1) => Ok(Ty::List(Box::new(ty_of(&args[0], values, enums)?))),
+                ("List", 1) => Ok(Ty::List(Box::new(ty_of(&args[0], names)?))),
                 ("Map", 2) => {
-                    Ok(Ty::Map(Box::new(ty_of(&args[0], values, enums)?), Box::new(ty_of(&args[1], values, enums)?)))
+                    Ok(Ty::Map(Box::new(ty_of(&args[0], names)?), Box::new(ty_of(&args[1], names)?)))
                 }
                 (n, 0) if PRIMS.contains(&n) => Ok(Ty::Prim(PRIMS.iter().find(|p| **p == n).unwrap())),
                 (n, 0) if values.iter().any(|v| v == n) => Ok(Ty::Value(n.to_string())),
                 (n, 0) if enums.iter().any(|v| v == n) => Ok(Ty::Enum(n.to_string())),
+                (n, 0) if names.classes.iter().any(|v| v == n) => Ok(Ty::Class(n.to_string())),
                 _ => Err(format!(
-                    "`{}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values and exported enums",
+                    "`{}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values, exported enums and exported shared classes",
                     node.text()
                 )),
             }
         }
         _ => Err(format!("`{}` does not cross to Java yet", node.text())),
     }
+}
+
+/// The exported types signatures may name.
+struct Names {
+    values: Vec<String>,
+    enums: Vec<String>,
+    classes: Vec<String>,
+}
+
+/// What a wire function is to Java.
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// A function of the library's class.
+    Static,
+    /// The constructor of an exported class.
+    Constructor(String),
+    /// A method of an exported class; its first parameter is the object.
+    Method(String),
+    /// A static function of an exported class.
+    StaticOf(String),
+    /// Forgets the handle of an exported class's object, which Java closed
+    /// or no longer reaches.
+    Drop(String),
 }
 
 /// An exported function: its Dovy name, its Java name, its parameters and
@@ -164,6 +193,7 @@ struct Fun {
     params: Vec<(String, Ty)>,
     ret: Ty,
     result: bool,
+    kind: Kind,
 }
 
 /// An exported value: its name and its fields.
@@ -242,7 +272,7 @@ fn java_name(n: &str) -> String {
 }
 
 /// The `@Export` functions and values of the library's own files.
-fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Vec<Enum>), String> {
+fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Vec<Enum>, Vec<String>), String> {
     use dovy_syntax::SyntaxKind::*;
     let parses: Vec<_> = files.iter().map(|f| (f, dovy_syntax::parse(&f.text))).collect();
     let export_of = |decl: &dovy_syntax::SyntaxNode| {
@@ -255,6 +285,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
     // The values and enums first: signatures name them.
     let mut names = Vec::new();
     let mut enum_names = Vec::new();
+    let mut class_names = Vec::new();
     for (_, parse) in &parses {
         for decl in parse.syntax().children() {
             if decl.kind() == VALUE_DECL && export_of(&decl).is_some() {
@@ -263,16 +294,53 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
             if decl.kind() == ENUM_DECL && export_of(&decl).is_some() {
                 enum_names.push(name_of(&decl).unwrap_or_default());
             }
+            if decl.kind() == CLASS_DECL && export_of(&decl).is_some() {
+                class_names.push(name_of(&decl).unwrap_or_default());
+            }
         }
     }
+    let names = Names { values: names, enums: enum_names, classes: class_names };
     let typed = |n: &dovy_syntax::SyntaxNode| -> Option<(String, dovy_syntax::SyntaxNode)> {
         let pname = n.children().find(|c| c.kind() == NAME)?.text().to_string();
         let ty = n.children().find(|c| c.kind() != NAME && c.kind() != ANNOTATION && c.kind() != LITERAL)?;
         Some((pname, ty))
     };
+    // The parameters and result of a function declaration.
+    let signature = |decl: &dovy_syntax::SyntaxNode,
+                     wrap: &dyn Fn(String) -> String|
+     -> Result<(Vec<(String, Ty)>, Ty, bool), String> {
+        let mut params = Vec::new();
+        if let Some(list) = decl.children().find(|n| n.kind() == PARAM_LIST) {
+            for p in list.children().filter(|n| n.kind() == PARAM) {
+                let (pname, ty) = typed(&p)
+                    .ok_or_else(|| wrap("an exported function needs a written type for each parameter".into()))?;
+                params.push((pname, ty_of(&ty, &names).map_err(wrap)?));
+            }
+        }
+        let ret = decl.children().find(|n| n.kind() == RET_TYPE).and_then(|r| r.children().next());
+        let (ret, result) = match ret {
+            None => (Ty::Unit, false),
+            Some(r) => {
+                let is_result = r.kind() == PATH_TYPE
+                    && r.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Result");
+                if is_result {
+                    let ok = r
+                        .children()
+                        .find(|n| n.kind() == TYPE_ARGS)
+                        .and_then(|a| a.children().next())
+                        .ok_or_else(|| wrap("a `Result` without its type".into()))?;
+                    (ty_of(&ok, &names).map_err(wrap)?, true)
+                } else {
+                    (ty_of(&r, &names).map_err(wrap)?, false)
+                }
+            }
+        };
+        Ok((params, ret, result))
+    };
     let mut funs = Vec::new();
     let mut values = Vec::new();
     let mut enums = Vec::new();
+    let mut drops = Vec::new();
     for (f, parse) in &parses {
         for decl in parse.syntax().children() {
             let Some(export) = export_of(&decl) else { continue };
@@ -285,34 +353,76 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                         .find(|t| t.kind() == STR_TEXT)
                         .map(|t| t.to_string())
                         .unwrap_or_else(|| name.clone());
-                    let mut params = Vec::new();
-                    if let Some(list) = decl.children().find(|n| n.kind() == PARAM_LIST) {
-                        for p in list.children().filter(|n| n.kind() == PARAM) {
-                            let (pname, ty) = typed(&p).ok_or_else(|| {
-                                wrap("an exported function needs a written type for each parameter".into())
-                            })?;
-                            params.push((pname, ty_of(&ty, &names, &enum_names).map_err(wrap)?));
-                        }
+                    let (params, ret, result) = signature(&decl, &wrap)?;
+                    funs.push(Fun { name, java: java_name(&java), params, ret, result, kind: Kind::Static });
+                }
+                CLASS_DECL => {
+                    let shared = decl
+                        .children()
+                        .filter(|n| n.kind() == MODIFIERS)
+                        .any(|m| m.children_with_tokens().any(|t| t.kind() == SHARED_KW));
+                    if !shared {
+                        return Err(wrap(
+                            "an exported class is a `shared class`: Java calls it from any thread".into(),
+                        ));
                     }
-                    let ret = decl.children().find(|n| n.kind() == RET_TYPE).and_then(|r| r.children().next());
-                    let (ret, result) = match ret {
-                        None => (Ty::Unit, false),
-                        Some(r) => {
-                            let is_result = r.kind() == PATH_TYPE
-                                && r.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Result");
-                            if is_result {
-                                let ok = r
-                                    .children()
-                                    .find(|n| n.kind() == TYPE_ARGS)
-                                    .and_then(|a| a.children().next())
-                                    .ok_or_else(|| wrap("a `Result` without its type".into()))?;
-                                (ty_of(&ok, &names, &enum_names).map_err(wrap)?, true)
-                            } else {
-                                (ty_of(&r, &names, &enum_names).map_err(wrap)?, false)
-                            }
+                    let me = Ty::Class(name.clone());
+                    if let Some(header) = decl.children().find(|n| n.kind() == HEADER) {
+                        let mut params = Vec::new();
+                        for p in header.children().filter(|n| n.kind() == FIELD) {
+                            let (fname, ty) = typed(&p)
+                                .ok_or_else(|| wrap("an exported class needs a written type for each field".into()))?;
+                            params.push((fname, ty_of(&ty, &names).map_err(wrap)?));
                         }
-                    };
-                    funs.push(Fun { name, java: java_name(&java), params, ret, result });
+                        funs.push(Fun {
+                            name: name.clone(),
+                            java: name.clone(),
+                            params,
+                            ret: me.clone(),
+                            result: false,
+                            kind: Kind::Constructor(name.clone()),
+                        });
+                    }
+                    let members = decl.children().find(|n| n.kind() == BODY).into_iter().flat_map(|b| b.children());
+                    for m in members.filter(|m| m.kind() == FUN_DECL) {
+                        let public = m
+                            .children()
+                            .find(|n| n.kind() == VISIBILITY)
+                            .is_some_and(|v| v.text().to_string().trim() == "pub");
+                        if !public {
+                            continue;
+                        }
+                        let mname = name_of(&m).unwrap_or_default();
+                        let wrap_m = |e: String| format!("{}: `{name}.{mname}`: {e}", f.display);
+                        let is_static = m.children_with_tokens().any(|t| {
+                            t.kind() == STATIC_KW
+                                || t.as_node().is_some_and(|n| {
+                                    n.kind() == MODIFIERS && n.children_with_tokens().any(|t| t.kind() == STATIC_KW)
+                                })
+                        });
+                        let java = java_name(&mname);
+                        if !is_static && ["close", "handle", "read", "write"].contains(&java.as_str()) {
+                            return Err(wrap_m(format!(
+                                "the Java class of an exported class has its own `{java}`; name the method otherwise"
+                            )));
+                        }
+                        let (mut params, ret, result) = signature(&m, &wrap_m)?;
+                        let kind = if is_static {
+                            Kind::StaticOf(name.clone())
+                        } else {
+                            params.insert(0, ("__self".to_string(), me.clone()));
+                            Kind::Method(name.clone())
+                        };
+                        funs.push(Fun { name: mname, java, params, ret, result, kind });
+                    }
+                    drops.push(Fun {
+                        name: name.clone(),
+                        java: "drop".into(),
+                        params: vec![("__id".to_string(), Ty::Prim("Int"))],
+                        ret: Ty::Unit,
+                        result: false,
+                        kind: Kind::Drop(name.clone()),
+                    });
                 }
                 VALUE_DECL => {
                     let mut fields = Vec::new();
@@ -320,7 +430,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                         for p in header.children().filter(|n| n.kind() == FIELD) {
                             let (fname, ty) = typed(&p)
                                 .ok_or_else(|| wrap("an exported value needs a written type for each field".into()))?;
-                            fields.push((fname, ty_of(&ty, &names, &enum_names).map_err(wrap)?));
+                            fields.push((fname, ty_of(&ty, &names).map_err(wrap)?));
                         }
                     }
                     values.push(Value { name, fields });
@@ -346,14 +456,15 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                 }
                 _ => {
                     return Err(format!(
-                        "{}: `@Export` in a Java library goes on functions, values and enums (chapter 15.5)",
+                        "{}: `@Export` in a Java library goes on functions, values, enums and shared classes (chapter 15.5)",
                         f.display
                     ));
                 }
             }
         }
     }
-    Ok((funs, values, enums))
+    funs.extend(drops);
+    Ok((funs, values, enums, names.classes))
 }
 
 /// What a project of kind `java` builds besides its C library: the Java
@@ -381,13 +492,13 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     let own: Vec<&crate::project::File> =
         unit.files.iter().zip(&unit.file_scope).filter(|(f, s)| **s == 0 && !f.generated).map(|(f, _)| f).collect();
     let package = own.iter().find(|f| f.path.ends_with("lib.dovy")).map(|f| f.package.clone()).unwrap_or_default();
-    let (funs, values, enums) = exported(&own)?;
+    let (funs, values, enums, classes) = exported(&own)?;
     if funs.is_empty() {
         eprintln!("warning: the Java library `{lib}` exports nothing; mark the functions Java calls `@Export`");
     }
     let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
     let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
-    let dovy = glue(&lib, &funs, &values, &enums);
+    let dovy = glue(&lib, &funs, &values, &enums, &classes);
     unit.files.push(crate::project::File {
         display: format!("<java>/{lib}.dovy"),
         path: PathBuf::from(format!("<java>/{lib}.dovy")),
@@ -399,7 +510,7 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     unit.file_scope.push(0);
     // Android's runtime has no Foreign Function and Memory API.
     let jni = config.release < FFM_RELEASE || crate::targets::android(crate::targets::current());
-    let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums, jni);
+    let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums, &classes, jni);
     let glue_c = jni.then(|| jni_glue(&lib, &group, &artifact, funs.len()));
     Ok(JavaLib { group, artifact, version: version.to_string(), release: config.release, sources, jni: glue_c })
 }
@@ -442,7 +553,7 @@ fn dovy_write(t: &Ty, e: &str) -> String {
 
 /// The Dovy glue: a reader and a writer for each value and composite
 /// type, and for each function a body and its C wrapper.
-fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum]) -> String {
+fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum], classes: &[String]) -> String {
     let mut out = format!(
         "// Generated by `dovy`: the Java library `{lib}` (chapter 15.5). Do not edit.\n\nimport javalib\nimport javalib.{{Reader, Writer}}\n\n"
     );
@@ -484,6 +595,15 @@ fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum]) -> String {
             out.push_str(&format!("        {n}.{v} -> {k}\n"));
         }
         out.push_str("    }\n    __w.putI32(i32(k))\n}\n\n");
+    }
+    for n in classes {
+        // The objects Java holds, by their handles.
+        out.push_str(&format!(
+            "shared class __JavaHandles{n} {{\n    var items: Map<Int, {n}> = [:]\n    var next = 1\n\n    pub fun put(v: {n}): Int {{\n        let id = next\n        next += 1\n        items[id] = v\n        return id\n    }}\n\n    pub fun get(id: Int): {n}? = items[id]\n\n    pub fun drop(id: Int) {{\n        items.remove(id)\n    }}\n}}\n\nlazy let __javaHandles{n} = __JavaHandles{n}()\n\n"
+        ));
+        out.push_str(&format!(
+            "fun __javaReadC{n}(__r: Reader): {n} = __javaHandles{n}.get(__r.getInt()) ?? fail(\"Java used a closed `{n}`\")\n\nfun __javaWriteC{n}(__w: Writer, __v: {n}) {{\n    __w.putInt(__javaHandles{n}.put(__v))\n}}\n\n"
+        ));
     }
     for t in &composite {
         let m = t.mangle();
@@ -531,7 +651,12 @@ fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum]) -> String {
             out.push_str(&format!("    let {p} = {}\n", dovy_read(t)));
         }
         let args: Vec<&str> = f.params.iter().map(|(p, _)| p.as_str()).collect();
-        let call = format!("{}({})", f.name, args.join(", "));
+        let call = match &f.kind {
+            Kind::Static | Kind::Constructor(_) => format!("{}({})", f.name, args.join(", ")),
+            Kind::StaticOf(c) => format!("{c}.{}({})", f.name, args.join(", ")),
+            Kind::Method(_) => format!("{}.{}({})", args[0], f.name, args[1..].join(", ")),
+            Kind::Drop(c) => format!("__javaHandles{c}.drop(__id)"),
+        };
         if f.result {
             out.push_str(&format!(
                 "    let __v = match {call} {{\n        Ok(x) -> x\n        Err(e) -> return e.message\n    }}\n"
@@ -590,7 +715,7 @@ fn java_package(group: &str, artifact: &str) -> String {
 /// methods of the class `native`.
 fn java_read(t: &Ty, native: &str) -> String {
     match t {
-        Ty::Value(n) | Ty::Enum(n) => format!("{n}.read(__r)"),
+        Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => format!("{n}.read(__r)"),
         _ => match t.method() {
             Some(m) => format!("__r.get{m}()"),
             None => format!("{native}.read{}(__r)", t.mangle()),
@@ -601,7 +726,7 @@ fn java_read(t: &Ty, native: &str) -> String {
 /// A Java statement that writes `e`, a `t`, with the writer `w`.
 fn java_write(t: &Ty, e: &str, native: &str) -> String {
     match t {
-        Ty::Value(_) | Ty::Enum(_) => format!("{e}.write(__w);"),
+        Ty::Value(_) | Ty::Enum(_) | Ty::Class(_) => format!("{e}.write(__w);"),
         _ => match t.method() {
             Some(m) => format!("__w.put{m}({e});"),
             None => format!("{native}.write{}(__w, {e});", t.mangle()),
@@ -619,6 +744,7 @@ fn java_sources(
     funs: &[Fun],
     values: &[Value],
     enums: &[Enum],
+    classes: &[String],
     jni: bool,
 ) -> Vec<(String, String)> {
     let class = class_name(artifact);
@@ -633,30 +759,43 @@ fn java_sources(
     let mut s = format!(
         "{head}/** The functions of the Dovy library `{lib}`. */\npublic final class {class} {{\n    private {class}() {{}}\n"
     );
-    for (i, f) in funs.iter().enumerate() {
-        let params: Vec<String> = f.params.iter().map(|(p, t)| format!("{} {}", t.java(false), java_name(p))).collect();
-        let throws = if f.result { format!(" throws {class}Exception") } else { String::new() };
-        s.push_str(&format!(
-            "\n    public static {} {}({}){throws} {{\n",
-            f.ret.java(false),
-            f.java,
-            params.join(", ")
-        ));
-        s.push_str(&format!("        {native}.Out __w = new {native}.Out();\n"));
-        for (p, t) in &f.params {
-            s.push_str(&format!("        {}\n", java_write(t, &java_name(p), &native)));
-        }
-        s.push_str(&format!("        {native}.In __r = {native}.call({i}, __w);\n"));
-        if f.result {
-            s.push_str(&format!("        if (__r.status == 1) {{\n            throw new {class}Exception(__r.getString());\n        }}\n"));
-        }
-        if f.ret != Ty::Unit {
-            s.push_str(&format!("        return {};\n", java_read(&f.ret, &native)));
-        }
-        s.push_str("    }\n");
+    for (i, f) in funs.iter().enumerate().filter(|(_, f)| f.kind == Kind::Static) {
+        s.push_str(&java_method(f, i, &class, &native, "public static"));
     }
     s.push_str("}\n");
     out.push((format!("{dir}/{class}.java"), s));
+    // The exported classes.
+    for n in classes {
+        let drop = funs.iter().position(|f| f.kind == Kind::Drop(n.clone())).unwrap_or(0);
+        let mut s = format!(
+            "{head}/**\n * The Dovy object `{n}`: a handle to it, which {lib} forgets when the object is closed or no longer\n * reachable.\n */\npublic final class {n} implements AutoCloseable {{\n    private final long handle;\n    private final Release release;\n    private final java.lang.ref.Cleaner.Cleanable cleanable;\n\n    private {n}(long handle, Void owned) {{\n        this.handle = handle;\n        this.release = new Release(handle);\n        this.cleanable = {native}.Cleaning.CLEANER.register(this, release);\n    }}\n"
+        );
+        for (i, f) in funs.iter().enumerate() {
+            match &f.kind {
+                Kind::Constructor(c) if c == n => {
+                    let params: Vec<String> =
+                        f.params.iter().map(|(p, t)| format!("{} {}", t.java(false), java_name(p))).collect();
+                    let args: Vec<String> = f.params.iter().map(|(p, _)| java_name(p)).collect();
+                    s.push_str(&format!(
+                        "\n    public {n}({}) {{\n        this(make({}), (Void) null);\n    }}\n",
+                        params.join(", "),
+                        args.join(", ")
+                    ));
+                    let mut make = f.clone();
+                    make.java = "make".into();
+                    make.ret = Ty::Prim("Int");
+                    s.push_str(&java_method(&make, i, &class, &native, "private static"));
+                }
+                Kind::Method(c) if c == n => s.push_str(&java_method(f, i, &class, &native, "public")),
+                Kind::StaticOf(c) if c == n => s.push_str(&java_method(f, i, &class, &native, "public static")),
+                _ => {}
+            }
+        }
+        s.push_str(&format!(
+            "\n    static {n} read({native}.In __r) {{\n        return new {n}(__r.getInt(), (Void) null);\n    }}\n\n    void write({native}.Out __w) {{\n        if (release.closed) {{\n            throw new IllegalStateException(\"this {n} is closed\");\n        }}\n        __w.putInt(handle);\n    }}\n\n    /** Forgets the Dovy object; this object can no longer be used. */\n    @Override\n    public void close() {{\n        cleanable.clean();\n    }}\n\n    private static final class Release implements Runnable {{\n        private final long handle;\n        volatile boolean closed;\n\n        Release(long handle) {{\n            this.handle = handle;\n        }}\n\n        @Override\n        public void run() {{\n            closed = true;\n            {native}.Out __w = new {native}.Out();\n            __w.putInt(handle);\n            {native}.call({drop}, __w);\n        }}\n    }}\n}}\n"
+        ));
+        out.push((format!("{dir}/{n}.java"), s));
+    }
     // The values.
     for v in values {
         let fields: Vec<String> = v.fields.iter().map(|(f, t)| format!("{} {}", t.java(false), java_name(f))).collect();
@@ -781,6 +920,32 @@ fn java_sources(
     out
 }
 
+/// A Java method calling wire function `i`; for a method of an exported
+/// class, the object is `this`.
+fn java_method(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) -> String {
+    let receiver = matches!(f.kind, Kind::Method(_));
+    let own = if receiver { &f.params[1..] } else { &f.params[..] };
+    let params: Vec<String> = own.iter().map(|(p, t)| format!("{} {}", t.java(false), java_name(p))).collect();
+    let throws = if f.result { format!(" throws {class}Exception") } else { String::new() };
+    let mut s = format!("\n    {modifiers} {} {}({}){throws} {{\n", f.ret.java(false), f.java, params.join(", "));
+    s.push_str(&format!("        {native}.Out __w = new {native}.Out();\n"));
+    if receiver {
+        s.push_str("        write(__w);\n");
+    }
+    for (p, t) in own {
+        s.push_str(&format!("        {}\n", java_write(t, &java_name(p), native)));
+    }
+    s.push_str(&format!("        {native}.In __r = {native}.call({i}, __w);\n"));
+    if f.result {
+        s.push_str(&format!("        if (__r.status == 1) {{\n            throw new {class}Exception(__r.getString());\n        }}\n"));
+    }
+    if f.ret != Ty::Unit {
+        s.push_str(&format!("        return {};\n", java_read(&f.ret, native)));
+    }
+    s.push_str("    }\n");
+    s
+}
+
 /// A read for a nullable's inner type, boxed for the conditional.
 fn boxed_read(t: &Ty, native: &str) -> String {
     match t {
@@ -790,7 +955,7 @@ fn boxed_read(t: &Ty, native: &str) -> String {
 }
 
 /// Where the wire classes of [`NATIVE`] start, which the JNI template shares.
-const WIRE_START: &str = "    /** A Dovy answer, read in order. */";
+const WIRE_START: &str = "    /** Closes the Dovy objects Java no longer reaches";
 
 /// The JNI glue of a Java library in C: one native, `callNative(index,
 /// args, size)` of `<Class>Native`, which copies the arguments out of the
@@ -1060,6 +1225,11 @@ final class %NATIVE% {
             throw new %CLASS%Failure(r.getString());
         }
         return r;
+    }
+
+    /** Closes the Dovy objects Java no longer reaches, made with the first one. */
+    static final class Cleaning {
+        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
     }
 
     /** A Dovy answer, read in order. */

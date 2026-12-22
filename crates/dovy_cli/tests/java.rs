@@ -42,6 +42,7 @@ fn a_java_program_calls_a_dovy_library() {
         "com/acme/textkit/Color.class",
         "com/acme/textkit/TextkitException.class",
         "com/acme/textkit/TextkitFailure.class",
+        "com/acme/textkit/Counter.class",
         "META-INF/maven/com.acme/textkit/pom.xml",
     ] {
         assert!(entries.contains(want), "{want} is not in the jar:\n{entries}");
@@ -80,6 +81,25 @@ fn a_java_library_reports_what_does_not_cross() {
         .unwrap();
     assert!(!out.status.success());
     assert!(text(&out).contains("`Set<Int>` does not cross to Java yet"), "{}", text(&out));
+    // An exported class is a `shared class`, and has no method named as the Java class's own.
+    for (source, want) in [
+        ("@Export\npub class Box(v: Int)\n", "an exported class is a `shared class`"),
+        (
+            "@Export\npub shared class Box(v: Int) {\n    pub fun close() {}\n}\n",
+            "the Java class of an exported class has its own `close`",
+        ),
+    ] {
+        write(&project.join("src/lib.dovy"), source);
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .current_dir(&project)
+            .env("NO_COLOR", "1")
+            .env("JAVA_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(text(&out).contains(want), "{}", text(&out));
+    }
 }
 
 #[test]

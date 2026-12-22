@@ -165,6 +165,40 @@ pub fun paint(pixels: List<Pixel>, color: Color?): List<Pixel> {
     }
     return out
 }
+
+@Export
+pub shared class Counter(start: Int) {
+    var n = start
+
+    pub fun add(k: Int): Int {
+        n += k
+        return n
+    }
+
+    pub fun total(): Int = n
+
+    pub fun label(prefix: String): Result<String> {
+        if prefix == "" {
+            return Err(Invalid("no prefix"))
+        }
+        return Ok("$prefix$n")
+    }
+
+    pub static fun zero(): Counter = Counter(0)
+
+    pub static fun sum(a: Counter, b: Counter): Counter = Counter(a.total() + b.total())
+
+    fun hidden(): Int = n
+}
+
+@Export
+pub fun counters(n: Int): List<Counter> {
+    var out: List<Counter> = []
+    for i in 0..<n {
+        out.add(Counter(i))
+    }
+    return out
+}
 "#;
 
 /// The Java program of the tests.
@@ -216,6 +250,22 @@ public class Main {
             th.join();
         }
         System.out.println(Arrays.toString(sums));
+        Counter c = new Counter(5);
+        System.out.println(c.add(3) + " " + c.total() + " " + c.label("n=") + " " + Counter.sum(c, Counter.zero()).total());
+        try {
+            c.label("");
+        } catch (TextkitException e) {
+            System.out.println("Err: " + e.getMessage());
+        }
+        try (Counter last = Textkit.counters(3).get(2)) {
+            System.out.println(last.total());
+        }
+        c.close();
+        try {
+            c.total();
+        } catch (IllegalStateException e) {
+            System.out.println(e.getMessage());
+        }
     }
 }
 "#;
@@ -238,6 +288,10 @@ Failure: boom 1
 [ünï, cødé, 😀]
 Red [Pixel[at=Span[start=1, end=1], color=Green]] [Pixel[at=Span[start=2, end=2], color=Blue]]
 [124750, 125250, 125750, 126250, 126750, 127250, 127750, 128250]
+8 8 n=8 8
+Err: no prefix
+2
+this Counter is closed
 ";
 
 /// Compile `PROGRAM` against `jar` and run it.

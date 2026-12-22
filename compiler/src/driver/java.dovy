@@ -23,13 +23,24 @@ const J_MAP: Int = 5
 const J_VALUE: Int = 6
 const J_UNIT: Int = 7
 const J_ENUM: Int = 8
+const J_CLASS: Int = 9
+
+// What a wire function is to Java (`Kind` of java.rs): a function of the
+// library's class, the constructor, a method (the object first) or a
+// static function of an exported class, or the function that forgets the
+// handle of one of its objects.
+const K_STATIC: Int = 0
+const K_CONSTRUCTOR: Int = 1
+const K_METHOD: Int = 2
+const K_STATIC_OF: Int = 3
+const K_DROP: Int = 4
 
 const J_PRIMS: List<String> = ["Int", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8", "f64", "f32", "Bool", "Char", "c.Int"]
 
 internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
     // The Dovy type.
     pub fun dovy(): String {
-        if kind == J_PRIM or kind == J_VALUE or kind == J_ENUM {
+        if kind == J_PRIM or kind == J_VALUE or kind == J_ENUM or kind == J_CLASS {
             return name
         }
         if kind == J_STR {
@@ -75,6 +86,9 @@ internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
         }
         if kind == J_ENUM {
             return "E$name"
+        }
+        if kind == J_CLASS {
+            return "C$name"
         }
         return "Unit"
     }
@@ -145,7 +159,7 @@ internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
         if kind == J_MAP {
             return "java.util.Map<${args[0].java(true)}, ${args[1].java(true)}>"
         }
-        if kind == J_VALUE or kind == J_ENUM {
+        if kind == J_VALUE or kind == J_ENUM or kind == J_CLASS {
             return name
         }
         return "void"
@@ -155,14 +169,14 @@ internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
 }
 
 // A type written in a signature: `List<Int>`, `Span?`.
-fun jTyOf(tree: Tree, node: Int, values: List<String>, enums: List<String>): Result<JTy, String> {
+fun jTyOf(tree: Tree, node: Int, values: List<String>, enums: List<String>, classes: List<String>): Result<JTy, String> {
     let k = tree.kinds[node]
     if k == Kind.NULLABLE_TYPE {
         let inner = tree.firstNode(node)
         if inner < 0 {
             return Err("a nullable type without its type")
         }
-        let t = jTyOf(tree, inner, values, enums)?
+        let t = jTyOf(tree, inner, values, enums, classes)?
         if t.kind == J_NULLABLE {
             return Err("`${tree.textOf(node)}` is nullable twice")
         }
@@ -197,14 +211,17 @@ fun jTyOf(tree: Tree, node: Int, values: List<String>, enums: List<String>): Res
             if enums.contains(name) {
                 return Ok(JTy(J_ENUM, name))
             }
+            if classes.contains(name) {
+                return Ok(JTy(J_CLASS, name))
+            }
         }
         if name == "List" and args.count == 1 {
-            return Ok(JTy(J_LIST, "", [jTyOf(tree, args[0], values, enums)?]))
+            return Ok(JTy(J_LIST, "", [jTyOf(tree, args[0], values, enums, classes)?]))
         }
         if name == "Map" and args.count == 2 {
-            return Ok(JTy(J_MAP, "", [jTyOf(tree, args[0], values, enums)?, jTyOf(tree, args[1], values, enums)?]))
+            return Ok(JTy(J_MAP, "", [jTyOf(tree, args[0], values, enums, classes)?, jTyOf(tree, args[1], values, enums, classes)?]))
         }
-        return Err("`${tree.textOf(node)}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values and exported enums")
+        return Err("`${tree.textOf(node)}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values, exported enums and exported shared classes")
     }
     return Err("`${tree.textOf(node)}` does not cross to Java yet")
 }
@@ -215,6 +232,60 @@ internal class JFun(pub name: String, pub java: String) {
     pub var params: List<(String, JTy)> = []
     pub var ret: JTy = JTy(J_UNIT)
     pub var result: Bool = false
+    // `K_STATIC` and the others, with the exported class it belongs to.
+    pub var kind: Int = K_STATIC
+    pub var owner: String = ""
+}
+
+// The parameters and result of the function declaration `decl`, into `e`.
+fun jSignatureOf(tree: Tree, decl: Int, e: JFun, at: String, names: List<String>, enumNames: List<String>, classNames: List<String>): Result<Unit, String> {
+    let list = tree.child(decl, Kind.PARAM_LIST)
+    if list >= 0 {
+        for p in tree.nodes(list) {
+            if tree.kinds[p] != Kind.PARAM {
+                continue
+            }
+            let t = typedNodeOf(tree, p) ?? return Err("${at}an exported function needs a written type for each parameter")
+            let ty = match jTyOf(tree, t.1, names, enumNames, classNames) {
+                Ok(x) -> x
+                Err(m) -> return Err("$at$m")
+            }
+            e.params.add((t.0, ty))
+        }
+    }
+    let r = tree.child(decl, Kind.RET_TYPE)
+    let rt = if r >= 0 then tree.firstNode(r) else -1
+    if rt >= 0 {
+        let path = if tree.kinds[rt] == Kind.PATH_TYPE then tree.child(rt, Kind.PATH) else -1
+        if path >= 0 and tree.textOf(path) == "Result" {
+            let targs = tree.child(rt, Kind.TYPE_ARGS)
+            let ok = if targs >= 0 then tree.firstNode(targs) else -1
+            if ok < 0 {
+                return Err("${at}a `Result` without its type")
+            }
+            e.ret = match jTyOf(tree, ok, names, enumNames, classNames) {
+                Ok(x) -> x
+                Err(m) -> return Err("$at$m")
+            }
+            e.result = true
+        } else {
+            e.ret = match jTyOf(tree, rt, names, enumNames, classNames) {
+                Ok(x) -> x
+                Err(m) -> return Err("$at$m")
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// Whether the node at `n` holds the modifier token `kind`, directly or in
+// its modifiers.
+fun hasModifier(tree: Tree, n: Int, kind: Kind): Bool {
+    if tree.token(n, kind) >= 0 {
+        return true
+    }
+    let mods = tree.child(n, Kind.MODIFIERS)
+    return mods >= 0 and tree.token(mods, kind) >= 0
 }
 
 // An exported value: its name and its fields.
@@ -267,7 +338,7 @@ fun typedNodeOf(tree: Tree, n: Int): (String, Int)? {
 }
 
 // The `@Export` functions and values of the library's own files.
-fun javaExportedOf(files: List<SourceFile>, funs: inout List<JFun>, values: inout List<JValue>, enums: inout List<JEnum>): Result<Unit, String> {
+fun javaExportedOf(files: List<SourceFile>, funs: inout List<JFun>, values: inout List<JValue>, enums: inout List<JEnum>, classNames: inout List<String>): Result<Unit, String> {
     var trees: List<Tree> = []
     for f in files {
         trees.add(parse(f.text))
@@ -288,8 +359,13 @@ fun javaExportedOf(files: List<SourceFile>, funs: inout List<JFun>, values: inou
                 let n = tree.child(decl, Kind.NAME)
                 enumNames.add(if n >= 0 then tree.textOf(n) else "")
             }
+            if tree.kinds[decl] == Kind.CLASS_DECL and exportOf(tree, decl) >= 0 {
+                let n = tree.child(decl, Kind.NAME)
+                classNames.add(if n >= 0 then tree.textOf(n) else "")
+            }
         }
     }
+    var drops: List<JFun> = []
     var fi = 0
     while fi < files.count {
         let f = files[fi]
@@ -310,43 +386,67 @@ fun javaExportedOf(files: List<SourceFile>, funs: inout List<JFun>, values: inou
             if kind == Kind.FUN_DECL {
                 let lit = tokenInside(tree, export, Kind.STR_TEXT)
                 let e = JFun(name, javaName(if lit >= 0 then tree.textOf(lit) else name))
-                let list = tree.child(decl, Kind.PARAM_LIST)
-                if list >= 0 {
-                    for p in tree.nodes(list) {
-                        if tree.kinds[p] != Kind.PARAM {
+                jSignatureOf(tree, decl, e, at, names, enumNames, classNames)?
+                funs.add(e)
+            } else if kind == Kind.CLASS_DECL {
+                if not hasModifier(tree, decl, Kind.SHARED_KW) {
+                    return Err("${at}an exported class is a `shared class`: Java calls it from any thread")
+                }
+                let me = JTy(J_CLASS, name)
+                let header = tree.child(decl, Kind.HEADER)
+                if header >= 0 {
+                    let e = JFun(name, name)
+                    e.kind = K_CONSTRUCTOR
+                    e.owner = name
+                    e.ret = me
+                    for p in tree.nodes(header) {
+                        if tree.kinds[p] != Kind.FIELD {
                             continue
                         }
-                        let t = typedNodeOf(tree, p) ?? return Err("${at}an exported function needs a written type for each parameter")
-                        let ty = match jTyOf(tree, t.1, names, enumNames) {
+                        let t = typedNodeOf(tree, p) ?? return Err("${at}an exported class needs a written type for each field")
+                        let ty = match jTyOf(tree, t.1, names, enumNames, classNames) {
                             Ok(x) -> x
                             Err(m) -> return Err("$at$m")
                         }
                         e.params.add((t.0, ty))
                     }
+                    funs.add(e)
                 }
-                let r = tree.child(decl, Kind.RET_TYPE)
-                let rt = if r >= 0 then tree.firstNode(r) else -1
-                if rt >= 0 {
-                    let path = if tree.kinds[rt] == Kind.PATH_TYPE then tree.child(rt, Kind.PATH) else -1
-                    if path >= 0 and tree.textOf(path) == "Result" {
-                        let targs = tree.child(rt, Kind.TYPE_ARGS)
-                        let ok = if targs >= 0 then tree.firstNode(targs) else -1
-                        if ok < 0 {
-                            return Err("${at}a `Result` without its type")
+                let body = tree.child(decl, Kind.BODY)
+                if body >= 0 {
+                    for m in tree.nodes(body) {
+                        if tree.kinds[m] != Kind.FUN_DECL {
+                            continue
                         }
-                        e.ret = match jTyOf(tree, ok, names, enumNames) {
-                            Ok(x) -> x
-                            Err(m) -> return Err("$at$m")
+                        let vis = tree.child(m, Kind.VISIBILITY)
+                        if vis < 0 or tree.textOf(vis).trim() != "pub" {
+                            continue
                         }
-                        e.result = true
-                    } else {
-                        e.ret = match jTyOf(tree, rt, names, enumNames) {
-                            Ok(x) -> x
-                            Err(m) -> return Err("$at$m")
+                        let mAt = tree.child(m, Kind.NAME)
+                        let mname = if mAt >= 0 then tree.textOf(mAt) else ""
+                        let atM = "${shownOf(f)}: `$name.$mname`: "
+                        let isStatic = hasModifier(tree, m, Kind.STATIC_KW)
+                        let java = javaName(mname)
+                        if not isStatic and ["close", "handle", "read", "write"].contains(java) {
+                            return Err("${atM}the Java class of an exported class has its own `$java`; name the method otherwise")
                         }
+                        let e = JFun(mname, java)
+                        e.owner = name
+                        if isStatic {
+                            e.kind = K_STATIC_OF
+                        } else {
+                            e.kind = K_METHOD
+                            e.params.add(("__self", me))
+                        }
+                        jSignatureOf(tree, m, e, atM, names, enumNames, classNames)?
+                        funs.add(e)
                     }
                 }
-                funs.add(e)
+                let d = JFun(name, "drop")
+                d.kind = K_DROP
+                d.owner = name
+                d.params.add(("__id", JTy(J_PRIM, "Int")))
+                drops.add(d)
             } else if kind == Kind.VALUE_DECL {
                 let v = JValue(name)
                 let header = tree.child(decl, Kind.HEADER)
@@ -356,7 +456,7 @@ fun javaExportedOf(files: List<SourceFile>, funs: inout List<JFun>, values: inou
                             continue
                         }
                         let t = typedNodeOf(tree, p) ?? return Err("${at}an exported value needs a written type for each field")
-                        let ty = match jTyOf(tree, t.1, names, enumNames) {
+                        let ty = match jTyOf(tree, t.1, names, enumNames, classNames) {
                             Ok(x) -> x
                             Err(m) -> return Err("$at$m")
                         }
@@ -382,10 +482,11 @@ fun javaExportedOf(files: List<SourceFile>, funs: inout List<JFun>, values: inou
                 }
                 enums.add(e)
             } else {
-                return Err("${shownOf(f)}: `@Export` in a Java library goes on functions, values and enums (chapter 15.5)")
+                return Err("${shownOf(f)}: `@Export` in a Java library goes on functions, values, enums and shared classes (chapter 15.5)")
             }
         }
     }
+    funs.addAll(drops)
     return Ok(Unit)
 }
 
@@ -438,7 +539,7 @@ fun dovyWrite(t: JTy, e: String): String {
 
 // The Dovy glue: a reader and a writer for each value and composite type,
 // and for each function a body and its C wrapper.
-fun javaGlue(lib: String, funs: List<JFun>, values: List<JValue>, enums: List<JEnum>): String {
+fun javaGlue(lib: String, funs: List<JFun>, values: List<JValue>, enums: List<JEnum>, classes: List<String>): String {
     var out = StringBuilder()
     out.append("// Generated by `dovy`: the Java library `$lib` (chapter 15.5). Do not edit.\n\nimport javalib\nimport javalib.{Reader, Writer}\n\n")
     let composite = compositeOf(funs, values)
@@ -474,6 +575,11 @@ fun javaGlue(lib: String, funs: List<JFun>, values: List<JValue>, enums: List<JE
         }
         out.append("    }\n    __w.putI32(i32(k))\n}\n\n")
     }
+    for n in classes {
+        // The objects Java holds, by their handles.
+        out.append("shared class __JavaHandles$n {\n    var items: Map<Int, $n> = [:]\n    var next = 1\n\n    pub fun put(v: $n): Int {\n        let id = next\n        next += 1\n        items[id] = v\n        return id\n    }\n\n    pub fun get(id: Int): $n? = items[id]\n\n    pub fun drop(id: Int) {\n        items.remove(id)\n    }\n}\n\nlazy let __javaHandles$n = __JavaHandles$n()\n\n")
+        out.append("fun __javaReadC$n(__r: Reader): $n = __javaHandles$n.get(__r.getInt()) ?? fail(\"Java used a closed `$n`\")\n\nfun __javaWriteC$n(__w: Writer, __v: $n) {\n    __w.putInt(__javaHandles$n.put(__v))\n}\n\n")
+    }
     for t in composite {
         let m = t.mangle()
         let d = t.dovy()
@@ -497,7 +603,20 @@ fun javaGlue(lib: String, funs: List<JFun>, values: List<JValue>, enums: List<JE
             out.append("    let ${p.0} = ${dovyRead(p.1)}\n")
             args.add(p.0)
         }
-        let call = "${f.name}(${args.join(", ")})"
+        var rest: List<String> = []
+        var k = 1
+        while k < args.count {
+            rest.add(args[k])
+            k += 1
+        }
+        var call = "${f.name}(${args.join(", ")})"
+        if f.kind == K_STATIC_OF {
+            call = "${f.owner}.${f.name}(${args.join(", ")})"
+        } else if f.kind == K_METHOD {
+            call = "${args[0]}.${f.name}(${rest.join(", ")})"
+        } else if f.kind == K_DROP {
+            call = "__javaHandles${f.owner}.drop(__id)"
+        }
         if f.result {
             out.append("    let __v = match $call {\n        Ok(x) -> x\n        Err(e) -> return e.message\n    }\n")
         } else if f.ret.isUnit() {
@@ -573,7 +692,7 @@ fun javaPackageOf(group: String, artifact: String): String {
 // Java code that reads a `t` from the reader `__r`; the helpers are
 // methods of the class `native`.
 fun javaRead(t: JTy, native: String): String {
-    if t.kind == J_VALUE or t.kind == J_ENUM {
+    if t.kind == J_VALUE or t.kind == J_ENUM or t.kind == J_CLASS {
         return "${t.name}.read(__r)"
     }
     let m = t.method()
@@ -582,11 +701,47 @@ fun javaRead(t: JTy, native: String): String {
 
 // A Java statement that writes `e`, a `t`, with the writer `__w`.
 fun javaWrite(t: JTy, e: String, native: String): String {
-    if t.kind == J_VALUE or t.kind == J_ENUM {
+    if t.kind == J_VALUE or t.kind == J_ENUM or t.kind == J_CLASS {
         return "$e.write(__w);"
     }
     let m = t.method()
     return if m != "" then "__w.put$m($e);" else "$native.write${t.mangle()}(__w, $e);"
+}
+
+// A Java method named `name`, answering a `ret`, that calls wire function
+// `i`; for a method of an exported class, the object is `this`
+// (`java_method` of java.rs).
+fun javaMethodOf(f: JFun, i: Int, name: String, ret: JTy, cls: String, native: String, modifiers: String): String {
+    let receiver = f.kind == K_METHOD
+    var own: List<(String, JTy)> = []
+    var k = if receiver then 1 else 0
+    while k < f.params.count {
+        own.add(f.params[k])
+        k += 1
+    }
+    var params: List<String> = []
+    for p in own {
+        params.add("${p.1.java(false)} ${javaName(p.0)}")
+    }
+    let throws = if f.result then " throws ${cls}Exception" else ""
+    var s = StringBuilder()
+    s.append("\n    $modifiers ${ret.java(false)} $name(${params.join(", ")})$throws {\n")
+    s.append("        $native.Out __w = new $native.Out();\n")
+    if receiver {
+        s.append("        write(__w);\n")
+    }
+    for p in own {
+        s.append("        ${javaWrite(p.1, javaName(p.0), native)}\n")
+    }
+    s.append("        $native.In __r = $native.call($i, __w);\n")
+    if f.result {
+        s.append("        if (__r.status == 1) {\n            throw new ${cls}Exception(__r.getString());\n        }\n")
+    }
+    if not ret.isUnit() {
+        s.append("        return ${javaRead(ret, native)};\n")
+    }
+    s.append("    }\n")
+    return s.build()
 }
 
 // A read for a nullable's inner type, boxed for the conditional.
@@ -595,7 +750,7 @@ fun boxedRead(t: JTy, native: String): String = if t.kind == J_PRIM then "(${t.j
 // The Java sources, by their path under the source root: the class of the
 // library's functions, a record for each value, its two exceptions, and
 // the native glue.
-fun javaSourcesOf(lib: String, group: String, artifact: String, version: String, funs: List<JFun>, values: List<JValue>, enums: List<JEnum>, jni: Bool): List<(String, String)> {
+fun javaSourcesOf(lib: String, group: String, artifact: String, version: String, funs: List<JFun>, values: List<JValue>, enums: List<JEnum>, classes: List<String>, jni: Bool): List<(String, String)> {
     let cls = javaClassName(artifact)
     let pkg = javaPackageOf(group, artifact)
     let dir = pkg.replace(".", "/")
@@ -607,28 +762,46 @@ fun javaSourcesOf(lib: String, group: String, artifact: String, version: String,
     s.append("$head/** The functions of the Dovy library `$lib`. */\npublic final class $cls {\n    private $cls() {}\n")
     var i = 0
     for f in funs {
-        var params: List<String> = []
-        for p in f.params {
-            params.add("${p.1.java(false)} ${javaName(p.0)}")
+        if f.kind == K_STATIC {
+            s.append(javaMethodOf(f, i, f.java, f.ret, cls, native, "public static"))
         }
-        let throws = if f.result then " throws ${cls}Exception" else ""
-        s.append("\n    public static ${f.ret.java(false)} ${f.java}(${params.join(", ")})$throws {\n")
-        s.append("        $native.Out __w = new $native.Out();\n")
-        for p in f.params {
-            s.append("        ${javaWrite(p.1, javaName(p.0), native)}\n")
-        }
-        s.append("        $native.In __r = $native.call($i, __w);\n")
-        if f.result {
-            s.append("        if (__r.status == 1) {\n            throw new ${cls}Exception(__r.getString());\n        }\n")
-        }
-        if not f.ret.isUnit() {
-            s.append("        return ${javaRead(f.ret, native)};\n")
-        }
-        s.append("    }\n")
         i += 1
     }
     s.append("}\n")
     out.add(("$dir/$cls.java", s.build()))
+    // The exported classes.
+    for n in classes {
+        var drop = 0
+        var at = 0
+        for f in funs {
+            if f.kind == K_DROP and f.owner == n {
+                drop = at
+            }
+            at += 1
+        }
+        var c = StringBuilder()
+        c.append("$head/**\n * The Dovy object `$n`: a handle to it, which $lib forgets when the object is closed or no longer\n * reachable.\n */\npublic final class $n implements AutoCloseable {\n    private final long handle;\n    private final Release release;\n    private final java.lang.ref.Cleaner.Cleanable cleanable;\n\n    private $n(long handle, Void owned) {\n        this.handle = handle;\n        this.release = new Release(handle);\n        this.cleanable = $native.Cleaning.CLEANER.register(this, release);\n    }\n")
+        var j = 0
+        for f in funs {
+            if f.owner == n and f.kind == K_CONSTRUCTOR {
+                var params: List<String> = []
+                var args: List<String> = []
+                for p in f.params {
+                    params.add("${p.1.java(false)} ${javaName(p.0)}")
+                    args.add(javaName(p.0))
+                }
+                c.append("\n    public $n(${params.join(", ")}) {\n        this(make(${args.join(", ")}), (Void) null);\n    }\n")
+                c.append(javaMethodOf(f, j, "make", JTy(J_PRIM, "Int"), cls, native, "private static"))
+            } else if f.owner == n and f.kind == K_METHOD {
+                c.append(javaMethodOf(f, j, f.java, f.ret, cls, native, "public"))
+            } else if f.owner == n and f.kind == K_STATIC_OF {
+                c.append(javaMethodOf(f, j, f.java, f.ret, cls, native, "public static"))
+            }
+            j += 1
+        }
+        c.append("\n    static $n read($native.In __r) {\n        return new $n(__r.getInt(), (Void) null);\n    }\n\n    void write($native.Out __w) {\n        if (release.closed) {\n            throw new IllegalStateException(\"this $n is closed\");\n        }\n        __w.putInt(handle);\n    }\n\n    /** Forgets the Dovy object; this object can no longer be used. */\n    @Override\n    public void close() {\n        cleanable.clean();\n    }\n\n    private static final class Release implements Runnable {\n        private final long handle;\n        volatile boolean closed;\n\n        Release(long handle) {\n            this.handle = handle;\n        }\n\n        @Override\n        public void run() {\n            closed = true;\n            $native.Out __w = new $native.Out();\n            __w.putInt(handle);\n            $native.call($drop, __w);\n        }\n    }\n}\n")
+        out.add(("$dir/$n.java", c.build()))
+    }
     // The values.
     for v in values {
         var fields: List<String> = []
@@ -728,13 +901,14 @@ internal fun addJavaGlue(unit: BuildUnit, group: String?, artifact: String?, ver
     var funs: List<JFun> = []
     var values: List<JValue> = []
     var enums: List<JEnum> = []
-    javaExportedOf(own, &funs, &values, &enums)?
+    var classes: List<String> = []
+    javaExportedOf(own, &funs, &values, &enums, &classes)?
     if funs.isEmpty {
         printError("warning: the Java library `$lib` exports nothing; mark the functions Java calls `@Export`")
     }
     let a = artifact ?? lib.replace("_", "-")
     let g = group ?? a.replace("-", "")
-    let file = SourceFile("<java>/$lib.dovy", javaGlue(lib, funs, values, enums), package)
+    let file = SourceFile("<java>/$lib.dovy", javaGlue(lib, funs, values, enums, classes), package)
     file.generated = true
     unit.files.add(file)
     unit.fileScope.add(0)
@@ -744,7 +918,7 @@ internal fun addJavaGlue(unit: BuildUnit, group: String?, artifact: String?, ver
     unit.javaRelease = release
     // Android's runtime has no Foreign Function and Memory API.
     let jni = release < FFM_RELEASE or isAndroid(unit.target)
-    unit.javaSources = javaSourcesOf(lib, g, a, version, funs, values, enums, jni)
+    unit.javaSources = javaSourcesOf(lib, g, a, version, funs, values, enums, classes, jni)
     unit.javaJni = if jni then jniGlueOf(lib, g, a, funs.count) else ""
     return Ok(Unit)
 }
@@ -755,7 +929,7 @@ const FFM_RELEASE: Int = 22
 
 // Where the wire classes of `NATIVE_JAVA` start, which the JNI template
 // shares.
-const WIRE_START: String = "    /** A Dovy answer, read in order. */"
+const WIRE_START: String = "    /** Closes the Dovy objects Java no longer reaches"
 
 // The JNI glue of a Java library in C (`jni_glue` of java.rs): one native,
 // `callNative(index, args, size)` of `<Class>Native`, which copies the
@@ -1197,6 +1371,11 @@ final class %NATIVE% {
             throw new %CLASS%Failure(r.getString());
         }
         return r;
+    }
+
+    /** Closes the Dovy objects Java no longer reaches, made with the first one. */
+    static final class Cleaning {
+        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
     }
 
     /** A Dovy answer, read in order. */
