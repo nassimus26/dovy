@@ -1672,3 +1672,101 @@ have not: about half a part a loop.
 Tests: the whole dev conformance suite passed (942 s). A program of
 eight tasks allocating at once and the channel benchmark use no more
 processor time than before.
+
+## 22 December: the larger transformer, what was looked at and not kept
+
+The larger transformer is the furthest behind (quiet machine: 1445 ms
+against PyTorch's 1291 on one thread, 427 against 381 on four).
+
+- Where the time goes, one thread: products 69% (the packed tile 52%,
+  the unpacked one 8.5%, packing rows of `a` 6%, panels of `b` 3%),
+  elementwise 5%, GELU 3.5%, softmax 3%. PyTorch's own profile of the
+  same model: `mm` 65% and `bmm` 8%, so the same split: it is ahead by
+  about the same tenth in the products and in the rest.
+- The products of the model alone, one thread, against PyTorch's (ms):
+  2048x512 @ 512x512 6.59 / 6.38; 2048x512 @ 512x2048 26.5 / 27.1;
+  2048x2048 @ 2048x512 27.6 / 25.7; with `a` transposed (the weight
+  gradients) 7.18 / 6.56, 30.5 / 25.9 and 31.4 / 26.6; the heads'
+  batches 4.04 / 3.86 and 3.88 / 3.34. So level where `k` is 512, and
+  7% to 18% behind where `k` is 2048 or the batch is of small products.
+  By kind in the model: the forward products 22.1% of the step, the
+  gradients for the left operand 22.2%, those for the right one 26.6%,
+  where packing the rows of a transposed `a` takes 3.4% against 1.3%.
+- Tried, not kept: fetching the next tile's lines of a transposed `a`
+  while a tile's rows are packed (1%, inside the noise).
+- Tried, not kept: huge pages for the heap (`madvise` as the heap grows
+  with blocks of 64 KiB or more, or glibc's `hugetlb` tunable). Page
+  faults 209,000 to 75,000 (to none with the tunable), 0.1 s less
+  system time in a run of 9 s, no change in user time that could be
+  told from the noise of this machine (7.9 to 8.9 s from run to run),
+  and the same peak. A first step is faster (1911 to 1631 ms on one
+  thread with the tunable); the later ones by 1% to 3% at most. Not
+  worth a runtime that asks the system for huge pages behind the
+  program's back; `GLIBC_TUNABLES=glibc.malloc.hugetlb=1` does it for
+  who wants it (the runtime's own settings are then left alone, so add
+  `glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=134217728`).
+- The 128 MiB trim threshold is not what its page faults come from: with
+  512 MiB or 2 GiB the same 210,000, which are the first touch of its
+  peak of 820 MB.
+
+Left for the products: `k` above 512 (eight blocks of `k`, each loading
+and storing `c`), the pack of a transposed `a` (a tile's 256 steps are
+256 lines 2 KiB apart), batches of small products.
+
+## 22 December: a release build carries only the kernels it uses
+
+A release build of `bench/ai/seq/seq_train.dovy` took 38 s (37.3 s of
+them in LLVM, 130 s of CPU) for a program of 110 lines, and 11.1 MB.
+The IR given to LLVM was 2.3 million lines, of which 1.9 million were
+the matrix product's tiles: every tile for `f32`, `f64`, `f16` and
+`bf16`, in each register width (the choice was a test of the element's
+size at run time, so each type carried the tiles of the three sizes) and
+for both the AVX-512 and the narrower layout, of which a build uses one.
+LLVM cannot drop them: the choice is made by values it does not see
+through, and in a build split into parts the functions are visible from
+the other parts.
+
+- The compiler: an `if` whose condition is known when an instance of a
+  generic function is lowered (a literal, a comparison of size
+  parameters and numbers, a constant the compiler computed such as
+  `Target.cpuHas(..)`, the prelude's `__sameType`, and those joined by
+  `and`, `or`, `not`) lowers only the branch taken, so what the other
+  branch calls is never made an instance of. Both compilers
+  (`crates/dovy_mir/src/lower.rs`, `compiler/src/lower/function.dovy`).
+  No change to what a program means: such a condition has no effect of
+  its own.
+- The library: the products choose registers by `__sameType<T, f32>()`
+  rather than by the size alone, and the callbacks of the parallel loop
+  are one per element type, each naming only the layout of the CPU.
+
+The same build: 22.7 s (22.1 s in LLVM, 74 s of CPU), 6.0 MB; the IR
+for the tiles falls by more than half. What remains is the half
+precision types, which a `Linear` reaches through its run-time
+`precision`, and `f64`. The step times and losses are the same.
+
+## 22 December: arrays of 32 MiB or more are found again
+
+The lane porting a multi-task model measured 3.4 million page faults
+per update on main bf49c2c2 (13 GB of pages first touched, for a peak
+of 2.1 GB). Those turned out to be its own: the port lowered the mmap
+threshold to 1 MiB and trimmed the heap after every update, an earlier
+answer to fragmentation, which undid the runtime's settings. Looking
+for them showed a gap that is the runtime's, though: 32 MiB is the most
+glibc's `M_MMAP_THRESHOLD` takes, so a larger block is always mapped on
+its own and unmapped when freed, and the runtime's kept blocks took
+such a block only when it was a quarter or less of an eighth of the
+peak, which a few large arrays never are.
+
+Reproduced with three temporaries of 48 MiB made and freed 40 times
+(`a + b`, `* a`, `- b` on 4096x3072 `f32`): 1.5 million faults, 3.5 s
+of system time for 1.9 s of user time, 34.8 ms a round.
+
+The runtime (`pool.rs`) now keeps freed blocks of 32 MiB or more apart,
+by a rule that costs nothing at the peak: kept and live large blocks
+together stay within the most the program has held live at once, plus
+an eighth. A new block that finds none of its size makes the kept ones
+give way, oldest first, and one that nothing asked for in ten seconds
+goes back to the system the next time a block is kept or made.
+
+The same program: 62,000 faults, 0.14 s of system time, 12.7 ms a round
+(2.7 times faster), peak 242 MB before and after.

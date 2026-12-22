@@ -3321,6 +3321,25 @@ that compares their dumps.
    release conformance suite in full after today's changes; the published
    tables and charts (`bench/results`, README) still show 20 December.
 
+   **State 22 Dec 05:00 UTC.** `perf-inf` and `perf-conv` are merged. Since
+   then on main: the allocator returns large blocks without page faults
+   (`sys::tune_allocator`), the last panel of a product in narrower
+   registers, carriers that stay awake between parallel loops, softmax by
+   rows, stride-1 weight gradients in bands; then an `if` decided when an
+   instance is lowered (release builds of ML programs: 38 s to 23 s, half
+   the binary) and freed blocks of 32 MiB or more kept within the peak
+   (`pool.rs`, `HUGE_FROM`). Quiet-machine tables are the dated files in
+   `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
+   child cloud session), which is now on the compiler's SIMD lowering
+   (`Simd.shuffle` with constant indices, `Mask.select`). The port's model:
+   5.45 s and 10.54 s an update against PyTorch's 7.63 s and 14.60 s, half
+   the memory. Still behind PyTorch: the larger transformer (1.12 times;
+   products with `k` of 2048, packing a transposed `a`, batches of small
+   products) and the small decoder on one thread (about 1.1 times). Every
+   entry, kept or not, is in `bench/PERF.md`. Not rerun since: the release
+   conformance suite in full; README tables. The self-host test takes 28
+   minutes here; `selfhost_lower` one.
+
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
    Done: targets `android-arm64`/`android-x64` in both compilers
