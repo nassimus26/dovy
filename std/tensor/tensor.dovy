@@ -2490,11 +2490,11 @@ fun logisticLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
 
 // SiLU in lanes: `x * s(x)`, with `s` the logistic function.
 @Inline
-fun siluLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> = x * logisticLanes<N>(x)
+pub fun siluLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> = x * logisticLanes<N>(x)
 
 // d/dx of SiLU: `s(x) * (1 + x * (1 - s(x)))`.
 @Inline
-fun siluSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
+pub fun siluSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let one: Simd<f32, N> = Simd.splat(f32(1))
     let s = logisticLanes<N>(x)
     return s * (x * (one - s) + one)
