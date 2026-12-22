@@ -2132,7 +2132,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             // its text; any other is an `Error`, shown by its message.
             let err = program.types.argsOf(ret)[1]
             let builtIn = err == STR or err.kind == TypeKind.Int or err.kind == TypeKind.Float or err.kind == TypeKind.Bool or err.kind == TypeKind.Char
-            let shown = if builtIn then "e" else "e.message"
+            let shown = if builtIn then "e" else "__errorChain(e)"
             body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${$shown}\${__errorTrace()}\")\n            __setExitStatus(1)\n        }\n    }"
         } else {
             reportMain(id, "`main` returns `Unit`, `Int` or `Result<Unit>`, and this one returns `${program.types.show(ret, program.names())}`", "an `Int` is the exit status; an `Err` prints the error and exits with status 1")
