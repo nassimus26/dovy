@@ -1198,6 +1198,21 @@ const PRODUCTS: &[Product] = &[
             ("Reference", &["api-reference", "status"]),
         ],
     },
+    Product {
+        slug: "dovy-3d",
+        dir: "3d/docs",
+        name: "Dovy-3D",
+        tagline: "Meshes, the PLY, OBJ, glTF and STL formats, a CPU rasterizer and a 3D viewport for Dovy-UI.",
+        intro: "Dovy-3D is a 3D library of its own, beside the standard library: the <code>dovy3d</code> package reads and writes \
+                meshes in PLY, OBJ, glTF and STL, transforms, simplifies and renders them on the CPU, and <code>dovy3dui</code> shows \
+                them in Dovy-UI's <code>Viewport3D</code> widget, orbited by mouse, touch and keys and drawn on the GPU where the \
+                window has one.",
+        groups: &[
+            ("Start here", &["getting-started"]),
+            ("Guides", &["meshes", "formats", "rendering", "viewport"]),
+            ("Reference", &["api-reference", "status"]),
+        ],
+    },
 ];
 
 /// The product whose pages are served under `slug`.

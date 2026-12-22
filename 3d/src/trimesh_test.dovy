@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Files written by trimesh (Python), the layout models trained in Python
+// export: `testdata/` holds an icosphere with vertex colours as binary and
+// ASCII PLY, and a box with a PBR material as GLB.
+
+test "trimesh's binary PLY with RGBA vertex colours" {
+    let m = load("testdata/trimesh-icosphere.ply")?
+    assert m.vertexCount == 42 and m.faceCount == 80
+    assert m.positions[0].near(Vec3(-0.52573111, 0.85065081, 0), 1e-6)
+    assert m.colors[0] == Rgba(60, 235, 127, 255)
+    for p in m.positions {
+        assert (p.length - 1).abs() < 1e-6
+    }
+    // Faces turn outward, as trimesh keeps them.
+    let n = m.withNormals()
+    for (i, p) in n.positions.indexed() {
+        assert n.normals[i].dot(p) > 0.9
+    }
+}
+
+test "trimesh's ASCII PLY is the same mesh" {
+    let a = load("testdata/trimesh-icosphere.ply")?
+    let b = load("testdata/trimesh-icosphere-ascii.ply")?
+    assert a.faces == b.faces and a.colors == b.colors
+    for i in 0..<a.vertexCount {
+        assert a.positions[i].near(b.positions[i], 1e-6)
+    }
+}
+
+test "trimesh's GLB with a PBR material" {
+    let m = load("testdata/trimesh-box.glb")?
+    assert m.faceCount == 12
+    let b = m.bounds()
+    assert b.size.near(Vec3(1, 2, 3), 1e-6)
+    assert m.material.baseColor == Rgba(200, 50, 25, 255)
+    assert (m.material.metallic - 0.25).abs() < 1e-6 and (m.material.roughness - 0.75).abs() < 1e-6
+}

@@ -3057,10 +3057,24 @@ that compares their dumps.
    dl.google.com for the NDK and SDK, still blocked here); the iOS .xcframework and
    its Swift interface need a Mac (no Swift toolchain here: download.swift.org is
    blocked too); C++ bindings are not started.
-   Left (recommended order): callbacks (`(String) -> Bool` as generated
-   functional interfaces through FFM upcall stubs);
-   `ByteBuffer` for read-only `Bytes`; the .xcframework on a Mac; Maven Central's
-   portal upload (a bundle POST, not PUTs); macOS/Windows runs.
+   (h) Callbacks and ByteBuffer (row 80% -> 90%): a function-type parameter is
+   `Ty::Fn`/`J_FN` with interface `<Fun><Param>`; Java registers it per call in
+   `<Native>.Callbacks` (id table, `dispatch(long, byte[])`, rethrow of what it
+   threw); Dovy's closure calls `javalib.__callback(id, w)` through one C function
+   installed once by `dovy_java_<lib>_dispatch`: an FFM upcall stub (answer copied
+   to malloc) or the JNI glue's `dispatch_c` (AttachCurrentThreadAsDaemon). Needed
+   a checker fix in both compilers: a shared class field may hold a
+   `@Convention(C)` pointer (cfn looked up before check_shared; dovyc's
+   Collector.shareable). `Bytes` params get a `ByteBuffer` overload: direct ->
+   wire length -1 + address + length, Dovy reads via `pointerAt` (an address read
+   back from memory as a Ptr<u8>, no int->ptr intrinsic exists); JNI's address via
+   the glue's `bufferAddress`; `reachabilityFence` after the call.
+   The iOS .xcframework and its Swift interface are left for a Mac lane (no
+   Swift toolchain or Xcode here).
+   Left (recommended order): C++ bindings (Phase 8 row, `import cpp`, 15.6);
+   a callback calling its library again (untested: the carrier is inside a C
+   call); Maven Central's portal upload (a bundle POST, not PUTs); macOS/Windows
+   runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3460,6 +3474,44 @@ that compares their dumps.
    type, the incremental check keeps `Report`/`Job` typed and misses the
    two "`?` needs a value that may be null or a `Result`" errors the
    check from scratch reports. Owner of the incremental checker: fix there.
+
+22. **Dovy-3D, a 3D library** (cloud thread, 22 Dec, branch
+   `claude/pensive-gates-xgo5zm`; `3d/`, roadmap row 7.6, 1 new unit in
+   Phase 7). Its own dependency, not std: `3d` is the package `dovy3d`
+   (no dependencies), `3d/ui` is `dovy3dui` (`Viewport3D`, depends on
+   `dovy3d` and `ui`, dev-dependency `uivulkan`), `3d/examples/viewer` a
+   model viewer (`dovy run -p viewer -- FILE`). Workspace group `3d`;
+   module `3d` may depend on `ui` (MODULE_DEPENDENCIES in build.rs, docs/03);
+   `cargo test -p dovy_cli --test build the_3d_packages` runs both suites.
+   Done: Mesh (colours, normals, uvs, materials, faceMaterials), Vec/Quat/
+   Mat4 (column-major)/Transform, Box3, Ritter sphere, centred/normalised,
+   normals, welded, simplify (vertex clustering, bisection on the grid);
+   PLY ascii/LE/BE read any layout, written in trimesh's layout; OBJ+MTL;
+   glTF/GLB (nodes, strips, fans, all accessor types, shared attributes
+   reused across primitives); STL; `load`/`save` by extension; CPU
+   rasterizer (`render`: near clipping, canonical-order edge functions so
+   shared edges have no cracks, depth buffer, Lambert and GGX PBR in linear
+   light, wireframe, points, supersampling); `project` (per-face shaded
+   triangles far to near, for vector/GPU renderers); `expectGolden`.
+   Dovy-UI gained, for the viewport and for anyone: `Modifier.onPointer`
+   (captured until release, local coordinates), `onWheel`, `onKey` (before
+   shortcuts), the `Canvas` component (`CanvasArea(bounds, scale, gpu)`),
+   and `Window.gpuDrawn`, set by `drawFrame` (Vulkan, D3D12) and the Metal
+   renderer's `present`; changing it forces a repaint. Tests: `3d` 39,
+   `3d/ui` 10 (goldens viewport-cpu/gpu, Vulkan on lavapipe vs the
+   reference rasterizer), ui/core 210. Files written by trimesh 5.2.6 are
+   in `3d/testdata`; Dovy's files were read back by trimesh (checked by
+   hand from a scratch venv, not in the suite). Viewer run under Xvfb with
+   `DOVY_UI_RENDERER=vulkan` (GPU path) and without (CPU); needs
+   libx11/libxi/libxtst/libxkbcommon/libwayland/libdbus dev packages to link.
+   Left: textures (MTL `map_Kd`, glTF images), a depth-buffered mesh pipeline
+   in the GPU back ends (now painter-sorted polygons, which mis-order
+   intersecting faces), the viewport on a Mac (Metal) and Windows.
+   REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
+   `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
+   was outside this session's GitHub scope, so it is not published yet.
+   `dovy3dui` cannot be published while it has `path` dependencies (as
+   ui/vulkan and the other ui sub-packages).
 
 ## Deploying dovy.cc
 

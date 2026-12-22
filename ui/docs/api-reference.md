@@ -48,6 +48,7 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 | The system's services | `Modifier.onDrop { dropped -> }` (files or text dragged from other applications, `Dropped(files, text)`), `chooseFile`, `chooseFiles`, `chooseFolder`, `chooseSaveFile` with `FileFilter(name, patterns)` (the system's file dialogs; `window.fileDialogs`, `ScriptedFileDialogs` in tests), `window.clipboard` |
 | Navigation | `Tabs`, `NavigationRail` with `NavItem`s (a rail, or a sidebar when `expanded`, with badges), the router (`router`, `Routes`, `go`, `back`); bottom bars and sheets that adapt to the space are specified |
 | Images and status | `Icon` with the built-in `Icons` (30 of them), `Picture` (an `Image`, from PNG or drawn), `Avatar`, `Badge`, `Spinner`, `ProgressBar` |
+| Drawing and raw input | `Canvas(label, draw = { area -> ops })` (display-list operations for its bounds, `CanvasArea(bounds, scale, gpu)`, `gpu` true on a window a GPU renderer draws), `Modifier.onPointer { p -> }` (press, move and release in the element's own coordinates, captured until the release, `PointerInput(x, y, phase)`), `Modifier.onWheel { w -> }`, `Modifier.onKey { key, mods -> taken }` (keys of the focused element before shortcuts), `Modifier.onPinch`, `Modifier.onPan`, `Modifier.onLongPress`; Dovy-3D's [`Viewport3D`](../../3d/docs/viewport.md) is built on them |
 | Text and fonts | `Weight`, `textWidth(text, size)`, `addFont(name, bytes)` for scripts the bundled Inter lacks |
 
 ## Layout and units

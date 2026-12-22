@@ -160,6 +160,16 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [API reference](https://dovy.cc/dovy-ui/api-reference.md): The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide.
 - [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI, step 5.5 of the roadmap, is being built (checked on 2026-12-17).
 
+## Dovy-3D documentation
+
+- [Getting started](https://dovy.cc/dovy-3d/getting-started.md): Dovy-3D is two packages: dovy3d, the meshes, formats and rasterizer, which needs only the standard library, and dovy3dui, the Viewport3D widget for Dovy-UI.
+- [Meshes](https://dovy.cc/dovy-3d/meshes.md): A Mesh is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.
+- [Formats](https://dovy.cc/dovy-3d/formats.md): Every format is read from bytes or text with decodeX and written with encodeX, and from files with readX and writeX; load and save choose by extension, and decode(bytes, format) by MeshFormat.
+- [Rendering](https://dovy.cc/dovy-3d/rendering.md): render(mesh, camera, options) draws a mesh on the CPU and returns an image.Image (RGBA, 8 bits a channel).
+- [The viewport](https://dovy.cc/dovy-3d/viewport.md): Viewport3D is a Dovy-UI component in the dovy3dui package: a mesh in a window, turned, moved and zoomed by the person.
+- [API reference](https://dovy.cc/dovy-3d/api-reference.md): Every public declaration of the dovy3d and dovy3dui packages.
+- [Status](https://dovy.cc/dovy-3d/status.md): Dovy-3D is row 7.6 of the roadmap: about 85% done.
+
 ## Specification
 
 - [The specification's index](https://dovy.cc/SPEC.md): how to read it, its goals and its rules

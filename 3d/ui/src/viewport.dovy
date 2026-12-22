@@ -1,0 +1,328 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Viewport3D`: a mesh in a Dovy-UI window, turned, moved and zoomed by
+// the person. Input:
+//
+// | Input                         | Does                                |
+// |-------------------------------|-------------------------------------|
+// | Drag (mouse, one finger, pen) | Orbit about the target              |
+// | Two-finger pan (touch, pad)   | Pan the target across the view      |
+// | Pinch, wheel                  | Zoom towards the target             |
+// | Arrow keys                    | Orbit by 5°                         |
+// | Shift + arrow keys            | Pan by a tenth of the view          |
+// | Page Up, Page Down            | Zoom in, out                        |
+// | Home                          | Frame the whole mesh again          |
+//
+// Drawing: on a window a GPU renderer draws (`Window.gpuDrawn`, set by
+// ui/vulkan and ui/metal), the mesh goes into the display list as
+// triangles sorted from far to near and shaded per face (`dovy3d.project`),
+// which the GPU fills; elsewhere (the reference rasterizer, tests, a
+// machine without a GPU) Dovy-3D's CPU rasterizer draws it with a depth
+// buffer and per-pixel shading into a picture. `renderer` forces either.
+
+import math.{π}
+import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image}
+import dovy3d.{Mesh, Camera, Vec3, RenderOptions, ScreenTriangle, ScreenLine, project}
+import dovy3d
+
+/// Where a viewport's camera is: orbiting `target` at `distance`, `yaw`
+/// radians about the vertical axis and `pitch` radians above the horizon.
+pub value OrbitCamera(
+    pub target: Vec3 = Vec3.ZERO,
+    pub distance: f64 = 3,
+    pub yaw: f64 = 0.6,
+    pub pitch: f64 = 0.45,
+    pub fovY: f64 = 0.7853981633974483,
+) {
+    /// The camera that shows the whole of `mesh` from the usual angle.
+    pub static fun framing(mesh: Mesh, yaw: f64 = 0.6, pitch: f64 = 0.45): OrbitCamera {
+        let s = mesh.boundingSphere()
+        let fov = 0.7853981633974483
+        let r = max(s.radius, 1e-6) * 1.1
+        return OrbitCamera(s.center, r / (fov / 2).sin(), yaw, pitch, fov)
+    }
+
+    /// The camera for rendering.
+    pub fun camera(): Camera {
+        var c = Camera.orbit(target, distance, yaw, pitch, fovY)
+        c.near = distance / 200
+        c.far = distance * 50
+        return c
+    }
+
+    /// Turned by `dx`, `dy` radians (right and up); the pitch stays short
+    /// of the poles, so that up stays up.
+    pub fun orbited(dx: f64, dy: f64): OrbitCamera =
+        self.copy(yaw = yaw - dx, pitch = clamp(pitch + dy, -1.5, 1.5))
+
+    /// The target moved by `dx`, `dy` in the view's plane, in units of the
+    /// view's height at the target.
+    pub fun panned(dx: f64, dy: f64): OrbitCamera {
+        let c = camera()
+        let forward = c.forward
+        var right = forward.cross(Vec3.Y)
+        if right.length < 1e-9 {
+            right = Vec3.X
+        }
+        right = right.normalized()
+        let up = right.cross(forward).normalized()
+        let h = 2 * distance * (fovY / 2).tan()
+        return self.copy(target = target + right * (-dx * h) + up * (dy * h))
+    }
+
+    /// Closer by `factor` (below 1 zooms in), never through the target.
+    pub fun zoomed(factor: f64): OrbitCamera = self.copy(distance = clamp(distance * factor, 1e-4, 1e7))
+}
+
+/// Which renderer a viewport draws with.
+pub enum ViewportRenderer {
+    /// The GPU when a GPU renderer draws the window, else the CPU.
+    Auto
+    /// Dovy-3D's CPU rasterizer, always.
+    Cpu
+    /// Triangles in the display list, always (the GPU fills them where
+    /// there is one; the reference rasterizer elsewhere).
+    Gpu
+}
+
+// What a drag under way remembers: where the pointer was, and whether a
+// two-finger gesture owns the touches (then the pointer does not orbit).
+internal value DragState(x: f32 = 0, y: f32 = 0, active: Bool = false, gesture: Bool = false, pinchFrom: f64 = 0) {}
+
+/// How far one pixel of dragging turns the camera, in radians.
+pub const ORBIT_PER_DP: f64 = 0.01
+
+/// Shows `mesh` through `camera`, which the person moves (see the table at
+/// the top of this file); `options` gives the drawing (mode, shading,
+/// lights, background; its size is the element's). Size the viewport with
+/// the modifier, as any canvas: `Modifier.size(...)` or `Modifier.fill()`.
+/// At most `maxTriangles` faces go to the GPU, the mesh simplified by
+/// vertex clustering above that.
+@View
+pub fun Viewport3D(
+    mesh: Mesh,
+    camera: State<OrbitCamera>,
+    label: String = "3D view",
+    options: RenderOptions = RenderOptions(),
+    renderer: ViewportRenderer = ViewportRenderer.Auto,
+    maxTriangles: Int = 20000,
+    modifier: Modifier = Modifier.NONE,
+) {
+    let drag = state(DragState())
+    let cache = state(ViewportCache()).peek()
+    let input = Modifier.focusable()
+        + Modifier.onPointer { p -> pointer(camera, drag, p) }
+        + Modifier.onWheel { w -> camera.value = camera.peek().zoomed(1.0015 ** f64(w.dy)) }
+        + Modifier.onPinch { p -> pinch(camera, drag, p) }
+        + Modifier.onPan { p -> pan(camera, drag, p, cache.height) }
+        + Modifier.onKey { k, m -> key(camera, k, m, mesh) }
+    let cam = camera.value
+    Canvas(label, { area -> drawViewport(mesh, cam, options, renderer, maxTriangles, cache, area) }, modifier = input + modifier)
+}
+
+internal fun pointer(camera: State<OrbitCamera>, drag: State<DragState>, p: PointerInput) {
+    let d = drag.peek()
+    match p.phase {
+        PointerPhase.Down -> {
+            drag.value = d.copy(x = p.x, y = p.y, active = true)
+        }
+        PointerPhase.Move -> {
+            if d.active and not d.gesture {
+                camera.value = camera.peek().orbited(f64(p.x - d.x) * ORBIT_PER_DP, f64(p.y - d.y) * ORBIT_PER_DP)
+            }
+            drag.value = d.copy(x = p.x, y = p.y)
+        }
+        PointerPhase.Up   -> {
+            drag.value = d.copy(active = false)
+        }
+    }
+}
+
+internal fun pinch(camera: State<OrbitCamera>, drag: State<DragState>, p: Pinch) {
+    let d = drag.peek()
+    match p.phase {
+        GesturePhase.Began -> {
+            drag.value = d.copy(gesture = true, pinchFrom = camera.peek().distance)
+        }
+        GesturePhase.Changed -> {
+            if p.scale > 0 {
+                camera.value = camera.peek().copy(distance = clamp(d.pinchFrom / f64(p.scale), 1e-4, 1e7))
+            }
+        }
+        else -> {
+            drag.value = d.copy(gesture = false)
+        }
+    }
+}
+
+internal fun pan(camera: State<OrbitCamera>, drag: State<DragState>, p: Pan, height: f64) {
+    let d = drag.peek()
+    let h = max(height, 1.0)
+    match p.phase {
+        GesturePhase.Began -> {
+            drag.value = d.copy(gesture = true, x = p.dx, y = p.dy)
+        }
+        GesturePhase.Changed -> {
+            camera.value = camera.peek().panned(f64(p.dx - d.x) / h, f64(p.dy - d.y) / h)
+            drag.value = d.copy(x = p.dx, y = p.dy)
+        }
+        else -> {
+            drag.value = d.copy(gesture = false)
+        }
+    }
+}
+
+internal fun key(camera: State<OrbitCamera>, k: Key, m: KeyMods, mesh: Mesh): Bool {
+    let c = camera.peek()
+    let step = 5 * π / 180
+    let next: OrbitCamera? = match k {
+        Key.Left     -> if m.shift then c.panned(-0.1, 0) else c.orbited(-step, 0)
+        Key.Right    -> if m.shift then c.panned(0.1, 0) else c.orbited(step, 0)
+        Key.Up       -> if m.shift then c.panned(0, -0.1) else c.orbited(0, step)
+        Key.Down     -> if m.shift then c.panned(0, 0.1) else c.orbited(0, -step)
+        Key.PageUp   -> c.zoomed(1 / 1.2)
+        Key.PageDown -> c.zoomed(1.2)
+        Key.Home     -> OrbitCamera.framing(mesh, c.yaw, c.pitch)
+        else         -> null
+    }
+    if next == null or m.primary or m.alt {
+        return false
+    }
+    camera.value = next
+    return true
+}
+
+// What a viewport keeps between frames: its last picture, and the mesh
+// simplified for the GPU, each with what it was made from.
+internal class ViewportCache() {
+    internal var pictureKey: String = ""
+    internal var picture: Image? = null
+    internal var meshKey: String = ""
+    internal var simplified: Mesh = Mesh()
+    internal var height: f64 = 1
+}
+
+// A key for a mesh that is cheap to compute: its counts, its first
+// material and a sample of its vertices.
+internal fun meshKey(m: Mesh): String {
+    var k = "${m.vertexCount}/${m.faceCount}/${m.colors.count}/${m.material}"
+    let n = m.vertexCount
+    if n > 0 {
+        let step = max(1, n / 32)
+        var i = 0
+        while i < n {
+            k += m.positions[i].show()
+            i += step
+        }
+    }
+    return k
+}
+
+// The operations of the display list that draw the viewport in `area`.
+internal fun drawViewport(
+    mesh: Mesh,
+    cam: OrbitCamera,
+    options: RenderOptions,
+    renderer: ViewportRenderer,
+    maxTriangles: Int,
+    cache: ViewportCache,
+    area: CanvasArea,
+): List<Op> {
+    let b = area.bounds
+    cache.height = f64(b.h)
+    let gpu = match renderer {
+        ViewportRenderer.Auto -> area.gpu
+        ViewportRenderer.Cpu  -> false
+        ViewportRenderer.Gpu  -> true
+    }
+    if gpu {
+        return vectorOps(mesh, cam, options, maxTriangles, cache, b)
+    }
+    let scale = max(area.scale, 1.0)
+    let w = max(1, Int((f64(b.w) * scale).round()))
+    let h = max(1, Int((f64(b.h) * scale).round()))
+    let key = "$w×$h/${meshKey(mesh)}/$cam/$options"
+    var pic = cache.picture
+    if pic == null or cache.pictureKey != key {
+        let img = dovy3d.render(mesh, cam.camera(), options.copy(width = w, height = h))
+        let made = Image.fromRgba(w, h, img.data)
+        made.scale = scale
+        cache.picture = made
+        cache.pictureKey = key
+        pic = made
+    }
+    return [Op.Picture(b, pic ?? fail("a picture"))]
+}
+
+// The viewport as filled triangles, from the farthest to the nearest.
+internal fun vectorOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxTriangles: Int, cache: ViewportCache, b: Rect): List<Op> {
+    let key = "${meshKey(mesh)}/$maxTriangles"
+    if cache.meshKey != key {
+        cache.simplified = mesh.simplify(maxTriangles)
+        cache.meshKey = key
+    }
+    let w = max(1, Int(f64(b.w).round()))
+    let h = max(1, Int(f64(b.h).round()))
+    let shapes = project(cache.simplified, cam.camera(), options.copy(width = w, height = h))
+    let bg = options.background
+    var ops: List<Op> = [Op.Fill(b, Color(bg.r, bg.g, bg.b, bg.a))]
+    // Triangles and edges in one order, from the farthest to the nearest,
+    // so that nearer faces hide the edges behind them.
+    let ts = shapes.triangles
+    let ls = shapes.lines
+    var i = 0
+    var j = 0
+    while i < ts.count or j < ls.count {
+        if j >= ls.count or (i < ts.count and ts[i].depth >= ls[j].depth) {
+            ops.add(triangleOp(ts[i], b))
+            i += 1
+        } else {
+            let op = lineOp(ls[j], b)
+            if op != null {
+                ops.add(op)
+            }
+            j += 1
+        }
+    }
+    for p in shapes.points {
+        ops.add(Op.Fill(Rect(b.x + f32(p.a.x), b.y + f32(p.a.y), f32(p.b.x - p.a.x), f32(p.b.y - p.a.y)), Color(p.color.r, p.color.g, p.color.b, p.color.a)))
+    }
+    return ops
+}
+
+// A triangle as a polygon, grown by a third of a pixel from its centre so
+// that neighbours' antialiased edges leave no seam between them.
+internal fun triangleOp(t: ScreenTriangle, b: Rect): Op {
+    let cx = (t.a.x + t.b.x + t.c.x) / 3
+    let cy = (t.a.y + t.b.y + t.c.y) / 3
+    var pts: List<f32> = []
+    for v in [t.a, t.b, t.c] {
+        let dx = v.x - cx
+        let dy = v.y - cy
+        let l = (dx * dx + dy * dy).sqrt()
+        let k = if l > 0 then (l + 0.35) / l else 1.0
+        pts.add(b.x + f32(cx + dx * k))
+        pts.add(b.y + f32(cy + dy * k))
+    }
+    return Op.Polygon(pts, Color(t.color.r, t.color.g, t.color.b, t.color.a))
+}
+
+// An edge as a quad one pixel wide; null for an edge of no length.
+internal fun lineOp(l: ScreenLine, b: Rect): Op? {
+    let dx = l.b.x - l.a.x
+    let dy = l.b.y - l.a.y
+    let len = (dx * dx + dy * dy).sqrt()
+    if len <= 0 {
+        return null
+    }
+    let nx = -dy / len * 0.5
+    let ny = dx / len * 0.5
+    let pts: List<f32> = [
+        b.x + f32(l.a.x + nx), b.y + f32(l.a.y + ny),
+        b.x + f32(l.b.x + nx), b.y + f32(l.b.y + ny),
+        b.x + f32(l.b.x - nx), b.y + f32(l.b.y - ny),
+        b.x + f32(l.a.x - nx), b.y + f32(l.a.y - ny),
+    ]
+    return Op.Polygon(pts, Color(l.color.r, l.color.g, l.color.b, l.color.a))
+}

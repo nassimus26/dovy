@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The viewport driven as a person would, without a screen: drags, the
+// wheel, pinches, two-finger pans and keys move the camera; both drawing
+// paths draw the mesh.
+
+import ui.{render, Screen, State, state, Modifier, Dp, InputEvent, Key, KeyMods, GesturePhase, byLabel, expect, Op, displayList}
+import dovy3d.{Mesh, Vec3, cube, Rgba, Material, RenderOptions, DrawMode, expectGolden, imageDifference}
+import image
+
+fun model(): Mesh = cube().withMaterial(Material(baseColor = Rgba(70, 130, 220), roughness = 0.4))
+
+fun viewer(renderer: ViewportRenderer = ViewportRenderer.Cpu, options: RenderOptions = RenderOptions()): (Screen, State<OrbitCamera>) {
+    var kept: State<OrbitCamera>? = null
+    let m = model()
+    let screen = render(width = 200, height = 160) {
+        let cam = state(OrbitCamera.framing(m))
+        kept = cam
+        Viewport3D(m, cam, label = "Model", options = options, renderer = renderer, modifier = Modifier.size(Dp(200), Dp(160)))
+    }
+    return (screen, kept ?? fail("no camera"))
+}
+
+fun pixel(s: Screen, x: Int, y: Int): (Int, Int, Int) {
+    let img = s.image()
+    let px = img.rgba()
+    let i = (y * img.width + x) * 4
+    return (Int(px[i]), Int(px[i + 1]), Int(px[i + 2]))
+}
+
+fun asImage(s: Screen): image.Image {
+    let img = s.image()
+    return image.Image(img.width, img.height, 4, img.rgba())
+}
+
+test "the viewport shows the mesh, labelled for assistive technology" {
+    let (screen, _) = viewer()
+    expect(screen.find(byLabel("Model"))).toFindOne()
+    // The background in a corner, the cube in the middle.
+    assert pixel(screen, 2, 2) == (250, 250, 250)
+    assert pixel(screen, 100, 80) != (250, 250, 250)
+}
+
+test "dragging orbits the camera" {
+    let (screen, cam) = viewer()
+    let before = cam.value
+    screen.dispatch(InputEvent.PointerDown(100, 80))
+    screen.dispatch(InputEvent.PointerMove(150, 60))
+    screen.dispatch(InputEvent.PointerUp(150, 60))
+    let after = cam.value
+    assert (after.yaw - (before.yaw - 0.5)).abs() < 1e-6, "${after.yaw}"
+    assert (after.pitch - (before.pitch - 0.2)).abs() < 1e-6, "${after.pitch}"
+    // Moving without a press does nothing.
+    screen.dispatch(InputEvent.PointerMove(10, 10))
+    assert cam.value == after
+}
+
+test "the wheel and a pinch zoom" {
+    let (screen, cam) = viewer()
+    let d = cam.value.distance
+    screen.dispatch(InputEvent.Wheel(100, 80, -200))
+    assert cam.value.distance < d
+    let near = cam.value.distance
+    screen.dispatch(InputEvent.Pinch(100, 80, 1, GesturePhase.Began))
+    screen.dispatch(InputEvent.Pinch(100, 80, 2, GesturePhase.Changed))
+    screen.dispatch(InputEvent.Pinch(100, 80, 2, GesturePhase.Ended))
+    assert (cam.value.distance - near / 2).abs() < 1e-9
+}
+
+test "a two-finger pan moves the target, and its touches do not orbit" {
+    let (screen, cam) = viewer()
+    let before = cam.value
+    screen.dispatch(InputEvent.Pan(100, 80, 0, 0, GesturePhase.Began))
+    screen.dispatch(InputEvent.PointerDown(100, 80))
+    screen.dispatch(InputEvent.Pan(100, 80, 40, 0, GesturePhase.Changed))
+    screen.dispatch(InputEvent.PointerMove(140, 80))
+    screen.dispatch(InputEvent.Pan(140, 80, 40, 0, GesturePhase.Ended))
+    screen.dispatch(InputEvent.PointerUp(140, 80))
+    let after = cam.value
+    assert after.yaw == before.yaw and after.distance == before.distance
+    assert after.target.distance(before.target) > 0.1
+}
+
+test "keys orbit, pan, zoom and frame the mesh again" {
+    let (screen, cam) = viewer()
+    screen.find(byLabel("Model")).click()
+    let start = cam.value
+    screen.press(Key.Left)
+    // As a drag to the left: the camera goes the other way round.
+    assert cam.value.yaw > start.yaw
+    screen.press(Key.Up)
+    assert cam.value.pitch > start.pitch
+    screen.press(Key.PageUp)
+    assert cam.value.distance < start.distance
+    screen.pressKeys(KeyMods(shift = true) + Key.Right)
+    assert cam.value.target != start.target
+    screen.press(Key.Home)
+    assert cam.value.target.near(start.target, 1e-9) and (cam.value.distance - start.distance).abs() < 1e-9
+}
+
+test "orbit camera arithmetic" {
+    let c = OrbitCamera(distance = 4, yaw = 0, pitch = 0)
+    assert c.camera().eye.near(Vec3(0, 0, 4), 1e-12)
+    assert c.orbited(0, 10).pitch == 1.5
+    assert c.zoomed(0.5).distance == 2
+    let p = c.panned(0.5, 0)
+    // Half the view's height to the left of the target, at its distance.
+    let h = 8.0 * (c.fovY / 2).tan()
+    assert p.target.near(Vec3(-0.5 * h, 0, 0), 1e-9)
+}
+
+test "golden: the viewport on the CPU" {
+    let (screen, _) = viewer()
+    expectGolden(asImage(screen), "viewport-cpu.png")
+}
+
+test "golden: the viewport as GPU triangles, wireframe over the surface" {
+    let (screen, _) = viewer(ViewportRenderer.Gpu, RenderOptions(mode = DrawMode.SolidWireframe))
+    expectGolden(asImage(screen), "viewport-gpu.png")
+    // The same view as the CPU draws it, within shading per face and
+    // antialiased edges: nearly every pixel close.
+    let (cpu, _) = viewer(ViewportRenderer.Cpu, RenderOptions(mode = DrawMode.SolidWireframe))
+    let d = imageDifference(asImage(screen), asImage(cpu), 40) ?? fail("same size")
+    assert d.pixels < 200 * 160 / 20, "${d.pixels} pixels differ"
+}
+
+test "Auto draws triangles once a GPU renderer draws the window" {
+    let (screen, _) = viewer(ViewportRenderer.Auto)
+    let cpu = asImage(screen)
+    screen.window.gpuDrawn = true
+    screen.resize(200, 160)
+    screen.frame()
+    let ops = screen.window.displayList()
+    var polygons = 0
+    for op in ops {
+        match op {
+            Op.Polygon(_, _) -> {
+                polygons += 1
+            }
+            else -> {}
+        }
+    }
+    assert polygons >= 6, "$polygons polygons"
+    _ = cpu
+}
