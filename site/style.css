@@ -674,3 +674,4 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 /* Ecosystem: the product docs row floats right, on the button's line. */
 .poc-more-docs { justify-content: space-between; }
 .poc-more-docs .poc-chips { margin-left: auto; }
+.punch.tagline { font-size: clamp(1.15rem, 1.6vw, 1.45rem); margin: 4px 0 14px; }
