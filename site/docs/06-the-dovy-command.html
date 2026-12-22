@@ -191,7 +191,7 @@ $ dovy task dev
 <p>A build whose inputs did not change is skipped: <code>dovy build</code> and <code>dovy run</code> keep a fingerprint of every source file, embedded file, C header and library, option and <code>DOVY_*</code> variable, and of the <code>dovy</code> executable itself, and reuse the executable when they all match.</p>
 <h3 id="scripts">Scripts</h3>
 <p>A <code>.dovy</code> file outside any project runs by itself, and without a <code>main</code> its statements run from top to bottom, with <code>args</code> in scope:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">#!/usr/bin/env dovy run
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">#!/usr/bin/env dovy
 // Greets whoever is named.
 //! dep: greet = { path = "../libs/greet" }
 
@@ -204,7 +204,7 @@ hello, Dana</code></pre></div>
 <ul>
 <li>A <code>//! dep:</code> line among the comments at the top declares a dependency, written as in <code>[dependencies]</code> of <code>dovy.toml</code>: a version (<code>//! dep: http = "2.1"</code>), a path, a Git repository. The exact versions are locked in <code>hi.dovy.lock</code> beside the script: commit it.</li>
 <li>The first run builds the script; the next ones start the build that was kept, in a few milliseconds, until the script, a dependency or an option changes. <code>dovy cache clean</code> removes the kept builds.</li>
-<li>With <code>#!/usr/bin/env dovy run</code> as its first line and the executable bit, the file runs as <code>./hi.dovy Dana</code>.</li>
+<li>With <code>#!/usr/bin/env dovy</code> as its first line and the executable bit, the file runs as <code>./hi.dovy Dana</code>: the words after it are the script's, unless the first starts with <code>-</code> (<code>./hi.dovy -- --verbose</code>). <code>#!/usr/bin/env -S dovy run</code> works too, but not <code>#!/usr/bin/env dovy run</code>, which Linux's <code>env</code> reads as a program named <code>dovy run</code>.</li>
 <li><code>dovy fmt</code>, <code>dovy check</code> and <code>dovy build</code> take a script like any file, and a task runs one: <code>seed = "run tools/seed.dovy"</code>.</li>
 </ul>
 <h2 id="test-format-and-document">Test, format and document</h2>

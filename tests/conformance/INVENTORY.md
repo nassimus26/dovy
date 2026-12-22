@@ -201,7 +201,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
-| 19.3 Assertions | run/assert_that.dovy, errors/assert_message.dovy |
+| 19.3 Assertions | run/assert_fails.dovy, run/assert_that.dovy, run/assert_values.dovy, errors/assert_message.dovy |
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
@@ -333,7 +333,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.14 What it builds on | none |
 | 31.1 Principles | run/script_language.dovy, run/script_php_helpers.dovy |
 | 31.2 Scripts, plugins and WebAssembly components | none |
-| 31.3 The host API | run/script_host.dovy |
+| 31.3 The host API | run/script_host.dovy, errors/script_api_shared.dovy |
 | 31.4 Loading and calling | run/script_host.dovy |
 | 31.5 The sandbox | run/script_host.dovy |
 | 31.6 Hot reload | run/script_host.dovy |

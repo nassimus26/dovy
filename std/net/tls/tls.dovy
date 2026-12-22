@@ -353,6 +353,7 @@ internal const SERVER_HELLO: Int = 2
 const NEW_SESSION_TICKET: Int = 4
 internal const ENCRYPTED_EXTENSIONS: Int = 8
 internal const CERTIFICATE: Int = 11
+const CERTIFICATE_REQUEST: Int = 13
 internal const CERTIFICATE_VERIFY: Int = 15
 internal const FINISHED: Int = 20
 const KEY_UPDATE: Int = 24
@@ -1372,7 +1373,19 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 alpn = list.vec8().decodeUtf8()
             }
         }
-        let (k2, certMsg) = readHandshake()?
+        var message = readHandshake()?
+        // A CertificateRequest (RFC 8446 4.3.2), as MySQL sends when it
+        // has a CA: no client certificate is configured, so an empty
+        // Certificate answers it before our Finished.
+        var asked = false
+        var requestContext = Bytes.empty()
+        if message.0 == CERTIFICATE_REQUEST {
+            asked = true
+            requestContext = In(message.1).vec8()
+            message = readHandshake()?
+        }
+        let k2 = message.0
+        let certMsg = message.1
         if k2 != CERTIFICATE {
             return Err(protocol("the server sent no certificate"))
         }
@@ -1428,6 +1441,12 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
 
         // A ChangeCipherSpec for middleboxes, then our Finished.
         sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
+        if asked {
+            let none = Out()
+            none.vec8(requestContext)
+            none.vec24(Bytes.empty())
+            sendHandshake(CERTIFICATE, none.done())?
+        }
         sendHandshake(FINISHED, finishedData(hash, clientHs))?
         writer = Protection(found, clientAp)
         reader = Protection(found, serverAp)

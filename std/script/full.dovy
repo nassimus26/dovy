@@ -15,6 +15,7 @@
 // sides by the API's declarations and the script's signatures.
 
 import os
+import fs
 import json
 import json.{JsonValue, JsonMember}
 
@@ -32,13 +33,40 @@ pub enum Engine {
     Auto
 }
 
-// The `dovy` command that runs the full engine: `DOVY_SCRIPT_WORKER`, or
-// `dovy` from the `PATH`.
+// The `dovy` command that runs the full engine: `DOVY_SCRIPT_WORKER`, a
+// `dovy` next to the running program, or one on the `PATH`; "" when there
+// is none.
 internal fun workerProgram(asked: String): String {
     if asked != "" {
         return asked
     }
-    return os.env("DOVY_SCRIPT_WORKER") ?? "dovy"
+    let set = os.env("DOVY_SCRIPT_WORKER")
+    if set != null {
+        return set
+    }
+    let windows = os.target().contains("windows")
+    let name = if windows then "dovy.exe" else "dovy"
+    let sep = if windows then "\\" else "/"
+    var dirs: List<String> = []
+    let here = os.executablePath()
+    if here != null {
+        let cut = here.lastIndexOf(sep)
+        if cut != null {
+            dirs.add(here.__slice(0, cut.byte))
+        }
+    }
+    for dir in (os.env("PATH") ?? "").split(if windows then ";" else ":") {
+        if dir != "" {
+            dirs.add(dir)
+        }
+    }
+    for dir in dirs {
+        let candidate = "$dir$sep$name"
+        if fs.exists(candidate) {
+            return candidate
+        }
+    }
+    return ""
 }
 
 // The worker process of one host, shared by its fibers. One call at a
@@ -59,6 +87,10 @@ pub shared class ScriptWorker() {
             return Err(failed)
         }
         let program = workerProgram(asked)
+        if program == "" {
+            failed = "the full engine runs scripts in `dovy script-worker`, and there is no `dovy` next to this program or on the `PATH`; install it, or set `DOVY_SCRIPT_WORKER` to its path"
+            return Err(failed)
+        }
         // The folder checked scripts are kept in, between runs: the only
         // one the worker may write to besides its own.
         let args = if cache == "" then ["script-worker"] else ["script-worker", "--cache", cache]
@@ -121,7 +153,7 @@ internal fun workerToken(): Channel<Int> {
 }
 
 // A function of a script loaded by the full engine, as the host may call it.
-pub value FullFunction(pub name: String, pub params: List<String>, pub result: String)
+pub value FullFunction(pub name: String, pub params: List<String>, pub result: String, pub line: Int = 0)
 
 // What a script loaded by the full engine keeps.
 internal value FullScript(
@@ -452,7 +484,11 @@ internal fun fullCompile(
     for item in arrayOf(memberOf(reply, "functions")) ?? [] {
         let fname = textOf(memberOf(item, "name")) ?? ""
         let params = (arrayOf(memberOf(item, "params")) ?? []).map { textOf(it) ?? "" }
-        fns[fname] = FullFunction(fname, params, textOf(memberOf(item, "result")) ?? "?")
+        let line = match memberOf(item, "line") {
+            Integer(n) -> n
+            else -> 0
+        }
+        fns[fname] = FullFunction(fname, params, textOf(memberOf(item, "result")) ?? "?", line)
     }
     let empty = parseProgram(name, "", []).ok() ?? fail("an empty script parses")
     return Ok(Script(name, hash, version, compileProgram(empty), cfg, [], FullScript(id, fns, w, host.token, host.dovy, host.diskCache, if host.inProcess then fastProgramOf(memberOf(reply, "fast")) else null)))

@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `assertFails { ... }` gives the block's failure, and fails when the
+// block does not; `assertNear` compares floats within a tolerance (19.3).
+
+fun pick(xs: List<Int>, i: Int): Int = xs[i]
+
+fun main() {
+    let f = assertFails { pick([1, 2], 5) }
+    print(f.message)
+    assert assertFails { pick([1], 3) }.message.contains("range")
+    print(catchFailure { assertFails { pick([1, 2], 0) } }.err()?.message ?? "no failure")
+    assertNear(0.1 + 0.2, 0.3)
+    assertNear(3.14159, 3.14, 0.01)
+    print(catchFailure { assertNear(1.0, 1.5, 0.1) }.err()?.message ?? "no failure")
+}

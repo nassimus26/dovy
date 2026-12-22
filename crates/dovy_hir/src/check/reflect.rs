@@ -1518,10 +1518,27 @@ impl BodyCk<'_> {
                 kept.push(d);
             }
         }
+        // `<name>ScriptApi(impl)` (31.3) keeps `impl` in functions scripts
+        // call from any fiber: an implementation that cannot be shared is
+        // said at the call, not inside the generated code.
+        let unshared = |d: &crate::Diagnostic| d.message.starts_with("a `shared` function can capture only");
+        let script_api = fname.ends_with("ScriptApi") && kept.iter().any(unshared) && !self.cx.reflect.is_expansion(self.func);
+        if script_api {
+            kept.retain(|d| !unshared(d));
+        }
         if self.cx.in_generated_body {
             self.cx.held_diags.extend(kept);
         } else {
             self.cx.diags.extend(kept);
+        }
+        if script_api {
+            let t = targs.first().map(|t| self.show(*t)).unwrap_or_default();
+            self.error_help(
+                range,
+                format!("`{fname}` needs an implementation that can be shared, and `{t}` cannot: scripts call it from any fiber"),
+                "make it a `shared class`, or a `value`",
+            );
+            return None;
         }
         Some(self.report_failed(id, &fname, targs, range))
     }

@@ -1591,12 +1591,31 @@ extend BodyCk {
         while ck.errors.count > before {
             ck.errors.removeLast()
         }
+        // `<name>ScriptApi(impl)` (31.3) keeps `impl` in functions scripts
+        // call from any fiber: an implementation that cannot be shared is
+        // said at the call, not inside the generated code (as reflect.rs).
+        var unshared = false
+        if fname.endsWith("ScriptApi") and ck.expansions[func] == null {
+            for d in kept {
+                if d.message.startsWith("a `shared` function can capture only") {
+                    unshared = true
+                }
+            }
+        }
         for d in kept {
+            if unshared and d.message.startsWith("a `shared` function can capture only") {
+                continue
+            }
             if ck.cx.inGenerated {
                 ck.held.add(d)
             } else {
                 ck.errors.add(d)
             }
+        }
+        if unshared {
+            let t = if targs.count > 0 then show(targs[0]) else ""
+            error(start, "`$fname` needs an implementation that can be shared, and `$t` cannot: scripts call it from any fiber", end, "make it a `shared class`, or a `value`")
+            return -1
         }
         return self.reportFailed(id, fname, targs, start, end)
     }

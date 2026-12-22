@@ -48,6 +48,21 @@ pub class Subject<T>(
     pub fun usingRecursiveComparison(): RecursiveComparison<T> = RecursiveComparison(actual, description, compare)
 }
 
+/// Runs `body` and fails unless it failed; the failure, so that
+/// `assert assertFails { f() }.message.contains("range")` checks it (19.3).
+pub fun assertFails<T>(body: () -> T): Failure = match catchFailure(body) {
+    Ok(v) -> fail("expected the block to fail, but it gave $v")
+    Err(f) -> f
+}
+
+/// Fails unless `actual` is within `tolerance` of `expected` (19.3).
+pub fun assertNear(actual: f64, expected: f64, tolerance: f64 = 1e-9) {
+    let gap = if actual > expected then actual - expected else expected - actual
+    if not (gap <= tolerance) {
+        fail("expected $actual to be within $tolerance of $expected, but it is $gap away")
+    }
+}
+
 /// A subject for the value `actual`, whose checks depend on its type; of
 /// a block (`assertThat { ... }`), what it gives or how it fails.
 pub fun assertThat<T>(actual: T): Subject<T> = Subject(actual, "", { a, b, d -> __recurse("", a, b, d, 0) })

@@ -52,6 +52,13 @@ fn a_script_folder_is_checked_against_its_api_file() {
     assert!(err.contains("missing argument `label` for `crm.tag`"), "{err}");
     assert!(err.contains("did you mean `deal`?"), "{err}");
     assert!(!err.contains("good.dovy"), "{err}");
+
+    // A path computed when the script runs is not an import.
+    std::fs::write(dir.path().join("bad.dovy"), "import crm\nlet x = \"a.dovy\"\nimport \"lib/\" + x\n").unwrap();
+    let (ok, _, err) = check(dir.path());
+    assert!(!ok);
+    assert!(err.contains("an import names a package, or a file of the site written out in quotes"), "{err}");
+    assert!(!err.contains("does not allow ``"), "{err}");
 }
 
 /// The worker gives up what scripts never need (31.5): on Linux, starting

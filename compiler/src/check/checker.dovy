@@ -3550,9 +3550,24 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
+    // A side of an `assert`ed comparison shown in its failure (as
+    // check.rs's `explained_assert`): a value such as a `Result` too, not
+    // a class instance, which shows only its identity.
     internal fun shownPlain(e: Int): Bool {
-        let k = strip(ty(e)).kind
-        return k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char
+        let t = strip(ty(e))
+        let k = t.kind
+        if k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char {
+            return true
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        let adt = program.types.adtOf(t)
+        if adt < 0 or program.adts[adt].kind == AdtKind.Class {
+            return false
+        }
+        let m = ck.cx.member(adt, "show") ?? return true
+        return m.kind != MEMBER_METHOD or (program.funcs[m.id].params.count == 0 and program.funcs[m.id].ret == STR)
     }
 
     internal fun checkShowable(e: Int) {

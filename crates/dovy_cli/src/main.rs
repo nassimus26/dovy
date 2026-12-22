@@ -549,8 +549,35 @@ const COMPILER_STACK: usize = 1 << 30;
 /// The diagnostics shown in full; the count says how many there are.
 const SHOWN_ERRORS: usize = 200;
 
+/// The words of a file run as a script (18.1). `#!/usr/bin/env dovy`
+/// starts `dovy ./hi.dovy Dana`: a `.dovy` file first is run. With a `#!`
+/// line, the words after the file are the program's, as `--` would make
+/// them, unless the first starts with `-`: `#!/usr/bin/env -S dovy run`
+/// starts `dovy run ./hi.dovy Dana`.
+fn script_argv(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let is_file = |a: &std::ffi::OsString| {
+        let p = std::path::Path::new(a);
+        p.extension().is_some_and(|e| e == "dovy") && p.is_file()
+    };
+    if argv.len() > 1 && is_file(&argv[1]) {
+        argv.insert(1, "run".into());
+    }
+    // A first word starting with `-` is still `dovy`'s (`--release`).
+    let first_is_option = argv.get(3).is_some_and(|a| a.to_string_lossy().starts_with('-'));
+    if argv.len() > 3 && argv[1] == "run" && is_file(&argv[2]) && !first_is_option && !argv[3..].iter().any(|a| a == "--") {
+        let mut first = [0u8; 2];
+        let shebang = std::fs::File::open(&argv[2])
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut first))
+            .is_ok_and(|()| &first == b"#!");
+        if shebang {
+            argv.insert(3, "--".into());
+        }
+    }
+    argv
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(script_argv(std::env::args_os().collect()));
     let _ = OFFLINE.set(cli.offline);
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
