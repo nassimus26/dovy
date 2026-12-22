@@ -535,6 +535,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let _ = OFFLINE.set(cli.offline);
     dovy_hir::inject::set_profile(cli.profile.clone());
+    // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
+    // (24.3).
+    if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
+        dovy_hir::inject::set_command_profile(Some("dev".into()));
+    }
     dovy_hir::facts::ask(cli.features.clone(), cli.no_default_features);
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
@@ -2251,10 +2256,9 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
     let mut command = std::process::Command::new(exe);
-    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
-    if std::env::var_os("DOVY_PROFILE").is_none() {
-        command.env("DOVY_PROFILE", "dev");
-    }
+    // The program's configuration reads the profiles the build was for
+    // (24.3): `--profile`, `DOVY_PROFILE`, the manifest's, else `dev`.
+    command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     Ok(match status.code() {
         Some(code) => ExitCode::from(code as u8),

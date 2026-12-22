@@ -94,6 +94,9 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
         args.release,
         exe.display()
     );
+    // The profile the program is built for (24.3, 24.4): its components
+    // and providers depend on it.
+    let _ = writeln!(text, "profile {:?}", dovy_hir::inject::profile());
     // The features enabled (12.7): the build's, and each dependency's.
     let _ = writeln!(text, "features {}", dovy_hir::facts::features().join(","));
     for scope in unit.scopes.iter().filter(|s| !s.features.is_empty()) {
