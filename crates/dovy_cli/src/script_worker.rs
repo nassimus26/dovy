@@ -272,6 +272,8 @@ struct Signature {
     name: String,
     params: Vec<String>,
     result: String,
+    /// The line it is declared on, from 1.
+    line: usize,
 }
 
 fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String> {
@@ -309,6 +311,16 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                 continue;
             }
             let path = decl.children().find(|n| n.kind() == SyntaxKind::PATH).map(|p| p.text().to_string());
+            // A file of the site is read before the check (31.11): one left
+            // here has a path computed when the page runs.
+            if path.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                refuse(
+                    &decl,
+                    "an import names a package, or a file of the site written out in quotes".into(),
+                    Some("write the file's path whole, `import \"lib/menu.dovy\"`: it cannot be computed when the page runs"),
+                );
+                continue;
+            }
             let first = path.as_deref().unwrap_or("").split('.').next().unwrap_or("").trim().to_string();
             if apis.contains(&first.as_str()) {
                 used_apis.extend(apis.iter().filter(|a| **a == first));
@@ -364,7 +376,9 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
             // is called, but its result is not given back.
             let inferred = f.ret_type().is_none() && f.body().and_then(|b| b.expr()).is_some();
             if ok {
-                sigs.push(Signature { name: fname, params, result: if inferred { "?".into() } else { result } });
+                let at = usize::from(decl.text_range().start()).min(source.len());
+                let line = source[..at].matches('\n').count() + 1;
+                sigs.push(Signature { name: fname, params, result: if inferred { "?".into() } else { result }, line });
             }
             continue;
         }
@@ -474,7 +488,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                     .iter()
                     .map(|s| {
                         let result = if as_unit.contains(&s.name) { "Unit" } else { s.result.as_str() };
-                        json!({"name": s.name, "params": s.params, "result": result})
+                        json!({"name": s.name, "params": s.params, "result": result, "line": s.line})
                     })
                     .collect();
                 let c = Compiled {

@@ -1,0 +1,12 @@
+assertion failed: parse("x") == Ok(1)
+  left:  Err(`x` is not a number)
+  right: Ok(1)
+assertion failed: [1, 2] == [1, 3]
+  left:  [1, 2]
+  right: [1, 3]
+assertion failed: Point(1, 2) == Point(1, 3)
+  left:  Point(x=1, y=2)
+  right: Point(x=1, y=3)
+assertion failed: 2 + 2 == 5
+  left:  4
+  right: 5

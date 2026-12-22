@@ -957,12 +957,22 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `assert cond` without a message fails with the condition's source
-    /// and, for a comparison of numbers, strings, characters or booleans,
-    /// the value of each side, each evaluated once (chapter 19.3).
+    /// and, for a comparison of numbers, strings, characters, booleans or
+    /// values such as a `Result`, the value of each side, each evaluated
+    /// once (chapter 19.3). A class instance shows only its identity, so
+    /// it is left out.
     fn explained_assert(&mut self, cond: ExprId, text: &str, range: TextRange) -> ExprId {
         let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let shown = |ck: &Self, e: ExprId| {
-            matches!(ck.strip(ck.ty(e)), Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)
+        let shown = |ck: &mut Self, e: ExprId| {
+            let t = ck.strip(ck.ty(e));
+            match t {
+                Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => true,
+                Ty::Adt(_) | Ty::App(_) => {
+                    ck.cx.hir.adt_of(t).is_some_and(|(a, _)| ck.cx.hir.adts[a.0 as usize].kind != AdtKind::Class)
+                        && ck.showable(t)
+                }
+                _ => false,
+            }
         };
         if let ExprKind::Binary(op, l, r) = self.kind(cond).clone()
             && op.is_comparison()

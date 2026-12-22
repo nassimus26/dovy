@@ -40,4 +40,4 @@ sum 6
 Ok(null)
 Ok(125)
 Err(ScriptFailure(kind=Failure, text=<eval>:1: error: `*` cannot combine `Int` and `f64` (help: numbers are never converted implicitly; convert one, as in `f64(x)` or `Int(x)`), trace=[]))
-x.dovy:0: error: the full engine needs the types of the host's API: `R` names its field `a` without its type
+x.dovy: error: the full engine needs the types of the host's API: `R` names its field `a` without its type

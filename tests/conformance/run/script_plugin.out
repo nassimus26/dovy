@@ -4,15 +4,15 @@ md
 - one
 - two
 log: done
-half.dovy:0: error: `extension` gives `Int`, and the host wants `String`
-half.dovy:0: error: the script has no function `export`
-half.dovy:0: error: the script has no function `log`
+half.dovy:1: error: `extension` gives `Int`, and the host wants `String`
+half.dovy: error: the script has no function `export`
+half.dovy: error: the script has no function `log`
 -- exported --
 md
 # Notes
 - one
 - two
 log: done
-half.dovy:0: error: `extension` gives `Int`, and the host wants `String`
-half.dovy:0: error: the script has no function `export`
-half.dovy:0: error: the script has no function `log`
+half.dovy:1: error: `extension` gives `Int`, and the host wants `String`
+half.dovy: error: the script has no function `export`
+half.dovy: error: the script has no function `log`

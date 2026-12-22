@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `<name>ScriptApi(impl)` (31.3) needs an implementation scripts can
+// call from any fiber: a plain class is refused at the call.
+
+import script
+
+@ScriptApi(name = "crm", version = 1)
+trait Crm {
+    fun hello(name: String): String
+}
+
+class Impl() : Crm {
+    var count = 0
+    pub fun hello(name: String): String = "hi $name"
+}
+
+fun main() {
+    let api = crmScriptApi(Impl())
+    print(api.name)
+}

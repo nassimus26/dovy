@@ -84,7 +84,7 @@ A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep
 A `.dovy` file outside any project runs by itself, and without a `main` its statements run from top to bottom, with `args` in scope:
 
 ```dovy no-run
-#!/usr/bin/env dovy run
+#!/usr/bin/env dovy
 // Greets whoever is named.
 //! dep: greet = { path = "../libs/greet" }
 
@@ -101,7 +101,7 @@ hello, Dana
 
 - A `//! dep:` line among the comments at the top declares a dependency, written as in `[dependencies]` of `dovy.toml`: a version (`//! dep: http = "2.1"`), a path, a Git repository. The exact versions are locked in `hi.dovy.lock` beside the script: commit it.
 - The first run builds the script; the next ones start the build that was kept, in a few milliseconds, until the script, a dependency or an option changes. `dovy cache clean` removes the kept builds.
-- With `#!/usr/bin/env dovy run` as its first line and the executable bit, the file runs as `./hi.dovy Dana`.
+- With `#!/usr/bin/env dovy` as its first line and the executable bit, the file runs as `./hi.dovy Dana`: the words after it are the script's, unless the first starts with `-` (`./hi.dovy -- --verbose`). `#!/usr/bin/env -S dovy run` works too, but not `#!/usr/bin/env dovy run`, which Linux's `env` reads as a program named `dovy run`.
 - `dovy fmt`, `dovy check` and `dovy build` take a script like any file, and a task runs one: `seed = "run tools/seed.dovy"`.
 
 ## Test, format and document

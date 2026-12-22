@@ -1,0 +1,8 @@
+error: `crmScriptApi` needs an implementation that can be shared, and `Impl` cannot: scripts call it from any fiber
+  --> script_api_shared.dovy:20:15
+   |
+20 |     let api = crmScriptApi(Impl())
+   |               ^^^^^^^^^^^^^^^^^^^^
+   |
+help: make it a `shared class`, or a `value`
+error: could not compile `script_api_shared`: 1 error
