@@ -42,6 +42,7 @@ fn a_java_program_calls_a_dovy_library() {
         "com/acme/textkit/Color.class",
         "com/acme/textkit/TextkitException.class",
         "com/acme/textkit/TextkitFailure.class",
+        "com/acme/textkit/Counter.class",
         "META-INF/maven/com.acme/textkit/pom.xml",
     ] {
         assert!(entries.contains(want), "{want} is not in the jar:\n{entries}");
@@ -80,4 +81,53 @@ fn a_java_library_reports_what_does_not_cross() {
         .unwrap();
     assert!(!out.status.success());
     assert!(text(&out).contains("`Set<Int>` does not cross to Java yet"), "{}", text(&out));
+    // An exported class is a `shared class`, and has no method named as the Java class's own.
+    for (source, want) in [
+        ("@Export\npub class Box(v: Int)\n", "an exported class is a `shared class`"),
+        (
+            "@Export\npub shared class Box(v: Int) {\n    pub fun close() {}\n}\n",
+            "the Java class of an exported class has its own `close`",
+        ),
+    ] {
+        write(&project.join("src/lib.dovy"), source);
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .current_dir(&project)
+            .env("NO_COLOR", "1")
+            .env("JAVA_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(text(&out).contains(want), "{}", text(&out));
+    }
+}
+
+#[test]
+fn a_java_library_for_an_older_release_calls_through_jni() {
+    // Release 17: the classes call through JNI glue, built beside the
+    // library and carried in the jar, on the oldest JDK installed.
+    let Some(home) = jdk_from(17) else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let project = project_for(&dir, Some(17));
+    for (profile, flags) in [("dev", &[][..]), ("release", &["--release"][..])] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .args(flags)
+            .current_dir(&project)
+            .env("NO_COLOR", "1")
+            .env("JAVA_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let jar = project.join(format!("target/{profile}/java/textkit-1.2.0.jar"));
+        let listing = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(&jar).output().unwrap();
+        let entries = String::from_utf8_lossy(&listing.stdout).into_owned();
+        assert!(entries.contains("libtextkit.") && entries.contains("libtextkit_jni."), "{entries}");
+        let pom = std::fs::read_to_string(project.join(format!("target/{profile}/java/textkit-1.2.0.pom"))).unwrap();
+        assert!(pom.contains("called through JNI") && pom.contains("<maven.compiler.release>17<"), "{pom}");
+        let run = run_program(&home, &jar, &dir.join(format!("java-{profile}")));
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), EXPECTED);
+    }
 }

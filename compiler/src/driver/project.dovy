@@ -99,6 +99,9 @@ pub class BuildUnit(pub name: String) {
     pub var javaVersion: String = ""
     pub var javaRelease: Int = 0
     pub var javaSources: List<(String, String)> = []
+    // The JNI glue in C, for a release below 22; empty through the Foreign
+    // Function and Memory API.
+    pub var javaJni: String = ""
     // `[build] embed-sbom`: the bill of materials goes inside the program
     // (chapter 18.12).
     pub var embedSbom: Bool = false

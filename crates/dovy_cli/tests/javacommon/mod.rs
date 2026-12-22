@@ -13,12 +13,24 @@ use std::process::{Command, Output};
 /// A JDK 22 or newer: `DOVY_JAVA_HOME`, `JAVA_HOME`, or one under
 /// `/usr/lib/jvm`.
 pub fn jdk() -> Option<PathBuf> {
+    jdk_from(22)
+}
+
+/// A JDK of release `least` or newer, the oldest such first under
+/// `/usr/lib/jvm` when `least` is below 22 (the JNI path is then tested
+/// on a JDK without the Foreign Function and Memory API where one is
+/// installed).
+pub fn jdk_from(least: u32) -> Option<PathBuf> {
     let mut homes: Vec<PathBuf> =
         ["DOVY_JAVA_HOME", "JAVA_HOME"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     if let Ok(dirs) = std::fs::read_dir("/usr/lib/jvm") {
         let mut found: Vec<PathBuf> = dirs.flatten().map(|e| e.path()).collect();
         found.sort();
-        found.reverse();
+        if least >= 22 {
+            found.reverse();
+        } else {
+            homes.clear();
+        }
         homes.extend(found);
     }
     for home in homes {
@@ -31,11 +43,11 @@ pub fn jdk() -> Option<PathBuf> {
             .and_then(|v| v.split(['.', '-', '+']).next())
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(0);
-        if major >= 22 {
+        if major >= least {
             return Some(home);
         }
     }
-    eprintln!("skipped: no JDK 22 or newer");
+    eprintln!("skipped: no JDK {least} or newer");
     None
 }
 
@@ -153,6 +165,67 @@ pub fun paint(pixels: List<Pixel>, color: Color?): List<Pixel> {
     }
     return out
 }
+
+@Export
+pub shared class Counter(start: Int) {
+    var n = start
+
+    pub fun add(k: Int): Int {
+        n += k
+        return n
+    }
+
+    pub fun total(): Int = n
+
+    pub fun label(prefix: String): Result<String> {
+        if prefix == "" {
+            return Err(Invalid("no prefix"))
+        }
+        return Ok("$prefix$n")
+    }
+
+    pub static fun zero(): Counter = Counter(0)
+
+    pub static fun sum(a: Counter, b: Counter): Counter = Counter(a.total() + b.total())
+
+    fun hidden(): Int = n
+}
+
+@Export
+pub fun sumAll(xs: List<Int>): Int {
+    var t = 0
+    for x in xs {
+        t += x
+    }
+    return t
+}
+
+@Export
+pub fun scale(xs: List<f64>, k: f64): List<f64> {
+    var out: List<f64> = []
+    for x in xs {
+        out.add(x * k)
+    }
+    return out
+}
+
+@Export
+pub fun squares(n: i32, small: List<i16>, f: List<f32>): List<i32> {
+    var out: List<i32> = []
+    for i in 0..<Int(n) {
+        out.add(i32(i * i + small.count + f.count))
+    }
+    return out
+}
+
+@Export
+pub fun counters(n: Int): List<Counter> {
+    var out: List<Counter> = []
+    for i in 0..<n {
+        out.add(Counter(i))
+    }
+    return out
+}
 "#;
 
 /// The Java program of the tests.
@@ -204,6 +277,24 @@ public class Main {
             th.join();
         }
         System.out.println(Arrays.toString(sums));
+        System.out.println(Textkit.sumAll(new long[] {1, 2, 3}) + " " + Textkit.sumAll(List.of(4L, 5L)) + " " + Arrays.toString(Textkit.scaleArray(new double[] {1.5, 2}, 2.0)) + " " + Textkit.scale(List.of(1.0), 3.0));
+        System.out.println(Arrays.toString(Textkit.squaresArray(4, new short[] {1}, new float[0])) + " " + Textkit.squares(2, List.of(), List.of(1.0f, 2.0f)));
+        Counter c = new Counter(5);
+        System.out.println(c.add(3) + " " + c.total() + " " + c.label("n=") + " " + Counter.sum(c, Counter.zero()).total());
+        try {
+            c.label("");
+        } catch (TextkitException e) {
+            System.out.println("Err: " + e.getMessage());
+        }
+        try (Counter last = Textkit.counters(3).get(2)) {
+            System.out.println(last.total());
+        }
+        c.close();
+        try {
+            c.total();
+        } catch (IllegalStateException e) {
+            System.out.println(e.getMessage());
+        }
     }
 }
 "#;
@@ -226,6 +317,12 @@ Failure: boom 1
 [ünï, cødé, 😀]
 Red [Pixel[at=Span[start=1, end=1], color=Green]] [Pixel[at=Span[start=2, end=2], color=Blue]]
 [124750, 125250, 125750, 126250, 126750, 127250, 127750, 128250]
+6 9 [3.0, 4.0] [3.0]
+[1, 2, 5, 10] [2, 3]
+8 8 n=8 8
+Err: no prefix
+2
+this Counter is closed
 ";
 
 /// Compile `PROGRAM` against `jar` and run it.
@@ -257,10 +354,16 @@ pub fn run_program(home: &Path, jar: &Path, dir: &Path) -> Output {
 
 /// The project of the tests.
 pub fn project(dir: &Path) -> PathBuf {
+    project_for(dir, None)
+}
+
+/// The project of the tests, its classes for `release` when given.
+pub fn project_for(dir: &Path, release: Option<u32>) -> PathBuf {
     let project = dir.join("textkit");
+    let release = release.map(|r| format!("release = {r}\n")).unwrap_or_default();
     write(
         &project.join("dovy.toml"),
-        "[package]\nname = \"textkit\"\nversion = \"1.2.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"\n",
+        &format!("[package]\nname = \"textkit\"\nversion = \"1.2.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"\n{release}"),
     );
     write(&project.join("src/lib.dovy"), LIBRARY);
     project
