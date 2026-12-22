@@ -83,6 +83,15 @@ internal class Metal(table: Ptr<u8>) {
             return Err(GpuError("no Metal: it needs a Mac with Apple silicon"))
         }
         unsafe {
+            if named == "" {
+                // `MTLCreateSystemDefaultDevice` gives a program without
+                // windows no device unless CoreGraphics is loaded.
+                for framework in ["CoreGraphics", "Foundation"] {
+                    let path = cString("/System/Library/Frameworks/$framework.framework/$framework")
+                    _ = dlopen(path, 1)
+                    free(path)
+                }
+            }
             let objc = dlopen(cString(if named != "" then named else "/usr/lib/libobjc.A.dylib"), 2)
             let metal = dlopen(cString(if named != "" then named else "/System/Library/Frameworks/Metal.framework/Metal"), 2)
             if objc == null or metal == null {
