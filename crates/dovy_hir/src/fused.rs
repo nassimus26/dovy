@@ -294,6 +294,33 @@ fn graph(f: &SyntaxNode) -> Result<Graph, Fail> {
     })
 }
 
+// `exp` and `tanh` of `f32` as polynomials, as `tensor` computes them on
+// vector lanes (Cephes' single-precision forms, within 2 ulp): the loop
+// and the kernel compute them by the same operations in the same order,
+// so they give the same bytes, and the kernel's loop vectorizes where the
+// C library's functions would be called one element at a time. Each is a
+// template in Dovy (the loop) and in MLIR (the kernel): `@X` is the
+// argument, `@P` the result and the prefix of its temporaries.
+const DOVY_EXP: &str = "let @P_a: f32 = if @X != @X then 0.0 else @X\nlet @P_b: f32 = if @P_a < __f32FromBits(1118879909) then @P_a else __f32FromBits(1118879909)\nlet @P_c: f32 = if @P_b > __f32FromBits(3266227280) then @P_b else __f32FromBits(3266227280)\nlet @P_t: f32 = @P_c * __f32FromBits(1069066811) + __f32FromBits(1262485504)\nlet @P_n: f32 = @P_t - __f32FromBits(1262485504)\nlet @P_r: f32 = @P_c - @P_n * __f32FromBits(1060208640) + @P_n * __f32FromBits(962494595)\nlet @P_p: f32 = ((((__f32FromBits(961571175) * @P_r + __f32FromBits(985088974)) * @P_r + __f32FromBits(1007192328)) * @P_r + __f32FromBits(1026206145)) * @P_r + __f32FromBits(1042983594)) * @P_r + __f32FromBits(1056964608)\nlet @P_y: f32 = @P_p * @P_r * @P_r + @P_r + 1.0\nlet @P_s: f32 = __f32FromBits((__f32Bits(@P_t) - 1262485377) * 8388608)\nlet @P_o: f32 = if __f32FromBits(1118879909) < @P_a then __f32FromBits(2139095040) else @P_y * @P_s\nlet @P: f32 = if @X != @X then @X else (if @P_a < __f32FromBits(3266227280) then 0.0 else @P_o)";
+const MLIR_EXP: &str = "%@P_nan = arith.cmpf une, @X, @X : f32\n%@P_z = arith.constant 0.0 : f32\n%@P_a = arith.select %@P_nan, %@P_z, @X : f32\n%@P_big = arith.constant 0x42B0C0A5 : f32\n%@P_small = arith.constant 0xC2AEAC50 : f32\n%@P_lt = arith.cmpf olt, %@P_a, %@P_big : f32\n%@P_b = arith.select %@P_lt, %@P_a, %@P_big : f32\n%@P_gt = arith.cmpf ogt, %@P_b, %@P_small : f32\n%@P_c = arith.select %@P_gt, %@P_b, %@P_small : f32\n%@P_log2e = arith.constant 0x3FB8AA3B : f32\n%@P_magic = arith.constant 0x4B400000 : f32\n%@P_t0 = arith.mulf %@P_c, %@P_log2e : f32\n%@P_t = arith.addf %@P_t0, %@P_magic : f32\n%@P_n = arith.subf %@P_t, %@P_magic : f32\n%@P_c1 = arith.constant 0x3F318000 : f32\n%@P_c2 = arith.constant 0x395E8083 : f32\n%@P_r0 = arith.mulf %@P_n, %@P_c1 : f32\n%@P_r1 = arith.subf %@P_c, %@P_r0 : f32\n%@P_r2 = arith.mulf %@P_n, %@P_c2 : f32\n%@P_r = arith.addf %@P_r1, %@P_r2 : f32\n%@P_k0 = arith.constant 0x39506967 : f32\n%@P_k1 = arith.constant 0x3AB743CE : f32\n%@P_k2 = arith.constant 0x3C088908 : f32\n%@P_k3 = arith.constant 0x3D2AA9C1 : f32\n%@P_k4 = arith.constant 0x3E2AAAAA : f32\n%@P_k5 = arith.constant 0x3F000000 : f32\n%@P_q0 = arith.mulf %@P_k0, %@P_r : f32\n%@P_q1 = arith.addf %@P_q0, %@P_k1 : f32\n%@P_q2 = arith.mulf %@P_q1, %@P_r : f32\n%@P_q3 = arith.addf %@P_q2, %@P_k2 : f32\n%@P_q4 = arith.mulf %@P_q3, %@P_r : f32\n%@P_q5 = arith.addf %@P_q4, %@P_k3 : f32\n%@P_q6 = arith.mulf %@P_q5, %@P_r : f32\n%@P_q7 = arith.addf %@P_q6, %@P_k4 : f32\n%@P_q8 = arith.mulf %@P_q7, %@P_r : f32\n%@P_p = arith.addf %@P_q8, %@P_k5 : f32\n%@P_y0 = arith.mulf %@P_p, %@P_r : f32\n%@P_y1 = arith.mulf %@P_y0, %@P_r : f32\n%@P_y2 = arith.addf %@P_y1, %@P_r : f32\n%@P_one = arith.constant 1.0 : f32\n%@P_y = arith.addf %@P_y2, %@P_one : f32\n%@P_tb = arith.bitcast %@P_t : f32 to i32\n%@P_bias = arith.constant 1262485377 : i32\n%@P_sb = arith.subi %@P_tb, %@P_bias : i32\n%@P_23 = arith.constant 23 : i32\n%@P_sh = arith.shli %@P_sb, %@P_23 : i32\n%@P_s = arith.bitcast %@P_sh : i32 to f32\n%@P_ys = arith.mulf %@P_y, %@P_s : f32\n%@P_inf = arith.constant 0x7F800000 : f32\n%@P_ov = arith.cmpf olt, %@P_big, %@P_a : f32\n%@P_o = arith.select %@P_ov, %@P_inf, %@P_ys : f32\n%@P_un = arith.cmpf olt, %@P_a, %@P_small : f32\n%@P_w = arith.select %@P_un, %@P_z, %@P_o : f32\n%@P = arith.select %@P_nan, @X, %@P_w : f32";
+const DOVY_TANH_PRE: &str = "let @P_a: f32 = @X.abs()\nlet @P_m: f32 = @P_a * 2.0";
+const DOVY_TANH_POST: &str = "let @P_f: f32 = 1.0 - 2.0 / (@P_e + 1.0)\nlet @P_g: f32 = if @X < 0.0 then @P_f * -1.0 else @P_f\nlet @P_z: f32 = @X * @X\nlet @P_p: f32 = (((__f32FromBits(3149590762) * @P_z + __f32FromBits(1017713486)) * @P_z - __f32FromBits(1029447213)) * @P_z + __f32FromBits(1040745363)) * @P_z - __f32FromBits(1051372185)\nlet @P_h: f32 = @P_p * @P_z * @X + @X\nlet @P: f32 = if @P_a < 0.625 then @P_h else @P_g";
+const MLIR_TANH_PRE: &str = "%@P_a = llvm.intr.fabs(@X) : (f32) -> f32\n%@P_two = arith.constant 2.0 : f32\n%@P_m = arith.mulf %@P_a, %@P_two : f32";
+const MLIR_TANH_POST: &str = "%@P_one = arith.constant 1.0 : f32\n%@P_f0 = arith.addf %@P_e, %@P_one : f32\n%@P_f1 = arith.divf %@P_two, %@P_f0 : f32\n%@P_f = arith.subf %@P_one, %@P_f1 : f32\n%@P_zero = arith.constant 0.0 : f32\n%@P_neg = arith.cmpf olt, @X, %@P_zero : f32\n%@P_m1 = arith.constant -1.0 : f32\n%@P_fn = arith.mulf %@P_f, %@P_m1 : f32\n%@P_g = arith.select %@P_neg, %@P_fn, %@P_f : f32\n%@P_z = arith.mulf @X, @X : f32\n%@P_t0 = arith.constant 0xBBBAF0EA : f32\n%@P_t1 = arith.constant 0x3CA9134E : f32\n%@P_t2 = arith.constant 0x3D5C1E2D : f32\n%@P_t3 = arith.constant 0x3E088393 : f32\n%@P_t4 = arith.constant 0x3EAAAA99 : f32\n%@P_q0 = arith.mulf %@P_t0, %@P_z : f32\n%@P_q1 = arith.addf %@P_q0, %@P_t1 : f32\n%@P_q2 = arith.mulf %@P_q1, %@P_z : f32\n%@P_q3 = arith.subf %@P_q2, %@P_t2 : f32\n%@P_q4 = arith.mulf %@P_q3, %@P_z : f32\n%@P_q5 = arith.addf %@P_q4, %@P_t3 : f32\n%@P_q6 = arith.mulf %@P_q5, %@P_z : f32\n%@P_p = arith.subf %@P_q6, %@P_t4 : f32\n%@P_h0 = arith.mulf %@P_p, %@P_z : f32\n%@P_h1 = arith.mulf %@P_h0, @X : f32\n%@P_h = arith.addf %@P_h1, @X : f32\n%@P_near = arith.constant 0.625 : f32\n%@P_c = arith.cmpf olt, %@P_a, %@P_near : f32\n%@P = arith.select %@P_c, %@P_h, %@P_g : f32";
+
+/// The lines computing `f(x)` into `p` by the templates above, in Dovy
+/// or in MLIR, for `f` `exp` or `tanh`.
+fn polynomial(f: &str, x: &str, p: &str, mlir: bool) -> String {
+    let fill = |t: &str, p: &str, x: &str| t.replace("@P", p).replace("@X", x);
+    let (exp, pre, post) =
+        if mlir { (MLIR_EXP, MLIR_TANH_PRE, MLIR_TANH_POST) } else { (DOVY_EXP, DOVY_TANH_PRE, DOVY_TANH_POST) };
+    if f == "exp" {
+        return fill(exp, p, x);
+    }
+    let inner = if mlir { format!("%{p}_m") } else { format!("{p}_m") };
+    [fill(pre, p, x), fill(exp, &format!("{p}_e"), &inner), fill(post, p, x)].join("\n")
+}
+
 impl Graph {
     /// The Dovy name of a node's value inside the loop.
     fn value(&self, i: usize) -> String {
@@ -359,6 +386,12 @@ impl Graph {
                 Op::Unary("relu", a) => {
                     let v = self.value(a);
                     format!("if {v} > 0.0 then {v} else 0.0")
+                }
+                Op::Unary(f @ ("exp" | "tanh"), a) if elem == "f32" => {
+                    for line in polynomial(f, &self.value(a), &format!("__v{i}"), false).lines() {
+                        let _ = writeln!(o, "        {line}");
+                    }
+                    continue;
                 }
                 Op::Unary(f, a) => format!("{}.{f}()", self.value(a)),
                 _ => continue,
@@ -484,6 +517,11 @@ impl Graph {
                 Op::Unary(f @ ("abs" | "sqrt"), a) => {
                     let f = if f == "abs" { "fabs" } else { f };
                     let _ = writeln!(o, "    %v{i} = llvm.intr.{f}({}) : ({elem}) -> {elem}", name(a));
+                }
+                Op::Unary(f @ ("exp" | "tanh"), a) if elem == "f32" => {
+                    for line in polynomial(f, &name(a), &format!("v{i}"), true).lines() {
+                        let _ = writeln!(o, "    {line}");
+                    }
                 }
                 // The C library's function, as the prelude calls it.
                 Op::Unary(f, a) => {

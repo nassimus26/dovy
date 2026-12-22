@@ -1,10 +1,10 @@
 # Status
 
-Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 81% done (checked on 2026-12-22). Everything marked done is on `main` with its tests passing.
+Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 82% done (checked on 2026-12-22). Everything marked done is on `main` with its tests passing.
 
 | Item | Done | Weight |
 |---|---|---|
-| Native tensors on the CPU (views, broadcasting, reductions, `softmax`, `.npy`), packed matrix products on every core, vector `exp`, `tanh` and GELU, ragged tensors; `@Fused` element-wise functions compiled through MLIR (`dovy.tensor` graph, `linalg`, `mlir-opt`) into one kernel; vector math in kernels, horizontal fusion and linear algebra through MLIR left | 30% | 24% |
+| Native tensors on the CPU (views, broadcasting, reductions, `softmax`, `.npy`), packed matrix products on every core, vector `exp`, `tanh` and GELU, ragged tensors; `@Fused` element-wise functions compiled through MLIR (`dovy.tensor` graph, `linalg`, `mlir-opt`) into one kernel, with `exp` and `tanh` of `f32` on vector polynomials inside it (the bits of `tensor`'s); vector `log` and trigonometry in kernels, horizontal fusion and linear algebra through MLIR left | 35% | 24% |
 | The `gpu` package: `@Kernel` compiled to PTX and Metal source, launched through the CUDA driver or run on the CPU with the same checks, with the mathematical functions of `f32` and `f64` inside kernels within stated tolerances, the block's shared memory and barrier, and Dovy's own matrix-product, softmax, layer-normalization and fused attention kernels, forward and backward (done); the MLIR path, the Metal launch and vendor libraries where faster left | 58% | 20% |
 | Automatic differentiation as a compiled transform and the `ml` package: layers, losses, optimizers, mixed precision, data loading on fibers, safetensors, per-task gradients, data-parallel training over cores and machines | Done | 26% |
 | Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 95% | 8% |
