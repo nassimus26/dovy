@@ -11,7 +11,9 @@ import types.{Type, TypeKind, UNIT}
 
 // `name` with its article: "a `Ptr`", "an `Int`".
 internal fun withArticle(name: String): String {
-    let an = name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") or name.startsWith("U") or name.startsWith("i") or name.startsWith("f")
+    // As `check.vowelSound`: `Unit` and `User` read with "you".
+    let first = name.take(1)
+    let an = "AEIOif".contains(first) and name.byteCount > 0 or (first == "U" and not name.startsWith("Uni") and name.byteCount > 1 and "npmgldbc".contains(name.drop(1).take(1)))
     return if an then "an `$name`" else "a `$name`"
 }
 
