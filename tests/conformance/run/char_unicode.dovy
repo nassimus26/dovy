@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Unicode properties of a `Char` (17.4): `isLetter`, `isNumeric`,
+// `isAlphanumeric`, `isUpperCase`, `isLowerCase`, `generalCategory` and
+// `combiningClass`, from the Unicode tables; and the Unicode classes of
+// `Regex`: `\p{L}`, `\pL`, `\p{Lu}`, `\p{N}`, `\P{L}`, `\p{^L}`, inside
+// and outside brackets, with an unknown class reported.
+
+fun main() {
+    for c in "aÉ3٣½ _-é\u{301}中!ǅ\u{378}".chars() {
+        print("U+${Int(c):04X} ${c.generalCategory} letter ${c.isLetter} numeric ${c.isNumeric} alnum ${c.isAlphanumeric} upper ${c.isUpperCase} lower ${c.isLowerCase} ccc ${c.combiningClass}")
+    }
+    print(Regex(r"\p{L}+").findAll("héllo wörld 123 中文").map { it.value })
+    print(Regex(r"\p{N}+").findAll("a1٣½b").map { it.value })
+    print(Regex(r"[\p{Lu}\d]+").findAll("ÉCOLE 42 école").map { it.value })
+    print(Regex(r"\P{L}+").findAll("ab, cd!").map { "<${it.value}>" })
+    print(Regex(r"\pL\p{^L}").findAll("a1b2cc").map { it.value })
+    print(Regex(r"[^\p{L}\s]+").findAll("Ünïcode, 2026!").map { it.value })
+    print(Regex(r"\p{Mn}").replace("e\u{301}a\u{300}", ""))
+    print(Regex(r"(?i)\p{Lu}+").findAll("abc DEF").map { it.value })
+    print(Regex(r"\p{LC}\p{Any}").find("1ǅx")?.value)
+    print(Regex.problem(r"\p{Foo}"))
+    print(Regex.problem(r"\p{L"))
+}

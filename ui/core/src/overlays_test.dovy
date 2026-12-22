@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Popups, menus, tooltips and toasts (30.5, 30.9).
+
+@View
+fun MenuDemo(size: State<Int>, log: State<String>) {
+    Column(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+        Select(size, ["Small", "Medium", "Large"], label = "Size")
+        MenuButton("File") {
+            MenuItem("New", shortcut = "Ctrl+N") { log.value = log.peek() + "new;" }
+            MenuItem("Open") { log.value = log.peek() + "open;" }
+            MenuDivider()
+            MenuItem("Quit", enabled = false) { log.value = log.peek() + "quit;" }
+        }
+        Button("Save", modifier = Modifier.tooltip("Write the file to disk")) {
+            toast("Saved")
+        }
+    }
+}
+
+fun settings(): (Screen, State<Int>, State<String>) {
+    var a: State<Int>? = null
+    var b: State<String>? = null
+    let screen = render(width = 360, height = 320) {
+        let size = state(1)
+        let log = state("")
+        a = size
+        b = log
+        MenuDemo(size, log)
+    }
+    return (screen, a ?? fail("no state"), b ?? fail("no state"))
+}
+
+test "a select shows its choice and opens a list where a click chooses" {
+    let (screen, size, _) = settings()
+    expect(screen.find(byRole(Role.ComboBox))).toHaveText("Medium")
+    screen.find(byLabel("Size")).click()
+    expect(screen.find(byRole(Role.MenuItem))).toFind(3)
+    // The chosen item has the focus.
+    expect(screen.find(byLabel("Medium") + byRole(Role.MenuItem))).toBeFocused()
+    screen.tap(screen.find(byLabel("Large")))
+    assert(size.value == 2)
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+    expect(screen.find(byRole(Role.ComboBox))).toHaveText("Large")
+}
+
+test "the keys of a select: arrows change it closed, Enter opens and chooses, Escape closes" {
+    let (screen, size, _) = settings()
+    screen.find(byLabel("Size")).focus()
+    screen.press(Key.Down)
+    assert(size.value == 2)
+    screen.press(Key.Up)
+    screen.press(Key.Up)
+    assert(size.value == 0)
+    screen.press(Key.Enter)
+    expect(screen.find(byRole(Role.MenuItem))).toFind(3)
+    screen.press(Key.Down)
+    screen.press(Key.Enter)
+    assert(size.value == 1)
+    expect(screen.find(byLabel("Size"))).toBeFocused()
+    screen.press(Key.Space)
+    screen.press(Key.Escape)
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+    expect(screen.find(byLabel("Size"))).toBeFocused()
+}
+
+test "a menu runs its items, skips disabled ones and closes on a click outside" {
+    let (screen, _, log) = settings()
+    screen.find(byLabel("File")).click()
+    expect(screen.find(byRole(Role.MenuItem))).toFind(3)
+    expect(screen.find(byRole(Role.Separator))).toFindOne()
+    expect(screen.find(byLabel("Quit"))).toBeDisabled()
+    screen.find(byLabel("Open")).click()
+    assert(log.value == "open;")
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+    screen.find(byLabel("File")).click()
+    screen.press(Key.End)
+    expect(screen.find(byLabel("Open"))).toBeFocused()
+    screen.dispatch(InputEvent.PointerDown(350, 310))
+    screen.dispatch(InputEvent.PointerUp(350, 310))
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+    assert(log.value == "open;")
+}
+
+test "a popup opens below its anchor, or above it when there is no room" {
+    let screen = render(width = 300, height = 200) {
+        let s = state(0)
+        Column(modifier = Modifier.paddingEdges(top = 150.dp)) {
+            Select(s, ["One", "Two"], label = "Pick")
+        }
+    }
+    screen.find(byLabel("Pick")).click()
+    let anchor = screen.find(byLabel("Pick")).first()?.bounds ?? fail("no select")
+    let item = screen.find(byLabel("One")).first()?.bounds ?? fail("no item")
+    assert(item.y < anchor.y)
+}
+
+test "a tooltip shows after the pointer rests, and is found by its text" {
+    let (screen, _, _) = settings()
+    expect(screen.find(byTooltip("Write the file to disk"))).toFindOne()
+    let b = screen.find(byLabel("Save")).first()?.bounds ?? fail("no button")
+    screen.dispatch(InputEvent.PointerMove(b.x + 4, b.y + 4))
+    let before = screen.image()
+    screen.advance(600ms)
+    assert(screen.image().differences(before) > 0)
+}
+
+test "a toast shows its message, then leaves on its own" {
+    let (screen, _, _) = settings()
+    screen.find(byLabel("Save")).click()
+    assert(screen.window.toasts() == ["Saved"])
+    screen.advance(5s)
+    assert(screen.window.toasts().isEmpty)
+}
+
+test "an open select and menu, as drawn" {
+    let (screen, _, _) = settings()
+    screen.find(byLabel("Size")).click()
+    expect(screen).toMatchGolden("select-open.png")
+    screen.press(Key.Escape)
+    screen.find(byLabel("File")).click()
+    screen.press(Key.Down)
+    expect(screen).toMatchGolden("menu-open.png")
+}

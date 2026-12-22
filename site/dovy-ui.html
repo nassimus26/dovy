@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy-UI: one native UI toolkit for desktop, web and mobile</title>
+<meta name="description" content="Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.">
+<meta property="og:title" content="Dovy-UI: one native UI toolkit for desktop, web and mobile">
+<meta property="og:description" content="Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/dovy-ui.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<link rel="canonical" href="https://dovy.cc/dovy-ui.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy-UI: one native UI toolkit for desktop, web and mobile",
+  "description": "Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.",
+  "url": "https://dovy.cc/dovy-ui.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Ecosystem", "item": "https://dovy.cc/ecosystem.html"}, {"@type": "ListItem", "position": 3, "name": "Dovy-UI", "item": "https://dovy.cc/dovy-ui.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="dovy-db.html" class="p-db p-name">DB</a>
+      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
+      <a href="dovy-stream.html" class="p-stream p-name">Stream</a>
+      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
+      <a href="dovy-ui.html" aria-current="page" class="p-ui p-name">UI</a>
+      <a href="docs/index.html">Documentation</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="product p-ui" id="ui">
+    <div class="wrap">
+      <div class="product-head">
+        <div>
+          <span class="kicker">5.5 · User interfaces</span>
+          <h1 class="as-h2"><span class="p-grad">Dovy-UI</span></h1>
+          <p class="tagline">One interface. Every screen. Drawn natively.</p>
+          <p class="pitch">A reactive UI toolkit that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with the platform's accessibility on each.</p>
+        </div>
+        <dl class="facts">
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:86%"></i></span>About 86%</div> desktop and web first, then mobile</dd></div>
+          <div><dt>Competes with</dt><dd>Flutter, Compose Multiplatform, SwiftUI</dd></div>
+          <div><dt>Targets</dt><dd>macOS, Windows, Linux, web, iOS, Android</dd></div>
+        </dl>
+      </div>
+      <ul class="caps">
+        <li class="plan"><strong>Reactive components</strong><span>State, effects and lazy lists, with a constraint layout engine: rows, columns, grids, flows and splits.</span></li>
+        <li class="plan"><strong>Responsive by design</strong><span>Size classes, adaptive components by the space they are given, right-to-left.</span></li>
+        <li class="plan"><strong>Its own GPU renderer</strong><span>Metal, Direct3D 12, Vulkan and WebGPU, with a CPU fallback, text shaping and frame pacing.</span></li>
+        <li class="plan"><strong>Native accessibility</strong><span>NSAccessibility, UI Automation and AT-SPI on the desktop, a semantic DOM on the web.</span></li>
+        <li class="plan"><strong>Small on the web</strong><span>WebAssembly into a canvas, within a 1.5 MB budget.</span></li>
+        <li class="plan"><strong>A fast loop</strong><span>Live reload, <code>@Preview</code>, golden-image tests and an inspector.</span></li>
+      </ul>
+      <div class="product-links">
+        <a class="btn" href="dovy-ui/index.html">Documentation</a>
+        <a class="btn" href="dovy-ui/overview.html">Overview</a>
+        <a class="btn" href="dovy-ui/components-and-state.html">Components and state</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="band product-guides">
+    <div class="wrap">
+      <h2>The Dovy-UI documentation</h2>
+      <p class="section-lead">The reactive UI toolkit that draws the same interface on macOS, Windows, Linux, the web, iOS and Android. Every guide, in reading order; the <a href="dovy-ui/index.html">documentation's home</a> has them all on one page.</p>
+      <h3>Start here</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-ui/overview.html"><strong>Overview</strong><span>Dovy-UI is the ui package: one declarative toolkit that lays out and draws the same interface, pixel for pixel, on macOS, Windows, Linux, the web, iOS and Android, and adapts it to every screen, from a phone held upright to a desktop window on a wide monitor.</span></a>
+        <a class="card" href="dovy-ui/getting-started.html"><strong>Getting started</strong><span>How a first Dovy-UI application will be written, run and built for each platform.</span></a>
+      </div>
+      <h3>Concepts</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-ui/components-and-state.html"><strong>Components and state</strong><span>A component is a function marked @View.</span></a>
+        <a class="card" href="dovy-ui/focus-and-keyboard.html"><strong>Focus and the keyboard</strong><span>Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the Tab order is the order of the source, arrow keys move by the structure of the layout, and focus belongs to a component's identity, so nothing has to be created, kept or disposed to make a component focusable.</span></a>
+        <a class="card" href="dovy-ui/layout.html"><strong>Layout</strong><span>Responsiveness is part of layout, not a separate mechanism: every component lays itself out from the space its parent gives it, so the same component works on a phone, in a side panel of a desktop window, or in a split view.</span></a>
+        <a class="card" href="dovy-ui/styling-and-animation.html"><strong>Styling and animation</strong><span>Styles are values: a theme is a set of typed tokens, components read tokens and never raw values, and a change of theme restyles an application at once.</span></a>
+      </div>
+      <h3>Guides</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-ui/coming-from-flutter.html"><strong>Coming from Flutter</strong><span>Dovy-UI was designed against what makes Flutter hard: a framework with many layers to learn before anything works, focus that moves on its own, no way to reach a widget and change it, and a long list of objects to create and dispose by hand.</span></a>
+        <a class="card" href="dovy-ui/rendering.html"><strong>Rendering</strong><span>Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.</span></a>
+        <a class="card" href="dovy-ui/platforms.html"><strong>Platforms</strong><span>One interface, drawn the same everywhere, with what users expect from their system kept native on each.</span></a>
+        <a class="card" href="dovy-ui/the-web.html"><strong>The web</strong><span>On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform.</span></a>
+        <a class="card" href="dovy-ui/testing-and-tools.html"><strong>Testing and tools</strong><span>A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.</span></a>
+      </div>
+      <h3>Reference</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-ui/api-reference.html"><strong>API reference</strong><span>The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide.</span></a>
+        <a class="card" href="dovy-ui/status.html"><strong>Status</strong><span>Dovy-UI, step 5.5 of the roadmap, is being built (checked on 2026-12-17).</span></a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="index.html">Home</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261218hero" defer></script>
+</body>
+</html>

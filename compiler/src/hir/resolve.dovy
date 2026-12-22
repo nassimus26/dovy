@@ -391,6 +391,11 @@ extend Collector {
         if found.kind == ALIAS {
             return aliasOf(file, tree, node, name, found.id, given, selfAdt)
         }
+        // The handle type of a `@View` function (30.2).
+        let view = if found.kind == FUNC then funcViews[found.id] else null
+        if view != null {
+            return program.types.app(view, [])
+        }
         if found.kind != ADT {
             problem(file, tree, node, "`$name` is not a type")
             return ERROR

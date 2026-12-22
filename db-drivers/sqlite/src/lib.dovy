@@ -328,6 +328,8 @@ pub class SqliteDriver(pub connection: Connection) : Driver {
     }
 
     pub fun returnsKeys(): Bool = false
+
+    override fun dialect(): String = "sqlite"
 }
 
 // A database over the file at `path`, or in memory for `":memory:"`.

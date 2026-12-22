@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress.zip`: archives written by Python's zipfile (DEFLATE, stored,
+// a directory, a UTF-8 name, a date), by Info-ZIP (a directory, a file and
+// a symbolic link, with Unix permission bits) and by hand in the Zip64
+// format, read from memory and from a file; bzip2 entries refused with a
+// message; a damaged entry caught by its CRC-32; archives written, read
+// back by the reader and unpacked under a directory, links included.
+
+import compress.zip.{ZipReader, ZipEntry, unzip, unpackZip, writeZip}
+import fs
+import os
+
+const A_ZIP: String = "UEsDBBQAAAAIAOwclF0HRjr8EgAAACADAAAKAAAAZGF0YS94LmNzdkvUSeIy1DHiShylR+lRGoMGAFBLAwQUAAAACADsHJRdAAAAAAIAAAAAAAAABQAAAGRhdGEvAwBQSwMEFAAAAAAABTmmWIamEDYFAAAABQAAAAoAAABzdG9yZWQudHh0aGVsbG9QSwMEFAAACAgA7ByUXWC0sdMJAAAABwAAAAoAAABow6lsbG8udHh0K83LTM5PSQUAUEsBAhQDFAAAAAgA7ByUXQdGOvwSAAAAIAMAAAoAAAAAAAAAAAAAAIABAAAAAGRhdGEveC5jc3ZQSwECFAMUAAAACADsHJRdAAAAAAIAAAAAAAAABQAAAAAAAAAAABAA/UE6AAAAZGF0YS9QSwECFAMUAAAAAAAFOaZYhqYQNgUAAAAFAAAACgAAAAAAAAAAAAAAgAFfAAAAc3RvcmVkLnR4dFBLAQIUAxQAAAgIAOwclF1gtLHTCQAAAAcAAAAKAAAAAAAAAAAAAACAAYwAAABow6lsbG8udHh0UEsFBgAAAAAEAAQA2wAAAL0AAAAAAA=="
+
+const B_ZIP: String = "UEsDBC4AAAAMAOwclF34g8KmJwAAAAIAAAAFAAAAYi50eHRCWmg5MUFZJlNZ8WGU1gAAAAGAEAAAECAAIQCCsXckU4UJDxYZTWBQSwECLgMuAAAADADsHJRd+IPCpicAAAACAAAABQAAAAAAAAAAAAAAgAEAAAAAYi50eHRQSwUGAAAAAAEAAQAzAAAASgAAAAAA"
+
+const LN_ZIP: String = "UEsDBAoAAAAAAAUdlF0AAAAAAAAAAAAAAAACAAAAZC9QSwMECgAAAAAABR2UXSLZnGUMAAAADAAAAAoAAABkL3JlYWwudHh0bGlua2VkIGZpbGUKUEsDBAoAAAAAAAUdlF0vMihuCAAAAAgAAAAGAAAAZC9saW5rcmVhbC50eHRQSwECHgMKAAAAAAAFHZRdAAAAAAAAAAAAAAAAAgAAAAAAAAAAABAA7UEAAAAAZC9QSwECHgMKAAAAAAAFHZRdItmcZQwAAAAMAAAACgAAAAAAAAABAAAApIEgAAAAZC9yZWFsLnR4dFBLAQIeAwoAAAAAAAUdlF0vMihuCAAAAAgAAAAGAAAAAAAAAAAAAAD/oVQAAABkL2xpbmtQSwUGAAAAAAMAAwCcAAAAgAAAAAAA"
+
+const Z64_ZIP: String = "UEsDBC0AAAAIAAAAIQBLDJxc//////////8LABQAejY0L2JpZy50eHQBABAAVAEAAAAAAAAYAAAAAAAAAKvKLDAzUUjNKymqVEhJLElUqBoVoFQAAFBLAQIeAy0AAAAIAAAAIQBLDJxc//////////8LABwAAAAAAAAAAACAgf////96NjQvYmlnLnR4dAEAGABUAQAAAAAAABgAAAAAAAAAAAAAAAAAAABQSwYGLAAAAAAAAAAtAC0AAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAVQAAAAAAAABVAAAAAAAAAFBLBgcAAAAAqgAAAAAAAAABAAAAUEsFBgAAAAD///////////////8AAA=="
+
+fun bytesOf(text: String): Bytes = Bytes.fromBase64(text) ?? fail("bad base64")
+
+fun show(e: ZipEntry): String {
+    let kind = if e.isDirectory then "dir" else if e.isLink then "link" else "file"
+    return "${e.name} $kind ${e.size}/${e.compressedSize} method ${e.method} mode ${e.mode & 0o7777} at ${e.modified}"
+}
+
+fun text(b: Bytes): String = b.decodeUtf8() ?? "?"
+
+fun main(): Result<Unit> {
+    let a = ZipReader.of(bytesOf(A_ZIP))?
+    for e in a.entries {
+        print(show(e))
+    }
+    print(text(a.readFile("stored.txt")?))
+    let csv = a.readFile("data/x.csv")?
+    print("${csv.count} ${text(csv.slice(0, 8)).replace("\n", "|")}")
+    print(text(a.readFile("héllo.txt")?))
+    print(a.readFile("missing.txt"))
+    print((unzip(bytesOf(A_ZIP))?).keys)
+
+    let b = ZipReader.of(bytesOf(B_ZIP))?
+    print(b.readFile("b.txt"))
+
+    let ln = ZipReader.of(bytesOf(LN_ZIP))?
+    for e in ln.entries {
+        print(show(e))
+    }
+    print(text(ln.readFile("d/link")?))
+
+    let z64 = ZipReader.of(bytesOf(Z64_ZIP))?
+    print(show(z64.entries[0]))
+    print((z64.readFile("z64/big.txt")?).count)
+
+    // A damaged byte in a stored entry.
+    var damaged = bytesOf(A_ZIP).toList()
+    let hello = "hello".bytes().toList()
+    var at = 0
+    while damaged.slice(at, at + 5) != hello {
+        at += 1
+    }
+    damaged[at + 1] = u8(0x61)
+    print((ZipReader.of(Bytes.of(damaged))?).readFile("stored.txt"))
+    print(ZipReader.of("not a zip at all".bytes()))
+
+    // Written, read back, from a file too.
+    let dir = fs.join(os.tempDir(), "dovy-zip-conformance")
+    fs.removeAll(dir)?
+    fs.createDir(dir, parents = true)?
+    let path = fs.join(dir, "w.zip")
+    let long = "repeated text, ".repeat(40)
+    fs.writeBytes(path, writeZip([("top/", Bytes.empty()), ("top/long.txt", long.bytes()), ("raw.bin", Bytes.of([1, 2, 3]))], modified = 1700000000))?
+    let w = ZipReader.open(path)?
+    for e in w.entries {
+        print(show(e))
+    }
+    print(text(w.readFile("top/long.txt")?) == long)
+    print(unpackZip(fs.readBytes(path)?, fs.join(dir, "out"))?)
+    print((fs.readBytes(fs.join(dir, "out/raw.bin"))?).toList())
+    print(unpackZip(bytesOf(LN_ZIP), fs.join(dir, "links"))?)
+    print((fs.readText(fs.join(dir, "links/d/link"))?).trim())
+    print(writeZip([]).count)
+    fs.removeAll(dir)?
+    return Ok(())
+}

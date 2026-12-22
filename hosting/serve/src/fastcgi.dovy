@@ -1,0 +1,417 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// FastCGI (the responder role of FastCGI 1.0), so Apache (`mod_proxy_fcgi`)
+// and nginx (`fastcgi_pass`) send `.dovy` requests to `dovy-serve` as they
+// send `.php` requests to PHP-FPM, and CGI, for hosts that run a program
+// per request. Both read the request from the variables CGI defines.
+
+import fs
+import net.{TcpListener, TcpStream}
+import os
+
+const BEGIN_REQUEST: Int = 1
+const ABORT_REQUEST: Int = 2
+const END_REQUEST: Int = 3
+const PARAMS: Int = 4
+const STDIN: Int = 5
+const STDOUT: Int = 6
+const GET_VALUES: Int = 9
+const GET_VALUES_RESULT: Int = 10
+const UNKNOWN_TYPE: Int = 11
+const RESPONDER: Int = 1
+const KEEP_CONN: Int = 1
+
+// The most a request's parameters and body may hold before the connection
+// is dropped.
+const MAX_PARAMS: Int = 1024 * 1024
+
+value Record(type: Int, id: Int, content: Bytes)
+
+// Reads exactly `n` bytes, keeping what came beyond them for later.
+class Reader(internal let conn: TcpStream) {
+    internal var buf: List<u8> = []
+    internal var at = 0
+
+    internal fun take(n: Int): Bytes? {
+        while buf.count - at < n {
+            let more = conn.read().ok() ?? return null
+            if more.count == 0 {
+                return null
+            }
+            if at > 0 {
+                buf = buf.drop(at)
+                at = 0
+            }
+            buf.addAll(more.toList())
+        }
+        let out = Bytes(buf.slice(at, at + n))
+        at += n
+        return out
+    }
+
+    internal fun record(): Record? {
+        let h = take(8) ?? return null
+        if Int(h[0]) != 1 {
+            return null
+        }
+        let id = Int(h[2]) * 256 + Int(h[3])
+        let len = Int(h[4]) * 256 + Int(h[5])
+        let pad = Int(h[6])
+        let content = take(len) ?? return null
+        if pad > 0 {
+            _ = take(pad) ?? return null
+        }
+        return Record(Int(h[1]), id, content)
+    }
+}
+
+fun header(type: Int, id: Int, len: Int, pad: Int): List<u8> =
+    [u8(1), u8(type), u8(id >> 8), u8(id & 255), u8(len >> 8), u8(len & 255), u8(pad), u8(0)]
+
+// Writes `data` as records of `type`, 65535 bytes at most each.
+fun writeStream(conn: TcpStream, type: Int, id: Int, data: Bytes): Result<Unit, String> {
+    let bytes = data.toList()
+    var off = 0
+    while off < bytes.count {
+        let n = min(65535, bytes.count - off)
+        var out = header(type, id, n, 0)
+        out.addAll(bytes.slice(off, off + n))
+        conn.write(Bytes(out)).ok() ?? return Err("write")
+        off += n
+    }
+    return Ok(())
+}
+
+// FastCGI's name-value pairs.
+fun pairs(data: Bytes): List<(String, String)> {
+    var out: List<(String, String)> = []
+    var i = 0
+    let n = data.count
+    while i < n {
+        let (kl, a) = length(data, i) ?? break
+        let (vl, b) = length(data, a) ?? break
+        if b + kl + vl > n {
+            break
+        }
+        let k = data.slice(b, b + kl).decodeUtf8() ?? ""
+        let v = data.slice(b + kl, b + kl + vl).decodeUtf8() ?? ""
+        out.add((k, v))
+        i = b + kl + vl
+    }
+    return out
+}
+
+fun length(data: Bytes, i: Int): (Int, Int)? {
+    if i >= data.count {
+        return null
+    }
+    let b0 = Int(data[i])
+    if b0 < 128 {
+        return (b0, i + 1)
+    }
+    if i + 4 > data.count {
+        return null
+    }
+    let len =
+        (b0 & 127) * 16777216 + Int(data[i + 1]) * 65536 + Int(data[i + 2]) * 256 + Int(data[i + 3])
+    return (len, i + 4)
+}
+
+fun encodePair(k: String, v: String): List<u8> {
+    var out: List<u8> = []
+    for s in [k, v] {
+        let n = s.byteCount
+        if n < 128 {
+            out.add(u8(n))
+        } else {
+            out.addAll([u8((n >> 24) | 128), u8((n >> 16) & 255), u8((n >> 8) & 255), u8(n & 255)])
+        }
+    }
+    out.addAll(k.bytes().toList())
+    out.addAll(v.bytes().toList())
+    return out
+}
+
+// The request CGI's variables describe.
+pub fun requestFromCgi(vars: Map<String, String>, body: Bytes): PageRequest {
+    var headers: List<(String, String)> = []
+    for (k, v) in vars {
+        if k.startsWith("HTTP_") {
+            headers.add((k.drop(5).replace("_", "-").lower(), v))
+        }
+    }
+    let contentType = vars["CONTENT_TYPE"]
+    if contentType != null {
+        headers.add(("content-type", contentType))
+    }
+    // The page asked for: `SCRIPT_NAME` + `PATH_INFO` as Apache and nginx
+    // set them, or `REQUEST_URI` without its query.
+    let uri = vars["REQUEST_URI"] ?? ""
+    let q = uri.indexOf("?")
+    let uriPath = if q == null { uri } else { uri.__slice(0, q.byte) }
+    let path =
+        if uriPath.isEmpty { "${vars["SCRIPT_NAME"] ?? ""}${vars["PATH_INFO"] ?? ""}" } else { uriPath }
+    let https = (vars["HTTPS"] ?? "").lower() == "on" or vars["REQUEST_SCHEME"] == "https"
+    return PageRequest(
+        vars["REQUEST_METHOD"] ?? "GET",
+        if path.isEmpty { "/" } else { path },
+        vars["QUERY_STRING"] ?? "",
+        headers,
+        body,
+        (vars["HTTP_HOST"] ?? vars["SERVER_NAME"] ?? "").lower(),
+        https,
+        vars["REMOTE_ADDR"] ?? "",
+    )
+}
+
+// The response as CGI writes it: `Status:` and the headers, a blank line,
+// the body.
+pub fun cgiResponse(resp: PageResponse): Bytes {
+    let sb = StringBuilder()
+    sb.append("Status: ${resp.status} ${reason(resp.status)}\r\n")
+    for (k, v) in resp.headers {
+        sb.append("$k: $v\r\n")
+    }
+    sb.append("Content-Length: ${resp.body.count}\r\n\r\n")
+    return sb.build().bytes() + resp.body
+}
+
+pub fun reason(status: Int): String = match status {
+    200  -> "OK"
+    301  -> "Moved Permanently"
+    302  -> "Found"
+    303  -> "See Other"
+    304  -> "Not Modified"
+    400  -> "Bad Request"
+    403  -> "Forbidden"
+    404  -> "Not Found"
+    405  -> "Method Not Allowed"
+    413  -> "Content Too Large"
+    500  -> "Internal Server Error"
+    503  -> "Service Unavailable"
+    504  -> "Gateway Timeout"
+    else -> "Status"
+}
+
+// Answers the requests of one FastCGI connection, one at a time.
+fun serveFastCgi(conn: TcpStream, server: Server) {
+    let rd = Reader(conn)
+    var id = 0
+    var keep = false
+    var params: List<u8> = []
+    var body: List<u8> = []
+    var paramsDone = false
+    while true {
+        let rec = rd.record() ?? break
+        match rec.type {
+            GET_VALUES    -> {
+                var out: List<u8> = []
+                for (k, _) in pairs(rec.content) {
+                    let v = match k {
+                        "FCGI_MAX_CONNS"  -> "${server.connections}"
+                        "FCGI_MAX_REQS"   -> "${server.connections}"
+                        "FCGI_MPXS_CONNS" -> "0"
+                        else              -> continue
+                    }
+                    out.addAll(encodePair(k, v))
+                }
+                var msg = header(GET_VALUES_RESULT, 0, out.count, 0)
+                msg.addAll(out)
+                conn.write(Bytes(msg)).ok() ?? break
+            }
+            BEGIN_REQUEST -> {
+                let c = rec.content
+                let role = if c.count >= 3 { Int(c[0]) * 256 + Int(c[1]) } else { 0 }
+                if role != RESPONDER {
+                    // Only the responder role: end the request as unknown.
+                    var msg = header(END_REQUEST, rec.id, 8, 0)
+                    msg.addAll([u8(0), u8(0), u8(0), u8(0), u8(3), u8(0), u8(0), u8(0)])
+                    conn.write(Bytes(msg)).ok() ?? break
+                    continue
+                }
+                id = rec.id
+                keep = (Int(c[2]) & KEEP_CONN) != 0
+                params = []
+                body = []
+                paramsDone = false
+            }
+            ABORT_REQUEST -> {
+                var msg = header(END_REQUEST, rec.id, 8, 0)
+                msg.addAll([u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)])
+                conn.write(Bytes(msg)).ok() ?? break
+                if not keep {
+                    break
+                }
+            }
+            PARAMS        -> {
+                if rec.content.count == 0 {
+                    paramsDone = true
+                } else {
+                    params.addAll(rec.content.toList())
+                    if params.count > MAX_PARAMS {
+                        break
+                    }
+                }
+            }
+            STDIN         -> {
+                if rec.content.count > 0 {
+                    body.addAll(rec.content.toList())
+                    if body.count > server.maxBody + 65536 {
+                        break
+                    }
+                    continue
+                }
+                // The end of the body: the request is whole.
+                var vars: Map<String, String> = [:]
+                for (k, v) in pairs(Bytes(params)) {
+                    vars[k] = v
+                }
+                let resp = server.handle(requestFromCgi(vars, Bytes(body)))
+                writeStream(conn, STDOUT, id, cgiResponse(resp)).ok() ?? break
+                var end = header(STDOUT, id, 0, 0)
+                end.addAll(header(END_REQUEST, id, 8, 0))
+                end.addAll([u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)])
+                conn.write(Bytes(end)).ok() ?? break
+                if not keep {
+                    break
+                }
+            }
+            else          -> {
+                var msg = header(UNKNOWN_TYPE, 0, 8, 0)
+                msg.addAll([u8(rec.type), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)])
+                conn.write(Bytes(msg)).ok() ?? break
+            }
+        }
+    }
+    conn.close()
+}
+
+// Listens for FastCGI connections and answers each on a worker fiber.
+pub fun listenFastCgi(host: String, port: Int, server: Server): Result<Unit, String> {
+    let listener = match TcpListener.bind(host, port) {
+        Ok(l)  -> l
+        Err(e) -> return Err("cannot listen on $host:$port: ${e.message}")
+    }
+    logLine("dovy-serve: FastCGI on $host:$port, serving ${server.describe()}")
+    let queue = Channel<TcpStream>(capacity = server.connections)
+    var tasks: List<Task<Unit>> = []
+    for _ in 0..<server.connections {
+        tasks.add(async {
+            while true {
+                let conn = queue.receive() ?? break
+                serveFastCgi(conn, server)
+            }
+        })
+    }
+    while true {
+        match listener.accept() {
+            Ok(conn) -> queue.send(conn)
+            Err(e)   -> {
+                logLine("dovy-serve: accept failed: ${e.message}")
+                break
+            }
+        }
+    }
+    queue.close()
+    for t in tasks {
+        await t
+    }
+    return Ok(())
+}
+
+// Answers the one request a CGI program is started for: the variables
+// from the environment, the body from standard input, the response on
+// standard output.
+pub fun serveCgi(server: Server) {
+    var vars: Map<String, String> = [:]
+    for name in CGI_VARS {
+        let v = os.env(name)
+        if v != null {
+            vars[name] = v
+        }
+    }
+    for name in CGI_HEADERS {
+        let v = os.env(name)
+        if v != null {
+            vars[name] = v
+        }
+    }
+    let length = (vars["CONTENT_LENGTH"] ?? "0").toInt(10) ?? 0
+    var body = Bytes.empty()
+    if length > 0 and length <= server.maxBody {
+        var got: List<u8> = []
+        let input = fs.stdin()
+        while got.count < length {
+            let part = input.readBytes(length - got.count).ok() ?? break
+            if part.count == 0 {
+                break
+            }
+            got.addAll(part.toList())
+        }
+        body = Bytes(got)
+    }
+    // A site in a subfolder (`/demo/cgi-bin/dovy-serve`) sees its paths
+    // from that folder, and its redirects to `/x` go to `/demo/x`.
+    let base = cgiSite(vars["SCRIPT_NAME"] ?? "") ?? ""
+    var req = requestFromCgi(vars, body)
+    if base != "" {
+        req = req.copy(path = underBase(req.path, base))
+    }
+    var resp = if length > server.maxBody { PageResponse.text(413, "Request body too large\n") } else { server.handle(req) }
+    if base != "" {
+        resp = resp.copy(headers = resp.headers.map { h -> if h.0.lower() == "location" and h.1.startsWith("/") and not h.1.startsWith("$base/") { (h.0, base + h.1) } else { h } })
+    }
+    _ = fs.stdout().writeBytes(cgiResponse(resp))
+}
+
+// The folder above `cgi-bin/` in a path to the program, or null.
+pub fun cgiSite(program: String): String? {
+    let at = program.lastIndexOf("/cgi-bin/") ?? return null
+    return program.__slice(0, at.byte)
+}
+
+// A request's path seen from a site under `base`.
+pub fun underBase(path: String, base: String): String {
+    if path == base {
+        return "/"
+    }
+    if path.startsWith("$base/") {
+        return path.__slice(base.byteCount, path.byteCount)
+    }
+    return path
+}
+
+const CGI_VARS: List<String> = [
+    "REQUEST_METHOD",
+    "REQUEST_URI",
+    "SCRIPT_NAME",
+    "PATH_INFO",
+    "QUERY_STRING",
+    "CONTENT_TYPE",
+    "CONTENT_LENGTH",
+    "SERVER_NAME",
+    "HTTPS",
+    "REQUEST_SCHEME",
+    "REMOTE_ADDR",
+    "DOCUMENT_ROOT",
+    "SCRIPT_FILENAME",
+]
+
+// The request headers a CGI program sees, as the server names them.
+const CGI_HEADERS: List<String> = [
+    "HTTP_HOST",
+    "HTTP_COOKIE",
+    "HTTP_USER_AGENT",
+    "HTTP_ACCEPT",
+    "HTTP_ACCEPT_LANGUAGE",
+    "HTTP_ACCEPT_ENCODING",
+    "HTTP_REFERER",
+    "HTTP_ORIGIN",
+    "HTTP_IF_NONE_MATCH",
+    "HTTP_IF_MODIFIED_SINCE",
+    "HTTP_AUTHORIZATION",
+    "HTTP_X_FORWARDED_FOR",
+    "HTTP_X_FORWARDED_PROTO",
+    "HTTP_X_REQUESTED_WITH",
+]

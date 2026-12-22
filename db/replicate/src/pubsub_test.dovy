@@ -8,7 +8,7 @@
 
 import dovydb.*
 import dovydb_sql.*
-import dovydb_server.{PgServer}
+import dovydb_server.{PgServer, PgUser}
 
 test "a subscription keeps a select over another database's publication" {
     let src = openDb("pub-src")
@@ -19,14 +19,16 @@ test "a subscription keeps a select over another database's publication" {
     ok(s, "insert into people values (1, 'Ada', 'ADA@X.ORG', true), (2, 'Bob', 'bob@x.org', false), (3, 'Cy', 'CY@x.org', true)")
     ok(s, "create publication customers version 1 (key id) as select id, first as name, mail as email, active from people")
     ok(s, "grant subscribe on publication customers to billing_sync")
-    let server = match PgServer.start(src, replication = { Publisher() }) {
+    let users = subscriberUsers(["billing_sync": Subscriber("b1lling!"), "someone": Subscriber("s0meone!")])
+    let server = match PgServer.start(src, users = users, replication = { Publisher() }) {
         Ok(v) -> v
         Err(e) -> fail(e.detail)
     }
     let url = "postgresql://billing_sync@127.0.0.1:${server.port}/accounts?sslmode=disable"
-    ok(d, "create subscription billing_customers from '$url' publication customers version 1 into customers (key id) as select id, name, lower(email) as email from customers where active")
-    ok(d, "create subscription everything from '$url' publication customers version 1 into all_customers")
-    ok(d, "create subscription intruder from 'postgresql://someone@127.0.0.1:${server.port}/accounts?sslmode=disable' publication customers version 1 into stolen")
+    let pw = "with (password_from = 'file:${passwordFile("billing", "b1lling!")}')"
+    ok(d, "create subscription billing_customers from '$url' publication customers version 1 into customers (key id) as select id, name, lower(email) as email from customers where active $pw")
+    ok(d, "create subscription everything from '$url' publication customers version 1 into all_customers $pw")
+    ok(d, "create subscription intruder from 'postgresql://someone@127.0.0.1:${server.port}/accounts?sslmode=disable' publication customers version 1 into stolen with (password_from = 'file:${passwordFile("someone", "s0meone!")}')")
     var running = startAll(dst, Map())
     let wanted = "select id, first, lower(mail) from people where active order by id"
     converges(s, wanted, d, "select * from customers order by id")
@@ -70,13 +72,13 @@ test "a subscription joins several publications of one source" {
     ok(s, "create publication contracts version 2 (key id) as select id, person as customer_id, amount from deals")
     ok(s, "grant subscribe on publication customers to sales")
     ok(s, "grant subscribe on publication contracts to sales")
-    let server = match PgServer.start(src, replication = { Publisher() }) {
+    let server = match PgServer.start(src, users = [PgUser("sales", "s4les!")], replication = { Publisher() }) {
         Ok(v) -> v
         Err(e) -> fail(e.detail)
     }
     let url = "postgresql://sales@127.0.0.1:${server.port}/accounts?sslmode=disable"
     assert q(d, "create subscription bad from '$url' publication customers version 1, contracts version 2 into t (key id) as select c.id from customers c join other o on o.id = c.id")[0].startsWith("error 0A000")
-    ok(d, "create subscription totals from '$url' publication customers version 1, contracts version 2 into totals (key id) as select c.id, c.name, sum(k.amount) as total from customers c join contracts k on k.customer_id = c.id group by c.id, c.name")
+    ok(d, "create subscription totals from '$url' publication customers version 1, contracts version 2 into totals (key id) as select c.id, c.name, sum(k.amount) as total from customers c join contracts k on k.customer_id = c.id group by c.id, c.name with (password_from = 'file:${passwordFile("sales", "s4les!")}')")
     let running = startAll(dst, Map())
     let wanted = "select p.id, p.name, sum(d.amount) from people p join deals d on d.person = p.id group by p.id, p.name order by p.id"
     converges(s, wanted, d, "select * from totals order by id")
@@ -90,4 +92,105 @@ test "a subscription joins several publications of one source" {
     server.close()
     src.close()
     dst.close()
+}
+
+test "the owner publishes to named databases: others are refused, a removed one is cut off" {
+    let src = openDb("to-src")
+    let billing = openDb("to-billing")
+    let shipping = openDb("to-shipping")
+    let s = Session(src)
+    let b = Session(billing)
+    let sh = Session(shipping)
+    ok(s, "create table people (id int primary key, name text)")
+    ok(s, "insert into people values (1, 'Ada'), (2, 'Bob')")
+    // Run at every start: the second time changes nothing.
+    let publish = "create or replace publication customers version 1 (key id) to billing, shipping as select id, name from people"
+    ok(s, publish)
+    ok(s, publish)
+    assert q(s, "select grants from dovy_publications where name = 'customers'") == ["billing,shipping"]
+    // A changed contract within a version is refused.
+    assert q(s, "create or replace publication customers version 1 (key id) to billing as select id from people")[0].startsWith("error 42P17")
+    let users = subscriberUsers(["billing": Subscriber("b1!"), "shipping": Subscriber("s2!"), "audit": Subscriber("a3!")])
+    let server = match PgServer.start(src, users = users, replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> fail(e.detail)
+    }
+    let at = "127.0.0.1:${server.port}/accounts?sslmode=disable"
+    // Each consumer names where it keeps the copy: its own table.
+    ok(b, "create subscription customers_from_accounts from 'postgresql://billing@$at' publication customers version 1 into clients with (password_from = 'file:${passwordFile("billing", "b1!")}')")
+    ok(sh, "create subscription customers_from_accounts from 'postgresql://shipping@$at' publication customers version 1 into recipients with (password_from = 'file:${passwordFile("shipping", "s2!")}')")
+    let audit = openDb("to-audit")
+    let a = Session(audit)
+    ok(a, "create subscription peek from 'postgresql://audit@$at' publication customers version 1 into copy with (password_from = 'file:${passwordFile("audit", "a3!")}')")
+    var rb = startAll(billing, Map())
+    var rs = startAll(shipping, Map())
+    var ra = startAll(audit, Map())
+    converges(s, "select id, name from people order by id", b, "select * from clients order by id")
+    converges(s, "select id, name from people order by id", sh, "select * from recipients order by id")
+    // A database the owner did not name authenticates, but may not subscribe.
+    waitState(a, "peek", "failed")
+    assert q(a, "select last_error from dovy_replications where name = 'peek'")[0].contains("published to billing, shipping")
+    // The owner removes shipping: its stream ends at once, its copy stays
+    // as it was, billing goes on.
+    ok(s, "create or replace publication customers version 1 (key id) to billing as select id, name from people")
+    waitState(sh, "customers_from_accounts", "failed")
+    assert q(sh, "select last_error from dovy_replications where name = 'customers_from_accounts'")[0].contains("may not subscribe")
+    ok(s, "insert into people values (3, 'Cy')")
+    converges(s, "select id, name from people order by id", b, "select * from clients order by id")
+    assert q(sh, "select count(*) from recipients") == ["2"]
+    // Granted again, shipping resumes from its token.
+    ok(s, "grant subscribe on publication customers version 1 to shipping")
+    ok(sh, "alter subscription customers_from_accounts resume")
+    converges(s, "select id, name from people order by id", sh, "select * from recipients order by id")
+    rb.close()
+    rs.close()
+    ra.close()
+    server.close()
+    src.close()
+    billing.close()
+    shipping.close()
+    audit.close()
+}
+
+test "a server that authenticates nobody serves only public publications" {
+    let src = openDb("noauth-src")
+    let dst = openDb("noauth-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table t (id int primary key)")
+    ok(s, "insert into t values (1)")
+    ok(s, "create publication named version 1 (key id) to billing as select id from t")
+    ok(s, "create publication open version 1 (key id) as select id from t")
+    ok(s, "grant subscribe on publication open to public")
+    let server = match PgServer.start(src, replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> fail(e.detail)
+    }
+    let at = "127.0.0.1:${server.port}/accounts?sslmode=disable"
+    // Anyone could claim to be billing: refused, saying why.
+    ok(d, "create subscription claimed from 'postgresql://billing@$at' publication named version 1 into a")
+    ok(d, "create subscription anyone from 'postgresql://billing@$at' publication open version 1 into b")
+    let r = startAll(dst, Map())
+    converges(s, "select id from t", d, "select * from b")
+    waitError(d, "claimed", "does not authenticate")
+    r.close()
+    server.close()
+    src.close()
+    dst.close()
+}
+
+// Wait until the last error of `name` says `text`, at most 20 seconds.
+internal fun waitError(s: Session, name: String, text: String) {
+    var tries = 0
+    while true {
+        let rows = q(s, "select last_error from dovy_replications where name = '$name'")
+        if not rows.isEmpty and rows[0].contains(text) {
+            return
+        }
+        tries += 1
+        if tries > 2000 {
+            fail("$name never failed with \"$text\": $rows")
+        }
+        sleep(10ms)
+    }
 }

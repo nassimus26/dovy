@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cards, text, a field, a switch and a button, on Android.
+
+import ui.*
+import uishellandroid.*
+import uishellandroid.{run}
+import os
+
+@View
+fun Hello() {
+    let clicks = state(0)
+    let name = state("")
+    let dark = state(false)
+    let zoom = state(f32(1))
+    let moved = state(f32(0))
+    let held = state("no")
+    // The window lays its content out inside the safe area itself.
+    Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
+        Text("Dovy-UI on Android", style = Type.Title)
+        Card(elevated = true, modifier = Modifier.fillWidth()) {
+            Text("Clicked ${clicks.value} times")
+            TextField(name, label = "Name", modifier = Modifier.fillWidth())
+            Row(gap = 12.dp, align = Align.Center) {
+                Switch(dark, label = "Dark")
+                Button("Click") { clicks.value = clicks.peek() + 1 }
+            }
+        }
+        Text("Hello, ${if name.value == "" then "world" else name.value}!")
+        // Pinch, pan or hold here.
+        Card(
+            modifier = Modifier.fillWidth() + Modifier.height(120.dp) + Modifier.label("gestures")
+                + Modifier.onPinch { p -> zoom.value = p.scale }
+                + Modifier.onPan { p -> moved.value = p.dx }
+                + Modifier.onLongPress { _, _ -> held.value = "yes" },
+        ) {
+            Text("Zoom ${zoom.value}, moved ${moved.value}, held ${held.value}")
+        }
+    }
+}
+
+// The emulator check, in steps, one per beat: the GPU's frame against the
+// reference rasterizer's and a tap on the button; the field, the input
+// method's edits, the accessibility nodes and the gestures; then, once
+// emulator-check.sh has sent the app to the background and back, the
+// lifecycle counts.
+class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0, pub var lost: Int = 0) {}
+
+fun measure(app: AppWindow): Int {
+    let shot = app.screenshot()
+    let cpu = app.window.drawn(app.scale)
+    var most = 0
+    var differ = 0
+    let a = shot.rgba()
+    let b = cpu.rgba()
+    if a.count != b.count {
+        print("dovy-ui-test: sizes differ, ${shot.width}x${shot.height} against ${cpu.width}x${cpu.height}")
+        return if app.renderer == "cpu" then 0 else 255
+    }
+    var i = 0
+    while i < a.count {
+        var worst = 0
+        for k in 0..<4 {
+            let d = Int(a[i + k]) - Int(b[i + k])
+            worst = max(worst, if d < 0 then -d else d)
+        }
+        if worst > 0 {
+            differ += 1
+            most = max(most, worst)
+        }
+        i += 4
+    }
+    let safe = app.insets.safeArea(app.scale)
+    print("dovy-ui-test: renderer ${app.renderer}, ${app.presented} frames, ${app.beats} beats, ${shot.width}x${shot.height} px at scale ${app.scale}, safe area top ${safe.top} bottom ${safe.bottom}")
+    print("dovy-ui-test: against the reference rasterizer: $differ pixels differ, by at most $most")
+    return most
+}
+
+fun center(app: AppWindow, f: Finder): (f32, f32)? {
+    let b = Screen(app.window).find(f).first()?.bounds ?? return null
+    return (b.x + b.w / 2, b.y + b.h / 2)
+}
+
+fun nameText(app: AppWindow): String? = Screen(app.window).find(byLabel("Name")).first()?.text
+
+fun step(app: AppWindow, c: Check) {
+    let screen = Screen(app.window)
+    match c.step {
+        0 -> {
+            if app.presented < 1 or app.beats < 10 {
+                return
+            }
+            c.ok = measure(app) <= 2
+            let (x, y) = center(app, byText("Click")) ?? (f32(-1), f32(-1))
+            app.tap(x, y)
+            let reached = screen.find(byText("Clicked 1 times")).all().count == 1
+            print("dovy-ui-test: tap ${if reached then "reached" else "missed"} the button")
+            c.ok = c.ok and reached
+            let (fx, fy) = center(app, byLabel("Name")) ?? (f32(-1), f32(-1))
+            app.tap(fx, fy)
+            c.step = 1
+        }
+        1 -> {
+            let wanted = app.keyboardWanted
+            // A composing keyboard: "ni" composed, then "你" chosen and
+            // committed; a word typed, a backspace into it made a
+            // composition again and replaced.
+            app.imeEdit(ImeEdit.Compose("ni", 2))
+            let marking = app.textState().text == "ni" and nameText(app) == ""
+            app.imeEdit(ImeEdit.Compose("你", 1))
+            app.imeEdit(ImeEdit.Commit("你"))
+            let committed = nameText(app) == "你"
+            app.imeEdit(ImeEdit.Commit(" good"))
+            app.imeEdit(ImeEdit.Region(2, 6))
+            app.imeEdit(ImeEdit.Commit("great"))
+            let replaced = nameText(app) == "你 great" and app.textState().selStart == 7
+            print("dovy-ui-test: keyboard ${if wanted then "wanted" else "not wanted"}; composition ${if marking then "shown" else "wrong"}, ${if committed then "committed" else "lost"}; region ${if replaced then "replaced" else "wrong"}")
+            c.ok = c.ok and wanted and marking and committed and replaced
+            // TalkBack: the nodes of the same tree the Linux screen readers
+            // walk, and a click through them.
+            let nodes = app.a11yNodes()
+            let labels = nodes.map { it.label }
+            let read = labels.contains("Click") and labels.contains("Name") and labels.contains("Clicked 1 times")
+            var clickId = -1
+            for n in nodes {
+                if n.label == "Click" {
+                    clickId = n.id
+                }
+            }
+            let activated = app.a11yAction(clickId, 16) and screen.find(byText("Clicked 2 times")).all().count == 1
+            print("dovy-ui-test: TalkBack reads ${nodes.count} nodes (${labels.join(", ")}); ${if read then "as expected" else "wrong"}; click ${if activated then "reached the button" else "failed"}")
+            c.ok = c.ok and read and activated
+            // Gestures through the touch path: two fingers spread to 2.5
+            // times their distance, one dragged 30 dp, one held.
+            let (gx, gy) = center(app, byLabel("gestures")) ?? (f32(-1), f32(-1))
+            app.touches(ACTION_DOWN, 0, [Finger(0, gx - 20, gy)], 0)
+            app.touches(ACTION_POINTER_DOWN, 1, [Finger(0, gx - 20, gy), Finger(1, gx + 20, gy)], 10)
+            app.touches(ACTION_MOVE, 0, [Finger(0, gx - 50, gy), Finger(1, gx + 50, gy)], 20)
+            app.touches(ACTION_POINTER_UP, 1, [Finger(0, gx - 50, gy), Finger(1, gx + 50, gy)], 30)
+            app.touches(ACTION_UP, 0, [Finger(0, gx - 50, gy)], 40)
+            app.touches(ACTION_DOWN, 0, [Finger(0, gx, gy)], 100)
+            app.touches(ACTION_MOVE, 0, [Finger(0, gx + 30, gy)], 120)
+            app.touches(ACTION_UP, 0, [Finger(0, gx + 30, gy)], 140)
+            app.touches(ACTION_DOWN, 0, [Finger(0, gx, gy)], 200)
+            app.holdFor(gx, gy, 200)
+            let reached = screen.find(byText("Zoom 2.5, moved 30, held yes")).all().count == 1
+            print("dovy-ui-test: pinch, pan and long press ${if reached then "reached the element" else "lost"} (${app.gestures} gesture events)")
+            c.ok = c.ok and reached
+            c.resumed = app.resumes
+            c.lost = app.surfacesLost
+            print("dovy-ui-test: waiting for the background")
+            c.step = 2
+        }
+        else -> {
+            if app.suspends < 1 or app.resumes <= c.resumed or app.presented < 2 {
+                return
+            }
+            print("dovy-ui-test: lifecycle ${app.suspends} paused, ${app.resumes} resumed, ${app.surfacesLost} surfaces lost, ${app.surfaces} given, renderer ${app.renderer}")
+            c.ok = c.ok and app.suspends >= 1
+            print("dovy-ui-test: ${if c.ok then "passed" else "failed"}")
+            exitNow(if c.ok then 0 else 1)
+        }
+    }
+}
+
+/// The library's entry: the Java side calls it on a thread of its own.
+@Export("dovy_android_main")
+fun androidMain() {
+    let testing = os.env("DOVY_UI_TEST") == "1"
+    let r = run("Hello", ready = { app ->
+        if testing {
+            let c = Check()
+            app.onFrame = { w -> step(w, c) }
+        }
+    }) {
+        Hello()
+    }
+    if r is Err {
+        printError("dovy-ui: ${r}")
+    }
+}

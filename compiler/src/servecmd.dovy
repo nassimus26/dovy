@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc serve` (chapter 31.11), as `dovy serve`: runs `dovy-serve`, the
+// server of `.dovy` pages (`hosting/serve`), found through `DOVY_SERVE`,
+// beside this program or on `PATH`, with the same arguments.
+
+import fs
+import os
+
+fun serverName(): String =
+    if os.target().contains("windows") { "dovy-serve.exe" } else { "dovy-serve" }
+
+fun findServer(): String? {
+    let named = os.env("DOVY_SERVE")
+    if named != null and named != "" {
+        return named
+    }
+    let exe = os.executablePath()
+    if exe != null {
+        let cut = max(exe.lastIndexOf("/")?.byte ?? -1, exe.lastIndexOf("\\")?.byte ?? -1)
+        let dir = if cut < 0 { "." } else { exe.__slice(0, cut) }
+        let beside = fs.join(dir, serverName())
+        if fs.exists(beside) {
+            return beside
+        }
+    }
+    let sep = if os.target().contains("windows") { ";" } else { ":" }
+    for d in (os.env("PATH") ?? "").split(sep) {
+        if d.isEmpty {
+            continue
+        }
+        let p = fs.join(d, serverName())
+        if fs.exists(p) and not fs.isDirectory(p) {
+            return p
+        }
+    }
+    return null
+}
+
+internal fun serveCommand(args: List<String>): Int {
+    let server = findServer() ?? {
+        printError(
+            "error: `dovyc serve` runs `${serverName()}`, which is not beside `dovyc` nor on PATH: it ships in the release archives, or build it with `dovy build --release hosting/serve -o ${serverName()}` (or set DOVY_SERVE to its path)",
+        )
+        return 1
+    }
+    match os.run(server, args.drop(1), inherit = true) {
+        Ok(out) -> return out.status
+        Err(e)  -> {
+            printError("error: cannot run $server: ${e.message}")
+            return 1
+        }
+    }
+}

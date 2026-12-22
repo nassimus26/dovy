@@ -18,24 +18,88 @@ A node takes its settings from the command line of `dovy-stream`:
 | `--node-id N`, `--cluster HOST:PORT`, `--seeds HOST:PORT,...`, `--nodes K` | | A cluster node: its id, where it talks to the others, the nodes to join through, how many nodes the cluster starts with |
 | `--join` | | Join a running cluster as a new node, taking replicas from the busiest nodes |
 | `--reassign-after SECS` | 30 | How long a node may be lost before its replicas move |
+| `--tls-cert FILE`, `--tls-key FILE` | | Serve clients over TLS 1.3 with this PEM certificate chain (leaf first) and PKCS#8 PEM key (EC P-256 or P-384, RSA, Ed25519): Kafka's `SSL` listener, or `SASL_SSL` with `--sasl` |
+| `--sasl` | | Clients authenticate with SASL before any other request: Kafka's `SASL_PLAINTEXT`, or `SASL_SSL` with TLS |
+| `--sasl-mechanisms LIST` | `SCRAM-SHA-256,SCRAM-SHA-512,PLAIN` | The mechanisms offered |
+| `--super-users LIST` | | Principals allowed everything whatever the ACLs, as Kafka's `super.users`: `User:admin,User:ops` |
+| `--acl-default allow\|deny` | `allow`, `deny` with `--sasl` | What a resource no ACL names is: open to everyone or closed, as Kafka's `allow.everyone.if.no.acl.found` |
+| `--scram-user NAME:FILE` | | Give `NAME` SCRAM-SHA-256 and SCRAM-SHA-512 credentials for the password in `FILE` if it has none yet (repeatable): the first administrator, as `kafka-storage.sh format --add-scram` makes it |
+| `--metrics HOST:PORT` | | Serve [metrics](#monitoring-works-today) at `http://HOST:PORT/metrics` |
+| `--drain-timeout SECS` | 30 | On `SIGTERM` or Ctrl-C, how long the node hands its leadership to the others before it stops ([Rolling upgrades](#rolling-upgrades-works-today)) |
 
 Topic settings are Kafka's and are changed with Kafka's tools (`kafka-configs.sh`, `kafka-topics.sh --alter`) or the `kafka` package's `Admin`: `AlterConfigs` and `IncrementalAlterConfigs` (set, delete, append, subtract) check names and values as Kafka does, and in a cluster go through the metadata group. Dynamic broker settings and group settings are kept in memory on the node that took them. *Planned:* a configuration file and the environment, through Dovy's configuration support, in that order of precedence below the command line; zones for placement.
 
-## Security
+## Security (works today)
 
-**ACLs (works today).** `CreateAcls`, `DescribeAcls` and `DeleteAcls` keep ACLs on topics, groups, the cluster and transactional ids, literal or prefixed, as Kafka's `kafka-acls.sh` manages them, stored in Dovy-DB and replicated through the metadata group. They are enforced as Kafka's StandardAuthorizer does with `allow.everyone.if.no.acl.found=true`: a resource no ACL names is open; once ACLs name it, a request needs an ALLOW that matches and no DENY that matches, and READ, WRITE, DELETE and ALTER imply DESCRIBE. Produce, fetch, metadata, list-offsets and topic creation and deletion are checked; `Metadata`, `DescribeCluster` and `DescribeGroups` report the operations the caller is allowed. As clients connect without authentication, every request comes from `User:ANONYMOUS` at its address.
+**TLS.** With `--tls-cert` and `--tls-key` the node's client port speaks TLS 1.3 only (Dovy's own implementation, `net.tls`): clients set `security.protocol=SSL` (or `SASL_SSL`) and trust the certificate's issuer (`ssl.ca.location` for librdkafka, `ssl.truststore.location` for Java). The port is then TLS for every client: a node has one client listener, so an unencrypted client cannot connect to it. Certificates are read at start; to rotate one, replace the files and restart the nodes one at a time ([Rolling upgrades](#rolling-upgrades-works-today)). Client certificates (mutual TLS) are not asked for yet: clients prove who they are with SASL.
 
-**SCRAM credentials (works today).** `DescribeUserScramCredentials` and `AlterUserScramCredentials` keep SCRAM-SHA-256 and SCRAM-SHA-512 credentials per user (4,096 to 16,384 iterations, as Kafka requires), stored and replicated like the ACLs, as `kafka-configs.sh --alter --add-config 'SCRAM-SHA-256=[...]'` sets them.
+**SASL authentication.** With `--sasl`, a connection may send only `ApiVersions`, `SaslHandshake` and `SaslAuthenticate` until it has authenticated; anything else closes it, as Kafka does. Mechanisms:
 
-*Planned:* TLS on every listener, SASL authentication with those SCRAM credentials and with OAUTHBEARER, so that ACLs name real principals.
+| Mechanism | Checked against | Notes |
+|---|---|---|
+| `SCRAM-SHA-256`, `SCRAM-SHA-512` (RFC 5802, 7677) | The user's SCRAM credentials, kept by `AlterUserScramCredentials` | The password never crosses the network; the server proves it knows the credential too |
+| `PLAIN` (RFC 4616) | The same SCRAM credentials: the password is salted and hashed as the credential was, and compared in constant time | The password crosses the network: use it over TLS only (the node warns at start when it is offered without TLS) |
 
-## Monitoring (planned)
+Both `SaslHandshake` versions are answered: version 1 with the messages in `SaslAuthenticate` requests, as current clients do, and version 0 with bare frames, as older ones do. A refused authentication is answered with `SASL_AUTHENTICATION_FAILED` and the connection closed; refusals are counted in the metrics.
 
-Metrics in OpenMetrics format and traces in OpenTelemetry, through Dovy's `metrics` and `otel` packages: produce and fetch rates and latencies, bytes in and out per topic, consumer group lag, Raft leadership changes and replication lag per partition, segments tiered and their upload latency.
+The first administrator comes from the command line, since nothing can authenticate before a credential exists: `--scram-user admin:/etc/dovy-stream/admin.password --super-users User:admin` gives `admin` credentials if it has none (in a cluster, through the metadata group, so every node knows them) and makes it a super user. More users are then added with Kafka's own tool, authenticated as the administrator:
 
-## Rolling upgrades (planned)
+```sh
+kafka-configs.sh --bootstrap-server node1:9092 --command-config admin.properties \
+  --alter --entity-type users --entity-name alice \
+  --add-config 'SCRAM-SHA-512=[iterations=8192,password=alice-secret]'
+```
 
-Nodes are upgraded one at a time. Each binary carries the cluster manifest of Dovy's cluster runtime, so a node refuses calls its build disagrees on instead of misreading them; leadership moves off a node before it stops, so clients see no error.
+**ACLs.** `CreateAcls`, `DescribeAcls` and `DeleteAcls` keep ACLs on topics, groups, the cluster and transactional ids, literal or prefixed, as Kafka's `kafka-acls.sh` manages them, stored in Dovy-DB and replicated through the metadata group. They are enforced as Kafka's StandardAuthorizer does: super users may do everything; a resource no ACL names is open with `--acl-default allow` (the default without SASL, where every client is `User:ANONYMOUS`) and closed with `deny` (the default with SASL); once ACLs name it, a request needs an ALLOW that matches its principal and host and no DENY that matches; READ, WRITE, DELETE and ALTER imply DESCRIBE. Every API checks what Kafka checks:
+
+| Requests | Needs |
+|---|---|
+| `Produce` | WRITE on the topic, and WRITE on the transactional id for a transactional batch |
+| `Fetch`, `OffsetCommit` (each topic), `TxnOffsetCommit` (each topic), `DescribeProducers` | READ on the topic |
+| `Metadata`, `ListOffsets`, `OffsetFetch` (each topic) | DESCRIBE on the topic (topics the caller may not describe are left out) |
+| `CreateTopics`, topics made on first use | CREATE on the cluster or on the topic |
+| `DeleteTopics`, `DeleteRecords` | DELETE on the topic |
+| `CreatePartitions` | ALTER on the topic |
+| `DescribeConfigs`, `AlterConfigs`, `IncrementalAlterConfigs` | DESCRIBE_CONFIGS or ALTER_CONFIGS on the topic, or on the cluster for broker settings |
+| `JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup`, `OffsetCommit` | READ on the group |
+| `FindCoordinator`, `DescribeGroups`, `OffsetFetch`, `ListGroups` | DESCRIBE on the group (`ListGroups` lists every group with DESCRIBE on the cluster, else those the caller may describe) |
+| `DeleteGroups`, `OffsetDelete` | DELETE on the group |
+| `InitProducerId` | WRITE on the transactional id; for an idempotent producer, IDEMPOTENT_WRITE on the cluster or WRITE on any topic (KIP-679) |
+| `AddPartitionsToTxn`, `AddOffsetsToTxn`, `EndTxn`, `TxnOffsetCommit` | WRITE on the transactional id (and WRITE on the topics, READ on the group) |
+| `DescribeTransactions`, `ListTransactions` | DESCRIBE on the transactional id |
+| `DescribeCluster`, `DescribeAcls`, `DescribeUserScramCredentials` | DESCRIBE on the cluster |
+| `CreateAcls`, `DeleteAcls`, `AlterUserScramCredentials`, `ElectLeaders` | ALTER on the cluster |
+
+**Between the nodes.** The cluster port (`--cluster`) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach. *Planned:* TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.
+
+## Monitoring (works today)
+
+`--metrics HOST:PORT` serves the node's metrics at `/metrics` in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. `StreamServer.metricsText()` gives the same text to a program that embeds the broker.
+
+| Metric | Type | What |
+|---|---|---|
+| `dovystream_request_seconds{api}` | histogram | Time to answer each request, by API (buckets from 100 µs to 10 s): `rate(..._count)` is the request rate, `histogram_quantile` the latency percentiles |
+| `dovystream_request_bytes_in_total{api}`, `dovystream_request_bytes_out_total{api}` | counter | Bytes read and written, by API: `Produce` in is what producers send, `Fetch` out what consumers and followers read |
+| `dovystream_connections`, `dovystream_connections_accepted_total` | gauge, counter | Client connections open now, and accepted since start |
+| `dovystream_sasl_authentication_failures_total` | counter | Authentications refused: a rise is a misconfigured client or someone guessing passwords |
+| `dovystream_topics`, `dovystream_partitions` | gauge | What the cluster holds |
+| `dovystream_partitions_led` | gauge | Partitions this node leads: summed over the nodes, every partition once; uneven across nodes until leadership moves |
+| `dovystream_partitions_offline` | gauge | Partitions with no known leader: anything above 0 for more than an election (a second or two) needs attention |
+| `dovystream_raft_log_bytes` | gauge | Raft log entries the node's partitions hold until their next snapshot, against `raftLogBudget` (256 MiB) |
+| `dovystream_metadata_leader` | gauge | 1 on the node that leads the metadata and coordinates groups and transactions |
+| `dovystream_consumer_group_lag{group,topic,partition}` | gauge | On the coordinator: records between a group's committed offset and the end of the partition |
+
+Alerts worth having: `dovystream_partitions_offline > 0` for a minute; the sum of `dovystream_metadata_leader` over the nodes not 1; consumer lag growing for ten minutes; the 99th percentile of `Produce` latency above what producers' `request.timeout.ms` allows; `up == 0` for a node. *Planned:* traces in OpenTelemetry through Dovy's `otel` package, and per-topic byte rates.
+
+## Rolling upgrades (works today)
+
+Upgrade, restart or move a node one at a time:
+
+1. Send the node `SIGTERM` (`systemctl stop`, `kubectl delete pod`, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or `--drain-timeout` passes, closes its connections and syncs its database. Clients see `NOT_LEADER_OR_FOLLOWER`, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second `SIGTERM` stops it at once.
+2. Replace the binary and start the node again with the same `--data`, `--node-id` and `--cluster`. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within `--reassign-after` (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere.
+3. Wait until `dovystream_partitions_offline` is 0 on every node before the next one.
+
+Nodes of two releases run side by side while the upgrade goes through the cluster. What they exchange is Raft's messages and the commands of the metadata and partition groups, encoded with `encoding.binary`; a release adds a new command only at the end of its enum and never changes one that exists, so an older node reads every command it knows. A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes. Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.
 
 ## Capacity
 

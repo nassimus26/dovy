@@ -8,6 +8,8 @@
 // Home, End, Page Up and Page Down move a slider, arrows move the choice
 // of a radio group or tab list, Enter follows a link.
 
+import time.{Date}
+
 internal const C_SWITCH: u8 = 1
 internal const C_SLIDER: u8 = 2
 internal const C_RADIO: u8 = 3
@@ -29,6 +31,28 @@ internal class ControlProps(
     internal var step: f64 = 0
     internal var fixed: f64 = 0
     internal var onClick: (() -> Unit)? = null
+    // A select or menu button: whether its popup is open, and its options.
+    internal var popupOpen: State<Bool>? = null
+    internal var options: List<String> = []
+    // A menu item: chosen in its select, and the keys shown at its end.
+    internal var checkedItem: Bool = false
+    internal var hint: String = ""
+    // Widgets (widgets.dovy).
+    internal var flagged: Bool = false
+    internal var icon: Icons? = null
+    internal var tint: Color? = null
+    internal var picture: Image? = null
+    // A canvas: what it draws.
+    internal var draw: ((CanvasArea) -> List<Op>)? = null
+    // A table row: what Enter runs.
+    internal var onOpen: (() -> Unit)? = null
+    // A date picker: its date, its range and the day its popup shows; a
+    // day: whether it is today.
+    internal var date: State<Date?>? = null
+    internal var from: Date? = null
+    internal var until: Date? = null
+    internal var viewed: State<Int>? = null
+    internal var today: Bool = false
 }
 
 // Emits a control of `style` at the cursor, its record made or updated.
@@ -56,6 +80,7 @@ internal fun control(
 }
 
 /// An on and off switch bound two ways to `value`.
+@Component
 pub fun Switch(
     value: State<Bool>,
     label: String,
@@ -69,6 +94,7 @@ pub fun Switch(
 
 /// A value between `min` and `max`, moved by `step` (a hundredth of the
 /// range when 0), bound two ways to `value`.
+@Component
 pub fun Slider(
     value: State<f64>,
     label: String,
@@ -88,6 +114,7 @@ pub fun Slider(
 
 /// One choice among `options`, bound two ways to the index `selected`;
 /// one Tab stop, arrows move the choice.
+@Component
 pub fun RadioGroup(
     selected: State<Int>,
     options: List<String>,
@@ -96,7 +123,7 @@ pub fun RadioGroup(
     modifier: Modifier = Modifier.NONE,
     @CallSite site: Int = 0,
 ) {
-    let m = Modifier.role(Role.RadioGroup).add(Modifier.label(label)).add(modifier)
+    let m = Modifier.role(Role.RadioGroup).add(Modifier.label(label)).add(Modifier.component("RadioGroup")).add(modifier)
     line(K_COLUMN, 4.dp, Align.Start, m, site, {
         var i = 0
         for o in options {
@@ -109,6 +136,7 @@ pub fun RadioGroup(
 }
 
 /// How far a task has gone, from 0 to 1; `null` while that is not known.
+@Component
 pub fun ProgressBar(
     value: f64?,
     label: String,
@@ -122,6 +150,7 @@ pub fun ProgressBar(
 /// Tabs over panels: the titles in a row, one Tab stop with arrows that
 /// choose (bound two ways to `selected`), and the chosen panel under them,
 /// built by `content`. A panel not chosen is not built.
+@Component
 pub fun Tabs(
     selected: State<Int>,
     titles: List<String>,
@@ -129,7 +158,7 @@ pub fun Tabs(
     @CallSite site: Int = 0,
     content: (Int) -> Unit,
 ) {
-    line(K_COLUMN, 0.dp, Align.Start, modifier, site, {
+    line(K_COLUMN, 0.dp, Align.Start, Modifier.component("Tabs") + modifier, site, {
         line(K_ROW, 0.dp, Align.Start, Modifier.role(Role.Tabs), site, {
             var i = 0
             for t in titles {
@@ -149,6 +178,7 @@ pub fun Tabs(
 }
 
 /// A link: text that runs `onClick` when followed, by pointer or Enter.
+@Component
 pub fun Link(
     text: String,
     modifier: Modifier = Modifier.NONE,
@@ -166,16 +196,36 @@ extend Window {
         C_RADIO    -> Role.Radio
         C_PROGRESS -> Role.ProgressBar
         C_TAB      -> Role.Tab
+        C_SELECT   -> Role.ComboBox
+        C_MENU_BUTTON -> Role.Button
+        C_MENU_ITEM -> Role.MenuItem
+        C_DATE     -> Role.ComboBox
+        C_DAY      -> Role.Cell
+        C_DAY_NAV  -> Role.Button
+        C_DAY_NAME -> Role.ColumnHeader
+        C_NAV_ITEM -> Role.Tab
+        C_CHIP     -> Role.Checkbox
+        C_ICON_BUTTON -> Role.Button
+        C_DIVIDER  -> Role.Separator
+        C_DIVIDER_LINE -> Role.Separator
+        C_BADGE    -> Role.Text
+        C_AVATAR   -> Role.Image
+        C_SPINNER  -> Role.ProgressBar
+        C_ICON     -> Role.None
+        C_PICTURE  -> Role.Image
+        C_CANVAS   -> Role.Image
+        C_TABLE_ROW -> Role.Row
+        C_TABLE_HEAD -> Role.ColumnHeader
         else       -> Role.Link
     }
 
     // Whether a control is on: a switch on, a radio or tab chosen.
     internal fun controlChecked(e: u32): Bool? {
         let p = controls.get(arena.props[Int(e)])
-        if p.style == C_SWITCH {
+        if p.style == C_SWITCH or p.style == C_CHIP {
             return (p.flag ?? fail("a switch without state")).peek()
         }
-        if p.style == C_RADIO or p.style == C_TAB {
+        if p.style == C_RADIO or p.style == C_TAB or p.style == C_NAV_ITEM {
             return (p.choice ?? fail("a choice without state")).peek() == p.index
         }
         return null
@@ -236,14 +286,24 @@ extend Window {
     internal fun activateControl(e: u32) {
         let p = controls.get(arena.props[Int(e)])
         focusElement(e, false)
-        if p.style == C_SWITCH {
+        if p.style == C_SWITCH or p.style == C_CHIP {
             let f = p.flag ?? return
             f.value = not f.peek()
-        } else if p.style == C_RADIO or p.style == C_TAB {
+        } else if p.style == C_RADIO or p.style == C_TAB or p.style == C_NAV_ITEM {
             (p.choice ?? return).value = p.index
-        } else if p.style == C_LINK {
+        } else if p.style == C_LINK or p.style == C_MENU_ITEM or p.style == C_DAY or p.style == C_DAY_NAV or p.style == C_ICON_BUTTON {
             let action = p.onClick ?? return
             inWindow(action)
+        } else if p.style >= C_TABLE_ROW {
+            self.activateTablePart(e, p)
+        } else if p.style == C_SELECT or p.style == C_MENU_BUTTON or p.style == C_DATE {
+            if p.popupOpen?.peek() ?? false {
+                openStateOf(self, p).value = false
+            } else if p.style == C_DATE {
+                self.openDatePicker(e, p)
+            } else {
+                self.openPopupOf(e)
+            }
         }
     }
 
@@ -258,6 +318,15 @@ extend Window {
                 activateControl(e)
                 return true
             }
+        }
+        if p.style >= C_TABLE_ROW {
+            return self.tableKey(e, p, k)
+        }
+        if p.style >= C_DIVIDER_LINE {
+            return false
+        }
+        if p.style >= C_SELECT {
+            return self.popupKey(e, p, k, false)
         }
         if p.style == C_LINK and k == Key.Enter {
             activateControl(e)
@@ -307,9 +376,18 @@ extend Window {
 
     internal fun measureControl(e: u32, c: Constraints): Size {
         let p = controls.get(arena.props[Int(e)])
+        if p.style >= C_TABLE_ROW {
+            return self.measureTablePart(e, p, c)
+        }
+        if p.style >= C_DIVIDER_LINE {
+            return self.measureWidget(p, c)
+        }
+        if p.style >= C_SELECT {
+            return self.measurePopupControl(p, c)
+        }
         let s = textSize(p.label, 14, INF)
         return match p.style {
-            C_SWITCH   -> Size(c.clampW(36 + 8 + s.w), c.clampH(max(24, s.h)))
+            C_SWITCH   -> Size(c.clampW(40 + 10 + s.w), c.clampH(max(24, s.h)))
             C_SLIDER   -> Size(c.clampW(200), c.clampH(24))
             C_RADIO    -> Size(c.clampW(24 + 8 + s.w), c.clampH(max(24, s.h)))
             C_PROGRESS -> Size(c.clampW(200), c.clampH(8))
@@ -322,74 +400,79 @@ extend Window {
         let p = controls.get(arena.props[Int(e)])
         let pal = palette()
         let enabled = isEnabled(e)
-        let ink = if enabled then pal.ink else pal.line
+        let ink = if enabled then pal.ink else pal.muted
         let label = labelOf(e) ?? p.label
-        let textY = b.y + (b.h - 17.5) / 2
-        if p.style == C_SWITCH {
+        let textY = b.y + ((b.h - 17.5) / 2).floor()
+        if p.style >= C_TABLE_ROW {
+            self.paintTablePart(e, p, b, &ops)
+        } else if p.style >= C_DIVIDER_LINE {
+            self.paintWidget(e, p, b, &ops)
+        } else if p.style >= C_SELECT {
+            self.paintPopupControl(e, p, b, &ops)
+        } else if p.style == C_SWITCH {
             let on = controlChecked(e) ?? false
-            let track = Rect(b.x, b.y + (b.h - 20) / 2, 36, 20)
-            ops.add(Op.Fill(track, if on and enabled then pal.accent else pal.line))
-            let knob = Rect(if on then track.x + 18 else track.x + 2, track.y + 2, 16, 16)
-            ops.add(Op.Fill(knob, pal.paper))
-            ops.add(Op.Glyphs(b.x + 44, textY, label, 14, ink))
+            let track = Rect(b.x, b.y + ((b.h - 22) / 2).floor(), 40, 22)
+            ops.add(Op.Round(track, 11, if on and enabled then pal.accent else pal.line))
+            let knob = Rect(if on then track.x + 20 else track.x + 2, track.y + 2, 18, 18)
+            ops.add(Op.Shadow(knob, 9, 2, pal.shadow))
+            ops.add(Op.Round(knob, 9, pal.onAccent))
+            ops.add(Op.Glyphs(b.x + 50, textY, label, 14, ink))
         } else if p.style == C_SLIDER {
             let v = controlValue(e) ?? 0
             let span = p.high - p.low
             let t = f32(if span > 0 then (v - p.low) / span else 0)
-            let trackY = b.y + b.h / 2 - 2
-            ops.add(Op.Fill(Rect(b.x, trackY, b.w, 4), pal.line))
-            let filled = (b.w - 16) * t
-            ops.add(
-                Op.Fill(
-                    Rect(b.x, trackY, filled + 8, 4),
-                    if enabled then pal.accent else pal.muted,
-                ),
-            )
-            ops.add(
-                Op.Fill(
-                    Rect(b.x + filled, b.y + b.h / 2 - 8, 16, 16),
-                    if enabled then pal.accent else pal.muted,
-                ),
-            )
+            let trackY = (b.y + b.h / 2 - 2).floor()
+            ops.add(Op.Round(Rect(b.x, trackY, b.w, 4), 2, pal.surface))
+            let filled = ((b.w - 18) * t).round()
+            let tint = if enabled then pal.accent else pal.muted
+            ops.add(Op.Round(Rect(b.x, trackY, filled + 9, 4), 2, tint))
+            let thumb = Rect(b.x + filled, (b.y + b.h / 2 - 9).floor(), 18, 18)
+            ops.add(Op.Shadow(thumb, 9, 3, pal.shadow))
+            ops.add(Op.Round(thumb, 9, pal.paper))
+            ops.add(Op.RoundStroke(thumb, 9, tint, 2))
         } else if p.style == C_RADIO {
             let chosen = controlChecked(e) ?? false
-            let box = Rect(b.x + 4, b.y + (b.h - 16) / 2, 16, 16)
-            ops.add(Op.Fill(box, pal.paper))
-            ops.add(Op.Stroke(box, if chosen then pal.accent else pal.line, 2))
+            let box = Rect(b.x + 3, b.y + ((b.h - 18) / 2).floor(), 18, 18)
+            let tint = if enabled then pal.accent else pal.line
+            ops.add(Op.Round(box, 9, pal.paper))
+            ops.add(Op.RoundStroke(box, 9, if chosen then tint else pal.line, if chosen then 2 else 1.5))
             if chosen {
-                ops.add(
-                    Op.Fill(
-                        Rect(box.x + 4, box.y + 4, 8, 8),
-                        if enabled then pal.accent else pal.line,
-                    ),
-                )
+                ops.add(Op.Round(Rect(box.x + 5, box.y + 5, 8, 8), 4, tint))
             }
             ops.add(Op.Glyphs(b.x + 32, textY, label, 14, ink))
         } else if p.style == C_PROGRESS {
-            ops.add(Op.Fill(b, pal.surface))
+            let r = b.h / 2
+            ops.add(Op.Round(b, r, pal.surface))
             if p.fixed >= 0 {
-                ops.add(Op.Fill(Rect(b.x, b.y, b.w * f32(p.fixed), b.h), pal.accent))
+                let w = (b.w * f32(p.fixed)).round()
+                if w > 0 {
+                    ops.add(Op.Round(Rect(b.x, b.y, max(w, b.h), b.h), r, pal.accent))
+                }
             } else {
-                ops.add(Op.Fill(Rect(b.x + b.w * 0.35, b.y, b.w * 0.3, b.h), pal.accent))
+                ops.add(Op.Round(Rect(b.x + (b.w * 0.35).round(), b.y, (b.w * 0.3).round(), b.h), r, pal.accent))
             }
         } else if p.style == C_TAB {
             let chosen = controlChecked(e) ?? false
-            let s = textSize(label, 14, INF)
+            let weight = if chosen then Weight.SemiBold else Weight.Regular
+            let s = textSize(label, 14, INF, weight)
             ops.add(
-                Op.Glyphs(
-                    b.x + (b.w - s.w) / 2,
+                Op.Text(
+                    b.x + ((b.w - s.w) / 2).floor(),
                     textY,
                     label,
                     14,
+                    weight,
                     if chosen then pal.ink else pal.muted,
                 ),
             )
             if chosen {
-                ops.add(Op.Fill(Rect(b.x, b.y + b.h - 2, b.w, 2), pal.accent))
+                ops.add(Op.Round(Rect(b.x + 8, b.y + b.h - 3, b.w - 16, 3), 1.5, pal.accent))
             }
         } else {
             ops.add(Op.Glyphs(b.x, textY, label, 14, pal.accent))
-            ops.add(Op.Fill(Rect(b.x, textY + 16, b.w, 1), pal.accent))
+            if hovered == e {
+                ops.add(Op.Fill(Rect(b.x, textY + 16, b.w, 1), pal.accent))
+            }
         }
     }
 }

@@ -8,5 +8,7 @@
 [package]
 name = "postgres"
 version = "0.1.0"
+description = "PostgreSQL driver for std/sql, also used for Dovy-DB"
+keywords = ["database", "postgres", "sql", "driver"]
 license = "MIT OR Apache-2.0"
 

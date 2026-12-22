@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `image` package: PNG files of every kind read (palette, interlaced,
+// RGBA, 16-bit gray, 1-bit), each giving the pixels PIL gives (their sums
+// printed); baseline JPEG files (4:2:0, 4:2:2 with restart markers, gray)
+// within two steps of libjpeg's pixels; PNG written and read back;
+// conversions, crops, resizing and tensors.
+
+import image.{Image, decode, decodePng, encodePng, resize, Filter}
+import tensor.{Tensor, tensor}
+
+const PAL_PNG: String = "iVBORw0KGgoAAAANSUhEUgAAAA0AAAAJBAMAAAAbVLtZAAAAGFBMVEWlx8O4hbQyx4wsh1+zTJmvEHo3SEw0DiSH0n8xAAAARElEQVR4nAXBwQnDMBAAMNn431UCHS5bZZNARzBdwEe/Te4itZ2c/p2aGPGKClevyJ/7M062Y9Pe5FSDldUMyzfpi8QDSX4cYh1SvksAAAAASUVORK5CYII="
+
+const RGBI_PNG: String = "iVBORw0KGgoAAAANSUhEUgAAAA0AAAAJCAMAAAGpo2bOAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAFiUExURQoSACUADS0ANh4AIFAAHUMAJVwdO44PS4oAWccAjM8UasoHju0KpQA2ECsNETwIDDElHWIRMGEyZYgPPpUneHoAdaEXm6wchMQth9gEkwBBHg8iODcmGS4gUk02QV9SS4IYXJ5MXKxKf6NSqsgviusorO4mqg4+MS1cPCNtMDBZVzQ8ZnNZgmpGhmk+b5E8oL9Jf8o5r71rwP9Y0AB+HABjTSWAaDNnXlRqbnp6am1mbWd9io9zn8VywsJhq+5xsPd/sgCSOwltOzuabj1xXU2kZmGGgnWTd6GcrIqDpZ9sxKCWsNl9wP2F9ACgRBCEZRy3Vi+Ghk6bm2S9nXeiipCztJKExI+0rbKQ0r+Twf+R1wanciOzYh3LcCzHbF24qVC1sn6hn2fQsIfK2ZO9x8vW39+x7uPK3AC8hBTXcwrrlhzfkkTXsmTXtn3ZyYjfwp3e55vP4LTi/b69/+TmE////3ZWLEQAAAABYktHRHWoapj7AAAAB3RJTUUH6gwUAhQimcr9UgAAAJBJREFUCNdjYOBgyChgYOFhyClhMLGwcWBgYuNiMLOyY8jKK2KQkpFTUFJRY/ALCAoJi4hiYGRmZefkZpCWlVdUVmUwNbe0trVn8A8MDg2PZMjMzs0vLGbg5eMXEBQSFhEVE5eQZFDX0NTS1tHV0zcwNDJmcHRydnF1c/fw9PL28WWIjomNi09ITEpOSU1LBwAgBxqDALzPwgAAAABJRU5ErkJggg=="
+
+const RGBA_PNG: String = "iVBORw0KGgoAAAANSUhEUgAAAA0AAAAJCAYAAADpeqZqAAABh0lEQVR4nAXBC2/SUACA0Y+2tKUW6KVAB5THKEW3bKgYYkI0mTMx/n4XNZnZkmXIQ5BHMQzugHpOwspBZZ4WJmdixR/R5SDWmKJULYpu5Ij9KiM+8k6Y+XvxvG6JQPWEsmk56GmNrPkDNzyQEy617hUXkYpxcskSn1svy51ZRrZ3TOUcjRcZBoUytvbAQfaYhgty/hA5rJEKB3SDgCczi3+3INg1UZtHtMzBpdbXmAmP9CzJ6DGkbfiMOxqjaMKr4ymd+DuK9YZvHwTXfx206GrKzW+f0L1AlRsaHRPDGSPTKtKrctzE6PFntosJb/Ul25cRCvk6KWtOsaxjWTG7/paRfYJ5adGvN3l2dG6lwn0vydR20PVrFDIpDO+ch+qYqHBG4qmH+r6CknVZeCZmos7y64ScbDIsJlDsRzTd6OC+XiLzZQ6fhmRXAbNtinKs8LO6p+EVsNcqpS9p8r98BqU5mizkWFUSbPIB8b89IydFA424dc6pvqMQZzgmDSZ2lbWt0PZD/gNVh4Q7USGeSQAAAABJRU5ErkJggg=="
+
+const G16_PNG: String = "iVBORw0KGgoAAAANSUhEUgAAAA0AAAAJEAAAAACcgSX1AAAAyklEQVR4nAXByQ7CIBAAUAtT2jICpUvAYOTkwWj8/2/qrYsSqojvFVLmXFUxSpmSc00TgrWIn49SZBiaBsC5rns+GRvHnAFS6vttg7pOCfFw0FqpGMfxfK6qdeVcCAC43xlLaZ7bltJp0rosEZ1DBO/fb2u3zZi+B1CqrodhWbRGBKW+X2NS8j6Ey8XaaZpnYwgRAjgnpCyFKIrrdV05Z8z7facUABBPJynbVogQAABut31/PJZFSjgeu06I3w+Rc0TGOH+9KM05xj8GJ0ZCdnvSBAAAAABJRU5ErkJggg=="
+
+const BW_PNG: String = "iVBORw0KGgoAAAANSUhEUgAAAA0AAAAJAQAAAADBAZvHAAAAJElEQVR4nGNgUGBk5WYQuMDo+phBawPjqn+M2r4Mq24wbZUAAFB3B4g4LrTAAAAAAElFTkSuQmCC"
+
+const C420_JPG: String = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAJAA0DASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDz3wj8Mt8iyCMKzYwZF4B3449sDp6H616n4f8AhfHJZAPDcxbQNoUMOMY9+4Peuo8Efdg/65ivQE6D6H/0Jqwx2dTybLKuNUebk5dL2veSjvZ977Hn8BcZ5hNJX7/gf//Z"
+
+const RST_JPG: String = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAJAA0DASEAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/90ABAAB/9oADAMBAAIRAxEAPwDz3wj8Mt8iyCMKzYwZF4B3449sDp6H616n4f8AhfHJZAPDcxbQNoUMOMY9+4PevUy3Eckb/n/wzfke9wLxbFpJtbf1/Xe5/9DufBH3YP8ArmK9AToPof8A0Jq+d4u/5JvE/wDbn/pyJ8F4f9P+3v1P/9k="
+
+const GRAY_JPG: String = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/wAALCAAJAA0BAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APEfh1+zJ5syTLCqSNtw06fKG8wjjpwQDwOcN9TX0V4Q/ZgiudMAlt7y3CBQgjDqMYx6knkHv+ua9D+Fv3LT/rkv9a9ri6L9D/6G9f/Z"
+
+const C420_JPG_PIXELS: String = "BwcHIRgbIgsVKwEVPwYmSgAodhVIgQxQhwBerA2DwRCSzhCW1w+WHSkfEhQPFQgPPiIxRRczby9UZxFAnTN1hQRhqhaGthOKzBqW0xSVGz0iCyYTKjQzLiYxTTRHdEllbSxWjjl0qj6TxkipvDCT1Tqi2DChCkgZIlg2M1lONktOPkFIcWBwakVmekByjj6FslGitEOT5GS59WXEDWwqFGs4NHxmN2xmS25oZnV4a2N4iW+Wo3Srunq3tWWi13e26njAEotEAGkuNp1/HXRhVJiDZ5WIcYmNnJ61g3SbnX2utYO21ZDG857VBphXAY9XJamBJpx8Pp98cbyea56PlrW3i5uymJa+t57XuY7G3J/LB65pD7RyJcSML7+OScCWVLORarKah7y0mcHNpbrZ0tD/yrTY8M7FBbxpG9KAJ9yNMdaSS9OlaNe3g9jBlNfOo9zlpMrhyNn3xsa64Ndw"
+
+const RST_JPG_PIXELS: String = "CAUQHxYnHQooKQAlTAAmVgAmbxhPdhFVgABTqxFvwRZ20ROB2g6THC0LFhYAIwUAThwnSxQxcytbbwlSpiuGhAJsqRWPvQyY1xCn4QqlFzw1DiMeNzAoOyIlTzRDdElkcixIlDpep0ZxxU6Owi+K4DSg6CqYA0gsGlpAKF9IME9JQj1TdFuCXEpyaEh6hEKJrlKptD+o5V/Q9mLQCWlDD2pJLX5rNG1kUmpqa3J6Xmp6eniQmnqfuH6nuGeS23in7HmyD4tMAGYySpV2MW1UWJh1Z5d9dYeJoJyzg3WYnn2svn664ofX/4/+A55CBpFAOKRmOpZnQp55cLuma5udl7LDiJy1l5i3u5/HwYy645vLBK10DrN5I8aFMb6KU7mhV6+hWLqjcMe0j8jBor7Jz9Xvxrba6MvnAL5wEtWGFuSRIN6WQ9enYtm5ed3FidzSm+Dnms7mu93/vcy5399J"
+
+const GRAY_JPG_PIXELS: String = "DAoYDB8VNjs1SVhVXiMcEx8sRDpQMFdOY1coHDItQFc8am9xcGlzME9IREZiUk9fdmqPmkZEZlZhe2x5gpWIoqdhSHdkgHaHnIeHnJq2ZVx+a4KmlaiVop2tu3R9jYygkZSutrfVw9h9kZ6bqLC8wszB18XO"
+
+fun bytesOf(text: String): Bytes = Bytes.fromBase64(text) ?? fail("bad base64")
+
+// The sum of the bytes, and a sum that depends on where each sits.
+fun sums(img: Image): String {
+    var s = 0
+    var m = 0
+    for i in 0..<img.data.count {
+        s += Int(img.data[i])
+        m += (Int(img.data[i]) * i) % 7
+    }
+    return "${img.width}x${img.height}x${img.channels} $s $m"
+}
+
+// The largest difference from libjpeg's pixels.
+fun worst(img: Image, pixels: String): Int {
+    let want = bytesOf(pixels).toList()
+    if want.count != img.data.count {
+        return 999
+    }
+    var w = 0
+    for i in 0..<want.count {
+        let d = Int(want[i]) - Int(img.data[i])
+        w = max(w, if d < 0 then -d else d)
+    }
+    return w
+}
+
+fun main() {
+    for (name, file) in [("palette", PAL_PNG), ("interlaced", RGBI_PNG), ("rgba", RGBA_PNG), ("16-bit gray", G16_PNG), ("1-bit", BW_PNG)] {
+        let img = decode(bytesOf(file)).ok() ?? fail("$name does not decode")
+        print("$name: ${sums(img)}")
+        let again = decodePng(encodePng(img)).ok() ?? fail("$name does not read back")
+        print("  written and read back: ${again.data == img.data}")
+    }
+    for (name, file, pixels) in [("4:2:0", C420_JPG, C420_JPG_PIXELS), ("4:2:2 restarts", RST_JPG, RST_JPG_PIXELS), ("gray", GRAY_JPG, GRAY_JPG_PIXELS)] {
+        let img = decode(bytesOf(file)).ok() ?? fail("$name does not decode")
+        print("jpeg $name: ${img.width}x${img.height}x${img.channels}, within 2 of libjpeg: ${worst(img, pixels) <= 2}")
+    }
+    match decode(bytesOf("AAECAw==")) {
+        Ok(_) -> print("decoded garbage")
+        Err(e) -> print(e.message)
+    }
+    var cut = bytesOf(RGBA_PNG).toList()
+    cut = cut.slice(0, 60)
+    match decode(Bytes.of(cut)) {
+        Ok(_) -> print("decoded a cut file")
+        Err(e) -> print(e.message)
+    }
+
+    // Building, converting, cropping.
+    var img = Image.blank(4, 2, 3)
+    img.put(0, 0, 0, 255)
+    img.put(3, 1, 2, 90)
+    print(img.converted(1).data)
+    print(img.converted(4).at(3, 1, 3))
+    print(img.cropped(2, 1, 2, 1).data)
+    print(img.flippedHorizontally().at(3, 0, 0))
+
+    // Resizing: 2 × 1 to 4 × 1 and back.
+    var line = Image.blank(2, 1, 1)
+    line.put(0, 0, 0, 0)
+    line.put(1, 0, 0, 200)
+    print(resize(line, 4, 1, Filter.Nearest).data)
+    print(resize(line, 4, 1).data)
+    print(resize(resize(line, 4, 1, Filter.Nearest), 2, 1, Filter.Area).data)
+    print(resize(line, 1, 1, Filter.Area).data)
+
+    // Tensors, channels last and first.
+    let t = img.toTensor()
+    print(t.shape)
+    print(img.toTensor(channelsFirst = true).shape)
+    print(Image.fromTensor(t).data == img.data)
+    print(Image.fromTensor(img.toTensor(channelsFirst = true), channelsFirst = true).data == img.data)
+    print(Image.fromTensor(tensor([f32(-0.5), f32(0.5), f32(2)], [1, 3, 1])).data)
+}

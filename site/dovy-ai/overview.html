@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy-AI is a deep-learning stack written in Dovy and compiled ahead of time. Tensors, kernels, automatic differentiation, layers and optimizers are Dovy code, so a model is an ordinary program: type-checked, optimized with the rest of the code, and shipped as one native binary with no Python runt…">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/overview.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -76,6 +81,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
 </ul>
@@ -99,16 +106,20 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Overview</h1>
 <p class="hero-lead">Dovy-AI is a deep-learning stack written in Dovy and compiled ahead of time. Tensors, kernels, automatic differentiation, layers and optimizers are Dovy code, so a model is an ordinary program: type-checked, optimized with the rest of the code, and shipped as one native binary with no Python runtime behind it. It is not a wrapper around PyTorch.</p>
 </header>
-<div class="note"><strong>Status.</strong> About 43% done (step 5.4 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>). Training on the CPU works and is tested; GPU kernels and MLIR fusion are next. See <a href="status.html">Status</a>.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status.</strong> About 49% done (step 5.4 of the <a href="../spec/roadmap.html">roadmap</a>). Training on the CPU works and is tested; GPU kernels and MLIR fusion are next. See <a href="status.html">Status</a>.</p>
+</div>
+</details>
 <h2 id="the-parts">The parts</h2>
 <div class="table"><table>
 <tr><th>Package</th><th>What it gives</th><th>Status</th></tr>
@@ -116,6 +127,7 @@
 <tr><td><code>math.diff</code></td><td><code>@Differentiable</code> and the gradients the compiler writes: <code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>, <code>jvp</code>, <code>jacobian</code>, <code>valueAndStep</code></td><td>Works</td></tr>
 <tr><td><code>ml</code></td><td>Layers, losses, optimizers, schedules, clipping, mixed precision, data loading on fibers, safetensors checkpoints under PyTorch's names, data-parallel training</td><td>Works on the CPU</td></tr>
 <tr><td><code>ml.distributed</code></td><td>Data-parallel training across a cluster's machines over remote tasks</td><td>Works</td></tr>
+<tr><td><code>ml.cluster</code></td><td><code>DataParallel</code>, the trainer for a cluster: all nodes at once, lost nodes' rows run again, joining nodes used, checkpoint and resume</td><td>Works</td></tr>
 <tr><td><code>gpu</code></td><td><code>@Kernel</code> for CUDA and Metal through MLIR; Dovy's own matrix-product, attention and normalization kernels</td><td>Planned</td></tr>
 <tr><td><code>learn</code></td><td>Classical machine learning for scikit-learn users</td><td>Works</td></tr>
 <tr><td><code>python.*</code></td><td>Typed bindings to NumPy, pandas, Polars, matplotlib, SciPy, ONNX, OpenCV and more</td><td>Most work today (<a href="../docs/23-data-science-libraries.html">Data science libraries</a>)</td></tr>
@@ -148,12 +160,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

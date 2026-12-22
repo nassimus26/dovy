@@ -1,0 +1,465 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `SharedLog`: the Raft logs of every group a node runs, in one file
+// (29.9). A node running many groups (a broker's partitions, a
+// database's ranges) syncs that one file once per round instead of each
+// group's own: one fsync makes every group's new entries durable, as
+// TiKV's raft-engine and Kafka's KRaft log do.
+//
+// - `<dir>/shared.log` holds records framed as in `FileLog` (length and
+//   CRC-32C, then the payload). A payload is the group, in 8 bytes, then
+//   a `FileLog` record (entries or hard state), or a reset (the group's
+//   log was replaced by its snapshot) or a drop (the group was erased).
+// - Each group keeps its snapshot in `<dir>/group-<g>/snapshot`, written
+//   as `FileLog` writes it. Opening loads a group's snapshot when the
+//   shared file first names it, then replays its records, up to the
+//   first torn or corrupt record of the file.
+// - When the file has grown past `rewriteBytes` and four times what it
+//   held after the last rewrite, it is written again from what the
+//   groups hold (compacted logs leave little), into a fresh file put in
+//   place by a rename. The groups' logs are taken as they are then, and
+//   a task beside the Raft loop writes them to `<dir>/shared.log.rewrite`
+//   while the loop goes on appending to the old file; once it is done,
+//   what was appended meanwhile is copied after it (by another task while
+//   that is more than `CATCH_UP_BYTES`, then by the loop), and the new
+//   file replaces the old. Records keep their order: everything appended
+//   after the logs were taken comes after them in the new file. A rewrite
+//   in the loop itself held it for up to a second at a time on a busy
+//   Dovy-Stream node, long enough for its followers to stand for election
+//   and for the cluster to count the node as lost.
+// - A group directory still holding a log of its own (`FileLog`, before
+//   this file existed) is moved into the shared file the first time the
+//   group is opened, then its own log is removed.
+//
+// A write that fails fails the program, as with `FileLog`.
+
+import fs
+import fs.{File, IoError, IoErrorKind, DataSync}
+
+internal const RECORD_RESET = 3
+internal const RECORD_DROP = 4
+
+// Past this many bytes appended while a rewrite ran, another task copies
+// them to the new file before the loop copies the rest and swaps.
+internal const CATCH_UP_BYTES = 4194304
+
+// A rewrite under way: the new file's path, how much of the old file it
+// holds the equivalent of (what was there when the logs were taken, then
+// what each catch-up copied), and the answer of the task working on it:
+// its error, or null once it is done.
+internal class Rewrite(pub path: String, pub var from: Int, pub var done: Channel<String?>)
+
+// One group's log as a rewrite takes it.
+internal value TakenLog(pub group: Int, pub state: HardState, pub entries: List<Entry>)
+
+pub class SharedLog(pub dir: String, internal var file: File, internal var size: Int, internal rewriteBytes: Int) {
+    internal var groups = Map<Int, MemoryLog>()
+    internal var rewritten = 0
+    internal var rewriting: Rewrite? = null
+    internal let rewriteScope = TaskScope()
+    // Files replaced by a swap, closed at the next `dataSync`.
+    internal var retired = List<File>()
+
+    // Opens the shared log in `dir`, creating the directory if needed,
+    // and replays it.
+    pub static fun open(dir: String, rewriteBytes: Int = 67108864): Result<SharedLog, IoError> {
+        if not fs.exists(dir) {
+            fs.createDir(dir, parents = true)?
+            let up = parentDir(dir)
+            fs.syncDir(if up == "" then "." else up)?
+        }
+        let path = "$dir/shared.log"
+        // A rewrite the program did not finish. Before the old file was
+        // moved aside the new one may be partial, and the old one is whole;
+        // after it, the new one is whole (it was synced first).
+        if not fs.exists(path) {
+            if fs.exists("$path.rewrite") {
+                fs.rename("$path.rewrite", path)?
+            } else if fs.exists("$path.old") {
+                fs.rename("$path.old", path)?
+            }
+            fs.syncDir(dir)?
+        }
+        for leftover in ["$path.rewrite", "$path.old"] {
+            if fs.exists(leftover) {
+                fs.remove(leftover)?
+            }
+        }
+        var mems = Map<Int, MemoryLog>()
+        if fs.exists(path) {
+            for record in readRecords(fs.readBytes(path)?) {
+                if record.count < 9 {
+                    continue
+                }
+                let g = fixedAt(record, 0, 8)
+                let kind = Int(record[8])
+                if kind == RECORD_DROP {
+                    _ = mems.remove(g)
+                    continue
+                }
+                var mem = mems[g]
+                if mem == null or kind == RECORD_RESET {
+                    let m = MemoryLog()
+                    let snap = loadSnapshot(groupDir(dir, g))?
+                    if snap != null {
+                        m.install(snap)
+                    }
+                    if kind == RECORD_RESET {
+                        // The group's state from before the reset is kept:
+                        // a reset replaces its entries, not its votes.
+                        let old = mem
+                        if old != null {
+                            m.saveHardState(old.hardState())
+                        }
+                    }
+                    mems[g] = m
+                    mem = m
+                }
+                if kind != RECORD_RESET {
+                    replay(mem ?? continue, record.slice(8, record.count))
+                }
+            }
+        }
+        let log = SharedLog(dir, File.update(path)?, 0, rewriteBytes)
+        log.groups = mems
+        log.rewrite()?
+        return Ok(log)
+    }
+
+    // The log of group `g`, which this node runs: what the shared file
+    // holds for it, or its own log from before, or, with `voters`, a new
+    // log of one of the first replicas of a group with those voters.
+    pub fun group(g: Int, voters: List<Int> = [], learners: List<Int> = []): Result<GroupLog, IoError> {
+        let gdir = groupDir(dir, g)
+        var mem = groups[g]
+        if mem == null {
+            if fs.exists("$gdir/log") {
+                // A log of the group's own, from before the shared file:
+                // moved here whole, then removed.
+                let own = FileLog.open(gdir)?
+                own.close()
+                let m = own.mem
+                groups[g] = m
+                writeWhole(g, m)
+                sure(file.syncData())
+                _ = fs.remove("$gdir/log")
+                mem = m
+            } else {
+                if not fs.exists(gdir) {
+                    fs.createDir(gdir, parents = true)?
+                    fs.syncDir(dir)?
+                }
+                var m = MemoryLog()
+                let snap = loadSnapshot(gdir)?
+                if snap != null {
+                    m.install(snap)
+                } else if voters.count > 0 {
+                    m = MemoryLog.bootstrap(voters, learners)
+                    writeSnapshot(gdir, m.snapshot() ?? fail("bootstrap has a snapshot"))?
+                }
+                groups[g] = m
+                mem = m
+            }
+        }
+        return Ok(GroupLog(self, g, gdir, mem ?? fail("a group's log")))
+    }
+
+    // Forget group `g` for good: its records are dropped from the file
+    // and its directory removed.
+    pub fun erase(g: Int) {
+        _ = groups.remove(g)
+        write(g, Bytes([u8(RECORD_DROP)]))
+        sure(file.syncData())
+        eraseLog(groupDir(dir, g))
+    }
+
+    pub fun sync() {
+        sure(file.syncData())
+    }
+
+    // The handle a sync of the log runs on, beside the loop. Files a swap
+    // replaced are closed here rather than at the swap: a sync started
+    // earlier may still be running on one, and the program starts the next
+    // sync only once that one has ended.
+    pub fun dataSync(): DataSync? {
+        closeRetired()
+        return file.dataSync()
+    }
+
+    internal fun closeRetired() {
+        for f in retired {
+            f.close()
+        }
+        retired = List()
+    }
+
+    pub fun close() {
+        let r = rewriting
+        if r != null {
+            rewriting = null
+            rewriteScope.close()
+            _ = fs.remove(r.path)
+        }
+        closeRetired()
+        file.close()
+    }
+
+    internal fun write(g: Int, payload: Bytes) {
+        writeRecord(groupFrame(g, payload))
+    }
+
+    internal fun writeEntries(g: Int, entries: List<Entry>) {
+        writeRecord(entriesFrame(g, entries))
+    }
+
+    internal fun writeRecord(record: Bytes) {
+        sure(file.writeBytesAt(size, record))
+        size += record.count
+        let r = rewriting
+        if r != null {
+            pollRewrite(r)
+        } else if size > rewriteBytes and size > 4 * rewritten {
+            startRewrite()
+        }
+    }
+
+    // Takes every group's log as it is now and starts a task writing it
+    // to a new file.
+    internal fun startRewrite() {
+        var taken = List<TakenLog>()
+        for (g, mem) in groups.entries {
+            taken.add(TakenLog(g, mem.hardState(), mem.entries(mem.firstIndex(), mem.lastIndex() + 1)))
+        }
+        let path = "$dir/shared.log.rewrite"
+        let job = Rewrite(path, size, Channel<String?>(capacity = 1))
+        let done = job.done
+        let logs = taken
+        rewriting = job
+        rewriteScope.spawn {
+            done.send(match writeTaken(path, logs) {
+                Ok(_) -> null
+                Err(e) -> e.message
+            })
+        }
+    }
+
+    // Moves a rewrite on if its task is done: another catch-up while much
+    // was appended meanwhile, otherwise the swap.
+    internal fun pollRewrite(r: Rewrite) {
+        let answer = r.done.tryReceive() ?? return
+        if answer != null {
+            // The old file is whole; try again later.
+            rewriting = null
+            _ = fs.remove(r.path)
+            rewritten = size
+            return
+        }
+        if size - r.from > CATCH_UP_BYTES {
+            let from = r.from
+            let until = size
+            let old = "$dir/shared.log"
+            let path = r.path
+            let done = Channel<String?>(capacity = 1)
+            r.done = done
+            r.from = until
+            rewriteScope.spawn {
+                done.send(match copyRange(old, path, from, until) {
+                    Ok(_) -> null
+                    Err(e) -> e.message
+                })
+            }
+            return
+        }
+        rewriting = null
+        sure(swapRewrite(r))
+    }
+
+    // Copies what was appended since the rewrite's last copy to the new
+    // file, makes it durable and puts it in place of the old one.
+    internal fun swapRewrite(r: Rewrite): Result<Unit, IoError> {
+        let path = "$dir/shared.log"
+        let next = File.update(r.path)?
+        var at = next.size()?
+        if size > r.from {
+            let tail = file.readBytesAt(r.from, size - r.from)?
+            next.writeBytesAt(at, tail)?
+            at += tail.count
+        }
+        next.syncData()?
+        // The old file is moved aside and deleted by a task: closing it
+        // once the new one had replaced it freed all its blocks in the
+        // loop (up to a quarter of a second for 200 MB). Between the two
+        // renames `open` finds the new file whole, and uses it.
+        let old = "$path.old"
+        fs.rename(path, old)?
+        fs.rename(r.path, path)?
+        fs.syncDir(dir)?
+        retired.add(file)
+        rewriteScope.spawn {
+            _ = fs.remove(old)
+        }
+        file = next
+        size = at
+        rewritten = at
+        return Ok(Unit)
+    }
+
+    // Group `g`'s whole log (hard state, then entries) as records.
+    internal fun writeWhole(g: Int, mem: MemoryLog) {
+        write(g, stateRecord(mem.hardState()))
+        let all = mem.entries(mem.firstIndex(), mem.lastIndex() + 1)
+        if all.count > 0 {
+            writeEntries(g, all)
+        }
+    }
+
+    // Writes what every group holds into a new file put in place by a
+    // rename, and opens it for appending.
+    internal fun rewrite(): Result<Unit, IoError> {
+        let path = "$dir/shared.log"
+        let tmp = File.create(path)?
+        var at = 0
+        var pending = ByteBuffer()
+        for (g, mem) in groups.entries {
+            pending.addBytes(groupFrame(g, stateRecord(mem.hardState())))
+            let all = mem.entries(mem.firstIndex(), mem.lastIndex() + 1)
+            if all.count > 0 {
+                pending.addBytes(entriesFrame(g, all))
+            }
+            if pending.count >= 1048576 {
+                tmp.writeBytes(pending.toBytes())?
+                at += pending.count
+                pending = ByteBuffer()
+            }
+        }
+        tmp.writeBytes(pending.toBytes())?
+        at += pending.count
+        tmp.finish()?
+        fs.syncDir(dir)?
+        file.close()
+        file = File.update(path)?
+        size = at
+        rewritten = at
+        return Ok(Unit)
+    }
+}
+
+// Group `g`'s record `payload`, framed.
+internal fun groupFrame(g: Int, payload: Bytes): Bytes {
+    let out = frameBuffer(8 + payload.count)
+    putInt(out, g)
+    out.addBytes(payload)
+    return sealFrame(out)
+}
+
+// Writes the logs a rewrite took to a new file at `path` and syncs it.
+internal fun writeTaken(path: String, taken: List<TakenLog>): Result<Unit, IoError> {
+    if fs.exists(path) {
+        fs.remove(path)?
+    }
+    let out = File.update(path)?
+    var at = 0
+    var pending = ByteBuffer()
+    for t in taken {
+        pending.addBytes(groupFrame(t.group, stateRecord(t.state)))
+        if t.entries.count > 0 {
+            pending.addBytes(entriesFrame(t.group, t.entries))
+        }
+        if pending.count >= 1048576 {
+            out.writeBytesAt(at, pending.toBytes())?
+            at += pending.count
+            pending = ByteBuffer()
+        }
+    }
+    out.writeBytesAt(at, pending.toBytes())?
+    out.syncData()?
+    out.close()
+    return Ok(Unit)
+}
+
+// Appends bytes `from..<until` of the file at `old` to the file at
+// `path`, in parts of a few MiB, and syncs it.
+internal fun copyRange(old: String, path: String, from: Int, until: Int): Result<Unit, IoError> {
+    let src = File.open(old)?
+    let out = File.update(path)?
+    var at = out.size()?
+    var next = from
+    while next < until {
+        let n = min(until - next, CATCH_UP_BYTES)
+        let part = src.readBytesAt(next, n)?
+        out.writeBytesAt(at, part)?
+        at += part.count
+        next += n
+    }
+    out.syncData()?
+    out.close()
+    src.close()
+    return Ok(Unit)
+}
+
+// One group's view of the node's `SharedLog`: its entries and state in
+// memory, its writes to the shared file, its snapshot in its directory.
+pub class GroupLog(internal shared: SharedLog, pub group: Int, pub dir: String, internal mem: MemoryLog) : LogStore {
+    pub fun hardState(): HardState = mem.hardState()
+
+    pub fun saveHardState(state: HardState) {
+        mem.saveHardState(state)
+        shared.write(group, stateRecord(state))
+    }
+
+    pub fun snapshot(): Snapshot? = mem.snapshot()
+    pub fun firstIndex(): Int = mem.firstIndex()
+    pub fun lastIndex(): Int = mem.lastIndex()
+    pub fun termAt(index: Int): Int? = mem.termAt(index)
+    pub fun entries(from: Int, until: Int): List<Entry> = mem.entries(from, until)
+
+    pub fun append(entries: List<Entry>) {
+        if entries.count == 0 {
+            return
+        }
+        mem.append(entries)
+        shared.writeEntries(group, entries)
+    }
+
+    // The snapshot replaces the whole log: written first, then a reset
+    // says the group's earlier entries in the shared file are gone.
+    pub fun install(snapshot: Snapshot) {
+        mem.install(snapshot)
+        sure(writeSnapshot(dir, snapshot))
+        shared.write(group, Bytes([u8(RECORD_RESET)]))
+    }
+
+    // Entries up to the snapshot are dropped: those still in the shared
+    // file are skipped on replay, since the snapshot comes first.
+    pub fun compact(snapshot: Snapshot) {
+        mem.compact(snapshot)
+        sure(writeSnapshot(dir, snapshot))
+    }
+
+    pub fun sync() {
+        shared.sync()
+    }
+
+    pub override fun dataSync(): DataSync? = shared.dataSync()
+}
+
+internal fun groupDir(dir: String, g: Int): String = "$dir/group-$g"
+
+internal fun stateRecord(state: HardState): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(RECORD_STATE))
+    putInt(out, state.term)
+    putInt(out, state.vote)
+    putInt(out, state.commit)
+    return out.toBytes()
+}
+
+internal fun loadSnapshot(dir: String): Result<Snapshot?, IoError> {
+    let path = "$dir/snapshot"
+    if not fs.exists(path) {
+        return Ok(null)
+    }
+    let snap = decodeSnapshot(fs.readBytes(path)?) ?? return Err(IoError(IoErrorKind.InvalidData, path))
+    return Ok(snap)
+}

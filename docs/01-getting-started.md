@@ -4,7 +4,7 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 
 ## 1. Install the tool
 
-**From a package manager.** The current release is [0.2.0](https://github.com/nassimus26/dovy/releases/latest), the first whose compiler is written in Dovy; releases are pre-1.0 and built from a tag of this repository:
+**From a package manager.** The current release is [0.3.0](https://github.com/nassimus26/dovy/releases/latest), which adds scripts in any program, `dovy serve` for pages on shared hosting, and container images; releases are pre-1.0 and built from a tag of this repository:
 
 | System | Command |
 |---|---|
@@ -16,7 +16,7 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 | Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | Windows (winget) | `winget install NassimMoualek.Dovy` (once Microsoft has accepted the package) |
 | macOS, Linux (Nix) | `nix profile install github:nassimus26/dovy-packages` |
-| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
+| Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` (also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-stream`, on ghcr.io, quay.io and docker.io) |
 
 Homebrew also works on Linux. What each way supports, and direct downloads, are on the [download page](24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags `main`; to follow `main`, build from source.
 
@@ -210,19 +210,23 @@ dovy fmt                    # formats every file in the one style
 
 ## 8. Dependencies
 
-Dependencies come from Git repositories with semver tags, or from a local path, and are pinned in `dovy.lock`:
+Dependencies come from the package registry, from Git repositories with semver tags, or from a local path, and are pinned in `dovy.lock`:
 
 ```bash
+dovy search driver          # finds packages in the registry
+dovy add postgres           # writes postgres = "0.1" into dovy.toml
 dovy add github.com/acme/orm@0.9
 dovy tree
 ```
+
+The registry's packages are listed on [its search page](https://nassimus26.github.io/dovy-index/). The standard library (`json`, `http`, `metrics`, `image` and the rest) comes with Dovy and needs no dependency.
 
 See the [dependencies tutorial](../tutorials/10-dependencies.md) and the [dovy command reference](06-the-dovy-command.md).
 
 ## Next
 
 - [Language guide](08-language-guide.md): the whole language on one page.
-- [Tutorials](../tutorials/README.md): fourteen short lessons, from the first program to concurrency and AI.
+- [Tutorials](../tutorials/README.md): fifteen short lessons, from the first program to concurrency, AI and calling Go.
 - [The dovy command](06-the-dovy-command.md): every command and the `dovy.toml` manifest.
 - [A tour of Dovy](../spec/00-tour.md): the whole language in fifteen minutes.
 - [Working on Dovy](../CONTRIBUTING.md): the compiler's layout and conventions.

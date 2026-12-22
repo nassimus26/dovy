@@ -1,0 +1,385 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Live queries over a cluster (db/docs/reactive.md): a table's rows that
+// match, read at one point from every range's leader, then each change
+// of them as the ranges commit.
+//
+// Every replica of a range applies the same entries in the same order,
+// one local commit each, and a key's version is the index of the entry
+// that wrote it, growing through splits and moves. So the reader follows
+// the change feed of every node's local database (`dovydb.livepull`,
+// polled), keeps the changes of the table, and takes each row's change
+// once, in its range's order:
+//
+// - a change at or below the applied index the snapshot read its range
+//   at is in the snapshot already;
+// - a change at or below the version last taken for that row is another
+//   replica's copy of it, or an older one arriving late.
+//
+// Since every committed entry was applied by a majority of its range's
+// replicas, some node's feed brings it while those nodes run; a node that
+// restarts goes on from its last token. The feeds are opened before the
+// snapshot is read, so nothing falls between them.
+//
+// What differs from one database: a change is ordered with the changes
+// of its own row, not with those of other ranges, so two rows written by
+// one transaction across ranges can arrive one after the other; and a
+// token is the version of the row's range (`liveToken` the highest seen),
+// so a cluster live query cannot be resumed from a token. It keeps one
+// version per row changed while it runs.
+
+import cluster.{Request}
+import dovydb.*
+import encoding.binary
+
+// A pull of one node's changes: the table, and the local commit token to
+// read after (below 0: answer with the current token, to start from).
+internal value LivePullRequest(name: String, columns: List<Column>, storage: Storage, from: Int, max: Int, waitMillis: Int)
+
+// A row a node's local commit wrote: the row's values unless deleted, the
+// version it was written at, and the table key that carried it.
+internal value LiveChange(id: Int, present: Bool, values: List<Datum>, version: Int, key: Bytes)
+
+internal value LivePullReply(changes: List<LiveChange>, next: Int, error: String = "", code: String = "")
+
+// What a node's puller hands the reader.
+internal value LiveBatch(node: Int, changes: List<LiveChange>, error: DbError?)
+
+// A span of the table the snapshot read, at its range's applied index.
+internal value LiveSpan(start: Bytes, end: Bytes?, at: Int)
+
+internal shared class LiveStop() {
+    var stopped = false
+
+    internal fun set() {
+        stopped = true
+    }
+
+    internal fun isSet(): Bool = stopped
+}
+
+// The `dovydb.livepull` entry point: this node's local commits after
+// `from` that wrote the table, waiting up to `waitMillis` for one.
+internal fun ClusterDatabase.serveLivePull(r: Request): Result<Bytes, String> {
+    let req = binary.decode<LivePullRequest>(r.payload).ok() ?? return Err("not a live pull request")
+    if req.from < 0 {
+        let t = local.begin(Isolation.ReadCommitted)
+        let token = t.snapshot
+        t.rollback()
+        return Ok(binary.encode(LivePullReply([], token)))
+    }
+    let feed = match local.changes(req.from, 256) {
+        Ok(f) -> f
+        Err(e) -> return Ok(binary.encode(LivePullReply([], req.from, e.message, e.sqlState)))
+    }
+    let table = Table(req.name, req.columns, req.storage)
+    let started = __monotonicNanos()
+    var out = List<LiveChange>()
+    var next = req.from
+    while out.count < req.max {
+        let polled = feed.poll()
+        let got = match polled {
+            Ok(v) -> v
+            Err(e) -> {
+                feed.close()
+                return Ok(binary.encode(LivePullReply(out, next, e.message, e.sqlState)))
+            }
+        }
+        let e = got ?? {
+            if not out.isEmpty or __monotonicNanos() - started > req.waitMillis * 1000000 {
+                break
+            }
+            sleep(Duration(10000000))
+            continue
+        }
+        next = e.commit
+        // The table's writes, as the table's own keys and values.
+        var writes = List<Change>()
+        var version = 0
+        for w in e.writes {
+            if not w.key.startsWith(dataKey(Bytes.empty())) {
+                continue
+            }
+            let s = decodeStored(w.value)
+            if s.version > version {
+                version = s.version
+            }
+            writes.add(Change(w.key.slice(2, w.key.count), if s.present { s.value } else { null }))
+        }
+        if writes.isEmpty {
+            continue
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        let decoded = table.rowChangesFrom(RangeView(t, Bytes.empty(), null), ChangeEvent(e.commit, e.wall, writes))
+        t.rollback()
+        let changes = match decoded {
+            Ok(v) -> v
+            Err(err) -> {
+                feed.close()
+                return Ok(binary.encode(LivePullReply(out, next, err.message, err.sqlState)))
+            }
+        }
+        for c in changes {
+            let row = c.row
+            // One local commit applies one entry of one range: its
+            // first key of the table tells which range.
+            out.add(LiveChange(c.id, row != null, row ?? [], version, writes[0].key))
+        }
+    }
+    feed.close()
+    return Ok(binary.encode(LivePullReply(out, next)))
+}
+
+// A live query of `table` over the cluster: see the top of this file.
+internal fun ClusterDatabase.openLive(table: Table, select: List<Int>?, ranges: List<Range>, capacity: Int): Result<ClusterLiveQuery, DbError> {
+    let q = ClusterLiveQuery(self, table, select, ranges, capacity)
+    q.open()?
+    return Ok(q)
+}
+
+// A live query over a cluster, from `ClusterDatabase.liveRows` (or
+// `Session.live` on a cluster).
+pub class ClusterLiveQuery(internal db: ClusterDatabase, internal table: Table, internal select: List<Int>?, internal ranges: List<Range>, internal capacity: Int) : LiveRows {
+    internal var spans = List<LiveSpan>()
+    internal var first = List<Row>()
+    internal var started = false
+    internal var versions = Map<Int, Int>()
+    internal var inResult = Set<Int>()
+    internal var pending = List<LiveChange>()
+    internal var at = 0
+    internal var token = 0
+    internal let stop = LiveStop()
+    internal let batches = Channel<LiveBatch>(capacity = 64)
+    internal let scope = TaskScope()
+    // The nodes a puller follows.
+    internal let following = Followed()
+
+    // Opens a feed on every node, then reads the snapshot.
+    internal fun open(): Result<Unit, DbError> {
+        var starts = List<(Int, Int)>()
+        for p in db.known.all() {
+            let from = liveStartOf(db, table, p.id) ?? continue
+            starts.add((p.id, from))
+        }
+        if starts.isEmpty {
+            return Err(DbError(DbErrorKind.Io, "no node of the cluster answered", "08006"))
+        }
+        // The snapshot, after every feed is open.
+        var tries = 0
+        while true {
+            match db.onLeaders(table, null, ranges, null) {
+                Ok(replies) -> {
+                    for (ask, reply) in replies {
+                        spans.add(LiveSpan(ask.start, ask.end, reply.at))
+                        if reply.at > token {
+                            token = reply.at
+                        }
+                        for row in reply.rows {
+                            first.add(row)
+                        }
+                    }
+                    break
+                }
+                Err(e) -> {
+                    tries += 1
+                    if tries >= 50 or e.sqlState != "40001" {
+                        return Err(e)
+                    }
+                    sleep(Duration(20000000))
+                }
+            }
+        }
+        for (node, from) in starts {
+            following.add(node)
+            followNode(db, table, node, from, stop, batches, scope)
+        }
+        // Nodes that join later are followed from when they are seen.
+        let cluster = db
+        let t = table
+        let halt = stop
+        let out = batches
+        let sub = scope
+        let followed = following
+        scope.spawn {
+            while not halt.isSet() {
+                sleep(Duration(1000000000))
+                for p in cluster.known.all() {
+                    if halt.isSet() or not followed.add(p.id) {
+                        continue
+                    }
+                    let from = liveStartOf(cluster, t, p.id)
+                    if from == null {
+                        followed.remove(p.id)
+                        continue
+                    }
+                    followNode(cluster, t, p.id, from, halt, out, sub)
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    internal fun project(id: Int, values: List<Datum>): Row {
+        let cols = select ?? return Row(id, values)
+        return Row(id, cols.map { values[it] })
+    }
+
+    // Whether the snapshot holds the change already.
+    internal fun inSnapshot(c: LiveChange): Bool {
+        for s in spans {
+            if compareKeys(c.key, s.start) < 0 {
+                continue
+            }
+            let e = s.end
+            if e != null and compareKeys(c.key, e) >= 0 {
+                continue
+            }
+            return c.version <= s.at
+        }
+        return false
+    }
+
+    pub fun liveToken(): Int = token
+
+    pub fun next(): Result<LiveEvent, DbError>? {
+        if not started {
+            started = true
+            for r in first {
+                inResult.add(r.id)
+            }
+            let rows = first.map { project(it.id, it.values) }
+            first = []
+            return Ok(LiveEvent.Snapshot(rows, token))
+        }
+        while true {
+            if at >= pending.count {
+                let b = batches.receive() ?? return null
+                let err = b.error
+                if err != null {
+                    return Err(err)
+                }
+                pending = b.changes
+                at = 0
+                continue
+            }
+            let c = pending[at]
+            at += 1
+            if inSnapshot(c) or (versions[c.id] ?? -1) >= c.version {
+                continue
+            }
+            versions[c.id] = c.version
+            if c.version > token {
+                token = c.version
+            }
+            let had = inResult.contains(c.id)
+            if not c.present {
+                if had {
+                    inResult.remove(c.id)
+                    return Ok(LiveEvent.Removed(c.id, c.version))
+                }
+                continue
+            }
+            if ranges.all({ rangeHolds(c.values[it.column], it) }) {
+                if had {
+                    return Ok(LiveEvent.Changed(project(c.id, c.values), c.version))
+                }
+                inResult.add(c.id)
+                return Ok(LiveEvent.Added(project(c.id, c.values), c.version))
+            }
+            if had {
+                inResult.remove(c.id)
+                return Ok(LiveEvent.Removed(c.id, c.version))
+            }
+        }
+        return null
+    }
+
+    pub fun close() {
+        stop.set()
+        batches.close()
+        scope.close()
+    }
+}
+
+// The nodes a live query follows, shared by its fibers.
+internal shared class Followed() {
+    var ids = Set<Int>()
+
+    // Adds `id`; false when it was followed already.
+    internal fun add(id: Int): Bool {
+        if ids.contains(id) {
+            return false
+        }
+        ids.add(id)
+        return true
+    }
+
+    internal fun remove(id: Int) {
+        ids.remove(id)
+    }
+}
+
+// The current local token of node `node`, or null when it does not
+// answer.
+internal fun liveStartOf(db: ClusterDatabase, table: Table, node: Int): Int? {
+    let ask = LivePullRequest(table.name, table.columns, table.storage, -1, 0, 0)
+    let bytes = db.callNode(node, "dovydb.livepull", binary.encode(ask)).ok() ?? return null
+    let reply = binary.decode<LivePullReply>(bytes).ok() ?? return null
+    return reply.next
+}
+
+// Hands `b` to the reader unless the query stops first.
+internal fun handLive(b: LiveBatch, stop: LiveStop, batches: Channel<LiveBatch>) {
+    while not stop.isSet() {
+        if batches.trySend(b) {
+            return
+        }
+        sleep(Duration(5000000))
+    }
+}
+
+// A fiber pulling node `node`'s changes of `table` from local token
+// `from` until the query stops or the cluster no longer lists the node.
+internal fun followNode(db: ClusterDatabase, table: Table, node: Int, from: Int, stop: LiveStop, batches: Channel<LiveBatch>, scope: TaskScope) {
+    let name = table.name
+    let columns = table.columns
+    let storage = table.storage
+    scope.spawn {
+        var next = from
+        var quiet = 0
+        while not stop.isSet() {
+            let ask = LivePullRequest(name, columns, storage, next, 512, 300)
+            let reply: LivePullReply? = match db.callNode(node, "dovydb.livepull", binary.encode(ask)) {
+                Ok(bytes) -> binary.decode<LivePullReply>(bytes).ok()
+                Err(_) -> null
+            }
+            if reply == null {
+                // Down or gone: try again, and stop once the cluster no
+                // longer lists the node.
+                quiet += 1
+                if not db.known.all().any({ it.id == node }) {
+                    break
+                }
+                sleep(Duration(if quiet < 10 { 100000000 } else { 1000000000 }))
+                continue
+            }
+            quiet = 0
+            let r = reply
+            if r.error != "" {
+                if r.code == "55000" {
+                    // Its log no longer reaches back: the other replicas of
+                    // its ranges brought those entries; go on from now.
+                    next = liveStartOf(db, Table(name, columns, storage), node) ?? next
+                    continue
+                }
+                handLive(LiveBatch(node, [], DbError(DbErrorKind.Io, "node $node: ${r.error}", r.code)), stop, batches)
+                break
+            }
+            next = r.next
+            if not r.changes.isEmpty {
+                handLive(LiveBatch(node, r.changes, null), stop, batches)
+            }
+        }
+    }
+}

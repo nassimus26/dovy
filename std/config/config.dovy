@@ -414,7 +414,10 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
                 if prefix.count > 0 {
                     let here = keyAt(canonical(prefix, origin))
                     if here != null {
-                        put(here.path, over, origin)
+                        // A map of values: its entries' names are kept as
+                        // written, their settings' keys relaxed
+                        // (`password-from` is `passwordFrom`).
+                        put(here.path, relaxedEntries(over), origin)
                         return
                     }
                 }
@@ -430,6 +433,38 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
             else -> put(canonical(prefix, origin), over, origin)
         }
     }
+}
+
+// A table taken whole as a map: each entry's own tables have their keys
+// in the fields' spelling, `max-size` and `max_size` becoming `maxSize`.
+fun relaxedEntries(v: JsonValue): JsonValue = match v {
+    JsonValue.Object(members) -> JsonValue.Object(members.map { JsonMember(it.key, camelKeys(it.value)) })
+    else -> v
+}
+
+fun camelKeys(v: JsonValue): JsonValue = match v {
+    JsonValue.Object(members) -> JsonValue.Object(members.map { JsonMember(camel(it.key), camelKeys(it.value)) })
+    else -> v
+}
+
+// `password-from`, `password_from` and `PASSWORD_FROM` as `passwordFrom`.
+fun camel(key: String): String {
+    if not key.contains("-") and not key.contains("_") {
+        return key
+    }
+    let out = StringBuilder()
+    var up = false
+    var first = true
+    for c in key.chars() {
+        if c == '-' or c == '_' {
+            up = not first
+            continue
+        }
+        out.appendChar(if up { c.upper() } else { c.lower() })
+        up = false
+        first = false
+    }
+    return out.build()
 }
 
 // `maxSize`, `max-size`, `max_size` and `MAX_SIZE` are the same key.
@@ -983,8 +1018,7 @@ fun envVar(sources: Sources, name: String): String? {
     if given != null {
         return given[name]
     }
-    let v = __fs(21, name, "")
-    return if __fsStatus() == 0 { v } else { null }
+    return __envVar(name)
 }
 
 // `NAME=value` lines; `#` starts a comment, and quotes around a value are

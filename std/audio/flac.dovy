@@ -1,0 +1,544 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// FLAC files (RFC 9639). Every stream is read: constant, verbatim, fixed
+// and LPC subframes, Rice residuals of both kinds, wasted bits, and the
+// three stereo decorrelations. Files are written with fixed predictors
+// (the order that codes each block smallest), Rice partitions chosen per
+// block, and the CRCs every decoder checks; the MD5 of STREAMINFO is
+// left zero, which the format allows ("not computed").
+
+// The bits of a stream, most significant first.
+class FlacBits(let data: List<u8>, internal var pos: Int) {
+    var bit: Int = 0
+
+    internal fun read(n: Int): Int {
+        var v = 0
+        for _ in 0..<n {
+            if pos >= data.count {
+                return v
+            }
+            v = (v << 1) | ((Int(data[pos]) >> (7 - bit)) & 1)
+            bit += 1
+            if bit == 8 {
+                bit = 0
+                pos += 1
+            }
+        }
+        return v
+    }
+
+    internal fun signed(n: Int): Int {
+        if n == 0 {
+            return 0
+        }
+        let v = read(n)
+        return if v >= (1 << (n - 1)) then v - (1 << n) else v
+    }
+
+    internal fun unary(): Int {
+        var n = 0
+        while pos < data.count and read(1) == 0 {
+            n += 1
+        }
+        return n
+    }
+
+    internal fun align() {
+        if bit != 0 {
+            bit = 0
+            pos += 1
+        }
+    }
+
+    internal get done: Bool = pos >= data.count
+}
+
+// The sound of a FLAC file's bytes.
+pub fun decodeFlac(bytes: Bytes): Result<Audio, AudioError> {
+    let d = bytes.toList()
+    if d.count < 8 or d[0] != 0x66 or d[1] != 0x4C or d[2] != 0x61 or d[3] != 0x43 {
+        return Err(AudioError("not a FLAC file"))
+    }
+    var at = 4
+    var rate = 0
+    var channels = 0
+    var bits = 0
+    var total = 0
+    var last = false
+    while not last {
+        if at + 4 > d.count {
+            return Err(AudioError("the metadata is cut short"))
+        }
+        last = (Int(d[at]) & 0x80) != 0
+        let kind = Int(d[at]) & 0x7F
+        let length = (Int(d[at + 1]) << 16) | (Int(d[at + 2]) << 8) | Int(d[at + 3])
+        if kind == 0 {
+            let r = FlacBits(d, at + 4 + 10)
+            rate = r.read(20)
+            channels = r.read(3) + 1
+            bits = r.read(5) + 1
+            total = r.read(36)
+        }
+        at += 4 + length
+    }
+    if rate == 0 {
+        return Err(AudioError("no STREAMINFO"))
+    }
+    let scale = f64(1 << (bits - 1))
+    var samples: List<f32> = []
+    if total > 0 {
+        samples.reserve(total * channels)
+    }
+    let r = FlacBits(d, at)
+    while r.pos + 2 <= d.count {
+        // A frame starts on the sync code 0b11111111111110.
+        if not (d[r.pos] == 0xFF and (Int(d[r.pos + 1]) & 0xFE) == 0xF8) {
+            return Err(AudioError("a frame is out of sync at byte ${r.pos}"))
+        }
+        _ = r.read(16)
+        let sizeCode = r.read(4)
+        let rateCode = r.read(4)
+        let assignment = r.read(4)
+        let bitsCode = r.read(3)
+        _ = r.read(1)
+        // The frame or sample number, coded as UTF-8 is.
+        let first = r.read(8)
+        var more = 0
+        var mask = 0x80
+        while (first & mask) != 0 and mask > 1 {
+            more += 1
+            mask = mask >> 1
+        }
+        for _ in 0..<(if more > 0 then more - 1 else 0) {
+            _ = r.read(8)
+        }
+        var size = match sizeCode {
+            1 -> 192
+            2 | 3 | 4 | 5 -> 576 << (sizeCode - 2)
+            6 -> r.read(8) + 1
+            7 -> r.read(16) + 1
+            else -> if sizeCode >= 8 then 256 << (sizeCode - 8) else 0
+        }
+        if rateCode == 12 {
+            _ = r.read(8)
+        } else if rateCode == 13 or rateCode == 14 {
+            _ = r.read(16)
+        }
+        let frameBits = match bitsCode {
+            1 -> 8
+            2 -> 12
+            4 -> 16
+            5 -> 20
+            6 -> 24
+            7 -> 32
+            else -> bits
+        }
+        _ = r.read(8)
+        if size == 0 {
+            return Err(AudioError("a frame of reserved block size"))
+        }
+        let n = if assignment < 8 then assignment + 1 else 2
+        if n != channels or assignment > 10 {
+            return Err(AudioError("a frame with channel assignment $assignment"))
+        }
+        var decoded: List<List<Int>> = []
+        for ch in 0..<n {
+            // The side channel has one more bit.
+            let side = (assignment == 8 and ch == 1) or (assignment == 9 and ch == 0) or (assignment == 10 and ch == 1)
+            let s = subframe(r, size, frameBits + (if side then 1 else 0)) ?? return Err(AudioError("a subframe is corrupt"))
+            decoded.add(s)
+        }
+        if assignment >= 8 {
+            var a = decoded[0]
+            var b = decoded[1]
+            for i in 0..<size {
+                if assignment == 8 {
+                    b[i] = a[i] - b[i]
+                } else if assignment == 9 {
+                    a[i] = a[i] + b[i]
+                } else {
+                    let mid = (a[i] << 1) | (b[i] & 1)
+                    let sideV = b[i]
+                    a[i] = (mid + sideV) >> 1
+                    b[i] = (mid - sideV) >> 1
+                }
+            }
+            decoded = [a, b]
+        }
+        r.align()
+        _ = r.read(16)
+        for i in 0..<size {
+            for ch in 0..<n {
+                samples.add(f32(f64(decoded[ch][i]) / scale))
+            }
+        }
+        if total > 0 and samples.count >= total * channels {
+            break
+        }
+    }
+    if total > 0 and samples.count > total * channels {
+        samples = samples.slice(0, total * channels)
+    }
+    return Ok(Audio(rate, channels, samples))
+}
+
+// One channel's samples of a frame; null when they are not valid.
+fun subframe(r: FlacBits, size: Int, bits0: Int): List<Int>? {
+    _ = r.read(1)
+    let kind = r.read(6)
+    var wasted = 0
+    if r.read(1) == 1 {
+        wasted = r.unary() + 1
+    }
+    let bits = bits0 - wasted
+    var out: List<Int> = []
+    out.reserve(size)
+    if kind == 0 {
+        let v = r.signed(bits)
+        for _ in 0..<size {
+            out.add(v)
+        }
+    } else if kind == 1 {
+        for _ in 0..<size {
+            out.add(r.signed(bits))
+        }
+    } else if kind >= 8 and kind <= 12 {
+        let order = kind - 8
+        for _ in 0..<order {
+            out.add(r.signed(bits))
+        }
+        let residual = residuals(r, size, order) ?? return null
+        for i in order..<size {
+            let e = residual[i - order]
+            let p = match order {
+                0 -> 0
+                1 -> out[i - 1]
+                2 -> 2 * out[i - 1] - out[i - 2]
+                3 -> 3 * out[i - 1] - 3 * out[i - 2] + out[i - 3]
+                else -> 4 * out[i - 1] - 6 * out[i - 2] + 4 * out[i - 3] - out[i - 4]
+            }
+            out.add(p + e)
+        }
+    } else if kind >= 32 {
+        let order = (kind & 31) + 1
+        for _ in 0..<order {
+            out.add(r.signed(bits))
+        }
+        let precision = r.read(4) + 1
+        if precision == 16 {
+            return null
+        }
+        let shift = r.signed(5)
+        var coefs: List<Int> = []
+        for _ in 0..<order {
+            coefs.add(r.signed(precision))
+        }
+        let residual = residuals(r, size, order) ?? return null
+        for i in order..<size {
+            var sum = 0
+            for j in 0..<order {
+                sum += coefs[j] * out[i - 1 - j]
+            }
+            out.add(residual[i - order] + (if shift >= 0 then sum >> shift else sum << -shift))
+        }
+    } else {
+        return null
+    }
+    if wasted > 0 {
+        for i in 0..<out.count {
+            out[i] = out[i] << wasted
+        }
+    }
+    return out
+}
+
+// The Rice-coded residuals of a subframe of `size` samples after `order`
+// warm-up samples.
+fun residuals(r: FlacBits, size: Int, order: Int): List<Int>? {
+    let method = r.read(2)
+    if method > 1 {
+        return null
+    }
+    let paramBits = if method == 0 then 4 else 5
+    let escape = if method == 0 then 15 else 31
+    let partitionOrder = r.read(4)
+    let partitions = 1 << partitionOrder
+    if (size >> partitionOrder) < order {
+        return null
+    }
+    var out: List<Int> = []
+    out.reserve(size - order)
+    for p in 0..<partitions {
+        let count = (size >> partitionOrder) - (if p == 0 then order else 0)
+        let param = r.read(paramBits)
+        if param == escape {
+            let raw = r.read(5)
+            for _ in 0..<count {
+                out.add(r.signed(raw))
+            }
+        } else {
+            for _ in 0..<count {
+                let q = r.unary()
+                let u = (q << param) | r.read(param)
+                out.add(if (u & 1) == 0 then u >> 1 else -(u >> 1) - 1)
+            }
+        }
+        if r.done {
+            return null
+        }
+    }
+    return out
+}
+
+// The bits of a stream being written, most significant first.
+class FlacWriter {
+    internal var out: List<u8> = []
+    var current: Int = 0
+    var count: Int = 0
+
+    internal fun write(v: Int, n: Int) {
+        var k = n - 1
+        while k >= 0 {
+            current = (current << 1) | ((v >> k) & 1)
+            count += 1
+            if count == 8 {
+                out.add(u8(current))
+                current = 0
+                count = 0
+            }
+            k -= 1
+        }
+    }
+
+    internal fun unary(q: Int) {
+        for _ in 0..<q {
+            write(0, 1)
+        }
+        write(1, 1)
+    }
+
+    internal fun align() {
+        while count != 0 {
+            write(0, 1)
+        }
+    }
+}
+
+fun crc8(data: List<u8>, from: Int, until: Int): Int {
+    var crc = 0
+    for i in from..<until {
+        crc = crc ^ Int(data[i])
+        for _ in 0..<8 {
+            crc = if (crc & 0x80) != 0 then ((crc << 1) ^ 0x07) & 0xFF else (crc << 1) & 0xFF
+        }
+    }
+    return crc
+}
+
+fun crc16(data: List<u8>, from: Int, until: Int): Int {
+    var crc = 0
+    for i in from..<until {
+        crc = crc ^ (Int(data[i]) << 8)
+        for _ in 0..<8 {
+            crc = if (crc & 0x8000) != 0 then ((crc << 1) ^ 0x8005) & 0xFFFF else (crc << 1) & 0xFFFF
+        }
+    }
+    return crc
+}
+
+const BLOCK: Int = 4096
+
+// The bytes of `audio` as a FLAC file of `bits`-bit samples (8 to 24).
+pub fun encodeFlac(audio: Audio, bits: Int = 16): Bytes {
+    require(bits >= 8 and bits <= 24, "FLAC files are written with 8 to 24-bit samples, not $bits")
+    require(audio.channels >= 1 and audio.channels <= 8, "FLAC holds 1 to 8 channels, not ${audio.channels}")
+    require(audio.rate > 0 and audio.rate < (1 << 20), "a FLAC sample rate is from 1 to 1048575 Hz")
+    let frames = audio.frames
+    var channels: List<List<Int>> = []
+    for c in 0..<audio.channels {
+        var list: List<Int> = []
+        list.reserve(frames)
+        for i in 0..<frames {
+            list.add(quantized(audio.samples[i * audio.channels + c], bits))
+        }
+        channels.add(list)
+    }
+    let w = FlacWriter()
+    for b in "fLaC".bytes().toList() {
+        w.write(Int(b), 8)
+    }
+    // STREAMINFO, the last metadata block.
+    w.write(1, 1)
+    w.write(0, 7)
+    w.write(34, 24)
+    w.write(min(BLOCK, max(frames, 16)), 16)
+    w.write(min(BLOCK, max(frames, 16)), 16)
+    w.write(0, 24)
+    w.write(0, 24)
+    w.write(audio.rate, 20)
+    w.write(audio.channels - 1, 3)
+    w.write(bits - 1, 5)
+    w.write(frames >> 32, 4)
+    w.write(frames & 0xFFFFFFFF, 32)
+    for _ in 0..<16 {
+        w.write(0, 8)
+    }
+    var start = 0
+    var number = 0
+    while start < frames {
+        let size = min(BLOCK, frames - start)
+        let begin = w.out.count
+        w.write(0xFFF8, 16)
+        w.write(if size == BLOCK then 12 else if size <= 256 then 6 else 7, 4)
+        w.write(0, 4)
+        w.write(audio.channels - 1, 4)
+        w.write(match bits {
+            8 -> 1
+            12 -> 2
+            16 -> 4
+            20 -> 5
+            24 -> 6
+            else -> 0
+        }, 3)
+        w.write(0, 1)
+        utf8Number(w, number)
+        if size != BLOCK {
+            if size <= 256 {
+                w.write(size - 1, 8)
+            } else {
+                w.write(size - 1, 16)
+            }
+        }
+        w.write(crc8(w.out, begin, w.out.count), 8)
+        for c in channels {
+            encodeSubframe(w, c.slice(start, start + size), bits)
+        }
+        w.align()
+        w.write(crc16(w.out, begin, w.out.count), 16)
+        start += size
+        number += 1
+    }
+    return Bytes.of(w.out)
+}
+
+fun utf8Number(w: FlacWriter, n: Int) {
+    if n < 0x80 {
+        w.write(n, 8)
+        return
+    }
+    var more = 1
+    while n >= (1 << (5 * more + 6)) {
+        more += 1
+    }
+    let lead = (0xFF00 >> (more + 1)) & 0xFF
+    w.write(lead | (n >> (6 * more)), 8)
+    var k = more - 1
+    while k >= 0 {
+        w.write(0x80 | ((n >> (6 * k)) & 0x3F), 8)
+        k -= 1
+    }
+}
+
+// The residuals of fixed predictor `order`.
+fun fixedResiduals(s: List<Int>, order: Int): List<Int> {
+    var out: List<Int> = []
+    out.reserve(s.count - order)
+    for i in order..<s.count {
+        let p = match order {
+            0 -> 0
+            1 -> s[i - 1]
+            2 -> 2 * s[i - 1] - s[i - 2]
+            3 -> 3 * s[i - 1] - 3 * s[i - 2] + s[i - 3]
+            else -> 4 * s[i - 1] - 6 * s[i - 2] + 4 * s[i - 3] - s[i - 4]
+        }
+        out.add(s[i] - p)
+    }
+    return out
+}
+
+fun folded(e: Int): Int = if e >= 0 then e << 1 else ((-e) << 1) - 1
+
+// The Rice parameter that codes `values` in the fewest bits, and that
+// count.
+fun bestParam(values: List<Int>, from: Int, until: Int): (Int, Int) {
+    var best = 0
+    var bestBits = -1
+    for k in 0..<15 {
+        var total = 0
+        for i in from..<until {
+            total += (folded(values[i]) >> k) + 1 + k
+        }
+        if bestBits < 0 or total < bestBits {
+            best = k
+            bestBits = total
+        }
+    }
+    return (best, bestBits)
+}
+
+fun encodeSubframe(w: FlacWriter, s: List<Int>, bits: Int) {
+    let n = s.count
+    // Constant blocks take one sample.
+    var constant = true
+    for v in s {
+        constant = constant and v == s[0]
+    }
+    if constant {
+        w.write(0, 1)
+        w.write(0, 6)
+        w.write(0, 1)
+        w.write(s[0] & ((1 << bits) - 1), bits)
+        return
+    }
+    var bestOrder = -1
+    var bestBits = n * bits
+    var bestPartition = 0
+    for order in 0..<min(5, n) {
+        let res = fixedResiduals(s, order)
+        for po in 0..<9 {
+            if (n % (1 << po)) != 0 or (n >> po) <= order {
+                break
+            }
+            var total = order * bits + 6
+            for p in 0..<(1 << po) {
+                let from = if p == 0 then 0 else p * (n >> po) - order
+                let until = (p + 1) * (n >> po) - order
+                total += 4 + bestParam(res, from, until).1
+            }
+            if total < bestBits {
+                bestBits = total
+                bestOrder = order
+                bestPartition = po
+            }
+        }
+    }
+    w.write(0, 1)
+    if bestOrder < 0 {
+        w.write(1, 6)
+        w.write(0, 1)
+        for v in s {
+            w.write(v & ((1 << bits) - 1), bits)
+        }
+        return
+    }
+    w.write(8 + bestOrder, 6)
+    w.write(0, 1)
+    for i in 0..<bestOrder {
+        w.write(s[i] & ((1 << bits) - 1), bits)
+    }
+    let res = fixedResiduals(s, bestOrder)
+    w.write(0, 2)
+    w.write(bestPartition, 4)
+    for p in 0..<(1 << bestPartition) {
+        let from = if p == 0 then 0 else p * (n >> bestPartition) - bestOrder
+        let until = (p + 1) * (n >> bestPartition) - bestOrder
+        let (k, _) = bestParam(res, from, until)
+        w.write(k, 4)
+        for i in from..<until {
+            let u = folded(res[i])
+            w.unary(u >> k)
+            w.write(u & ((1 << k) - 1), k)
+        }
+    }
+}

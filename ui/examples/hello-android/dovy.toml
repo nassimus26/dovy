@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A Dovy-UI application for Android phones and tablets, drawn with Vulkan.
+# It is a C library whose `dovy_android_main` runs the window; the Java
+# activity of ui/shell-android loads it. `ui/shell-android/apk.sh` builds
+# it for the emulator or a device and makes the APK;
+# `ui/shell-android/emulator-check.sh` runs it with DOVY_UI_TEST=1: after
+# the first frame it compares Vulkan's frame with the reference
+# rasterizer's, taps, types and composes through the input method, reads
+# the accessibility nodes, pinches, pans and holds, then checks the
+# lifecycle once the script has sent it to the background and back.
+# The Gradle project beside it (android/) builds the same app with the
+# Gradle plugin (editors/gradle-android) and Android Studio.
+[package]
+name = "main"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[lib]
+type = "c"
+
+[dependencies]
+ui = { path = "../../core" }
+uishellandroid = { path = "../../shell-android" }

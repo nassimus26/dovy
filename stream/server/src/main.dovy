@@ -27,14 +27,79 @@
 //                          it gets replicas from the busiest nodes
 //   --reassign-after SECS  how long a node may be lost before its
 //                          replicas move to the others (30)
+//
+// Security and operations:
+//
+//   --tls-cert FILE        serve clients over TLS 1.3 with this PEM chain
+//   --tls-key FILE         and this PKCS#8 PEM key (Kafka's SSL listener)
+//   --sasl                 clients authenticate with SASL first (SCRAM-SHA-256,
+//                          SCRAM-SHA-512, PLAIN); ACLs then name them
+//   --sasl-mechanisms LIST the mechanisms offered, comma-separated
+//   --super-users LIST     principals allowed everything (User:admin,...)
+//   --acl-default allow|deny  a resource no ACL names: open or closed
+//                          (allow; deny with --sasl)
+//   --scram-user NAME:FILE give NAME SCRAM credentials for the password in
+//                          FILE if it has none (repeatable): the first admin
+//   --metrics HOST:PORT    serve Prometheus metrics at /metrics
+//   --drain-timeout SECS   on SIGTERM, how long to hand leadership to other
+//                          nodes before stopping (30)
 
 import fs
+import os
+import http.{Server, Router, Response, Listening}
+import net.tls.{TlsServerConfig}
 import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 import dovydb.{Database, Options}
-import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels}
+import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels, saslMechanisms}
 import objectstore.{StoreAt}
+
+fun usage(): String = r"""
+usage: dovy-stream --data DIR [--listen HOST:PORT] [options]
+
+Serve the topics kept in DIR to Kafka clients until the process is stopped.
+
+  --listen HOST:PORT     where to listen (default 127.0.0.1:9092)
+  --advertise HOST       the host clients are told to connect to
+  --data DIR             where the broker keeps its log (required)
+  --partitions N         partitions of a topic made on first use (1)
+  --no-auto-create       refuse topics no one created
+  --no-sync              acknowledge before the log is synced (in a cluster:
+                         Raft logs synced only on term changes, durability
+                         from the replicas, as with Kafka)
+  --tier-dir DIR         keep tiered segments in DIR (a shared disk)
+  --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
+                         credentials and endpoint of the AWS_* variables
+
+A cluster: each node gets an id, its own cluster port and the seeds,
+and waits for `--nodes` nodes before it serves:
+
+  --node-id N            this node's id (1, 2, 3...), also its Kafka id
+  --cluster HOST:PORT    where the node talks to the others
+  --seeds HOST:PORT,...  nodes already running, to join through
+  --nodes K              how many nodes the cluster has (3)
+  --join                 join a cluster already running, as a new node:
+                         it gets replicas from the busiest nodes
+  --reassign-after SECS  how long a node may be lost before its
+                         replicas move to the others (30)
+
+Security and operations:
+
+  --tls-cert FILE        serve clients over TLS 1.3 with this PEM chain
+  --tls-key FILE         and this PKCS#8 PEM key (Kafka's SSL listener)
+  --sasl                 clients authenticate with SASL first (SCRAM-SHA-256,
+                         SCRAM-SHA-512, PLAIN); ACLs then name them
+  --sasl-mechanisms LIST the mechanisms offered, comma-separated
+  --super-users LIST     principals allowed everything (User:admin,...)
+  --acl-default allow|deny  a resource no ACL names: open or closed
+                         (allow; deny with --sasl)
+  --scram-user NAME:FILE give NAME SCRAM credentials for the password in
+                         FILE if it has none (repeatable): the first admin
+  --metrics HOST:PORT    serve Prometheus metrics at /metrics
+  --drain-timeout SECS   on SIGTERM, how long to hand leadership to other
+                         nodes before stopping (30)
+"""
 
 value UsageError(text: String) : Error {
     get message = text
@@ -56,11 +121,24 @@ fun main(args: List<String>): Result<Unit> {
     var join = false
     var reassign = 30
     var tier: TierStore? = null
+    var tlsCert: String? = null
+    var tlsKey: String? = null
+    var sasl = false
+    var mechanisms = saslMechanisms()
+    var superUsers = List<String>()
+    var aclDefault: String? = null
+    var scramUsers = List<(String, String)>()
+    var metricsAt: (String, Int)? = null
+    var drainSecs = 30
     var i = 0
     while i < args.count {
         let a = args[i]
         let next = if i + 1 < args.count { args[i + 1] } else { "" }
         match a {
+            "--help" | "-h" -> {
+                print(usage())
+                return Ok(())
+            }
             "--listen" -> {
                 let parts = next.split(":")
                 if parts.count != 2 {
@@ -124,6 +202,61 @@ fun main(args: List<String>): Result<Unit> {
                 tier = TierStore.s3(at, prefix = if prefix.isEmpty or prefix.endsWith("/") { prefix } else { "$prefix/" })
                 i += 1
             }
+            "--tls-cert" -> {
+                tlsCert = next
+                i += 1
+            }
+            "--tls-key" -> {
+                tlsKey = next
+                i += 1
+            }
+            "--sasl" -> {
+                sasl = true
+            }
+            "--sasl-mechanisms" -> {
+                mechanisms = next.split(",").map({ it.trim().upper() }).filter({ not it.isEmpty })
+                for m in mechanisms {
+                    if not saslMechanisms().contains(m) {
+                        return Err(UsageError("unknown SASL mechanism $m (offered: ${saslMechanisms().join(", ")})"))
+                    }
+                }
+                i += 1
+            }
+            "--super-users" -> {
+                superUsers = next.split(",").map({ it.trim() }).filter({ not it.isEmpty })
+                i += 1
+            }
+            "--acl-default" -> {
+                if next != "allow" and next != "deny" {
+                    return Err(UsageError("--acl-default takes allow or deny"))
+                }
+                aclDefault = next
+                i += 1
+            }
+            "--scram-user" -> {
+                let parts = next.split(":")
+                if parts.count != 2 or parts[0].isEmpty {
+                    return Err(UsageError("--scram-user takes NAME:PASSWORD_FILE"))
+                }
+                let password = (fs.readText(parts[1]).ok() ?? return Err(UsageError("cannot read ${parts[1]}"))).trim()
+                if password.isEmpty {
+                    return Err(UsageError("${parts[1]} holds no password"))
+                }
+                scramUsers.add((parts[0], password))
+                i += 1
+            }
+            "--metrics" -> {
+                let parts = next.split(":")
+                if parts.count != 2 {
+                    return Err(UsageError("--metrics takes HOST:PORT"))
+                }
+                metricsAt = (parts[0], parts[1].toInt() ?? return Err(UsageError("not a port: $next")))
+                i += 1
+            }
+            "--drain-timeout" -> {
+                drainSecs = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
+                i += 1
+            }
             "--nodes" -> {
                 expected = next.toInt() ?? return Err(UsageError("not a number: $next"))
                 i += 1
@@ -138,13 +271,34 @@ fun main(args: List<String>): Result<Unit> {
     // larger memtable and more tables before a merge rewrite them fewer
     // times than the database's defaults, made for rows changed in place.
     let db = Database.open(dir, Options(memtableBytes = 67108864, maxTables = 10, backgroundMerges = true))?
-    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync, reassignAfter = Duration(reassign * 1000000000), join = join, tier = tier)
+    var tls: TlsServerConfig? = null
+    if tlsCert != null or tlsKey != null {
+        let certFile = tlsCert ?? return Err(UsageError("--tls-key needs --tls-cert"))
+        let keyFile = tlsKey ?? return Err(UsageError("--tls-cert needs --tls-key"))
+        let certs = fs.readText(certFile).ok() ?? return Err(UsageError("cannot read $certFile"))
+        let key = fs.readText(keyFile).ok() ?? return Err(UsageError("cannot read $keyFile"))
+        tls = match TlsServerConfig.fromPem(certs, key) {
+            Ok(c) -> c
+            Err(e) -> return Err(UsageError("TLS: $e"))
+        }
+    }
+    if sasl and tls == null and mechanisms.contains("PLAIN") {
+        print("warning: SASL/PLAIN without --tls-cert sends passwords in the clear")
+    }
+    // With authentication, a resource no ACL names is closed, as Kafka's
+    // authorizer leaves it; without, there is no one to name.
+    let allowIfNoAcl = (aclDefault ?? (if sasl { "deny" } else { "allow" })) == "allow"
+    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync, reassignAfter = Duration(reassign * 1000000000), join = join, tier = tier, tls = tls, sasl = sasl, saslMechanisms = mechanisms, superUsers = superUsers, allowIfNoAcl = allowIfNoAcl)
+    // From here the first SIGTERM or Ctrl-C asks for an orderly stop.
+    _ = os.shutdownAsked()
     if nodeId == 0 {
         let server = StreamServer.start(db, options)?
-        print("dovy-stream listening on ${server.bootstrap}, data in $dir")
-        while true {
-            sleep(1h)
-        }
+        let tasks = TaskScope()
+        let served = setUp(server, scramUsers, metricsAt, tasks)?
+        print("dovy-stream listening on ${server.bootstrap}${if tls != null { " (TLS)" } else { "" }}, data in $dir")
+        _ = os.awaitShutdown()
+        stop(server, db, drainSecs, served, tasks)
+        return Ok(())
     }
     let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId))) {
         Ok(c) -> c
@@ -169,9 +323,51 @@ fun main(args: List<String>): Result<Unit> {
         }
     }
     let server = StreamServer.startCluster(db, on, nodeId, peers, dir, options)?
-    print("dovy-stream node $nodeId listening on ${server.bootstrap}, data in $dir")
-    while true {
-        sleep(1h)
-    }
+    let tasks = TaskScope()
+    let served = setUp(server, scramUsers, metricsAt, tasks)?
+    print("dovy-stream node $nodeId listening on ${server.bootstrap}${if tls != null { " (TLS)" } else { "" }}, data in $dir")
+    _ = os.awaitShutdown()
+    stop(server, db, drainSecs, served, tasks)
     return Ok(())
+}
+
+// The first users and the metrics endpoint, once the broker serves.
+fun setUp(server: StreamServer, users: List<(String, String)>, metricsAt: (String, Int)?, tasks: TaskScope): Result<Listening?> {
+    for (name, password) in users {
+        match server.addScramUser(name, password) {
+            Ok(true) -> print("SCRAM credentials made for $name")
+            Ok(false) -> {}
+            Err(e) -> return Err(UsageError(e.message))
+        }
+    }
+    if metricsAt != null {
+        let (mhost, mport) = metricsAt
+        let s = server
+        let router = Router().get("/metrics", { _ -> Response.text(s.metricsText()) })
+        let listening = match Server(host = mhost, port = mport).bind() {
+            Ok(l) -> l
+            Err(e) -> return Err(UsageError("could not serve metrics on $mhost:$mport: ${e.message}"))
+        }
+        tasks.spawn { _ = listening.serve(router) }
+        print("metrics on http://$mhost:${listening.port}/metrics")
+        return Ok(listening)
+    }
+    return Ok(null)
+}
+
+// An orderly stop: leadership handed to the other nodes, connections
+// closed, the database's log synced.
+fun stop(server: StreamServer, db: Database, drainSecs: Int, served: Listening?, tasks: TaskScope) {
+    print("stopping: handing leadership to the other nodes")
+    let left = server.drain(Duration(drainSecs * 1000000000))
+    if left > 0 {
+        print("$left groups still led after ${drainSecs}s; stopping anyway")
+    }
+    server.close()
+    served?.close()
+    // `serve` returns once closed. (Closing the scope instead, which
+    // cancels it while it waits for its workers, hangs: see HANDOFF.)
+    tasks.join()
+    db.close()
+    print("stopped")
 }

@@ -1,0 +1,89 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: DB seed sweeps
+
+# Dovy-DB's long seed sweeps (db/docs/testing.md): the hardest cluster
+# chaos run (crashes in the middle of splits and moves, a power cut of every
+# node, isolation-checked appenders, ORM clients, clocks 4 s apart) over a
+# new set of seeds each week, and the seeded simulations of db/cluster and
+# db/replica. Once a week, not on pushes: the repository is on a free plan
+# and every push already runs CI. A failing seed is printed with the command
+# that replays it, and its output is kept as an artifact.
+on:
+  schedule:
+    # Sundays at 03:17 UTC.
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: How many chaos seeds to run
+        default: '8'
+      first:
+        description: The first seed (empty takes one from the week number)
+        default: ''
+
+concurrency:
+  group: db-sweeps
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dovy
+        run: cargo build --release -p dovy_cli
+      - name: Build the stress tool
+        working-directory: db/stress
+        run: ../../target/release/dovy build --release -o "$RUNNER_TEMP/dovydb_stress"
+      - name: Seeded simulations
+        run: |
+          set -e
+          export PATH="$PWD/target/release:$PATH"
+          (cd db/replica && dovy test)
+          # Ten new seeds of the long simulated chaos each week.
+          export DOVYDB_SIM_SEEDS="$((10 + 10 * 10#$(date -u +%V))):10"
+          (cd db/cluster && dovy test "simulat")
+      - name: Chaos over a sweep of seeds
+        env:
+          SEEDS: ${{ inputs.seeds || '8' }}
+          FIRST: ${{ inputs.first }}
+        run: |
+          B="$RUNNER_TEMP/dovydb_stress"
+          mkdir -p sweep && cd sweep
+          # Each week a new range of seeds: 1000 + 100 * (week of the year).
+          first="${FIRST:-$((1000 + 100 * 10#$(date -u +%V)))}"
+          failed=""
+          for i in $(seq 0 $((SEEDS - 1))); do
+            seed=$((first + i))
+            cmd="chaos --rounds 40 --writers 32 --appenders 16 --mid-op-crashes --power-cut --orm-clients 8 --clock-skew-ms 4000 --seed $seed"
+            echo "::group::seed $seed"
+            rm -rf "run-$seed" && mkdir "run-$seed"
+            if (cd "run-$seed" && timeout 1800 "$B" $cmd > ../out-$seed.txt 2>&1); then
+              tail -1 "out-$seed.txt"
+            else
+              tail -40 "out-$seed.txt"
+              failed="$failed $seed"
+              echo "::error::seed $seed failed; replay with: dovydb_stress $cmd"
+            fi
+            rm -rf "run-$seed"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "failed seeds:$failed"
+            exit 1
+          fi
+      - name: Keep the outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-sweep-outputs
+          path: sweep/out-*.txt
+          retention-days: 30

@@ -1,0 +1,543 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Quantization (14.10) with PyTorch's rules: int8 and int4 tensors
+// quantized per tensor, per channel or per group (`QuantizedTensor`),
+// their parameters chosen as PyTorch's min-max observers choose them;
+// `QuantizedLinear` for inference on int8 or int4 weights; fake
+// quantization with its straight-through gradient for quantization-aware
+// training (`fakeQuantize`, `FakeQuantize`, `QATLinear`); FP8 (E4M3 and
+// E5M2) rounding and scaled matrix products, emulated in `f32` where the
+// device has no FP8 units; and the int4 weights of GPTQ and AWQ
+// checkpoints unpacked.
+
+import tensor.{Tensor, tensor}
+
+// --- Parameters ---
+
+// Python's and PyTorch's rounding: halves to the even neighbour.
+internal fun roundEven(x: f64): f64 {
+    let f = x.floor()
+    let d = x - f
+    if d > 0.5 {
+        return f + 1.0
+    }
+    if d < 0.5 {
+        return f
+    }
+    return if (f / 2.0).floor() * 2.0 == f { f } else { f + 1.0 }
+}
+
+// The smallest scale PyTorch's observers allow: `f32`'s machine epsilon.
+const SCALE_FLOOR: f64 = 1.1920928955078125e-07
+
+// The range of a `bits`-bit integer: `-2^(bits-1) ..= 2^(bits-1) - 1`
+// when `signed`, else `0 ..= 2^bits - 1`.
+pub fun quantRange(bits: Int, signed: Bool): (Int, Int) =
+    if signed { (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1) } else { (0, 2 ** bits - 1) }
+
+// The scale and zero point of values from `low` to `high` in `[qmin,
+// qmax]`, as PyTorch's `MinMaxObserver.calculate_qparams`: the range
+// always holds 0; symmetric gives a zero point of 0 for signed integers
+// (the middle for unsigned ones). The scale is rounded to `f32`, as
+// PyTorch keeps it.
+pub fun quantParams(low: f64, high: f64, qmin: Int, qmax: Int, symmetric: Bool): (f64, Int) {
+    let lo = min(low, 0.0)
+    let hi = max(high, 0.0)
+    if symmetric {
+        let edge = max(-lo, hi)
+        let scale = max(f64(f32(edge / (f64(qmax - qmin) / 2.0))), SCALE_FLOOR)
+        let zero = if qmin < 0 { 0 } else { (qmin + qmax + 1) / 2 }
+        return (scale, zero)
+    }
+    let scale = max(f64(f32((hi - lo) / f64(qmax - qmin))), SCALE_FLOOR)
+    let zero = clamp(qmin - Int(roundEven(lo / scale)), qmin, qmax)
+    return (scale, zero)
+}
+
+// As PyTorch's `quantize_val`: the value times the inverse scale, both
+// in `f32`, rounded half to even.
+fun quantizeOne(v: f32, scale: f64, zero: Int, qmin: Int, qmax: Int): Int {
+    let inv = f32(1) / f32(scale)
+    return clamp(Int(roundEven(f64(v * inv))) + zero, qmin, qmax)
+}
+
+// --- Quantized tensors ---
+
+// A tensor of `bits`-bit integers `data` with the `scales` and
+// `zeroPoints` that map them back: one pair for the whole tensor, one
+// for each slice along `axis`, or one for each `groupSize` elements of
+// each row (the last dimension), as int4 checkpoints keep them.
+pub value QuantizedTensor(
+    data: List<Int>,
+    shape: List<Int>,
+    scales: List<f64>,
+    zeroPoints: List<Int>,
+    bits: Int,
+    axis: Int,
+    groupSize: Int,
+) {
+    // Which scale element `i` uses.
+    pub fun paramIndex(i: Int): Int {
+        if groupSize > 0 {
+            let row = shape[shape.count - 1]
+            let groups = (row + groupSize - 1) / groupSize
+            return (i / row) * groups + (i % row) / groupSize
+        }
+        if axis < 0 {
+            return 0
+        }
+        var inner = 1
+        for d in (axis + 1)..<shape.count {
+            inner *= shape[d]
+        }
+        return (i / inner) % shape[axis]
+    }
+
+    // The values again: `(q - zeroPoint) * scale`.
+    pub fun dequantize(): Tensor<f32> {
+        var out: List<f32> = []
+        out.reserve(data.count)
+        for (i, q) in data.indexed() {
+            let k = paramIndex(i)
+            out.add(f32(f64(q - zeroPoints[k]) * scales[k]))
+        }
+        return tensor(out, shape)
+    }
+
+    // Two 4-bit values to a byte, the first in the low half, for storage.
+    pub fun packed(): List<u8> {
+        if bits > 4 {
+            return data.map { u8(lowBits(it, 256)) }
+        }
+        var out: List<u8> = []
+        var i = 0
+        while i < data.count {
+            let lo = lowBits(data[i], 16)
+            let hi = if i + 1 < data.count { lowBits(data[i + 1], 16) } else { 0 }
+            out.add(u8(lo + hi * 16))
+            i += 2
+        }
+        return out
+    }
+}
+
+// `x` in `bits`-bit integers with one scale (PyTorch's
+// `quantize_per_tensor` with a `MinMaxObserver`'s parameters): unsigned
+// and affine by default, as `quint8`; signed and symmetric with
+// `symmetric`, as `qint8`.
+pub fun quantizePerTensor(x: Tensor<f32>, bits: Int = 8, symmetric: Bool = false): QuantizedTensor {
+    let values = x.contiguous().toList()
+    var lo = 0.0
+    var hi = 0.0
+    for v in values {
+        lo = min(lo, f64(v))
+        hi = max(hi, f64(v))
+    }
+    let (qmin, qmax) = quantRange(bits, symmetric)
+    let (scale, zero) = quantParams(lo, hi, qmin, qmax, symmetric)
+    return QuantizedTensor(values.map { quantizeOne(it, scale, zero, qmin, qmax) }, x.shape, [scale], [zero], bits, -1, 0)
+}
+
+// `x` with one scale for each slice along `axis` (the output channels of
+// a weight by default), signed and symmetric by default, as PyTorch's
+// `PerChannelMinMaxObserver` with `per_channel_symmetric` and `qint8`.
+pub fun quantizePerChannel(x: Tensor<f32>, axis: Int = 0, bits: Int = 8, symmetric: Bool = true): QuantizedTensor {
+    let values = x.contiguous().toList()
+    let channels = x.shape[axis]
+    var inner = 1
+    for d in (axis + 1)..<x.rank {
+        inner *= x.shape[d]
+    }
+    var los: List<f64> = List.generate(channels) { _ -> 0.0 }
+    var his: List<f64> = List.generate(channels) { _ -> 0.0 }
+    for (i, v) in values.indexed() {
+        let c = (i / inner) % channels
+        los[c] = min(los[c], f64(v))
+        his[c] = max(his[c], f64(v))
+    }
+    let (qmin, qmax) = quantRange(bits, symmetric)
+    var scales: List<f64> = []
+    var zeros: List<Int> = []
+    for c in 0..<channels {
+        let (s, z) = quantParams(los[c], his[c], qmin, qmax, symmetric)
+        scales.add(s)
+        zeros.add(z)
+    }
+    var data: List<Int> = []
+    data.reserve(values.count)
+    for (i, v) in values.indexed() {
+        let c = (i / inner) % channels
+        data.add(quantizeOne(v, scales[c], zeros[c], qmin, qmax))
+    }
+    return QuantizedTensor(data, x.shape, scales, zeros, bits, axis, 0)
+}
+
+// `x` with one scale and zero point for each `groupSize` elements of each
+// row, unsigned and affine (`0 ..= 2^bits - 1`) as GPTQ's int4 weights:
+// the group's range with 0 in it, `scale = (max - min) / qmax`, `zero =
+// round(-min / scale)`.
+pub fun quantizePerGroup(x: Tensor<f32>, groupSize: Int = 128, bits: Int = 4): QuantizedTensor {
+    let values = x.contiguous().toList()
+    let row = x.shape[x.rank - 1]
+    let rows = values.count / row
+    let groups = (row + groupSize - 1) / groupSize
+    let qmax = 2 ** bits - 1
+    var scales: List<f64> = []
+    var zeros: List<Int> = []
+    var data: List<Int> = []
+    data.__addCopies(0, values.count)
+    for r in 0..<rows {
+        for g in 0..<groups {
+            let start = r * row + g * groupSize
+            let end = r * row + min((g + 1) * groupSize, row)
+            var lo = 0.0
+            var hi = 0.0
+            for i in start..<end {
+                lo = min(lo, f64(values[i]))
+                hi = max(hi, f64(values[i]))
+            }
+            let scale = max((hi - lo) / f64(qmax), SCALE_FLOOR)
+            let zero = clamp(Int(roundEven(-lo / scale)), 0, qmax)
+            scales.add(scale)
+            zeros.add(zero)
+            for i in start..<end {
+                data[i] = clamp(Int(roundEven(f64(values[i]) / scale)) + zero, 0, qmax)
+            }
+        }
+    }
+    return QuantizedTensor(data, x.shape, scales, zeros, bits, -1, groupSize)
+}
+
+// --- Inference on quantized weights ---
+
+// A `Linear` whose weight is kept as integers (int8 per output channel,
+// or int4 per group with `groupSize`), dequantized once for the
+// products, as PyTorch's weight-only quantized linear layers compute.
+// It trains nothing; `backward` gives the input's gradient only.
+pub class QuantizedLinear(pub weight: QuantizedTensor, pub bias: Tensor<f32>?) : Layer {
+    let table: Tensor<f32> = weight.dequantize()
+
+    // `linear`'s weight quantized: int8 per channel, or `bits` per group
+    // of `groupSize` when it is above 0.
+    pub static fun fromLinear(linear: Linear, bits: Int = 8, groupSize: Int = 0): QuantizedLinear {
+        let w = if groupSize > 0 { quantizePerGroup(linear.weight.value, groupSize, bits) } else { quantizePerChannel(linear.weight.value, 0, bits) }
+        return QuantizedLinear(w, linear.bias.value)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let b = bias
+        let y = x @ table.transposed(0, 1)
+        return if b != null { y + b } else { y }
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad @ table
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (forward(x), { g -> g @ table })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// --- Fake quantization ---
+
+// `x` rounded to the grid of `scale` and `zeroPoint` within `[qmin,
+// qmax]` and back, as PyTorch's `fake_quantize_per_tensor_affine`, with
+// its pullback: the gradient passes where the value was inside the range
+// and is zero where it was clamped (the straight-through estimator).
+pub fun fakeQuantize(x: Tensor<f32>, scale: f64, zeroPoint: Int, qmin: Int, qmax: Int): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+    fakeQuantizeAlong(x, [scale], [zeroPoint], -1, qmin, qmax)
+
+// `fakeQuantize` with a scale and zero point for each slice along `axis`
+// (`fake_quantize_per_channel_affine`).
+pub fun fakeQuantizePerChannel(x: Tensor<f32>, scales: List<f64>, zeroPoints: List<Int>, axis: Int, qmin: Int, qmax: Int): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+    fakeQuantizeAlong(x, scales, zeroPoints, axis, qmin, qmax)
+
+fun fakeQuantizeAlong(x: Tensor<f32>, scales: List<f64>, zeros: List<Int>, axis: Int, qmin: Int, qmax: Int): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+    let values = x.contiguous().toList()
+    var inner = 1
+    if axis >= 0 {
+        for d in (axis + 1)..<x.rank {
+            inner *= x.shape[d]
+        }
+    }
+    var out: List<f32> = []
+    var pass: List<f32> = []
+    out.reserve(values.count)
+    for (i, v) in values.indexed() {
+        let k = if axis < 0 { 0 } else { (i / inner) % x.shape[axis] }
+        // PyTorch multiplies by the inverse scale, in `f32`.
+        let inv = f32(1) / f32(scales[k])
+        let q = Int(roundEven(f64(v * inv))) + zeros[k]
+        let inside = q >= qmin and q <= qmax
+        out.add(f32(f64(clamp(q, qmin, qmax) - zeros[k]) * f64(f32(scales[k]))))
+        pass.add(if inside { f32(1) } else { f32(0) })
+    }
+    let mask = tensor(pass, x.shape)
+    return (tensor(out, x.shape), { g -> g * mask })
+}
+
+// What a `FakeQuantize` watches the range with (PyTorch's observers).
+pub enum Observer {
+    // The smallest and largest values seen so far.
+    MinMax
+    // A moving average of each batch's range, by `averagingConstant`
+    // (the first batch's range to begin with).
+    MovingAverage
+}
+
+// Fake quantization as a layer, for quantization-aware training
+// (PyTorch's `FakeQuantize`): while observing it follows the range of
+// its inputs, per tensor or per channel along `axis`, and turns it into
+// a scale and zero point; the output is rounded to that grid and the
+// gradient passes straight through inside it. Unsigned affine `quint8`
+// by default; `signed` and `symmetric` give `qint8` symmetric weights.
+pub class FakeQuantize(
+    pub bits: Int = 8,
+    pub signed: Bool = false,
+    pub symmetric: Bool = false,
+    pub axis: Int = -1,
+    pub observer: Observer = Observer.MovingAverage,
+    pub averagingConstant: f64 = 0.01,
+) : Layer {
+    pub var observing: Bool = true
+    pub var enabled: Bool = true
+    pub var lows: List<f64> = []
+    pub var highs: List<f64> = []
+    var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    // The scales and zero points of the range seen.
+    pub fun params(): (List<f64>, List<Int>) {
+        let (qmin, qmax) = quantRange(bits, signed)
+        var scales: List<f64> = []
+        var zeros: List<Int> = []
+        for (i, lo) in lows.indexed() {
+            let (s, z) = quantParams(lo, highs[i], qmin, qmax, symmetric)
+            scales.add(s)
+            zeros.add(z)
+        }
+        return (scales, zeros)
+    }
+
+    fun observe(x: Tensor<f32>) {
+        let values = x.contiguous().toList()
+        let channels = if axis < 0 { 1 } else { x.shape[axis] }
+        var inner = 1
+        if axis >= 0 {
+            for d in (axis + 1)..<x.rank {
+                inner *= x.shape[d]
+            }
+        }
+        var lo: List<f64> = List.generate(channels) { _ -> unboundedF64() }
+        var hi: List<f64> = List.generate(channels) { _ -> -unboundedF64() }
+        for (i, v) in values.indexed() {
+            let c = if axis < 0 { 0 } else { (i / inner) % channels }
+            lo[c] = min(lo[c], f64(v))
+            hi[c] = max(hi[c], f64(v))
+        }
+        if lows.isEmpty {
+            lows = lo
+            highs = hi
+            return
+        }
+        for c in 0..<channels {
+            match observer {
+                MinMax -> {
+                    lows[c] = min(lows[c], lo[c])
+                    highs[c] = max(highs[c], hi[c])
+                }
+                MovingAverage -> {
+                    lows[c] = lows[c] + averagingConstant * (lo[c] - lows[c])
+                    highs[c] = highs[c] + averagingConstant * (hi[c] - highs[c])
+                }
+            }
+        }
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = apply(x)
+        last = back
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = (last ?? fail("FakeQuantize.backward before forward"))(grad)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        if observing {
+            observe(x)
+        }
+        if not enabled or lows.isEmpty {
+            return (x, { g -> g })
+        }
+        let (qmin, qmax) = quantRange(bits, signed)
+        let (scales, zeros) = params()
+        return fakeQuantizeAlong(x, scales, zeros, axis, qmin, qmax)
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// A `Linear` trained for int8 inference (PyTorch's `qat.Linear`): its
+// weight goes through a per-channel symmetric `FakeQuantize` at each
+// call, and the gradient reaches the full-precision weight straight
+// through. `quantized()` gives the `QuantizedLinear` to deploy.
+pub class QATLinear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
+    pub let linear: Linear = Linear(inputs, outputs, seed = seed)
+    pub let weightQuant: FakeQuantize = FakeQuantize(signed = true, symmetric = true, axis = 0, observer = Observer.MinMax)
+    var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = apply(x)
+        last = back
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = (last ?? fail("QATLinear.backward before forward"))(grad)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        // The weight's own range each call, as a fresh min-max observer.
+        weightQuant.lows = []
+        weightQuant.highs = []
+        let (w, wBack) = weightQuant.apply(linear.weight.value)
+        let y = x @ w.transposed(0, 1) + linear.bias.value
+        return (y, { g ->
+            linear.weight.accumulate(wBack(g.transposed(0, 1) @ x))
+            linear.bias.accumulate(g.sum(0))
+            g @ w
+        })
+    }
+
+    // The trained layer with its weight in int8, per output channel.
+    pub fun quantized(): QuantizedLinear = QuantizedLinear.fromLinear(linear)
+
+    pub fun named(): List<(String, Parameter)> = linear.named()
+}
+
+// --- FP8 ---
+
+// The 8-bit float formats of FP8 matrix units: `E4M3` (PyTorch's
+// `float8_e4m3fn`: largest 448, no infinity) and `E5M2`
+// (`float8_e5m2`: largest 57344, with infinity).
+pub enum Float8 {
+    E4M3
+    E5M2
+}
+
+// `x` rounded to the nearest `format` value (halves to even), as
+// PyTorch's conversion to `float8_e4m3fn` or `float8_e5m2` and back: a
+// value past the largest gives NaN in E4M3 and infinity in E5M2.
+pub fun roundFloat8(x: f64, format: Float8): f64 {
+    let (mbits, bias, largest) = match format {
+        E4M3 -> (3, 7, 448.0)
+        E5M2 -> (2, 15, 57344.0)
+    }
+    if x != x or x == 0.0 {
+        return x
+    }
+    let a = x.abs()
+    let sign = if x < 0.0 { -1.0 } else { 1.0 }
+    var e = Int(a.log2().floor())
+    if 2.0 ** f64(e) > a {
+        e -= 1
+    } else if 2.0 ** f64(e + 1) <= a {
+        e += 1
+    }
+    e = max(e, 1 - bias)
+    let quantum = 2.0 ** f64(e - mbits)
+    let r = roundEven(a / quantum) * quantum
+    if r > largest {
+        return match format {
+            E4M3 -> (0.0 / 0.0)
+            E5M2 -> sign * unboundedF64()
+        }
+    }
+    return sign * r
+}
+
+// Each element of `x` rounded to `format`, after dividing by `scale`.
+pub fun toFloat8(x: Tensor<f32>, format: Float8, scale: f32 = f32(1)): Tensor<f32> =
+    x.map { f32(roundFloat8(f64(it) / f64(scale), format)) }
+
+// `a @ b` with both operands in `format`, accumulated in `f32` and scaled
+// back by `scaleA * scaleB` (PyTorch's `_scaled_mm`): an FP8 matrix
+// product, emulated where the device has no FP8 units.
+pub fun float8Product(a: Tensor<f32>, b: Tensor<f32>, format: Float8 = Float8.E4M3, scaleA: f32 = f32(1), scaleB: f32 = f32(1)): Tensor<f32> =
+    (toFloat8(a, format, scaleA) @ toFloat8(b, format, scaleB)) * (scaleA * scaleB)
+
+// The scale that maps `x`'s largest magnitude onto `format`'s largest
+// value, the usual per-tensor FP8 scale.
+pub fun float8Scale(x: Tensor<f32>, format: Float8 = Float8.E4M3): f32 {
+    var m = 0.0
+    for v in x.toList() {
+        m = max(m, f64(v).abs())
+    }
+    let largest = match format {
+        E4M3 -> 448.0
+        E5M2 -> 57344.0
+    }
+    return if m == 0.0 { f32(1) } else { f32(m / largest) }
+}
+
+// --- GPTQ and AWQ checkpoints ---
+
+// Which packing an int4 checkpoint uses.
+pub enum Int4Packing {
+    // AutoGPTQ: `qweight` `[inputs / 8, outputs]`, eight values to an
+    // int32 along the inputs, low bits first; `qzeros` packed along the
+    // outputs; the stored zero is one less than the real one.
+    Gptq
+    // AutoAWQ: `qweight` `[inputs, outputs / 8]` packed along the
+    // outputs in the order 0, 2, 4, 6, 1, 3, 5, 7; zeros as stored.
+    Awq
+}
+
+// The non-negative remainder of `x` by `m`: its low bits when `m` is a
+// power of two, for negative (two's complement) values too.
+fun lowBits(x: Int, m: Int): Int = ((x % m) + m) % m
+
+// Nibble `k` (from the low end) of a 32-bit word, read as signed or not.
+fun nibble(word: Int, k: Int): Int {
+    let w = if word < 0 { word + 4294967296 } else { word }
+    return (w / 16 ** k) % 16
+}
+
+const AWQ_ORDER: List<Int> = [0, 4, 1, 5, 2, 6, 3, 7]
+
+// The `[outputs, inputs]` weight of an int4 `Linear` from its checkpoint
+// tensors: `qweight` and `qzeros` as int32 words (row-major), `scales`
+// `[groups, outputs]`, groups of `groupSize` inputs. `w = scale * (q -
+// zero)`, transposed to PyTorch's `Linear` layout.
+pub fun unpackInt4(
+    qweight: List<Int>,
+    qzeros: List<Int>,
+    scales: Tensor<f32>,
+    inputs: Int,
+    outputs: Int,
+    groupSize: Int,
+    packing: Int4Packing = Int4Packing.Gptq,
+): Tensor<f32> {
+    let s = scales.contiguous().toList()
+    let groups = (inputs + groupSize - 1) / groupSize
+    if s.count != groups * outputs {
+        fail("unpackInt4: ${s.count} scales for $groups groups of $outputs outputs")
+    }
+    var out: List<f32> = []
+    out.__addCopies(f32(0), outputs * inputs)
+    for i in 0..<inputs {
+        let g = i / groupSize
+        for o in 0..<outputs {
+            let q = match packing {
+                Gptq -> nibble(qweight[(i / 8) * outputs + o], i % 8)
+                Awq -> nibble(qweight[i * (outputs / 8) + o / 8], AWQ_ORDER[o % 8])
+            }
+            let z = match packing {
+                Gptq -> nibble(qzeros[g * (outputs / 8) + o / 8], o % 8) + 1
+                Awq -> nibble(qzeros[g * (outputs / 8) + o / 8], AWQ_ORDER[o % 8])
+            }
+            out[o * inputs + i] = f32(f64(q - z) * f64(s[g * outputs + o]))
+        }
+    }
+    return tensor(out, [outputs, inputs])
+}
+
+// Infinity (a float division by zero gives it).
+fun unboundedF64(): f64 = 1.0 / 0.0

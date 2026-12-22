@@ -15,7 +15,12 @@
 <meta property="og:description" content="Level 13 · Advanced. Tensors, gradients the compiler writes, and training a network.">
 <meta property="og:url" content="https://dovy.cc/tutorials/13-artificial-intelligence.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -56,7 +61,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -91,6 +96,8 @@
 <li><a href="12-multithreading.html">Multithreading</a></li>
 <li><a href="13-artificial-intelligence.html" aria-current="page">Artificial intelligence</a></li>
 <li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+<li><a href="15-calling-go.html">Calling Go</a></li>
+<li><a href="16-scripting-and-web-pages.html">Scripting and web pages</a></li>
 </ul>
 </details>
 </aside>
@@ -100,7 +107,8 @@
 <h1>Artificial intelligence</h1>
 <p class="hero-lead"><strong>Level 13 · Advanced.</strong> Tensors, gradients the compiler writes, and training a network.</p>
 </header>
-<div class="note"><strong>Under development.</strong> Dovy-AI, the AI half of Dovy, is being built now (Phase 5 of the roadmap). Tensors on the CPU, compiled automatic differentiation and the <code>ml</code> package work today and run below; GPU kernels, more layers and the benchmarks against PyTorch are coming. This page grows with them.</div>
+<div class="note"><p><strong>Under development.</strong> Dovy-AI, the AI half of Dovy, is being built now (Phase 5 of the roadmap). Tensors on the CPU, compiled automatic differentiation and the <code>ml</code> package work today and run below; GPU kernels, more layers and the benchmarks against PyTorch are coming. This page grows with them.</p>
+</div>
 <p>Dovy's AI stack is written in Dovy and compiled ahead of time: no Python runtime, no framework to install. Tensors, gradients and training loops are ordinary Dovy code.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, tensor, matrix}
 import ml.{Sequential, Linear, Tanh, Adam, mse}
@@ -157,7 +165,7 @@ slope true, intercept true, loss true
 <h2 id="the-ml-package">The <code>ml</code> package</h2>
 <p><code>ml</code> has the layers (<code>Linear</code>, <code>Conv2d</code>, <code>MultiHeadAttention</code>, <code>LayerNorm</code> and more), losses (<code>mse</code>, <code>crossEntropy</code>), optimizers (<code>SGD</code>, <code>Adam</code>, <code>AdamW</code>), mixed precision, data loading on fibers, and checkpoints in the safetensors format under PyTorch's names. Above, a network of two layers learns the XOR table.</p>
 <h2 id="coming-next">Coming next</h2>
-<p>GPU kernels with <code>@Kernel</code> for CUDA and Metal, more layers written as differentiable functions, and the reference models trained against PyTorch, with the results published, losses included. The <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a> tracks it.</p>
+<p>GPU kernels with <code>@Kernel</code> for CUDA and Metal, more layers written as differentiable functions, and the reference models trained against PyTorch, with the results published, losses included. The <a href="../spec/roadmap.html">roadmap</a> tracks it.</p>
 <p>Previous: <a href="12-multithreading.html">Multithreading</a> · Next: <a href="14-user-interfaces.html">User interfaces with Dovy-UI</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -169,7 +177,7 @@ slope true, intercept true, loss true
 <ul>
 <li><a href="#tensors">Tensors</a></li>
 <li><a href="#gradients-the-compiler-writes">Gradients the compiler writes</a></li>
-<li><a href="#the-ml-package">The <code>ml</code> package</a></li>
+<li><a href="#the-ml-package">The ml package</a></li>
 <li><a href="#coming-next">Coming next</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -179,12 +187,12 @@ slope true, intercept true, loss true
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

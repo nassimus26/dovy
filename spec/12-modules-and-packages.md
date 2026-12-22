@@ -7,7 +7,7 @@ Everything in this chapter is **Locked**.
 ## 12.1 Files and packages
 
 - A **package** is a directory. All `.dovy` files in it form one unit: they see each other's `internal` and `pub` declarations without imports, in any order. A declaration with no modifier stays private to its file ([chapter 6](06-visibility.md)).
-- A **sub-package** is a sub-directory. It is a separate package.
+- A **sub-package** is a sub-directory. It is a separate package. Its name is the directory's, which is a lowercase identifier not starting with `__` (`orders`, `order_items`), so that `orders.Order` never reads as a type's member. A directory under `src/` that holds no `.dovy` file at any depth is data, not a package, and may be named anything (`src/EN/strings.txt`); one named otherwise that holds Dovy source is a build error.
 - A **project** is a tree of packages under `src/`, described by `dovy.toml`.
 
 ```
@@ -225,7 +225,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 The registry adds discovery, search and a shorter form, and changes nothing above. It needs no server: its index is a public Git repository, read with the built-in Git client, added to by pull request, and searched on a static site built from it.
 
 - **A bare version**, `json = "1.2"`, means "the package `json` of the default registry". The long form names another registry or another package name: `serde = { registry = "acme", package = "json", version = "2" }`.
-- **The index.** The default registry's index is `github.com/dovy-lang/index` (`DOVY_REGISTRY` replaces it). It holds one file per published version, `packages/<ab>/<name>/<version>.toml`, where `<ab>` is the name's first two characters, recording the repository, `dir`, tag, full commit hash and checksum, with the description, keywords and license. Resolution reads the package's files from the index's newest commit, fetched without history and cached like any repository, then resolves against the repository as above. Only published versions are chosen; a version whose tag has moved away from the recorded commit is skipped with a warning, and a checksum that differs from the recorded one stops the build.
+- **The index.** The default registry's index is `github.com/nassimus26/dovy-index` (`DOVY_REGISTRY` replaces it). It holds one file per published version, `packages/<ab>/<name>/<version>.toml`, where `<ab>` is the name's first two characters, recording the repository, `dir`, tag, full commit hash and checksum, with the description, keywords and license. Resolution reads the package's files from the index's newest commit, fetched without history and cached like any repository, then resolves against the repository as above. Only published versions are chosen; a version whose tag has moved away from the recorded commit is skipped with a warning, and a checksum that differs from the recorded one stops the build.
 - **Identity.** A package from the registry is the repository the index names, so its lock file entry is the same as the Git form's, existing manifests and lock files stay valid, and a project can switch between the two forms without a rebuild. A name belongs to the repository that first published it.
 - **Offline.** The index is cached; `--offline` uses the cached index, and without one, the lock file's repository.
 - **Publishing.** `dovy release 1.5.0 --push` sets the version, commits, tags and pushes. `dovy publish` then fetches that tag as anyone would, checks its `dovy.toml`, computes the checksum, makes sure the name is free or already the package's and the version new, and prints the entry with a link to GitHub's page that proposes it as a new file of the index: GitHub makes the fork and the pull request. `--index <clone>` writes it into a local clone of the index instead.
@@ -323,7 +323,7 @@ fun pollEvents(): List<Event> = epollWait()
 fun pollEvents(): List<Event> = kqueueWait()
 ```
 
-`@When` includes a declaration, an import or a member of a type only if its condition holds. A condition is one or more arguments, all of which must hold. A named argument tests one fact: `os = "linux"` (`linux`, `macos`, `windows`, `wasi`, `web`), `arch = "arm64"` (`x64`, `arm64`, `wasm32`), `profile = "release"` (`dev`, or `release` with `--release`) and `feature = "tracing"`. Any other condition is an expression over `os`, `arch`, `profile`, `test` (tests are being compiled, as by `dovy test`) and `feature("name")`, combined with `==`, `!=`, `and`, `or`, `not` and parentheses:
+`@When` includes a declaration, an import or a member of a type only if its condition holds. A condition is one or more arguments, all of which must hold. A named argument tests one fact: `os = "linux"` (`linux`, `macos`, `ios`, `android`, `windows`, `wasi`, `web`), `arch = "arm64"` (`x64`, `arm64`, `wasm32`), `profile = "release"` (`dev`, or `release` with `--release`) and `feature = "tracing"`. Any other condition is an expression over `os`, `arch`, `profile`, `test` (tests are being compiled, as by `dovy test`) and `feature("name")`, combined with `==`, `!=`, `and`, `or`, `not` and parentheses:
 
 ```kotlin dovy
 @When(os == "linux" or os == "macos")
@@ -393,7 +393,7 @@ pub fun cached(key: String): String? = null
 
 When no feature enables it, the dependency and what only it brings are left out: not compiled, not linked and not listed in the build's bill of materials, and the C libraries it declares ([12.11](#1211-foreign-dependencies)) are neither fetched nor built ([18.12](18-tooling.md#1812-bill-of-materials-and-provenance)). An import of it outside `@When` is then an error that names the feature to enable. The lock file is the same for every choice of features: it pins optional dependencies like the others, so enabling one later builds the version already locked, and `dovy tree` shows them all: an optional dependency is marked `(optional)`, or `(optional, left out)` when the features asked do not enable it, and `dovy tree --json` gives each package `"used"`, whether the build takes it. A C library of an optional dependency is pinned by the first build that uses it, or by `dovy update`, and keeps its entry from then on. `dovy add --optional` writes such an entry. `optional` is for `[dependencies]`: a development dependency is already left out of what is not a test, and a script ([18.7](18-tooling.md#187-repl-and-scripts)) has no features to enable one.
 
-Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), a `comptime` block, or the condition of a `comptime if` (13.4), which compiles only the branch the build takes: `comptime if Target.os() == "windows" { ... } else { ... }`; they describe the build, so calling them from run-time code is a compile error.
+Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `ios`, `android`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), a `comptime` block, or the condition of a `comptime if` (13.4), which compiles only the branch the build takes: `comptime if Target.os() == "windows" { ... } else { ... }`; they describe the build, so calling them from run-time code is a compile error.
 
 Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. `@When` is implemented on declarations, imports and members, with every condition above (`run/conditional_compilation.dovy`, `errors/conditional_compilation.dovy`). Features of dependencies are implemented in both compilers: `features` and `default-features` of an entry, `key/feature`, the union over dependents and the checks above. Optional dependencies are implemented in both compilers. Imports left out by `@When` are left out of what `dovy` prepares, in both compilers. Not yet: the Python packages that an optional dependency left out declares are still installed, since one resolution pins the packages of the whole graph together.
 
@@ -452,6 +452,14 @@ serde_json = "1.0"                                  # crates.io; bound by the ge
 tokenizers = { version = "0.21", default-features = false, features = ["onig", "http"] }
 geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 
+[go]
+version = "1.23.4"                                  # optional: a Go release Go's toolchain management fetches; the installed go otherwise
+instantiate = ["slices.Max[[]int]"]                 # optional: instances of generic Go functions and types to bind (15.11)
+
+[go-dependencies]
+"github.com/google/uuid" = "v1.6.0"                 # a Go module, from the Go module proxy; bound by the bridge of 15.11
+"example.com/mathx"      = { path = "go/mathx" }    # a local module
+
 [js-dependencies]
 chart = "npm:chart.js@4.4"                          # for wasm32-web only
 ```
@@ -465,6 +473,7 @@ chart = "npm:chart.js@4.4"                          # for wasm32-web only
 | Python | PyPI or any compatible index, Git, or a path | Versions, extras and markers follow the Python packaging standards. Resolved and installed by uv, which `dovy` provides, into an environment of the project's own ([15.3](15-interop.md#153-python)). Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with `allow-source = true` |
 | Java | Maven Central or other Maven repositories | Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published |
 | Rust | crates.io, another Cargo registry, Git or a path | Resolved by Cargo's resolver and built by Cargo with the toolchain `[rust]` pins, all crates of the program into one static library with the bridge `dovy` generates for the items the program uses ([15.4](15-interop.md#154-rust)). An entry takes Cargo's own keys: `version`, `features`, `default-features`, `git` with `tag`, `branch` or `rev`, `path`, `registry`, `package` for a renamed crate |
+| Go | The Go module proxy (`GOPROXY`, proxy.golang.org by default), a version-control host, or a path | Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge `dovy` generates ([15.11](15-interop.md#1511-go)). A value is a module version (`"v1.6.0"`) or `{ version = ... }`, `{ path = ... }` for a local module. `[go] version` pins the Go release, `[go] instantiate` names the instances of generic functions and types to bind. Checksums are `[[foreign]]` entries of kind `go` in `dovy.lock`; `dovy vendor` copies the modules into `vendor/go` |
 | JavaScript | npm | For `wasm32-web`: modules are resolved and bundled with the generated loader |
 
 - **One step.** `dovy add --<kind> <name>` adds any of these: it writes the entry, pins the interpreter or toolchain the kind needs when the manifest has none, resolves, locks, builds or installs, and makes the typed bindings, and prints the `import` to write. Editing `dovy.toml` by hand and building does the same. The kinds are `--c` (vcpkg by default; `--conan`, `--git`, `--url` and `--system` choose another source), `--python`, `--rust`, `--java` and `--js`.
@@ -510,7 +519,17 @@ source   = "vcpkg"
 version  = "3.46.1"
 baseline = "c82f74667287d3dc386bce81e44964370c91a289"
 sha256   = "e2c7a..."                                # the port's source archive
+
+[[foreign]]
+kind     = "go"
+name     = "github.com/google/uuid"
+source   = "go"
+version  = "v1.6.0"
+sha256   = "h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0="    # Go's hash of the module's files
+gomod    = "h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="    # and of its go.mod
 ```
+
+A Go module has one entry per version Go's `go.sum` names, the modules Go only read the `go.mod` of included, with Go's own `h1:` hashes ([15.11](15-interop.md#1511-go)).
 
 Every crate of the Cargo graph has its own entry, which `dovy` writes back into the bridge crate's `Cargo.lock` before each build, so Cargo builds exactly the locked graph. A checksum mismatch fails the build, as for Dovy packages. `dovy fetch`, `dovy vendor` and `--offline` cover foreign artifacts too: `vendor/` then holds wheels, jars, source archives and interpreters, everything except system libraries, which are checked but never copied.
 
@@ -535,7 +554,13 @@ Each foreign dependency is resolved for every target the build asks for, and the
 - Fetching and resolving foreign dependencies never runs their code.
 - Building C, C++ and Rust sources, and Python source distributions where allowed, runs their build systems. They run with no network access and may write only to their build directory, using the operating system's sandbox where it has one (namespaces on Linux, the sandbox on macOS, job objects and AppContainer on Windows).
 - `dovy audit` checks foreign packages against their ecosystems' advisory databases as well, and lists every foreign dependency with its source and licence.
-- Status: system C libraries and C libraries from Git and source archives (CMake, Meson, `configure`, Make), vcpkg and Conan are implemented, locked as `[[foreign]]` entries and moved by `dovy update`, for the machine's own target and for every other native target ([23.4](23-targets-and-execution.md#234-cross-compilation)): CMake gets the target's compiler, system and sysroot, Meson a cross file, `configure` scripts `--host`, Make builds the target's `CC` and `AR`, vcpkg a triplet of `dovy`'s own that chains to the target's LLVM toolchain, and Conan a host profile for the target. On Windows they build with MSVC: CMake and Meson builds and vcpkg, while `configure` and Make builds say they need a Unix toolchain. System libraries in a cross build come from the target's pkg-config files (the sysroot's, or Debian's multiarch folders). Builds from Git and archives have no network on Linux (a network namespace, where the kernel allows one) and on macOS (`sandbox-exec`, which also limits writes). Python packages: `[python] version = "3.13"` pins a relocatable CPython, python-build-standalone's `install_only` build of the newest patch of that version (or the exact one, `"3.13.1"`), which `dovy` downloads into its cache (`~/.dovy/cache/python`), unpacks, and records in `dovy.lock` as a `[[foreign]]` entry of kind `interpreter` with one archive and its hash per target; `DOVY_PYTHON_SOURCE` names another place with the same files, a `file://` directory included. It runs pip, it is linked into programs that use Python, which find it through `PYTHONHOME` (set at start-up unless already set), and a release build ships it in `lib/cpython` next to the executable, without its headers and tests, so the machine it runs on needs no Python. `"system"` uses the installed interpreter as it is. `[python-dependencies]` is installed by the interpreter's pip into a private environment of the project, `target/python/<version>`: wheels only unless `allow-source = true`, with an `index` per package (a `file://` index is a directory of wheels). Each package installed, its dependencies included, is pinned in `dovy.lock` as a `[[foreign]]` entry of kind `python` with its version and hash. A changed manifest or `dovy update` resolves again, and otherwise the environment is installed from the lock with `--require-hashes`. The program finds the environment at start-up, and a release build copies it to `lib/python` next to the executable. Each package is locked with one wheel per target (`artifacts = [...]`, with its file and hash): the machine's own target always, and another the first time a build or `dovy fetch --target <name>` asks for it. pip resolves each target with its platform tags (manylinux 2.17 to 2.28, musllinux 1.1 and 1.2, macOS 11 and older, `win_amd64`, `win_arm64`, pure-Python wheels only on `wasm32-wasi`) and its environment markers, so a package that only Windows needs is locked for Windows only. A package with no wheel for a target stops the build with the table of *Clear failure*, and `targets = [...]` on a Python dependency restricts it to some targets. Another target's packages are installed into `target/python/<version>-<target>/site`, and its release build ships them. `dovy audit` and the Java, Rust and JavaScript dependencies are not implemented yet, nor are `dovy add --<kind>`, uv as the Python installer, and `native` replacements (15.10).
+- Status of foreign dependencies:
+  - C libraries: system ones, and from Git or source archives (CMake, Meson, `configure`, Make), vcpkg and Conan. They are locked as `[[foreign]]` entries, moved by `dovy update`, and built for every native target ([23.4](23-targets-and-execution.md#234-cross-compilation)). `targets = [...]` limits one to some targets.
+  - On Windows, CMake, Meson and vcpkg build with MSVC.
+  - Builds from Git and archives run without network on Linux and macOS.
+  - Python: `[python] version = "3.13"` pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. `"system"` uses the installed one.
+  - `[python-dependencies]` installs wheels into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.
+  - Not yet: `dovy audit`, Java, Rust and JavaScript dependencies, `dovy add --<kind>`, uv, and `native` replacements (15.10).
 
 
 ---

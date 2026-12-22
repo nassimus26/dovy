@@ -1,0 +1,220 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU renderer, on by default: the shell's feature `uid3d12` (in its
+// `default` list) draws frames with Direct3D 12 (ui/d3d12), d3d12.dll
+// loaded at run time; `DOVY_UI_RENDERER=cpu` keeps the reference
+// rasterizer for a run, and `--no-default-features` builds without the GPU
+// renderer. A frame drawn on the GPU is presented through a DXGI swapchain
+// of the window, never coming back to the CPU; where no swapchain can be
+// made (or with `DOVY_UI_PRESENT=readback`) it is read back and shown as
+// the reference rasterizer's frames are. Without Direct3D 12, or when the
+// GPU fails later, the window says so once and is drawn by the reference
+// rasterizer: the GPU never stops a window.
+
+@When(os == "windows" and feature("uid3d12"))
+import uid3d12.{Gpu, Target, Renderer, Swapchain}
+@When(os == "windows")
+import ui.{Window, Image}
+@When(os == "windows" and feature("uid3d12"))
+import ui.{Op, displayList}
+@When(os == "windows")
+import os
+
+// Whether this run draws with the GPU renderer: unless
+// `DOVY_UI_RENDERER=cpu`.
+@When(os == "windows")
+internal fun gpuAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "d3d12") != "cpu"
+
+/// Draws a window's frames on the GPU.
+@When(os == "windows" and feature("uid3d12"))
+internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
+    internal var target: Target? = null
+    // The window's swapchain, made at the first frame; `chainTried` once
+    // it was tried, so a window without one is asked only once.
+    internal var chain: Swapchain? = null
+    internal var chainTried: Bool = false
+    // Whether frames go through a swapchain when one can be made.
+    internal var direct: Bool = (os.env("DOVY_UI_PRESENT") ?? "") != "readback"
+    // Frames drawn, and frames presented through the swapchain.
+    internal var frames: Int = 0
+    internal var presentedDirect: Int = 0
+    // Whether the last frame shown went through the swapchain.
+    internal var lastDirect: Bool = false
+
+    // The pixels of the last frame presented through the swapchain, red,
+    // green, blue and alpha; null when the last frame went another way.
+    internal fun presentedPixels(): List<u8>? {
+        if not lastDirect {
+            return null
+        }
+        let t = target ?? return null
+        return t.read().ok()?.rgba()
+    }
+
+    // Draws the frame into the target and, with `to`, presents it there;
+    // false when the GPU failed.
+    internal fun drawTo(window: Window, scale: f32, to: Swapchain?): Bool {
+        let w = max(1, Int((window.width * scale).ceil()))
+        let h = max(1, Int((window.height * scale).ceil()))
+        let old = target
+        if old == null or old.width != w or old.height != h {
+            old?.close()
+            target = null
+            match Target.open(gpu, w, h) {
+                Ok(opened) -> {
+                    target = opened
+                }
+                Err(e) -> {
+                    printError("dovy-ui: the Direct3D 12 target failed (${e.show()}), drawing on the CPU")
+                    return false
+                }
+            }
+        }
+        let into = target ?? return false
+        let ops: List<Op> = window.displayList()
+        match renderer.show(into, to, ops, scale, window) {
+            Ok(_) -> {}
+            Err(e) -> {
+                printError("dovy-ui: a Direct3D 12 frame failed (${e.show()})")
+                return false
+            }
+        }
+        // A frame where nothing changed was neither drawn nor presented.
+        if not renderer.frame.kept {
+            frames += 1
+        }
+        return true
+    }
+
+    // The frame of `window` at `scale`, read back, or null when the GPU
+    // failed (the shell then draws this frame, and every later one, on the
+    // CPU).
+    internal fun frame(window: Window, scale: f32): Image? {
+        lastDirect = false
+        if not self.drawTo(window, scale, null) {
+            return null
+        }
+        let into = target ?? return null
+        match into.read() {
+            Ok(img) -> return img
+            Err(e) -> {
+                printError("dovy-ui: reading a Direct3D 12 frame failed (${e.show()}), drawing on the CPU")
+                return null
+            }
+        }
+    }
+
+    // Draws the frame and presents it through a swapchain of `hwnd`, made
+    // at the first frame; false when the frame must be read back instead
+    // (no swapchain here, or it failed).
+    internal fun presentHwnd(window: Window, scale: f32, hwnd: Ptr<Unit>?): Bool {
+        if not direct {
+            return false
+        }
+        if chain == null {
+            if chainTried {
+                return false
+            }
+            chainTried = true
+            let w = max(1, Int((window.width * scale).ceil()))
+            let h = max(1, Int((window.height * scale).ceil()))
+            match Swapchain.hwnd(gpu, hwnd, w, h) {
+                Ok(c) -> {
+                    chain = c
+                }
+                Err(e) -> {
+                    printError("dovy-ui: no DXGI swapchain for this window (${e.show()}), reading frames back")
+                    return false
+                }
+            }
+        }
+        let c = chain ?? return false
+        if not self.drawTo(window, scale, c) {
+            printError("dovy-ui: presenting a Direct3D 12 frame failed, reading frames back")
+            c.close()
+            chain = null
+            return false
+        }
+        if not renderer.frame.kept {
+            presentedDirect += 1
+        }
+        lastDirect = true
+        return true
+    }
+
+    internal fun close() {
+        chain?.close()
+        chain = null
+        target?.close()
+        target = null
+        renderer.close()
+        gpu.close()
+    }
+}
+
+// The GPU renderer when this run asks for it and a Direct3D 12 device
+// opens.
+@When(os == "windows" and feature("uid3d12"))
+internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
+    if not asked {
+        return null
+    }
+    match Gpu.open() {
+        Ok(gpu) -> {
+            match Renderer.open(gpu) {
+                Ok(r) -> return GpuFrames(gpu, r)
+                Err(e) -> {
+                    printError("dovy-ui: the Direct3D 12 renderer failed to start (${e.show()}), drawing on the CPU")
+                    gpu.close()
+                    return null
+                }
+            }
+        }
+        Err(e) -> {
+            printError("dovy-ui: the GPU renderer is off (${e.show()}), drawing on the CPU")
+            return null
+        }
+    }
+}
+
+/// Without the feature `uid3d12` there is no GPU renderer.
+@When(os == "windows" and not feature("uid3d12"))
+internal class GpuFrames {
+    internal var direct: Bool = false
+    internal var frames: Int = 0
+    internal var presentedDirect: Int = 0
+    internal fun presentedPixels(): List<u8>? = null
+    internal fun frame(window: Window, scale: f32): Image? = null
+    internal fun presentHwnd(window: Window, scale: f32, hwnd: Ptr<Unit>?): Bool = false
+    internal fun close() {}
+}
+
+@When(os == "windows" and not feature("uid3d12"))
+internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
+    if asked and os.env("DOVY_UI_RENDERER") == "d3d12" {
+        printError("dovy-ui: DOVY_UI_RENDERER=d3d12, but this build leaves the GPU renderer out (built with --no-default-features); drawing on the CPU")
+    }
+    return null
+}
+
+@When(os == "windows")
+extend AppWindow {
+    /// Which renderer draws this window's frames: `d3d12` or `cpu`.
+    pub get renderer: String = if gpu != null { "d3d12" } else { "cpu" }
+
+    // The frame to show: drawn by the GPU when it draws this window,
+    // else by the reference rasterizer.
+    internal fun frameImage(scale: f32): Image {
+        let g = gpu
+        if g != null {
+            let img = g.frame(ui, scale)
+            if img != null {
+                return img
+            }
+            g.close()
+            gpu = null
+        }
+        return ui.drawn(scale)
+    }
+}

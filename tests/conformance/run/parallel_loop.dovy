@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The runtime's parallel loop (chapter 11.1): `dovy_rt_parallel(body,
+// arg, count)` runs `body(arg, i)` once for every index, on this fiber
+// and on the carriers that have nothing to run, and returns when all are
+// done. A loop inside a loop, and loops from several fibers at once, run
+// too, each index once.
+
+import c "stdlib.h"
+
+@Foreign
+unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg: Ptr<Unit>?, count: Int)
+
+// Slot `i + 1` gets `seed * (i + 1)` plus what it held: an index run
+// twice or not at all shows in the sum.
+fun fill(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<i64>()
+        let seed = p.read()
+        var x = 0
+        for k in 0..<2000 {
+            x = x.wrappingAdd(k ^ i)
+        }
+        p.offset(i + 1).write(p.offset(i + 1).read() + seed * (i + 1) + x - x)
+    }
+}
+
+// A loop of its own for each index of the outer one.
+fun nested(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<i64>()
+        p.offset(i).write(sum(5, i + 1))
+    }
+}
+
+// The sum of the slots after a loop of `count` indices with `seed`:
+// `seed * count * (count + 1) / 2`.
+fun sum(count: Int, seed: Int): Int = unsafe {
+    let p = stdlib.calloc(u64(count + 1), 8) ?? return -1
+    let q = p.cast<i64>()
+    q.write(seed)
+    dovy_rt_parallel(fill, p, count)
+    var s = 0
+    for i in 0..<count {
+        s += q.offset(i + 1).read()
+    }
+    stdlib.free(p)
+    s
+}
+
+fun main() {
+    print(sum(0, 3))
+    print(sum(1, 3))
+    print(sum(7, 3))
+    print(sum(1000, 2))
+    // Many loops one after the other: carriers come and go between them.
+    var total = 0
+    for round in 0..<2000 {
+        total += sum(4, round)
+    }
+    print(total)
+    // A loop inside a loop.
+    let inside = unsafe {
+        let p = stdlib.calloc(8, 8) ?? return
+        dovy_rt_parallel(nested, p, 8)
+        var s = 0
+        for i in 0..<8 {
+            s += p.cast<i64>().offset(i).read()
+        }
+        stdlib.free(p)
+        s
+    }
+    print(inside)
+    // Loops from four fibers at once.
+    let tasks = [async { sum(300, 1) }, async { sum(300, 2) }, async { sum(300, 3) }, async { sum(300, 4) }]
+    for t in tasks {
+        print(await t)
+    }
+}

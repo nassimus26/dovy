@@ -1,0 +1,580 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Surfaces over the window (30.5, 30.9): popups anchored to an element
+// (the list of a `Select`, the items of a `MenuButton`), tooltips and
+// toasts. A popup is an element whose parent is its anchor: it is laid out
+// after the rest, below its anchor or above it when there is no room,
+// drawn over everything, and hit first. It is not modal: a click outside
+// it or Escape closes it, and Tab leaves it.
+
+internal const C_SELECT: u8 = 7
+internal const C_MENU_BUTTON: u8 = 8
+internal const C_MENU_ITEM: u8 = 9
+internal const C_DIVIDER: u8 = 10
+
+internal class PopupProps(internal var onDismiss: () -> Unit) {
+    // Where a context menu opened, in window coordinates; null for a
+    // popup under its anchor.
+    internal var at: (f32, f32)? = null
+    // The element Escape gives the focus back to, when not the anchor.
+    internal var returnTo: u32 = 0
+}
+
+// The open/closed state of a control that owns a popup, made once.
+internal fun openStateOf(w: Window, p: ControlProps): State<Bool> {
+    let made = p.popupOpen
+    if made != null {
+        return made
+    }
+    let s = State<Bool>(false, w.tracker, sameFor<Bool>())
+    p.popupOpen = s
+    return s
+}
+
+// Emits a popup at the cursor holding `content`.
+internal fun popup(
+    onDismiss: () -> Unit,
+    site: Int,
+    at: (f32, f32)? = null,
+    returnTo: u32 = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_POPUP, Modifier.role(Role.Menu), site)
+    var p = w.popups.find(w.arena.props[Int(e)])
+    if p == null {
+        let made = PopupProps(onDismiss)
+        w.arena.props[Int(e)] = w.popups.put(made)
+        p = made
+    }
+    let props = p ?? fail("no popup")
+    props.onDismiss = onDismiss
+    props.at = at
+    props.returnTo = returnTo
+    w.open(e)
+    line(K_COLUMN, 0.dp, Align.Start, Modifier.padding(4.dp), site, content)
+    w.close(e)
+}
+
+// Emits a control that may hold a popup, and its popup when open.
+internal fun popupControl(
+    style: u8,
+    label: String,
+    enabled: Bool,
+    modifier: Modifier,
+    site: Int,
+    content: (ControlProps, State<Bool>) -> Unit,
+): ControlProps {
+    let w = win()
+    let e = w.emit(K_CONTROL, modifier, site)
+    let found = w.controls.find(w.arena.props[Int(e)])
+    var p = ControlProps(style, label, enabled)
+    if found == null {
+        w.arena.props[Int(e)] = w.controls.put(p)
+    } else {
+        found.style = style
+        found.label = label
+        found.enabled = enabled
+        p = found
+    }
+    w.arena.set(e, F_FOCUSABLE, true)
+    let open = openStateOf(w, p)
+    w.open(e)
+    if open.value and enabled {
+        popup({ open.value = false }, site) {
+            content(p, open)
+        }
+    }
+    w.close(e)
+    return p
+}
+
+/// A choice of one option from a list, bound two ways to the index in
+/// `selected`. It shows the option chosen; a click, Space, Enter or Alt+Down
+/// opens the list, where the arrows move, Enter chooses and Escape closes.
+/// Up and Down change the choice without opening it.
+@Component
+pub fun Select(
+    selected: State<Int>,
+    options: List<String>,
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let p = popupControl(C_SELECT, label, enabled, modifier, site) { owner, open ->
+        let chosen = selected.value
+        for (i, o) in options.indexed() {
+            key(i) {
+                let item = control(C_MENU_ITEM, o, true, Modifier.NONE, site)
+                item.checkedItem = i == chosen
+                item.onClick = {
+                    selected.value = i
+                    open.value = false
+                }
+            }
+        }
+    }
+    p.choice = selected
+    p.options = options
+}
+
+/// A button that opens a menu of `MenuItem`s and `MenuDivider`s.
+@Component
+pub fun MenuButton(
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    popupControl(C_MENU_BUTTON, label, enabled, modifier, site) { owner, open ->
+        let before = w.menuClosers.count
+        w.menuClosers.add({ open.value = false })
+        content()
+        while w.menuClosers.count > before {
+            w.menuClosers.removeLast()
+        }
+    }
+}
+
+/// An item of a menu: runs `onClick` and closes the menu. `shortcut` is
+/// shown at its end, for the command it runs.
+@Component
+pub fun MenuItem(
+    label: String,
+    enabled: Bool = true,
+    shortcut: String = "",
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    onClick: () -> Unit,
+) {
+    let w = win()
+    let p = control(C_MENU_ITEM, label, enabled, modifier, site)
+    p.hint = shortcut
+    let closers = w.menuClosers
+    p.onClick = {
+        if not closers.isEmpty {
+            let close = closers[closers.count - 1]
+            close()
+        }
+        onClick()
+    }
+}
+
+/// A line between groups of menu items.
+pub fun MenuDivider(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
+    let w = win()
+    let e = w.emit(K_CONTROL, modifier, site)
+    let found = w.controls.find(w.arena.props[Int(e)])
+    if found == null {
+        w.arena.props[Int(e)] = w.controls.put(ControlProps(C_DIVIDER, "", true))
+    }
+}
+
+/// Shows `message` at the bottom of the window for `duration` (30.5),
+/// announced to assistive technology as a status. Call it from an action.
+pub fun toast(message: String, duration: Duration = 4s) {
+    let w = currentWindow.get() ?? fail("`toast` is called outside a window")
+    w.toastList.add(Toast(message, w.clock + duration.nanos))
+    w.repaints += 1
+}
+
+internal value Toast(message: String, until: Int) {}
+
+/// Finds elements by their tooltip.
+pub fun byTooltip(text: String): Finder = Finder([Cond.Tooltip(text)])
+
+extend Window {
+    /// The toasts shown now, oldest first.
+    pub fun toasts(): List<String> {
+        var out: List<String> = []
+        for t in toastList {
+            if t.until > clock {
+                out.add(t.message)
+            }
+        }
+        return out
+    }
+
+    // The open popups, in tree order (later ones over earlier ones).
+    internal fun openPopups(): List<u32> {
+        if popups.used == 0 {
+            return []
+        }
+        return findIn(root, Finder([Cond.Kind(K_POPUP)])).filter { not isHidden(it) }
+    }
+
+    // Lays each popup out under its anchor, or over it when the window has
+    // no room below; at least as wide as the anchor, inside the window.
+    internal fun layoutPopups() {
+        let d = deviceState.peek()
+        let sheet = popupsAsSheets()
+        let usableW = max(f32(0), width - d.safeArea.horizontal)
+        let bottom = height - d.safeArea.bottom - d.keyboard
+        for e in openPopups() {
+            let anchor = arena.parent[Int(e)]
+            let a = boundsOf(anchor)
+            var x = a.x
+            var y = a.y + a.h + 4
+            var s = Size(0, 0)
+            let place = popups.get(arena.props[Int(e)]).at
+            if place != null and not sheet {
+                // A context menu: at the pointer, flipped to stay inside.
+                let (px, py) = place
+                s = measureStack(e, Constraints(160, 320, 0, max(height * 0.6, height - 16)), Align.Start)
+                x = if px + s.w > width then px - s.w else px
+                y = if py + s.h > height then py - s.h else py
+                x = max(0, min(x, width - s.w))
+                y = max(0, min(y, height - s.h))
+            } else if sheet {
+                // Under touch on a narrow window, a sheet along the bottom (30.2).
+                s = measureStack(e, Constraints(usableW, usableW, 0, max(f32(0), bottom - d.safeArea.top) * 0.6), Align.Start)
+                x = d.safeArea.left
+                y = bottom - s.h
+            } else {
+                s = measureStack(e, Constraints(max(a.w, 160), max(a.w, 320), 0, max(height * 0.6, height - 16)), Align.Start)
+                if y + s.h > height and a.y - s.h - 4 >= 0 {
+                    y = a.y - s.h - 4
+                }
+                x = max(0, min(x, width - s.w))
+                y = max(0, min(y, height - s.h))
+            }
+            arena.w[Int(e)] = s.w
+            arena.h[Int(e)] = s.h
+            // Items as wide as the popup, so their highlight is one band.
+            let col = arena.first[Int(e)]
+            if col != 0 {
+                arena.w[Int(col)] = s.w
+                var it = arena.first[Int(col)]
+                while it != 0 {
+                    arena.w[Int(it)] = s.w - 8
+                    it = arena.next[Int(it)]
+                }
+            }
+            arena.x[Int(e)] = x - a.x
+            arena.y[Int(e)] = y - a.y
+        }
+    }
+
+    // Popups open as sheets along the bottom: under touch, on a window
+    // narrower than the expanded size class.
+    internal fun popupsAsSheets(): Bool =
+        deviceState.peek().touch and sizeClassOf(width) != SizeClass.Expanded
+
+    // The topmost popup under (x, y), or 0.
+    internal fun popupAt(x: f32, y: f32): u32 {
+        let ps = openPopups()
+        var i = ps.count - 1
+        while i >= 0 {
+            let b = boundsOf(ps[i])
+            if b.contains(x, y) {
+                return ps[i]
+            }
+            i -= 1
+        }
+        return 0
+    }
+
+    // Closes every open popup; true when one was open.
+    internal fun dismissPopups(): Bool {
+        let ps = openPopups()
+        if ps.isEmpty {
+            return false
+        }
+        for e in ps {
+            inWindow(popups.get(arena.props[Int(e)]).onDismiss)
+        }
+        return true
+    }
+
+    // The popup `e` is in, or 0.
+    internal fun popupOf(e: u32): u32 {
+        var c = e
+        while c != 0 {
+            if arena.kind[Int(c)] == K_POPUP {
+                return c
+            }
+            c = arena.parent[Int(c)]
+        }
+        return 0
+    }
+
+    // Opens a control's popup and focuses its chosen item, or its first.
+    internal fun openPopupOf(e: u32) {
+        let p = controls.get(arena.props[Int(e)])
+        let open = openStateOf(self, p)
+        open.value = true
+        settle()
+        let pop = findIn(e, Finder([Cond.Kind(K_POPUP)]))
+        if pop.isEmpty {
+            return
+        }
+        let items = findIn(pop[0], Finder([Cond.RoleIs(Role.MenuItem)])).filter { isEnabled(it) }
+        var target: u32 = if items.isEmpty then u32(0) else items[0]
+        for it in items {
+            if controls.get(arena.props[Int(it)]).checkedItem {
+                target = it
+            }
+        }
+        if target != 0 {
+            focusElement(target, true)
+        }
+    }
+
+    // Moves focus among the items of the popup holding `e`.
+    internal fun moveInPopup(e: u32, by: Int) {
+        let pop = popupOf(e)
+        let items = findIn(pop, Finder([Cond.RoleIs(Role.MenuItem)])).filter { isEnabled(it) }
+        if items.isEmpty {
+            return
+        }
+        let i = items.indexOf(e) ?? 0
+        let n = items.count
+        let to = if by == 0 then 0 else if by >= n then n - 1 else (i + by + n) % n
+        focusElement(items[to], true)
+    }
+
+    // The keys of a select, a menu button and a menu item.
+    internal fun popupKey(e: u32, p: ControlProps, k: Key, alt: Bool): Bool {
+        if p.style >= C_NAV_ITEM {
+            return self.navKey(e, p, k)
+        }
+        if p.style == C_DAY {
+            return self.dayKey(e, p, k)
+        }
+        if p.style == C_DAY_NAV or p.style == C_DAY_NAME {
+            if k == Key.Enter or k == Key.Space {
+                activateControl(e)
+                return true
+            }
+            if k == Key.Escape {
+                let pop = popupOf(e)
+                let anchor = arena.parent[Int(pop)]
+                inWindow(popups.get(arena.props[Int(pop)]).onDismiss)
+                focusElement(anchor, true)
+                return true
+            }
+            return false
+        }
+        if p.style == C_DATE and (k == Key.Space or k == Key.Enter or (k == Key.Down and alt)) {
+            self.openDatePicker(e, p)
+            return true
+        }
+        if p.style == C_MENU_ITEM {
+            match k {
+                Key.Down   -> moveInPopup(e, 1)
+                Key.Up     -> moveInPopup(e, -1)
+                Key.Home   -> moveInPopup(e, 0)
+                Key.End    -> moveInPopup(e, 1000000)
+                Key.Enter  -> activateControl(e)
+                Key.Space  -> activateControl(e)
+                Key.Escape -> {
+                    let pop = popupOf(e)
+                    let props = popups.get(arena.props[Int(pop)])
+                    let back = if props.returnTo != 0 then props.returnTo else arena.parent[Int(pop)]
+                    inWindow(props.onDismiss)
+                    focusElement(back, true)
+                }
+                Key.Tab    -> {
+                    dismissPopups()
+                    return false
+                }
+                else       -> return false
+            }
+            return true
+        }
+        if p.style == C_SELECT and not alt and (k == Key.Up or k == Key.Down) {
+            let c = p.choice ?? return false
+            let n = p.options.count
+            if n > 0 {
+                c.value = clamp(c.peek() + (if k == Key.Down then 1 else -1), 0, n - 1)
+            }
+            return true
+        }
+        if k == Key.Space or k == Key.Enter or (k == Key.Down and (alt or p.style == C_MENU_BUTTON)) {
+            openPopupOf(e)
+            return true
+        }
+        return false
+    }
+
+    // Draws the popups, the tooltip and the toasts over the frame.
+    internal fun paintOverlays(ops: inout List<Op>) {
+        let pal = palette()
+        let sheet = popupsAsSheets()
+        if sheet and not openPopups().isEmpty {
+            ops.add(Op.Fill(Rect(0, 0, width, height), pal.scrim))
+        }
+        for e in openPopups() {
+            let b = boundsOf(e)
+            if sheet {
+                // Rounded at the top only.
+                ops.add(Op.Round(b, 16, pal.paper))
+                ops.add(Op.Fill(Rect(b.x, b.y + b.h / 2, b.w, b.h / 2), pal.paper))
+                ops.add(Op.Round(Rect(b.x + (b.w - 32) / 2, b.y + 6, 32, 4), 2, pal.surface))
+                var k = arena.first[Int(e)]
+                while k != 0 {
+                    self.paint(k, &ops)
+                    k = arena.next[Int(k)]
+                }
+                continue
+            }
+            ops.add(Op.Shadow(b, 10, 16, pal.shadow))
+            ops.add(Op.Round(b, 10, pal.paper))
+            ops.add(Op.RoundStroke(b, 10, pal.surface, 1))
+            var c = arena.first[Int(e)]
+            while c != 0 {
+                self.paint(c, &ops)
+                c = arena.next[Int(c)]
+            }
+        }
+        // The tooltip of the element under the pointer, or focused by keys.
+        var tipOn: u32 = 0
+        if hovered != 0 and clock - hoverSince >= 500000000 and tooltipOf(hovered) != null {
+            tipOn = hovered
+        } else if focusedEl != 0 and keyboardModality and tooltipOf(focusedEl) != null {
+            tipOn = focusedEl
+        }
+        if tipOn != 0 {
+            let text = tooltipOf(tipOn) ?? ""
+            let a = boundsOf(tipOn)
+            let s = textSize(text, 12, 280)
+            let w = s.w + 16
+            let h = s.h + 10
+            var x = (a.x + (a.w - w) / 2).round()
+            var y = a.y + a.h + 6
+            if y + h > height {
+                y = a.y - h - 6
+            }
+            x = max(4, min(x, width - w - 4))
+            let r = Rect(x, y, w, h)
+            ops.add(Op.Round(r, 6, pal.ink))
+            var ty = y + 5
+            for l in textLines(text, 12, 280) {
+                ops.add(Op.Glyphs(x + 8, ty, l, 12, pal.paper))
+                ty += 15
+            }
+        }
+        // Toasts, newest at the bottom.
+        let shown = toasts()
+        var y = height - 16
+        var i = shown.count - 1
+        while i >= 0 {
+            let s = textSize(shown[i], 14, min(480, width - 64))
+            let w = s.w + 32
+            let h = s.h + 20
+            y -= h
+            let r = Rect(((width - w) / 2).round(), y, w, h)
+            ops.add(Op.Shadow(r, 10, 12, pal.shadow))
+            ops.add(Op.Round(r, 10, pal.ink))
+            var ty = y + 10
+            for l in textLines(shown[i], 14, min(480, width - 64)) {
+                ops.add(Op.Glyphs(r.x + 16, ty, l, 14, pal.paper))
+                ty += 17.5
+            }
+            y -= 8
+            i -= 1
+        }
+    }
+
+    internal fun tooltipOf(e: u32): String? {
+        let m = modsOf(e)
+        return if m == null then null else m.tooltip
+    }
+
+    // A select, a menu button, an item or a divider, drawn.
+    internal fun paintPopupControl(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+        if p.style >= C_NAV_ITEM {
+            self.paintNavPart(e, p, b, &ops)
+            return
+        }
+        if p.style >= C_DATE {
+            self.paintDatePart(e, p, b, &ops)
+            return
+        }
+        let pal = palette()
+        let enabled = isEnabled(e)
+        let radius = themeNow().radius
+        let textY = b.y + ((b.h - 17.5) / 2).floor()
+        if p.style == C_DIVIDER {
+            ops.add(Op.Fill(Rect(b.x + 4, b.y + b.h / 2, b.w - 8, 1), pal.surface))
+            return
+        }
+        if p.style == C_MENU_ITEM {
+            let lit = (focusedEl == e or hovered == e) and enabled
+            if lit {
+                ops.add(Op.Round(b, 6, pal.surface))
+            }
+            let ink = if enabled then pal.ink else pal.muted
+            if p.checkedItem {
+                ops.add(Op.Polygon(checkMark(Rect(b.x + 6, textY, 17, 17)), pal.accent))
+            }
+            ops.add(Op.Glyphs(b.x + 30, textY, p.label, 14, ink))
+            if not p.hint.isEmpty {
+                let s = textSize(p.hint, 12, INF)
+                ops.add(Op.Glyphs(b.x + b.w - s.w - 10, textY + 1, p.hint, 12, pal.muted))
+            }
+            return
+        }
+        let open = (p.popupOpen?.peek() ?? false) and enabled
+        let hot = hovered == e and enabled
+        ops.add(Op.Round(b, radius, if not enabled then pal.surface else if hot or open then pal.surface else pal.paper))
+        ops.add(Op.RoundStroke(b, radius, if open then pal.accent else pal.line, if open then 2 else 1))
+        var shown = p.label
+        var ink = if enabled then pal.ink else pal.muted
+        if p.style == C_SELECT {
+            let c = p.choice?.peek() ?? -1
+            if c >= 0 and c < p.options.count {
+                shown = p.options[c]
+            } else {
+                ink = pal.muted
+            }
+        }
+        let weight = if p.style == C_MENU_BUTTON then Weight.SemiBold else Weight.Regular
+        ops.add(Op.Clip(Rect(b.x, b.y, b.w - 28, b.h)))
+        ops.add(Op.Text(b.x + 12, textY, shown, 14, weight, ink))
+        ops.add(Op.Unclip)
+        // The chevron.
+        let cx = b.x + b.w - 18
+        let cy = b.y + b.h / 2
+        let up: f32 = if open then -1 else 1
+        ops.add(
+            Op.Polygon(
+                [
+                    cx - 5, cy - 2.5 * up,
+                    cx - 3.6, cy - 3.9 * up,
+                    cx, cy - 0.3 * up,
+                    cx + 3.6, cy - 3.9 * up,
+                    cx + 5, cy - 2.5 * up,
+                    cx, cy + 2.5 * up,
+                ],
+                ink,
+            ),
+        )
+    }
+
+    internal fun measurePopupControl(p: ControlProps, c: Constraints): Size {
+        if p.style >= C_NAV_ITEM {
+            return self.measureNavPart(p, c)
+        }
+        if p.style >= C_DATE {
+            return self.measureDatePart(p, c)
+        }
+        if p.style == C_DIVIDER {
+            return Size(c.clampW(0), c.clampH(9))
+        }
+        if p.style == C_MENU_ITEM {
+            let s = textSize(p.label, 14, INF)
+            let hint: f32 = if p.hint.isEmpty then 0 else textSize(p.hint, 12, INF).w + 24
+            return Size(c.clampW(30 + s.w + hint + 16), c.clampH(max(32, minTarget())))
+        }
+        var widest = textSize(p.label, 14, INF, if p.style == C_MENU_BUTTON then Weight.SemiBold else Weight.Regular).w
+        for o in p.options {
+            widest = max(widest, textSize(o, 14, INF).w)
+        }
+        return Size(c.clampW(max(if p.style == C_SELECT then 160 else 0, widest + 40)), c.clampH(40))
+    }
+}

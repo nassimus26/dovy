@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A tour of Dovy · Dovy specification</title>
+<meta name="description" content="This tour shows the language by example. Each section links to the chapter that specifies it.">
+<link rel="canonical" href="https://dovy.cc/spec/00-tour.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/00-tour.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, A tour of Dovy">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="A tour of Dovy · Dovy specification">
+<meta property="og:description" content="This tour shows the language by example. Each section links to the chapter that specifies it.">
+<meta property="og:url" content="https://dovy.cc/spec/00-tour.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "A tour of Dovy",
+  "description": "This tour shows the language by example. Each section links to the chapter that specifies it.",
+  "url": "https://dovy.cc/spec/00-tour.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "A tour of Dovy", "item": "https://dovy.cc/spec/00-tour.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html" aria-current="page">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>A tour of Dovy</h1>
+<p class="hero-lead">This tour shows the language by example. Each section links to the chapter that specifies it.</p>
+</header>
+<h2 id="hello">Hello</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    print("Hello, Dovy")
+}</code></pre></div>
+<p>No semicolons, no class around <code>main</code>, no <code>new</code>.</p>
+<h2 id="bindings-chapter-303-bindings-and-functionsmd">Bindings (<a href="03-bindings-and-functions.html">chapter 3</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let name = "Ada"          // immutable
+var count = 0             // mutable
+count += 1
+print("$name has $count items, total ${count * 2}")</code></pre></div>
+<h2 id="functions-chapter-303-bindings-and-functionsmd">Functions (<a href="03-bindings-and-functions.html">chapter 3</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64) = width * height
+
+fun connect(host: String, port: Int = 5432, timeout: Duration = 5s): Connection { ... }
+
+connect("db", timeout = 2s)</code></pre></div>
+<h2 id="values-and-classes-chapter-202-typesmd">Values and classes (<a href="02-types.html">chapter 2</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: f64, y: f64)                // no identity, stored inline, copied on assignment
+class Account(id: Int, pub var balance: Money) // identity, shared by reference; members are private unless marked
+
+var p = Point(1, 2)
+var q = p
+q.x = 10               // p is unchanged
+
+let a = Account(1, Money(100))
+let b = a
+b.balance = Money(50)  // a sees it</code></pre></div>
+<h2 id="null-safety-chapter-909-errorsmd">Null safety (<a href="09-errors.html">chapter 9</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun city(user: User?): String = user?.address?.city ?? "unknown"
+
+let port = config["port"]?.toInt() ?? 8080
+let user = repo.find(id) ?? return Response.notFound()</code></pre></div>
+<h2 id="enums-and-pattern-matching-chapter-808-control-flowmd">Enums and pattern matching (<a href="08-control-flow.html">chapter 8</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fun area(shape: Shape) = match shape {
+    Circle(r)  -&gt; PI * r ** 2
+    Rect(w, h) -&gt; w * h
+}</code></pre></div>
+<h2 id="errors-chapter-909-errorsmd">Errors (<a href="09-errors.html">chapter 9</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun loadConfig(path: Path): Result&lt;Config&gt; {
+    use file = File.open(path)?        // closed automatically; `?` passes the error up
+    let text = file.readAll()?
+    Config.parse(text)
+}
+
+let config = loadConfig(Path("app.toml")).ok() ?? Config.default()   // drop the error on purpose</code></pre></div>
+<h2 id="collections-and-lambdas-chapter-1717-standard-librarymd">Collections and lambdas (<a href="17-standard-library.html">chapter 17</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let names = users
+    .filter { it.active }
+    .sortedBy { it.name }
+    .map { it.name.upper() }
+
+let byCity = users.groupBy { it.city }
+let total = orders.sumOf { it.price * it.quantity }</code></pre></div>
+<h2 id="traits-chapter-505-traits-and-inheritancemd">Traits (<a href="05-traits-and-inheritance.html">chapter 5</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
+    get name: String
+    fun area(): f64
+    fun describe() = "$name with area ${area()}"
+}
+
+value Square(side: f64) : Shape {
+    get name = "square"
+    fun area() = side ** 2
+}</code></pre></div>
+<p>A trait is both an interface and an abstract class: it may also carry fields.</p>
+<h2 id="properties-statics-and-extensions-chapter-404-type-membersmd">Properties, statics and extensions (<a href="04-type-members.html">chapter 4</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Rect(width: f64, height: f64) {
+    pub get area: f64 = width * height             // members are private unless marked
+    pub static fun square(side: f64): Rect = Rect(side, side)
+}
+
+fun String.shout() = upper() + "!"</code></pre></div>
+<h2 id="concurrency-chapter-1111-concurrencymd">Concurrency (<a href="11-concurrency.html">chapter 11</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dashboard(id: Int): Dashboard {
+    let user   = async { fetchUser(id) }
+    let orders = async { fetchOrders(id) }
+    Dashboard(await user, await orders)
+}
+
+let pages = urls.parMap(limit = 8) { fetch(it) }</code></pre></div>
+<p>Every call may block; blocking parks a fiber, not a thread. There are no <code>async</code> functions.</p>
+<h2 id="generics-chapter-202-typesmd">Generics (<a href="02-types.html">chapter 2</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Page&lt;T&gt;(items: List&lt;T&gt;, next: String?)
+
+fun largest&lt;T: Ord&gt;(items: List&lt;T&gt;): T? = items.max()</code></pre></div>
+<h2 id="annotations-and-compile-time-code-chapter-1313-annotations-and-comptimemd">Annotations and compile-time code (<a href="13-annotations-and-comptime.html">chapter 13</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json, Row)
+value Todo(id: Int, title: String, done: Bool = false)
+
+@Route("GET", "/todos/:id")
+fun getTodo(id: Int): Todo? = repo.find(id)</code></pre></div>
+<h2 id="mathematics-chapter-1414-numerics-and-aimd">Mathematics (<a href="14-numerics-and-ai.html">chapter 14</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "numpy" as np
+
+let a = np.array([[1.0, 2.0], [3.0, 4.0]])
+let b = a @ a.T + 2 * np.eye(2)
+let firstColumn = b[.., 0]</code></pre></div>
+<h2 id="tests-chapter-1919-testingmd">Tests (<a href="19-testing.html">chapter 19</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "area of a square" {
+    assert Square(3).area() == 9
+}</code></pre></div>
+<h2 id="a-web-service-chapter-1717-standard-librarymd">A web service (<a href="17-standard-library.html">chapter 17</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = Pool.connect(os.env("DATABASE_URL") ?? "postgres://localhost/app")?
+    let repo = TodoRepo(db)
+
+    let routes = Router()
+        .get("/todos") { _ -&gt; Response.json(repo.all()?) }
+        .get("/todos/:id") { req -&gt;
+            let todo = repo.find(req.param("id")?.toInt() ?? return Response.badRequest())?
+            if todo == null then Response.notFound() else Response.json(todo)
+        }
+
+    Server(port = 8080).serve(routes)
+}</code></pre></div>
+<p>The same service with the built-in conveniences: validated input, configuration, injection, and a query checked against the schema at compile time (<a href="24-conveniences.html">chapter 24</a>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json, Row)
+@Table("todos")
+value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false)
+
+@Repository
+trait TodoRepo : Crud&lt;Todo, Int&gt;
+
+@Controller("/todos")
+@Component
+class TodoApi(repo: any TodoRepo) {
+    @Get fun list(): Result&lt;List&lt;Todo&gt;&gt; = repo.all()
+    @Get("/{id}") fun find(id: Int): Result&lt;Todo?&gt; = repo.find(id)
+    @Post fun add(@Body todo: Todo): Result&lt;Created&lt;Todo&gt;&gt; = Ok(Created(repo.insert(todo)?))
+}
+
+@Derive(Config)
+value AppConfig(port: Int = 8080, databaseUrl: String)
+
+@Provides fun config() = Config.load&lt;AppConfig&gt;()
+@Provides fun pool(c: AppConfig) = Pool.connect(c.databaseUrl)
+
+fun main(): Result&lt;Unit&gt; = Server(port = 8080, openapi = true).serve(wire&lt;TodoApi&gt;()?)</code></pre></div>
+<h2 id="migration-chapter-1616-migrationmd">Migration (<a href="16-migration.html">chapter 16</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy migrate ./my-spring-app --from java --out ./my-app-dovy</code></pre></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><span></span><a class="next" href="01-lexical.html"><small>Next</small>1. Lexical structure</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#hello">Hello</a></li>
+<li><a href="#bindings-chapter-303-bindings-and-functionsmd">Bindings (chapter 3)</a></li>
+<li><a href="#functions-chapter-303-bindings-and-functionsmd">Functions (chapter 3)</a></li>
+<li><a href="#values-and-classes-chapter-202-typesmd">Values and classes (chapter 2)</a></li>
+<li><a href="#null-safety-chapter-909-errorsmd">Null safety (chapter 9)</a></li>
+<li><a href="#enums-and-pattern-matching-chapter-808-control-flowmd">Enums and pattern matching (chapter 8)</a></li>
+<li><a href="#errors-chapter-909-errorsmd">Errors (chapter 9)</a></li>
+<li><a href="#collections-and-lambdas-chapter-1717-standard-librarymd">Collections and lambdas (chapter 17)</a></li>
+<li><a href="#traits-chapter-505-traits-and-inheritancemd">Traits (chapter 5)</a></li>
+<li><a href="#properties-statics-and-extensions-chapter-404-type-membersmd">Properties, statics and extensions (chapter 4)</a></li>
+<li><a href="#concurrency-chapter-1111-concurrencymd">Concurrency (chapter 11)</a></li>
+<li><a href="#generics-chapter-202-typesmd">Generics (chapter 2)</a></li>
+<li><a href="#annotations-and-compile-time-code-chapter-1313-annotations-and-comptimemd">Annotations and compile-time code (chapter 13)</a></li>
+<li><a href="#mathematics-chapter-1414-numerics-and-aimd">Mathematics (chapter 14)</a></li>
+<li><a href="#tests-chapter-1919-testingmd">Tests (chapter 19)</a></li>
+<li><a href="#a-web-service-chapter-1717-standard-librarymd">A web service (chapter 17)</a></li>
+<li><a href="#migration-chapter-1616-migrationmd">Migration (chapter 16)</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

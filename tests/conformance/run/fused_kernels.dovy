@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Fused` functions (chapters 27.6 and 21.8): computed element by
+// element as one loop, with no tensor in between. A build with MLIR's
+// tools compiles the loop to a kernel, any other runs it as Dovy. The
+// kernel calls the C library's functions on each element, while Dovy
+// computes `f32` lanes with vector math within 2 ulp, so `f32` results
+// are printed to four decimals, the same on both.
+
+import tensor.{Tensor, tensor, vector}
+
+@Fused
+fun step(a: Tensor<f32>, b: Tensor<f32>, s: f32): Tensor<f32> = (a * b + s).tanh()
+
+@Fused
+fun mixed(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+    let h = x * f64(0.5) - y / 3.0
+    return (h.relu() + -x.abs()).exp() + y.sin() * y.cos() + x.log1p().sqrt()
+}
+
+// A scalar on either side, and one tensor.
+@Fused
+fun scaled(x: Tensor<f32>, k: f32): Tensor<f32> = k * x.neg().exp() - 1 + x.log() / k
+
+// `f32` values to four decimals: the kernel and Dovy may differ in the
+// last bits, 80 ulp or more from where a value would round otherwise.
+fun fourDecimals(xs: List<f32>): List<f64> = xs.map { (f64(it) * 10000.0).round() / 10000.0 }
+
+fun main() {
+    let a = tensor([f32(0.5), f32(-1), f32(2), f32(0.25), f32(1.5), f32(-0.75)], [2, 3])
+    let b = tensor([f32(1), f32(2), f32(-0.5), f32(4), f32(0.1), f32(3)], [2, 3])
+    let r = step(a, b, f32(0.125))
+    print(r.shape)
+    print(fourDecimals(r.toList()))
+
+    // The same as the operations one by one, up to the rounding of `tanh`.
+    let plain = (a * b + f32(0.125)).tanh()
+    print(r.toList().zip(plain.toList()).all { p -> (p.0 - p.1).abs() < f32(0.000001) })
+
+    let x = vector([0.5, 1.0, 2.5, 0.0])
+    let y = vector([1.0, -2.0, 0.25, 3.0])
+    print(mixed(x, y).toList())
+
+    // Views are made contiguous first.
+    print(step(a.t, b.t, f32(0)).shape)
+    print(fourDecimals(step(a.t, b.t, f32(0)).toList()))
+    print(fourDecimals(scaled(vector([f32(0.5), f32(1), f32(4)]), f32(2)).toList()))
+
+    // An empty tensor.
+    print(step(vector([f32(1)]).slice(0, 0, 0), vector([f32(1)]).slice(0, 0, 0), f32(1)).count)
+}

@@ -5,11 +5,13 @@
 // and optimizers over `Tensor<f32>` on the CPU. Each layer class writes
 // its own backward pass: `forward` keeps what `backward` reads, and
 // `backward` adds the gradients of its parameters and returns the
-// gradient of its input. No tape is recorded. `functional.dovy` gives the
+// gradient of its input. `apply` gives a call's output with its own
+// pullback, so a layer can be applied several times before any call is
+// run back, and `Tape` chains them (27.8). `functional.dovy` gives the
 // same layers and losses as `@Differentiable` functions, whose backward
 // passes the compiler writes (27.8); the tests check both agree.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy, siluLanes, siluSlopeLanes}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -17,14 +19,25 @@ import json.{JsonValue, JsonMember}
 // A trained value and the gradient gathered for it.
 pub class Parameter(pub var value: Tensor<f32>) {
     pub var grad: Tensor<f32> = zerosLike(value)
+    // False once frozen (`freeze`): the gradient is not gathered.
+    pub var requiresGrad: Bool = true
 
-    // Adds `g` to the gradient.
+    // Adds `g` to the gradient, in place (27.8): a training step makes
+    // no new tensor for its gradients.
     pub fun accumulate(g: Tensor<f32>) {
-        grad = grad + g
+        if not requiresGrad {
+            return
+        }
+        grad.accumulate(g)
     }
 
+    // Zeros the gradient in place, keeping its buffer for the next step.
     pub fun zeroGrad() {
-        grad = zerosLike(value)
+        if grad.shape == value.shape {
+            grad.fill(f32(0))
+        } else {
+            grad = zerosLike(value)
+        }
     }
 }
 
@@ -35,6 +48,30 @@ pub trait Layer {
     // From the gradient of the output, the gradient of the input; the
     // parameters' gradients grow by theirs.
     fun backward(grad: Tensor<f32>): Tensor<f32>
+    // `backward` when nothing needs the input's gradient, as for a
+    // model's input: the parameters' gradients only. Layers whose input
+    // gradient costs a product (`Linear`, `Conv2d`) skip it, as PyTorch
+    // skips the gradient of a tensor that does not require one.
+    fun backwardParameters(grad: Tensor<f32>) {
+        _ = backward(grad)
+    }
+    // The output for `x` and this call's pullback: from the output's
+    // gradient, the input's, adding the parameters' gradients as
+    // `backward` does. `forward` and `backward` keep only the last call;
+    // each pullback keeps what its call needs, so a layer can be applied
+    // several times (a step of a recurrence, an encoder shared by two
+    // inputs) before any call is run back, in any order. A layer without
+    // its own `apply` runs `forward` on the call's input again before
+    // `backward`, which is exact when `forward` gives the same result for
+    // the same input; the layers of this package that draw at random or
+    // update statistics have their own.
+    fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        return (y, { g ->
+            _ = forward(x)
+            backward(g)
+        })
+    }
     // The parameters with their names, as checkpoints store them:
     // `weight`, `bias`, and `0.weight` for the first layer of a
     // `Sequential`, as PyTorch names them.
@@ -85,7 +122,7 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         shape = x.shape
         input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
-        let y = product(input, weight.value.t, precision) + bias.value
+        let y = if precision == Precision.F32 { input.matmulAdd(weight.value.t, bias.value) } else { product(input, weight.value.t, precision) + bias.value }
         if x.rank == 2 {
             return y
         }
@@ -94,12 +131,44 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
         return y.reshaped(out)
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input, shape)
+
+    // `forward(x)` and the GELU of it (`GELU(exact)`'s), as a pair:
+    // in `f32` from one pass over the product (`matmulAddGelu`).
+    internal fun forwardGelu(x: Tensor<f32>, exact: Bool): (Tensor<f32>, Tensor<f32>) {
+        if precision != Precision.F32 {
+            let y = forward(x)
+            return (y, if exact { y.geluExact() } else { y.gelu() })
+        }
+        shape = x.shape
+        input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
+        let (y, g) = input.matmulAddGelu(weight.value.t, bias.value, exact)
+        if x.rank == 2 {
+            return (y, g)
+        }
+        var out = shape
+        out[out.count - 1] = outputs
+        return (y.reshaped(out), g.reshaped(out))
+    }
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (seen, was) = (input, shape)
+        return (y, { g -> backThrough(g, seen, was) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, input: Tensor<f32>, shape: List<Int>): Tensor<f32> {
         let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
         weight.accumulate(product(g.t, input, precision))
         bias.accumulate(g.sum(0))
         let dx = product(g, weight.value, precision)
         return if shape.count == 2 { dx } else { dx.reshaped(shape) }
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
+        weight.accumulate(product(g.t, input, precision))
+        bias.accumulate(g.sum(0))
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
@@ -111,16 +180,20 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
 // `max(x, 0)`.
 pub class ReLU() : Layer {
-    var input: Tensor<f32> = zeros([0])
+    // The output, positive exactly where the input is: the next layer
+    // often keeps it too, so the pair holds one tensor, not two.
+    internal var output: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
-        input = x
-        return x.relu()
+        output = x.relu()
+        return output
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let zero = f32(0)
-        return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = reluBack(grad, output)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = x.relu()
+        return (y, { g -> reluBack(g, y) })
     }
 
     pub fun named(): List<(String, Parameter)> = []
@@ -135,47 +208,128 @@ pub class Tanh() : Layer {
         return output
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let one = f32(1)
-        return grad.zip(output, { g, y -> g * (one - y * y) })
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = tanhBack(grad, output)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = x.tanh()
+        return (y, { g -> tanhBack(g, y) })
     }
 
     pub fun named(): List<(String, Parameter)> = []
 }
 
 // The Gaussian error linear unit, in the tanh form GPT-2 and PyTorch's
-// `approximate="tanh"` use: `x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`.
-pub class GELU() : Layer {
-    var input: Tensor<f32> = zeros([0])
+// `approximate="tanh"` use: `x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`;
+// with `exact = true`, PyTorch's default `x/2 (1 + erf(x / sqrt(2)))`.
+pub class GELU(pub exact: Bool = false) : Layer {
+    internal var input: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         input = x
-        return x.gelu()
+        return if exact { x.geluExact() } else { x.gelu() }
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.geluBackward(input)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = if exact { grad.geluExactBackward(input) } else { grad.geluBackward(input) }
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = if exact { x.geluExact() } else { x.gelu() }
+        return (y, { g -> if exact { g.geluExactBackward(x) } else { g.geluBackward(x) } })
+    }
 
     pub fun named(): List<(String, Parameter)> = []
 }
 
 // Layers one after the other.
 pub class Sequential(layers: List<any Layer>) : Layer {
+    // A `Conv2d` followed by a `ReLU` runs as one layer: the ReLU is
+    // applied as the convolution stores its sums, and its gradient read
+    // through the ReLU's output as the convolution's backward pass copies
+    // it, so neither pass of the ReLU reads and writes a tensor of its own.
+    // So does a `Linear` followed by a `GELU` in the forward pass.
+    // A `GroupNorm` followed by a `SiLU` runs as one layer the same way.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         var y = x
-        for layer in layers {
-            y = layer.forward(y)
+        var i = 0
+        while i < layers.count {
+            let conv = layers[i] as? Conv2d
+            let relu = if i + 1 < layers.count { layers[i + 1] as? ReLU } else { null }
+            let linear = layers[i] as? Linear
+            let gelu = if i + 1 < layers.count { layers[i + 1] as? GELU } else { null }
+            let norm = layers[i] as? GroupNorm
+            let act = if i + 1 < layers.count { layers[i + 1] as? SiLU } else { null }
+            if conv != null and relu != null {
+                y = conv.forwardRelu(y)
+                relu.output = y
+                i += 2
+            } else if linear != null and gelu != null {
+                // A linear layer and a GELU: the GELU applied by the
+                // product's parts as they finish their rows. The GELU's
+                // last input is let go first: the pair is made at once.
+                gelu.input = zeros([0])
+                let (pre, post) = linear.forwardGelu(y, gelu.exact)
+                gelu.input = pre
+                y = post
+                i += 2
+            } else if norm != null and act != null {
+                let (activated, pre) = norm.forwardSilu(y)
+                act.input = pre
+                y = activated
+                i += 2
+            } else {
+                y = layers[i].forward(y)
+                i += 1
+            }
         }
         return y
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backTo(grad, 0)
+
+    // The layers' backward passes from the last down to `last`, then, if
+    // `last` is 1, the first layer's parameters only.
+    fun backTo(grad: Tensor<f32>, last: Int): Tensor<f32> {
         var g = grad
         var i = layers.count - 1
-        while i >= 0 {
-            g = layers[i].backward(g)
-            i -= 1
+        while i >= last {
+            let relu = layers[i] as? ReLU
+            let conv = if i >= 1 { layers[i - 1] as? Conv2d } else { null }
+            let act = layers[i] as? SiLU
+            let norm = if i >= 1 { layers[i - 1] as? GroupNorm } else { null }
+            if relu != null and conv != null and i - 1 >= last - 1 {
+                g = conv.backwardRelu(g, relu.output, i - 1 >= last)
+                i -= 2
+            } else if act != null and norm != null and i - 1 >= last {
+                g = norm.backwardSilu(g, act.input)
+                i -= 2
+            } else {
+                g = layers[i].backward(g)
+                i -= 1
+            }
+        }
+        if last == 1 and i == 0 {
+            layers[0].backwardParameters(g)
         }
         return g
+    }
+
+    // Each layer's `apply` in turn; the pullback runs theirs back.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        var y = x
+        var backs: List<(Tensor<f32>) -> Tensor<f32>> = []
+        for layer in layers {
+            let (out, back) = layer.apply(y)
+            y = out
+            backs.add(back)
+        }
+        return (y, { g -> chainBack(backs, g) })
+    }
+
+    // The layers' gradients, back to the first one, whose input gradient
+    // is not computed.
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        if layers.count > 0 {
+            _ = backTo(grad, 1)
+        }
     }
 
     pub fun named(): List<(String, Parameter)> {
@@ -211,12 +365,44 @@ pub class Sequential(layers: List<any Layer>) : Layer {
     }
 }
 
+// The pullbacks of calls made one after the other, run back newest first.
+internal fun chainBack(backs: List<(Tensor<f32>) -> Tensor<f32>>, grad: Tensor<f32>): Tensor<f32> {
+    var g = grad
+    var i = backs.count - 1
+    while i >= 0 {
+        g = backs[i](g)
+        i -= 1
+    }
+    return g
+}
+
 // `x + inner(x)`: a residual connection around `inner`, whose output has
 // the shape of its input. Its parameters keep `inner`'s names.
 pub class Residual(inner: any Layer) : Layer {
-    pub fun forward(x: Tensor<f32>): Tensor<f32> = x + inner.forward(x)
+    // The sum is written into the inner layer's result, in place when
+    // nothing else holds it: no new tensor per step.
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        var y = inner.forward(x)
+        y.accumulate(x)
+        return y
+    }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad + inner.backward(grad)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var d = inner.backward(grad)
+        d.accumulate(grad)
+        return d
+    }
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (inside, back) = inner.apply(x)
+        var y = inside
+        y.accumulate(x)
+        return (y, { g ->
+            var d = back(g)
+            d.accumulate(g)
+            d
+        })
+    }
 
     pub fun named(): List<(String, Parameter)> = inner.named()
 
@@ -245,7 +431,15 @@ pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer 
         return x + weight.value.slice(0, 0, used)
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, used)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let n = used
+        return (y, { g -> backThrough(g, n) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, used: Int): Tensor<f32> {
         var rows = grad.sum(0).toList()
         for i in 0..<((positions - used) * size) {
             rows.add(f32(0))
@@ -259,15 +453,36 @@ pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer 
 
 // A table of `count` vectors of `size`: ids in, their rows out. The input
 // holds ids as numbers, of any shape `[...]`; the output is `[..., size]`.
-// Initialized normal with variance 1, as in PyTorch.
-pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
-    pub let weight: Parameter = Parameter(scaledNormal([count, size], 1.0, seed))
+// Initialized normal with variance 1, as in PyTorch. With `padding`, that
+// id's row starts at zero and gets no gradient, as PyTorch's
+// `padding_idx`: the vector of a padded position stays zero. PyTorch's
+// other options: `maxNorm` scales each row read whose `normType` norm is
+// above it down to it, in the table; `scaleGradByFreq` divides each
+// row's gradient by how often the batch read it; `sparse` gathers the
+// gradient as the rows read, in `sparseGrad` (a `RowGradient`), for
+// `SparseAdam`, instead of in `weight.grad`.
+pub class Embedding(
+    count: Int,
+    size: Int,
+    seed: Int = 0,
+    padding: Int? = null,
+    maxNorm: f32? = null,
+    normType: f32 = f32(2),
+    scaleGradByFreq: Bool = false,
+    pub sparse: Bool = false,
+) : Layer {
+    pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
+    pub var sparseGrad: RowGradient? = null
     var ids: List<Int> = []
     var shape: List<Int> = []
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         ids = x.toList().map { Int(it) }
         shape = x.shape
+        let limit = maxNorm
+        if limit != null {
+            renormRows(weight, ids, limit, normType)
+        }
         var out = shape
         out.add(size)
         return weight.value.rows(ids).reshaped(out)
@@ -275,14 +490,41 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
 
     // Each row's gradient goes to the vector it was read from; ids get no
     // gradient, so the input's is zero.
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let g = grad.reshaped([ids.count, size]).toList()
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, ids, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (read, was) = (ids, shape)
+        return (y, { g -> backThrough(g, read, was) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, ids: List<Int>, shape: List<Int>): Tensor<f32> {
+        var g = grad.reshaped([ids.count, size]).toList()
+        if scaleGradByFreq {
+            var seen: Map<Int, Int> = [:]
+            for id in ids {
+                seen[id] = (seen[id] ?? 0) + 1
+            }
+            for (r, id) in ids.indexed() {
+                let n = f32(seen[id] ?? 1)
+                for k in 0..<size {
+                    g[r * size + k] = g[r * size + k] / n
+                }
+            }
+        }
+        if sparse {
+            sparseGrad = rowSums(sparseGrad, ids, g, size, padding)
+            return zeros(shape)
+        }
         var sums: List<f32> = []
         sums.reserve(count * size)
         for i in 0..<(count * size) {
             sums.add(f32(0))
         }
         for (r, id) in ids.indexed() {
+            if id == padding {
+                continue
+            }
             for k in 0..<size {
                 sums[id * size + k] = sums[id * size + k] + g[r * size + k]
             }
@@ -296,37 +538,524 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
 
 // Normalization over the last axis, of size `size`, to mean 0 and
 // variance 1, then scaled by `weight` and shifted by `bias`.
-pub class LayerNorm(size: Int, epsilon: f32 = f32(1e-5)) : Layer {
+pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
     pub let weight: Parameter = Parameter(ones([size]))
     pub let bias: Parameter = Parameter(zeros([size]))
     var normal: Tensor<f32> = zeros([0])
     var inverse: Tensor<f32> = zeros([0])
 
+    // One pass over each row of `size` elements (`layerNormRows`): no
+    // tensor is made for the mean, the centered values or the variance.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
-        let last = x.rank - 1
-        let mean = x.mean(last, keep = true)
-        let centered = x - mean
-        let variance = (centered * centered).mean(last, keep = true)
-        inverse = (variance + epsilon).sqrt().map { f32(1) / it }
-        normal = centered * inverse
-        return normal * weight.value + bias.value
+        let c = if x.isContiguous { x } else { x.contiguous() }
+        let rows = if size == 0 { 0 } else { c.count / size }
+        var normals: List<f32> = []
+        normals.__addUnset(c.count, f32(0))
+        var inverses: List<f32> = []
+        inverses.__addUnset(rows, f32(0))
+        var out: List<f32> = []
+        out.__addUnset(c.count, f32(0))
+        let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
+        let b = if bias.value.isContiguous { bias.value } else { bias.value.contiguous() }
+        var none: List<f32> = []
+        layerNormRows(c.storage, c.storageStart, rows, size, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, 1, &normals, &inverses, &out, false, &none)
+        normal = tensor(normals, x.shape)
+        inverse = tensor(inverses, [rows])
+        return tensor(out, x.shape)
     }
 
     // With `n` = `size`, `d` the gradient of the normalized value:
     // `(n * d - sum(d) - xhat * sum(d * xhat)) * inverse / n`.
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let flat = grad.reshaped([-1, size])
-        weight.accumulate((flat * normal.reshaped([-1, size])).sum(0))
-        bias.accumulate(flat.sum(0))
-        let last = grad.rank - 1
-        let d = grad * weight.value
-        let n = f32(size)
-        let sumD = d.sum(last, keep = true)
-        let sumDX = (d * normal).sum(last, keep = true)
-        return (d * n - sumD - normal * sumDX) * inverse / n
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (n, inv) = (normal, inverse)
+        return (y, { g -> backThrough(g, n, inv) })
+    }
+
+    // One pass over each row (`layerNormBackRows`), which also sums the
+    // gradients of the weight and the bias.
+    fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>): Tensor<f32> {
+        let g = if grad.isContiguous { grad } else { grad.contiguous() }
+        let rows = inverse.count
+        var out: List<f32> = []
+        out.__addUnset(g.count, f32(0))
+        var gw: List<f32> = []
+        gw.__addCopies(f32(0), size)
+        var gb: List<f32> = []
+        gb.__addCopies(f32(0), size)
+        let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
+        layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, size, w.storage, w.storageStart, 1, 0, &gw, &gb, &out, false, g.storage, g.storageStart)
+        weight.accumulate(tensor(gw, [size]))
+        bias.accumulate(tensor(gb, [size]))
+        return tensor(out, grad.shape)
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+}
+
+@Foreign
+unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg: Ptr<Unit>?, count: Int)
+
+@Foreign
+unsafe fun malloc(n: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+// The elements a group of rows holds, about: the rows of a tensor are
+// worked on in groups of this size, each group one index of a parallel
+// loop (11.1). The groups do not depend on how many carriers there are,
+// so neither do sums taken group by group.
+const GROUP = 16384
+
+// The rows in a group, for rows of `n` elements.
+fun groupRows(n: Int): Int = if n >= GROUP { 1 } else { (GROUP + n - 1) / n }
+
+// Layer normalization of `rows` rows of `n` elements of `x` from `from`:
+// `normal` gets each row minus its mean, over its standard deviation
+// (the root of the mean square plus `epsilon`), `inverse` one over that
+// deviation for each row, and `out` gets `normal * w + b`. Groups of
+// rows run on every carrier that has nothing else to run. Row `r` takes
+// its `n` weights and shifts from `(r % period) * n` on (`period` is 1
+// for one set, the groups of a group normalization). With `silu`, `act`
+// also gets the SiLU of `out`, in the same pass.
+internal fun layerNormRows(
+    x: List<f32>,
+    from: Int,
+    rows: Int,
+    n: Int,
+    w: List<f32>,
+    wo: Int,
+    b: List<f32>,
+    bo: Int,
+    epsilon: f32,
+    period: Int,
+    normal: inout List<f32>,
+    inverse: inout List<f32>,
+    out: inout List<f32>,
+    silu: Bool,
+    act: inout List<f32>,
+) {
+    if rows <= 0 or n <= 0 {
+        return
+    }
+    require(not silu or act.count >= rows * n, "layer normalization writes past its result")
+    require(from >= 0 and from + rows * n <= x.count and period >= 1 and wo >= 0 and wo + period * n <= w.count and bo >= 0 and bo + period * n <= b.count, "layer normalization reads past its input")
+    require(normal.count >= rows * n and out.count >= rows * n and inverse.count >= rows, "layer normalization writes past its result")
+    let per = groupRows(n)
+    let groups = (rows + per - 1) / per
+    unsafe {
+        let xh = __bufferHold(x) ?? fail("an empty input")
+        let wh = __bufferHold(w) ?? fail("an empty weight")
+        let bh = __bufferHold(b) ?? fail("an empty bias")
+        let nh = __bufferHold(normal) ?? fail("an empty result")
+        let ih = __bufferHold(inverse) ?? fail("an empty result")
+        let oh = __bufferHold(out) ?? fail("an empty result")
+        let ah = if silu { __bufferHold(act) ?? fail("an empty result") } else { oh }
+        let xp = xh.offset(from * 4).cast<f32>()
+        let wp = wh.offset(wo * 4).cast<f32>()
+        let bp = bh.offset(bo * 4).cast<f32>()
+        if groups < 2 {
+            layerNormGroup(xp, rows, n, wp, bp, epsilon, nh.cast<f32>(), ih.cast<f32>(), oh.cast<f32>(), 0, period, silu, ah.cast<f32>())
+        } else {
+            let block = malloc(u64(104)) ?? fail("out of memory")
+            block.offset(80).cast<i64>().write(period)
+            block.offset(88).cast<i64>().write(if silu { 1 } else { 0 })
+            block.offset(96).cast<Ptr<f32>>().write(ah.cast<f32>())
+            block.cast<Ptr<f32>>().write(xp)
+            block.offset(8).cast<Ptr<f32>>().write(wp)
+            block.offset(16).cast<Ptr<f32>>().write(bp)
+            block.offset(24).cast<Ptr<f32>>().write(nh.cast<f32>())
+            block.offset(32).cast<Ptr<f32>>().write(ih.cast<f32>())
+            block.offset(40).cast<Ptr<f32>>().write(oh.cast<f32>())
+            block.offset(48).cast<i64>().write(rows)
+            block.offset(56).cast<i64>().write(n)
+            block.offset(64).cast<i64>().write(per)
+            block.offset(72).cast<f32>().write(epsilon)
+            dovy_rt_parallel(layerNormPart, block.cast<Unit>(), groups)
+            free(block)
+        }
+        __bufferRelease(xh)
+        __bufferRelease(wh)
+        __bufferRelease(bh)
+        __bufferRelease(nh)
+        __bufferRelease(ih)
+        __bufferRelease(oh)
+        if silu {
+            __bufferRelease(ah)
+        }
+    }
+}
+
+// Group `group` of the rows `layerNormRows` describes in the block at `arg`.
+fun layerNormPart(arg: Ptr<Unit>?, group: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let a = arg.cast<u8>()
+        let rows = a.offset(48).cast<i64>().read()
+        let n = a.offset(56).cast<i64>().read()
+        let per = a.offset(64).cast<i64>().read()
+        let r0 = group * per
+        let count = if rows - r0 < per { rows - r0 } else { per }
+        layerNormGroup(
+            a.cast<Ptr<f32>>().read().offset(r0 * n),
+            count,
+            n,
+            a.offset(8).cast<Ptr<f32>>().read(),
+            a.offset(16).cast<Ptr<f32>>().read(),
+            a.offset(72).cast<f32>().read(),
+            a.offset(24).cast<Ptr<f32>>().read().offset(r0 * n),
+            a.offset(32).cast<Ptr<f32>>().read().offset(r0),
+            a.offset(40).cast<Ptr<f32>>().read().offset(r0 * n),
+            r0,
+            a.offset(80).cast<i64>().read(),
+            a.offset(88).cast<i64>().read() != 0,
+            a.offset(96).cast<Ptr<f32>>().read().offset(r0 * n),
+        )
+    }
+}
+
+// `rows` rows of `n` elements at `x`, normalized into `normal` and `out`
+// as `layerNormRows` says, through their addresses.
+unsafe fun layerNormGroup(x: Ptr<f32>, rows: Int, n: Int, w0: Ptr<f32>, b0: Ptr<f32>, epsilon: f32, normal: Ptr<f32>, inverse: Ptr<f32>, out: Ptr<f32>, first: Int, period: Int, silu: Bool, act: Ptr<f32>) {
+    let count = f32(n)
+    unsafe {
+        for r in 0..<rows {
+            let set = if period == 1 { 0 } else { (first + r) % period * n }
+            let w = w0.offset(set)
+            let b = b0.offset(set)
+            let xr = x.offset(r * n)
+            let zr = normal.offset(r * n)
+            let dst = out.offset(r * n)
+            let ar = act.offset(r * n)
+            var sums: Simd<f32, 16> = Simd.splat(f32(0))
+            var i = 0
+            while i + 16 <= n {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(i))
+                sums = sums + v
+                i += 16
+            }
+            var total = sums.sum()
+            while i < n {
+                total += xr.offset(i).read()
+                i += 1
+            }
+            let mean = total / count
+            let means: Simd<f32, 16> = Simd.splat(mean)
+            var squares: Simd<f32, 16> = Simd.splat(f32(0))
+            i = 0
+            while i + 16 <= n {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(i))
+                let c = v - means
+                squares = squares + c * c
+                c.storePtr(zr.offset(i))
+                i += 16
+            }
+            var square = squares.sum()
+            while i < n {
+                let c = xr.offset(i).read() - mean
+                square += c * c
+                zr.offset(i).write(c)
+                i += 1
+            }
+            let inv = f32(1) / (square / count + epsilon).sqrt()
+            inverse.offset(r).write(inv)
+            let invs: Simd<f32, 16> = Simd.splat(inv)
+            i = 0
+            while i + 16 <= n {
+                let c: Simd<f32, 16> = Simd.loadPtr(zr.offset(i))
+                let z = c * invs
+                z.storePtr(zr.offset(i))
+                let ws: Simd<f32, 16> = Simd.loadPtr(w.offset(i))
+                let bs: Simd<f32, 16> = Simd.loadPtr(b.offset(i))
+                let y = z * ws + bs
+                y.storePtr(dst.offset(i))
+                if silu {
+                    siluLanes<16>(y).storePtr(ar.offset(i))
+                }
+                i += 16
+            }
+            while i < n {
+                let z = zr.offset(i).read() * inv
+                zr.offset(i).write(z)
+                let y = z * w.offset(i).read() + b.offset(i).read()
+                dst.offset(i).write(y)
+                if silu {
+                    let v: Simd<f32, 16> = Simd.splat(y)
+                    ar.offset(i).write(siluLanes<16>(v).get(0))
+                }
+                i += 1
+            }
+        }
+    }
+}
+
+// The backward pass of `layerNormRows`: from the gradient `g` of its
+// output, `out` gets the gradient of its input,
+// `(n * d - sum(d) - normal * sum(d * normal)) * inverse / n` with
+// `d = g * w`; `gw` grows by the sum over rows of `g * normal` and `gb`
+// by the sum of `g`. Each group of rows sums its own share of `gw` and
+// `gb`, and the shares are added in the groups' order. With `period`
+// sets of weights (`layerNormRows`), each weight is repeated over
+// `positions` elements in a row (group normalization): `gw` and `gb`
+// then get, for each row, one sum per `positions` elements
+// (`rows * n / positions` each), written and not added. With `silu`, `g`
+// is the gradient of the SiLU of the output, whose input (the output)
+// `pre` holds from `po`: each row's gradient goes through the SiLU first.
+internal fun layerNormBackRows(
+    g: List<f32>,
+    go: Int,
+    normal: List<f32>,
+    no: Int,
+    inverse: List<f32>,
+    io: Int,
+    rows: Int,
+    n: Int,
+    w: List<f32>,
+    wo: Int,
+    period: Int,
+    positions: Int,
+    gw: inout List<f32>,
+    gb: inout List<f32>,
+    out: inout List<f32>,
+    silu: Bool,
+    pre: List<f32>,
+    po: Int,
+) {
+    if rows <= 0 or n <= 0 {
+        return
+    }
+    require(not silu or (po >= 0 and po + rows * n <= pre.count), "layer normalization reads past its input")
+    require(go >= 0 and go + rows * n <= g.count and no >= 0 and no + rows * n <= normal.count and io >= 0 and io + rows <= inverse.count, "layer normalization reads past its gradient")
+    let sums = if positions > 0 { rows * (n / positions) } else { n }
+    require(period >= 1 and (positions > 0 or period == 1) and wo >= 0 and wo + period * n <= w.count and gw.count >= sums and gb.count >= sums and out.count >= rows * n, "layer normalization writes past its result")
+    let per = groupRows(n)
+    let groups = (rows + per - 1) / per
+    // Each group's sums of `g * normal` and of `g`: `2 * m` numbers.
+    let m = if positions > 0 { 0 } else { n }
+    var shares: List<f32> = []
+    shares.__addCopies(f32(0), if positions > 0 { 1 } else { groups * 2 * m })
+    unsafe {
+        let gh = __bufferHold(g) ?? fail("an empty gradient")
+        let nh = __bufferHold(normal) ?? fail("an empty input")
+        let ih = __bufferHold(inverse) ?? fail("an empty input")
+        let wh = __bufferHold(w) ?? fail("an empty weight")
+        let sh = __bufferHold(shares) ?? fail("an empty result")
+        let oh = __bufferHold(out) ?? fail("an empty result")
+        let wsh = __bufferHold(gw) ?? fail("an empty result")
+        let bsh = __bufferHold(gb) ?? fail("an empty result")
+        let ph = __bufferHold(pre) ?? fail("an empty input")
+        let block = malloc(u64(120)) ?? fail("out of memory")
+        block.offset(104).cast<i64>().write(if silu { 1 } else { 0 })
+        block.offset(112).cast<Ptr<f32>>().write(ph.offset(po * 4).cast<f32>())
+        block.offset(72).cast<i64>().write(period)
+        block.offset(80).cast<i64>().write(positions)
+        block.offset(88).cast<Ptr<f32>>().write(wsh.cast<f32>())
+        block.offset(96).cast<Ptr<f32>>().write(bsh.cast<f32>())
+        block.cast<Ptr<f32>>().write(gh.offset(go * 4).cast<f32>())
+        block.offset(8).cast<Ptr<f32>>().write(nh.offset(no * 4).cast<f32>())
+        block.offset(16).cast<Ptr<f32>>().write(ih.offset(io * 4).cast<f32>())
+        block.offset(24).cast<Ptr<f32>>().write(wh.offset(wo * 4).cast<f32>())
+        block.offset(32).cast<Ptr<f32>>().write(sh.cast<f32>())
+        block.offset(40).cast<Ptr<f32>>().write(oh.cast<f32>())
+        block.offset(48).cast<i64>().write(rows)
+        block.offset(56).cast<i64>().write(n)
+        block.offset(64).cast<i64>().write(per)
+        if groups < 2 {
+            layerNormBackPart(block.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(layerNormBackPart, block.cast<Unit>(), groups)
+        }
+        free(block)
+        __bufferRelease(gh)
+        __bufferRelease(nh)
+        __bufferRelease(ih)
+        __bufferRelease(wh)
+        __bufferRelease(sh)
+        __bufferRelease(oh)
+        __bufferRelease(wsh)
+        __bufferRelease(bsh)
+        __bufferRelease(ph)
+    }
+    if positions > 0 {
+        return
+    }
+    for group in 0..<groups {
+        let at = group * 2 * m
+        var i = 0
+        while i + 16 <= m {
+            let a: Simd<f32, 16> = Simd.load(gw, i)
+            let da: Simd<f32, 16> = Simd.load(shares, at + i)
+            gw.store(i, a + da)
+            let c: Simd<f32, 16> = Simd.load(gb, i)
+            let dc: Simd<f32, 16> = Simd.load(shares, at + m + i)
+            gb.store(i, c + dc)
+            i += 16
+        }
+        while i < m {
+            gw[i] = gw[i] + shares[at + i]
+            gb[i] = gb[i] + shares[at + m + i]
+            i += 1
+        }
+    }
+}
+
+// Group `group` of the rows `layerNormBackRows` describes in the block
+// at `arg`.
+fun layerNormBackPart(arg: Ptr<Unit>?, group: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let a = arg.cast<u8>()
+        let rows = a.offset(48).cast<i64>().read()
+        let n = a.offset(56).cast<i64>().read()
+        let per = a.offset(64).cast<i64>().read()
+        let r0 = group * per
+        let count = if rows - r0 < per { rows - r0 } else { per }
+        let period = a.offset(72).cast<i64>().read()
+        let positions = a.offset(80).cast<i64>().read()
+        // Per element sums go to this group's share; per row sums
+        // straight to their rows of `gw` and `gb`.
+        let share = a.offset(32).cast<Ptr<f32>>().read().offset(group * 2 * n)
+        let each = if positions > 0 { n / positions } else { 0 }
+        layerNormBackGroup(
+            a.cast<Ptr<f32>>().read().offset(r0 * n),
+            a.offset(8).cast<Ptr<f32>>().read().offset(r0 * n),
+            a.offset(16).cast<Ptr<f32>>().read().offset(r0),
+            count,
+            n,
+            a.offset(24).cast<Ptr<f32>>().read(),
+            if positions > 0 { a.offset(88).cast<Ptr<f32>>().read().offset(r0 * each) } else { share },
+            if positions > 0 { a.offset(96).cast<Ptr<f32>>().read().offset(r0 * each) } else { share.offset(n) },
+            a.offset(40).cast<Ptr<f32>>().read().offset(r0 * n),
+            r0,
+            period,
+            positions,
+            a.offset(104).cast<i64>().read() != 0,
+            a.offset(112).cast<Ptr<f32>>().read().offset(r0 * n),
+        )
+    }
+}
+
+// `rows` rows of the backward pass, through their addresses; `gw` and
+// `gb` are this group's own sums.
+unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, rows: Int, n: Int, w0: Ptr<f32>, gw: Ptr<f32>, gb: Ptr<f32>, out: Ptr<f32>, first: Int, period: Int, positions: Int, silu: Bool, pre: Ptr<f32>) {
+    let count = f32(n)
+    unsafe {
+        for r in 0..<rows {
+            let set = if period == 1 { 0 } else { (first + r) % period * n }
+            let w = w0.offset(set)
+            let zr = normal.offset(r * n)
+            let dst = out.offset(r * n)
+            // Through the SiLU: its slope at its input times its output's
+            // gradient, into this row of `out`, which the last pass below
+            // reads before it writes each element.
+            if silu {
+                let gs0 = g.offset(r * n)
+                let pr = pre.offset(r * n)
+                var j = 0
+                while j + 16 <= n {
+                    let v: Simd<f32, 16> = Simd.loadPtr(pr.offset(j))
+                    let gv: Simd<f32, 16> = Simd.loadPtr(gs0.offset(j))
+                    (siluSlopeLanes<16>(v) * gv).storePtr(dst.offset(j))
+                    j += 16
+                }
+                while j < n {
+                    let v: Simd<f32, 16> = Simd.splat(pr.offset(j).read())
+                    dst.offset(j).write(siluSlopeLanes<16>(v).get(0) * gs0.offset(j).read())
+                    j += 1
+                }
+            }
+            let gr = if silu { dst } else { g.offset(r * n) }
+            var sumsD: Simd<f32, 16> = Simd.splat(f32(0))
+            var sumsDX: Simd<f32, 16> = Simd.splat(f32(0))
+            var i = 0
+            var sumD = f32(0)
+            var sumDX = f32(0)
+            if positions > 0 {
+                // One weight over each run of `positions` elements: the
+                // run's sums of `g` and of `g * normal` are its shares of
+                // `gb` and `gw`, and times the weight they are `d`'s.
+                let each = n / positions
+                for c in 0..<each {
+                    var gSums: Simd<f32, 16> = Simd.splat(f32(0))
+                    var zSums: Simd<f32, 16> = Simd.splat(f32(0))
+                    let from = c * positions
+                    var j = 0
+                    while j + 16 <= positions {
+                        let gs: Simd<f32, 16> = Simd.loadPtr(gr.offset(from + j))
+                        let z: Simd<f32, 16> = Simd.loadPtr(zr.offset(from + j))
+                        gSums = gSums + gs
+                        zSums = zSums + gs * z
+                        j += 16
+                    }
+                    var gSum = gSums.sum()
+                    var zSum = zSums.sum()
+                    while j < positions {
+                        let gv = gr.offset(from + j).read()
+                        gSum += gv
+                        zSum += gv * zr.offset(from + j).read()
+                        j += 1
+                    }
+                    gb.offset(r * each + c).write(gSum)
+                    gw.offset(r * each + c).write(zSum)
+                    let wv = w.offset(from).read()
+                    sumD += wv * gSum
+                    sumDX += wv * zSum
+                }
+                i = n
+            }
+            while i + 16 <= n {
+                let gs: Simd<f32, 16> = Simd.loadPtr(gr.offset(i))
+                let z: Simd<f32, 16> = Simd.loadPtr(zr.offset(i))
+                let ws: Simd<f32, 16> = Simd.loadPtr(w.offset(i))
+                let d = gs * ws
+                sumsD = sumsD + d
+                sumsDX = sumsDX + d * z
+                let wSum: Simd<f32, 16> = Simd.loadPtr(gw.offset(i))
+                (wSum + gs * z).storePtr(gw.offset(i))
+                let bSum: Simd<f32, 16> = Simd.loadPtr(gb.offset(i))
+                (bSum + gs).storePtr(gb.offset(i))
+                i += 16
+            }
+            if positions == 0 {
+                sumD = sumsD.sum()
+                sumDX = sumsDX.sum()
+            }
+            while i < n {
+                let gv = gr.offset(i).read()
+                let zv = zr.offset(i).read()
+                let d = gv * w.offset(i).read()
+                sumD += d
+                sumDX += d * zv
+                gw.offset(i).write(gw.offset(i).read() + gv * zv)
+                gb.offset(i).write(gb.offset(i).read() + gv)
+                i += 1
+            }
+            let scale = inverse.offset(r).read() / count
+            let scales: Simd<f32, 16> = Simd.splat(scale)
+            let counts: Simd<f32, 16> = Simd.splat(count)
+            let ds: Simd<f32, 16> = Simd.splat(sumD)
+            let dxs: Simd<f32, 16> = Simd.splat(sumDX)
+            i = 0
+            while i + 16 <= n {
+                let gs: Simd<f32, 16> = Simd.loadPtr(gr.offset(i))
+                let z: Simd<f32, 16> = Simd.loadPtr(zr.offset(i))
+                let ws: Simd<f32, 16> = Simd.loadPtr(w.offset(i))
+                ((gs * ws * counts - ds - z * dxs) * scales).storePtr(dst.offset(i))
+                i += 16
+            }
+            while i < n {
+                dst.offset(i).write((gr.offset(i).read() * w.offset(i).read() * count - sumD - zr.offset(i).read() * sumDX) * scale)
+                i += 1
+            }
+        }
+    }
 }
 
 // While training, zeroes each element with probability `rate` and scales
@@ -352,10 +1081,72 @@ pub class Dropout(rate: f32 = f32(0.5), seed: Int = 0) : Layer {
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = if mask.count == 0 { grad } else { grad * mask }
 
+    // The pullback keeps this call's mask; running `forward` again would
+    // draw another.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let m = mask
+        return (y, { g -> if m.count == 0 { g } else { g * m } })
+    }
+
     pub fun named(): List<(String, Parameter)> = []
 
     pub override fun train(on: Bool) {
         training = on
+    }
+}
+
+// Calls recorded in order and run back newest first (27.8): a chain in
+// which each call's input is the previous call's output, such as a layer
+// applied at every step of a sequence. `apply` records a layer's call,
+// `record` any other pullback (`conv2dVjp`, a function of yours).
+pub class Tape() {
+    var backs: List<(Tensor<f32>) -> Tensor<f32>> = []
+    var added: Map<Int, Tensor<f32>> = [:]
+
+    // `layer` on `x`, recorded: the output.
+    pub fun apply(layer: any Layer, x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = layer.apply(x)
+        backs.add(back)
+        return y
+    }
+
+    // A step computed some other way, by its pullback.
+    pub fun record(pullback: (Tensor<f32>) -> Tensor<f32>) {
+        backs.add(pullback)
+    }
+
+    // The number of calls recorded.
+    pub get count: Int = backs.count
+
+    // Adds `grad` to the gradient of the output of call `step` (0 is the
+    // first): a loss read from an output inside the chain.
+    pub fun addGrad(step: Int, grad: Tensor<f32>) {
+        if step < 0 or step >= backs.count {
+            fail("Tape.addGrad: no call ${step} among ${backs.count}")
+        }
+        let before = added[step]
+        added[step] = if before != null { before + grad } else { grad }
+    }
+
+    // From the gradient of the last call's output, each call run back,
+    // newest first, each passing its input's gradient to the call before
+    // with what `addGrad` added there: the gradient of the first call's
+    // input. The tape is empty afterwards.
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var g = grad
+        var i = backs.count - 1
+        while i >= 0 {
+            let extra = added[i]
+            if extra != null {
+                g = g + extra
+            }
+            g = backs[i](g)
+            i -= 1
+        }
+        backs = []
+        added = [:]
+        return g
     }
 }
 
@@ -373,27 +1164,73 @@ pub fun mse(prediction: Tensor<f32>, target: Tensor<f32>): Loss {
     return Loss(value, diff * (f32(2) / n))
 }
 
+// The Huber loss, averaged (PyTorch's `HuberLoss`): `d^2 / 2` where
+// `|d| <= delta`, `delta (|d| - delta / 2)` beyond, for `d = prediction -
+// target`. Its gradient is `d` clipped to `[-delta, delta]`, over the
+// count.
+pub fun huber(prediction: Tensor<f32>, target: Tensor<f32>, delta: f32 = f32(1)): Loss {
+    let diff = prediction - target
+    let n = f32(diff.count)
+    let a = diff.abs()
+    let q = a.atMost(delta)
+    let value = (q * q * f32(0.5) + (a - q) * delta).sum().item() / n
+    return Loss(value, diff.clamp(f32(0) - delta, delta) / n)
+}
+
 // Cross-entropy of the softmax of `logits` (`[batch, classes]`) against
-// the right class of each row.
-pub fun crossEntropy(logits: Tensor<f32>, labels: List<Int>): Loss {
+// the right class of each row. As PyTorch's `CrossEntropyLoss`, `weight`
+// (one per class) scales each row by its label's weight and the mean
+// divides by their sum, rows labelled `ignoreIndex` count for nothing,
+// and `labelSmoothing` mixes the uniform distribution into the target.
+pub fun crossEntropy(
+    logits: Tensor<f32>,
+    labels: List<Int>,
+    weight: Tensor<f32>? = null,
+    ignoreIndex: Int = -100,
+    labelSmoothing: f32 = f32(0),
+): Loss {
+    if weight != null or labelSmoothing != f32(0) or labels.contains(ignoreIndex) {
+        return smoothedCrossEntropy(logits, labels, weight, ignoreIndex, labelSmoothing)
+    }
     let rows = logits.shape[0]
     let classes = logits.shape[1]
     if labels.count != rows {
         fail("crossEntropy: ${labels.count} labels for ${rows} rows")
     }
-    let p = logits.softmax(1)
-    var hot: List<f32> = []
+    let p = logits.softmax(1).contiguous()
+    let (probs, first) = (p.storage, p.storageStart)
     var picked: List<f32> = []
+    picked.reserve(rows)
     for (i, label) in labels.indexed() {
-        for c in 0..<classes {
-            hot.add(if c == label { f32(1) } else { f32(0) })
+        if label < 0 or label >= classes {
+            fail("crossEntropy: label ${label} is outside 0..<${classes}")
         }
-        picked.add(p.at([i, label]) + f32(1e-12))
+        picked.add(probs[first + i * classes + label] + f32(1e-12))
     }
     let chosen: Tensor<f32> = tensor(picked, [rows])
     let total = chosen.log().sum().item()
-    let onehot: Tensor<f32> = tensor(hot, [rows, classes])
-    return Loss(f32(0) - total / f32(rows), (p - onehot) / f32(rows))
+    // The gradient `(p - onehot) / rows`, written once: every element is
+    // `p / rows`, and each row's label `(p - 1) / rows`.
+    let n = rows * classes
+    let count = f32(rows)
+    var grad: List<f32> = []
+    grad.__addUnset(n, f32(0))
+    let counts: Simd<f32, 16> = Simd.splat(count)
+    var i = 0
+    while i + 16 <= n {
+        let v: Simd<f32, 16> = Simd.load(probs, first + i)
+        grad.store(i, v / counts)
+        i += 16
+    }
+    while i < n {
+        grad[i] = probs[first + i] / count
+        i += 1
+    }
+    for (r, label) in labels.indexed() {
+        let at = r * classes + label
+        grad[at] = (probs[first + at] - f32(1)) / count
+    }
+    return Loss(f32(0) - total / count, tensor(grad, [rows, classes]))
 }
 
 // Binary cross-entropy of `sigmoid(logits)` against `targets` of 0 and
@@ -428,12 +1265,32 @@ pub class Sigmoid() : Layer {
         return output
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let one = f32(1)
-        return grad.zip(output, { g, y -> g * y * (one - y) })
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = sigmoidBack(grad, output)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = x.map { sigmoidOf(it) }
+        return (y, { g -> sigmoidBack(g, y) })
     }
 
     pub fun named(): List<(String, Parameter)> = []
+}
+
+internal fun reluBack(grad: Tensor<f32>, input: Tensor<f32>): Tensor<f32> {
+    if grad.shape == input.shape {
+        return grad.reluBackward(input)
+    }
+    let zero = f32(0)
+    return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
+}
+
+internal fun tanhBack(grad: Tensor<f32>, output: Tensor<f32>): Tensor<f32> {
+    let one = f32(1)
+    return grad.zip(output, { g, y -> g * (one - y * y) })
+}
+
+internal fun sigmoidBack(grad: Tensor<f32>, output: Tensor<f32>): Tensor<f32> {
+    let one = f32(1)
+    return grad.zip(output, { g, y -> g * y * (one - y) })
 }
 
 internal fun sigmoidOf(x: f32): f32 {
@@ -443,10 +1300,89 @@ internal fun sigmoidOf(x: f32): f32 {
 
 // --- Optimizers ---
 
+// What a training loop needs of an optimizer beyond stepping: its state,
+// to checkpoint a run and resume it elsewhere with the same next step.
+pub trait Optimizer {
+    // Moves every parameter by its gradient, then clears it.
+    fun step()
+    // The state the next steps depend on (moments, step count), named.
+    fun stateTensors(): List<(String, Tensor<f32>)>
+    // Takes back what `stateTensors` gave, by name; an error, changing
+    // nothing, when one is missing or has another shape.
+    fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit>
+    // How to build this optimizer again on other parameters, as a value
+    // that crosses machines (29.10: `ml.cluster.DataParallel` steps a
+    // replica on each worker node with it); null when it cannot be.
+    fun recipe(): OptimizerRecipe? = null
+}
+
+// An optimizer's kind and settings, without its parameters or state:
+// `make` builds it on `parameters`. Kinds are `sgd` (rate, momentum) and
+// `adam` (rate, beta1, beta2, epsilon, weightDecay).
+pub value OptimizerRecipe(pub kind: String, pub settings: List<f32>) {
+    pub fun make(parameters: List<Parameter>): any Optimizer {
+        let s = settings
+        if kind == "sgd" {
+            return SGD(parameters, rate = s[0], momentum = s[1])
+        }
+        if kind == "adam" {
+            return Adam(parameters, rate = s[0], beta1 = s[1], beta2 = s[2], epsilon = s[3], weightDecay = s[4])
+        }
+        fail("no optimizer of kind `${kind}`")
+    }
+}
+
+// `wanted`'s tensors found in `state` with the same shapes, or the first
+// that is not.
+internal fun stateFor(wanted: List<(String, Tensor<f32>)>, state: Map<String, Tensor<f32>>): Result<List<Tensor<f32>>> {
+    var out: List<Tensor<f32>> = []
+    for (name, t) in wanted {
+        let got = state[name] ?? return Err(CheckpointError("the optimizer's state has no `${name}`"))
+        if got.shape != t.shape {
+            return Err(CheckpointError("`${name}` has shape ${got.shape}, and the optimizer's is ${t.shape}"))
+        }
+        out.add(got)
+    }
+    return Ok(out)
+}
+
+// A step count as two tensor elements (each exact in `f32`).
+internal fun countTensor(n: Int): Tensor<f32> = tensor([f32(n / 16777216), f32(n % 16777216)], [2])
+
+internal fun countOf(t: Tensor<f32>): Int {
+    let v = t.toList()
+    return Int(v[0]) * 16777216 + Int(v[1])
+}
+
 // Gradient descent, with momentum when `momentum` > 0.
 // `rate` can change between steps, for a schedule such as `cosineRate`.
-pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) : ParameterUpdater<Tensor<f32>> {
+pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
     let velocity: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
+
+    pub override fun recipe(): OptimizerRecipe? = OptimizerRecipe("sgd", [rate, momentum])
+
+    pub fun currentRate(): f32 = rate
+
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> {
+        var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1]))]
+        for (i, v) in velocity.indexed() {
+            out.add(("velocity.${i}", v.value))
+        }
+        return out
+    }
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        for (i, v) in velocity.indexed() {
+            v.value = found[i + 1].contiguous()
+        }
+        return Ok(())
+    }
 
     // Moves every parameter against its gradient, then clears it.
     pub fun step() {
@@ -487,10 +1423,42 @@ pub class Adam(
     beta2: f32 = f32(0.999),
     epsilon: f32 = f32(1e-8),
     weightDecay: f32 = f32(0),
-) : ParameterUpdater<Tensor<f32>> {
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
     let first: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     let second: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     var steps: Int = 0
+
+    pub override fun recipe(): OptimizerRecipe? = OptimizerRecipe("adam", [rate, beta1, beta2, epsilon, weightDecay])
+
+    pub fun currentRate(): f32 = rate
+
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> {
+        var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1])), ("steps", countTensor(steps))]
+        for (i, m) in first.indexed() {
+            out.add(("first.${i}", m.value))
+        }
+        for (i, m) in second.indexed() {
+            out.add(("second.${i}", m.value))
+        }
+        return out
+    }
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        for (i, m) in first.indexed() {
+            m.value = found[2 + i].contiguous()
+        }
+        for (i, m) in second.indexed() {
+            m.value = found[2 + first.count + i].contiguous()
+        }
+        return Ok(())
+    }
 
     pub fun step() {
         begin()
@@ -515,13 +1483,11 @@ pub class Adam(
         let f = first[index]
         let s = second[index]
         f.value.scaledAdd(beta1, grad, one - beta1)
-        s.value.scaledAdd(beta2, grad * grad, one - beta2)
-        let m = f.value / c1
-        let v = s.value / c2
-        if weightDecay > f32(0) {
-            p.value.scaleBy(one - rate * weightDecay)
-        }
-        p.value.scaledAdd(one, m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }), f32(0) - rate)
+        s.value.scaledAddSquares(beta2, grad, one - beta2)
+        let decay = if weightDecay > f32(0) { one - rate * weightDecay } else { one }
+        // One pass over the parameter, with no tensor made for the
+        // corrected moments or the step.
+        p.value.adamApply(f.value, s.value, c1, c2, epsilon, rate, decay)
     }
 
     // A step with gradients computed elsewhere, one per parameter in
@@ -652,13 +1618,13 @@ fun dot(a: List<Tensor<f32>>, b: List<Tensor<f32>>): f32 {
 pub fun clipGradients(parameters: List<Parameter>, maxNorm: f32): f32 {
     var total = f32(0)
     for p in parameters {
-        total = total + (p.grad * p.grad).sum().item()
+        total = total + p.grad.sumOfSquares()
     }
     let norm = total.sqrt()
     if norm > maxNorm {
         let scale = maxNorm / (norm + f32(1e-6))
         for p in parameters {
-            p.grad = p.grad * scale
+            p.grad.scaleBy(scale)
         }
     }
     return norm
@@ -754,6 +1720,32 @@ pub fun fromTorch(tensors: Map<String, Tensor<f32>>): Map<String, Tensor<f32>> {
 }
 
 // The parameters and then the buffers of `model`.
+// `model`'s parameters and buffers by name, as `save` writes them.
+pub fun stateTensorsOf(model: any Layer): List<(String, Tensor<f32>)> = state(model).map { (it.0, it.1.value) }
+
+// The tensors of `tensors` for each of `model`'s parameters and buffers,
+// in their order, or the first missing or of another shape.
+pub fun checkedState(model: any Layer, tensors: Map<String, Tensor<f32>>): Result<List<Tensor<f32>>> {
+    var out: List<Tensor<f32>> = []
+    for (name, p) in state(model) {
+        let t = tensors[name] ?? return Err(CheckpointError("no tensor `${name}`"))
+        if t.shape != p.value.shape {
+            return Err(CheckpointError("`${name}` has shape ${t.shape}, and the model's is ${p.value.shape}"))
+        }
+        out.add(t)
+    }
+    return Ok(out)
+}
+
+// Sets `model`'s parameters and buffers to `values` (from
+// `checkedState`), their gradients cleared.
+pub fun applyState(model: any Layer, values: List<Tensor<f32>>) {
+    for (i, (_, p)) in state(model).indexed() {
+        p.value = values[i]
+        p.zeroGrad()
+    }
+}
+
 fun state(model: any Layer): List<(String, Parameter)> {
     var out = model.named()
     out.addAll(model.buffers())
@@ -1012,6 +2004,20 @@ fun identity(n: Int): List<Int> {
 // --- Helpers ---
 
 internal fun zerosLike(t: Tensor<f32>): Tensor<f32> = zeros(t.shape)
+
+// An embedding's table: normal, with the row `padding` zero.
+internal fun embeddingTable(count: Int, size: Int, seed: Int, padding: Int?): Tensor<f32> {
+    let table = scaledNormal([count, size], 1.0, seed)
+    let row = padding ?? return table
+    if row < 0 or row >= count {
+        fail("Embedding: padding ${row} is not an id below ${count}")
+    }
+    var values = table.toList()
+    for k in 0..<size {
+        values[row * size + k] = f32(0)
+    }
+    return tensor(values, [count, size])
+}
 
 internal fun scaledNormal(shape: List<Int>, scale: f64, seed: Int): Tensor<f32> {
     let n: Tensor<f32> = randn(shape, seed = seed)

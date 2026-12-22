@@ -729,7 +729,7 @@ fn rename_all(a: &Analysis, file: usize, range: TextRange, new: &str) -> Vec<Edi
 /// The `let` around `range` whose type is inferred: write it.
 fn add_type(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
     let bind = binding_line(a, file, range)?;
-    let (at, label, _) = a.inlay_hints(file, bind).into_iter().find(|h| h.2)?;
+    let (at, label, _) = a.inlay_hints(file, bind).into_iter().find(|h| h.2 && h.1.starts_with(':'))?;
     Some(Action {
         title: format!("Write the type `{}`", label.trim_start_matches(": ")),
         kind: "refactor.rewrite",

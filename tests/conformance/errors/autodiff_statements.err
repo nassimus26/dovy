@@ -1,0 +1,16 @@
+error: a `return` inside an `if` of a @Differentiable function
+  --> autodiff_statements.dovy:14:9
+   |
+14 |         return x
+   |         ^^^^^^^^
+error: `break` and `continue` in a @Differentiable loop go in `if` statements of its body yet
+  --> autodiff_statements.dovy:23:9
+   |
+23 |         y = if y > 1.0 { break } else { y * 2.0 }
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: a tensor in an `if` of a @Differentiable function needs a tensor parameter, and a tensor on a mesh a value of its kind named in the `if` and made before it, yet
+  --> autodiff_statements.dovy:30:27
+   |
+30 |     let s = if deep > 0 { mesh.shard(x).must() } else { mesh.shard(x * f32(2)).must() }
+   |                           ^^^^^^^^^^^^^
+error: could not compile `autodiff_statements`: 3 errors

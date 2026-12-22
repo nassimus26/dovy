@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Frame pacing: one frame per slot of the display's grid, late frames not
+// made up, no frame needed while nothing moves.
+
+import os
+import time.{Instant}
+
+test "frames come one per refresh interval, and a late one does not bring the next forward" {
+    let p = FramePacer(Duration(10000000))
+    let t0 = Instant.now()
+    p.next = t0
+    assert(p.due(t0))
+    p.ranAt(t0)
+    assert(not p.due(t0 + Duration(5000000)))
+    assert(p.due(t0 + Duration(10000000)))
+    p.ranAt(t0 + Duration(10000000))
+    // A frame 15 ms late: the next is an interval after it, not at once.
+    let late = t0 + Duration(35000000)
+    assert(p.due(late))
+    p.ranAt(late)
+    assert(not p.due(late + Duration(9000000)))
+    assert(p.due(late + Duration(10000000)))
+    assert(p.frames == 3)
+}
+
+test "the interval follows the refresh rate, 60 Hz when unknown" {
+    assert(refreshInterval(120).nanos == 8333333)
+    assert(refreshInterval(60).nanos == 16666667)
+    assert(refreshInterval(0).nanos == 16666667)
+    assert(refreshRate(144) == 144 or os.env("DOVY_UI_FPS") != null)
+}
+
+test "a still window waits for input; a moving one waits for its next slot" {
+    let screen = render { Text("still") }
+    let p = FramePacer(Duration(16000000))
+    let now = Instant.now()
+    p.next = now + Duration(10000000)
+    assert(not screen.window.moving)
+    assert(p.wait(screen.window, now) == p.inputStep)
+}

@@ -1,0 +1,11 @@
+fun bench(n: Int): Int {
+    var xs: List<Int> = []
+    for i in 0..<n {
+        xs.add(i * i % 1000)
+    }
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}

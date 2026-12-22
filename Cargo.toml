@@ -10,6 +10,7 @@ members = [
     "crates/dovy_codegen",
     "crates/dovy_codegen_cranelift",
     "crates/dovy_codegen_llvm",
+    "crates/dovy_codegen_gpu",
     "crates/dovy_interp",
     "crates/dovy_pkg",
     "crates/dovy_cli",
@@ -19,11 +20,10 @@ members = [
 exclude = ["crates/dovy_runtime"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Nassim Moualek"]
-repository = "https://github.com/dovy-lang/dovy"
 rust-version = "1.97"
 
 [workspace.dependencies]
@@ -33,6 +33,7 @@ dovy_mir = { path = "crates/dovy_mir" }
 dovy_codegen = { path = "crates/dovy_codegen" }
 dovy_codegen_cranelift = { path = "crates/dovy_codegen_cranelift" }
 dovy_codegen_llvm = { path = "crates/dovy_codegen_llvm" }
+dovy_codegen_gpu = { path = "crates/dovy_codegen_gpu" }
 dovy_pkg = { path = "crates/dovy_pkg" }
 dovy_interp = { path = "crates/dovy_interp" }
 

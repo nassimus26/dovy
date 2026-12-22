@@ -15,7 +15,12 @@
 <meta property="og:description" content="The Kafka protocol APIs the broker answers. The goal is that existing Kafka clients run their own test suites against it unchanged; an API not listed is reported as unsupported in ApiVersions, so clients that probe for it fall back as they would with an older Kafka.">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/compatibility.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -97,12 +102,13 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
 <h1>Compatibility</h1>
 <p class="hero-lead">The Kafka protocol APIs the broker answers. The goal is that existing Kafka clients run their own test suites against it unchanged; an API not listed is reported as unsupported in <code>ApiVersions</code>, so clients that probe for it fall back as they would with an older Kafka.</p>
 </header>
@@ -128,7 +134,8 @@
 <tr><td><code>AlterConfigs</code>, <code>IncrementalAlterConfigs</code></td><td>0 to 2, 0 to 1</td><td>Topic settings (set, delete, append to and subtract from lists), checked as Kafka checks them; dynamic broker and group settings</td></tr>
 <tr><td><code>ElectLeaders</code></td><td>0 to 2</td><td>Accepted: Raft elects leaders by itself, so the answer reports each partition as led</td></tr>
 <tr><td><code>CreateAcls</code>, <code>DescribeAcls</code>, <code>DeleteAcls</code></td><td>1 to 3 each</td><td>Literal and prefixed ACLs on topics, groups, the cluster and transactional ids, enforced as Kafka's StandardAuthorizer does (<a href="operations.html">Operations</a>)</td></tr>
-<tr><td><code>DescribeUserScramCredentials</code>, <code>AlterUserScramCredentials</code></td><td>0, 0</td><td>SCRAM-SHA-256 and SCRAM-SHA-512 credentials kept per user; SASL authentication with them is planned</td></tr>
+<tr><td><code>DescribeUserScramCredentials</code>, <code>AlterUserScramCredentials</code></td><td>0, 0</td><td>SCRAM-SHA-256 and SCRAM-SHA-512 credentials kept per user, the ones SASL checks</td></tr>
+<tr><td><code>SaslHandshake</code>, <code>SaslAuthenticate</code></td><td>0 to 1, 0 to 2</td><td>SASL authentication with <code>--sasl</code>: SCRAM-SHA-256, SCRAM-SHA-512 and PLAIN; version 0 of the handshake with bare frames for older clients (<a href="operations.html#security-works-today">Operations</a>)</td></tr>
 <tr><td><code>DescribeCluster</code></td><td>0 to 1</td><td>The brokers, the cluster id and the controller (the metadata group's leader)</td></tr>
 <tr><td><code>ListTransactions</code>, <code>DescribeTransactions</code></td><td>0 to 2, 0</td><td>What <code>kafka-transactions.sh list</code> and <code>describe</code> show: filters by state, producer id, duration and transactional id pattern; only the coordinator lists, so each transaction is listed once</td></tr>
 <tr><td><code>DescribeProducers</code></td><td>0</td><td>The producers that wrote to a partition, their epoch, last sequence and open transaction's first offset (<code>kafka-transactions.sh describe-producers</code>, <code>find-hanging</code>)</td></tr>
@@ -141,9 +148,10 @@
 <tr><td>kafka-python 3.0 (written from the protocol in Python, sharing no code with librdkafka)</td><td><code>stream/tests/clients.py</code>: admin, keyed produce, a group reading 300 records, commits, end and beginning offsets, groups listed and described, topics deleted</td><td>Passes</td></tr>
 <tr><td>confluent-kafka 2.16 (librdkafka from Python)</td><td><code>stream/tests/clients.py</code>: 1,000 idempotent lz4-compressed records produced and read back; <code>stream/tests/transactions.py</code>: exactly once through a consume-transform-produce copier with aborted transactions, on one node and on three with the coordinator killed</td><td>Passes</td></tr>
 <tr><td>Fetch sessions, from raw requests</td><td><code>stream/tests/sessions.py</code>: <code>Fetch</code> 7 written by hand: a session opened, incremental fetches that name nothing and get only new data, partitions added and forgotten, a wrong epoch and an unknown session refused, a session closed</td><td>Passes</td></tr>
-<tr><td>librdkafka 2.16's own test suite (<code>tests/</code>, <code>TEST_KAFKA_VERSION=4.0.0</code>)</td><td>Against one node: 82 tests pass, all but 0103 (it needs three brokers) and 0109 (a timing test of the client that passes when run alone). Against three <code>dovy-stream</code> processes: all 85 pass. With node 3 killed partway and a fourth node joining later: 82 pass, and the two others ask for three replicas while two nodes are alive, which Kafka refuses too. The tests left out (0155 to 0158, 0170 to 0186, 0190) are about the share groups of KIP-932, which the broker does not offer</td><td>Passes</td></tr>
-<tr><td>franz-go's own test suite (<code>pkg/kgo</code>, Go)</td><td>Against three <code>dovy-stream</code> processes at the suite's default of 500,000 records per chain: every test passes, in 12 minutes, including the group and transactional ETL chains that check each record is read exactly once through three topics while consumers join, leave and rebalance (with <code>KGO_TEST_RECORDS=50000</code>, 77 seconds). Run from the built test binary, <code>TestOptValuesCoversEveryOption</code> needs franz-go's source tree beside it</td><td>Passes</td></tr>
-<tr><td>Kafka 4.4's Java client and tools</td><td><code>kafka-topics.sh</code> (create, list, describe), <code>kafka-console-producer.sh</code>, <code>kafka-console-consumer.sh</code> in a group, <code>kafka-consumer-groups.sh --describe</code>, <code>kafka-get-offsets.sh</code>, <code>kafka-producer-perf-test.sh</code> (also with <code>--transactional-id</code>), <code>kafka-consumer-perf-test.sh</code>, <code>kafka-transactions.sh</code> (<code>list</code>, <code>describe</code>, <code>describe-producers</code>, <code>find-hanging</code>), <code>kafka-cluster.sh</code> (<code>cluster-id</code>, <code>list-endpoints</code>), <code>kafka-broker-api-versions.sh</code>, against one node and against three with one killed</td><td>Passes</td></tr>
+<tr><td>librdkafka 2.16's own test suite (<code>tests/</code>, <code>TEST_KAFKA_VERSION=4.0.0</code>)</td><td>Against one node: 82 tests pass, all but 0103 (it needs three brokers) and 0109 (a timing test of the client that passes when run alone).<details class="more"><summary>Details</summary><ul><li>Against three <code>dovy-stream</code> processes: all 85 pass.</li><li>With node 3 killed partway and a fourth node joining later: 82 pass, and the two others ask for three replicas while two nodes are alive, which Kafka refuses too.</li><li>The tests left out (0155 to 0158, 0170 to 0186, 0190) are about the share groups of KIP-932, which the broker does not offer</li></ul></details></td><td>Passes</td></tr>
+<tr><td>franz-go's own test suite (<code>pkg/kgo</code>, Go)</td><td>Against three <code>dovy-stream</code> processes at the suite's default of 500,000 records per chain<details class="more"><summary>Details</summary><ul><li>every test passes, in 12 minutes, including the group and transactional ETL chains that check each record is read exactly once through three topics while consumers join, leave and rebalance (with <code>KGO_TEST_RECORDS=50000</code>, 77 seconds).</li><li>Run from the built test binary, <code>TestOptValuesCoversEveryOption</code> needs franz-go's source tree beside it</li></ul></details></td><td>Passes</td></tr>
+<tr><td>Authentication and ACLs</td><td>confluent-kafka 2.16 over <code>SASL_PLAINTEXT</code> and <code>SASL_SSL</code> (TLS 1.3): SCRAM-SHA-256, SCRAM-SHA-512 and PLAIN, a wrong password refused, a user denied until an ACL allows it, ACLs changed only by a super user; <code>kcat</code> with librdkafka 2.3 (which repeats its nonce in SCRAM's last message, as Kafka's broker accepts too); <code>stream/broker/src/security_test.dovy</code> with librdkafka 2.3 and the SCRAM exchange step by step</td><td>Passes</td></tr>
+<tr><td>Kafka 4.4's Java client and tools</td><td><code>kafka-topics.sh</code> (create, list, describe), <code>kafka-console-producer.sh</code>, <code>kafka-console-consumer.sh</code> in a group, <code>kafka-consumer-groups.sh --describe</code>, <code>kafka-get-offsets.sh</code><details class="more"><summary>Details</summary><ul><li><code>kafka-producer-perf-test.sh</code> (also with <code>--transactional-id</code>), <code>kafka-consumer-perf-test.sh</code>, <code>kafka-transactions.sh</code> (<code>list</code>, <code>describe</code>, <code>describe-producers</code>, <code>find-hanging</code>), <code>kafka-cluster.sh</code> (<code>cluster-id</code>, <code>list-endpoints</code>), <code>kafka-broker-api-versions.sh</code>, against one node and against three with one killed</li></ul></details></td><td>Passes</td></tr>
 </table></div>
 <h2 id="the-full-surface">The full surface</h2>
 <p>The APIs the broker is specified to answer once it is complete.</p>
@@ -190,12 +198,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

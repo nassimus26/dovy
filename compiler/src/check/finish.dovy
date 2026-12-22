@@ -5,10 +5,11 @@
 // lib.rs: `@MustUse` (annotations.rs), the entry point, a checker that
 // gave up without a reason, the build facts known only at compile time,
 // initialization cycles (init_cycles.rs), then constants and the proofs
-// about object locks. Each runs only while there are no errors.
+// about object locks, and the checks of Dovy-UI (views.rs). Each runs
+// only while there are no errors.
 
 import types.{TypeKind}
-import hir.{FuncKind, Collected, SOURCE_CONST, SOURCE_DEFAULT}
+import hir.{FuncKind, Collected, SOURCE_CONST, SOURCE_DEFAULT, BACKENDS, ON_FUNC}
 
 // Every error of the passes after the bodies; `known` holds the errors
 // found so far, which stop each pass but the first.
@@ -16,6 +17,9 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     let cx = ck.cx
     var found = mustUse(ck)
     for e in mustConsume(ck) {
+        found.add(e)
+    }
+    for e in backendOnly(ck) {
         found.add(e)
     }
     if needsMain and cx.program.entry < 0 and known == 0 and found.count == 0 {
@@ -43,6 +47,10 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
         if found.count == 0 {
             locks.markPureStages()
         }
+    }
+    // Ambient values and child modifiers of Dovy-UI (spec 30.11).
+    if found.count == 0 {
+        found = viewChecks(ck)
     }
     return found
 }
@@ -77,6 +85,61 @@ fun mustUse(ck: Checker): List<BodyError> {
                         out.add(BodyError(file, x.start, "the result of this call is dropped, but $what", end = x.end, help = "use it, or drop it on purpose with `let _ = ...`"))
                     }
                 }
+            }
+        }
+        f += 1
+    }
+    return out
+}
+
+// `@BackendOnly(on = "Cuda")`: a call to such a function is an error
+// unless the caller is a `@Kernel` variant on that backend or another
+// function only that backend runs (27.7), as kernel.rs.
+fun backendOnly(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    var out: List<BodyError> = []
+    var runsOn: Map<Int, String> = [:]
+    var only: Map<Int, String> = [:]
+    for u in program.annotations {
+        if u.on != ON_FUNC {
+            continue
+        }
+        let d = program.annotationDefs[u.ann]
+        if not d.builtin {
+            continue
+        }
+        if d.name == "Kernel" and (cx.annotationText(u, 0) ?? "") != "" {
+            runsOn[u.id] = cx.annotationText(u, 1) ?? ""
+        } else if d.name == "OpImpl" {
+            runsOn[u.id] = cx.annotationText(u, 1) ?? ""
+        } else if d.name == "BackendOnly" {
+            let on = cx.annotationText(u, 0) ?? ""
+            if not BACKENDS.contains(on) {
+                continue
+            }
+            runsOn[u.id] = on
+            only[u.id] = on
+        }
+    }
+    if only.isEmpty {
+        return out
+    }
+    var f = 0
+    while f < program.funcs.count {
+        let body = ck.bodies[f]
+        if body != null {
+            let file = cx.source(f).file
+            for x in body.exprs {
+                if x.kind != E_CALL {
+                    continue
+                }
+                let on = only[x.a]
+                if on == null or runsOn[f] == on {
+                    continue
+                }
+                let name = program.funcs[x.a].name
+                out.add(BodyError(file, x.start, "`$name` runs only on $on, and `${program.funcs[f].name}` may run elsewhere", end = x.end, help = "call it from a kernel variant, `@Kernel(variantOf = ..., on = \"$on\")`, or a `@BackendOnly(on = \"$on\")` function"))
             }
         }
         f += 1

@@ -1,0 +1,258 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Video through the `ffmpeg` and `ffprobe` programs, which must be
+// installed: a file's facts (`info`), its frames decoded as
+// `image.Image`s (every frame, every n-th, at a rate, from a time,
+// resized), its sound as `audio.Audio`, and frames written to a video
+// file. The programs are run with typed arguments, never through a
+// shell, and their raw output is read straight from a pipe.
+
+import os
+import image.{Image}
+import audio.{Audio}
+
+// Why a video could not be read or written: the program's own message
+// when it failed.
+pub value VideoError(pub detail: String) : Error {
+    get message = "video: $detail"
+}
+
+// What `ffprobe` tells of a file's first video stream.
+pub value VideoInfo(
+    pub width: Int,
+    pub height: Int,
+    // Frames a second, from the stream's average rate.
+    pub fps: f64,
+    // The frame count the file records, when it records one.
+    pub frames: Int?,
+    pub seconds: f64,
+    pub codec: String,
+    pub hasAudio: Bool,
+)
+
+// The two programs, by name or path.
+pub class Ffmpeg(pub program: String = "ffmpeg", pub probe: String = "ffprobe") {
+    // The facts of the video at `path`.
+    pub fun info(path: String): Result<VideoInfo, VideoError> {
+        let out = run(probe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name:format=duration", "-of", "default=noprint_wrappers=1", path])?
+        var facts: Map<String, String> = [:]
+        for line in out.split("\n") {
+            let parts = line.trim().split("=")
+            if parts.count >= 2 and not facts.containsKey(parts[0]) {
+                facts[parts[0]] = parts[1]
+            }
+        }
+        let width = facts["width"]?.toInt() ?? return Err(VideoError("$path has no video stream"))
+        let height = facts["height"]?.toInt() ?? 0
+        var fps = rate(facts["avg_frame_rate"] ?? "")
+        if fps <= 0.0 {
+            fps = rate(facts["r_frame_rate"] ?? "")
+        }
+        let sound = run(probe, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path])?
+        return Ok(VideoInfo(
+            width,
+            height,
+            fps,
+            facts["nb_frames"]?.toInt(),
+            facts["duration"]?.toFloat() ?? 0.0,
+            facts["codec_name"] ?? "",
+            sound.trim() != "",
+        ))
+    }
+
+    // Calls `onFrame` with the index and the image of each frame decoded
+    // from the video at `path`, in order, until it returns false: every
+    // `every`-th frame, or `fps` frames a second; from `start` seconds;
+    // at most `limit` frames; resized to `size` (width, height); gray
+    // with `gray`. Gives how many frames were passed on.
+    pub fun eachFrame(
+        path: String,
+        every: Int = 1,
+        fps: f64? = null,
+        start: f64? = null,
+        limit: Int? = null,
+        size: (Int, Int)? = null,
+        gray: Bool = false,
+        onFrame: (Int, Image) -> Bool,
+    ): Result<Int, VideoError> {
+        require(every >= 1, "every is at least 1, not $every")
+        let facts = info(path)?
+        let (w, h) = size ?? (facts.width, facts.height)
+        var args: List<String> = ["-v", "error", "-nostdin"]
+        if start != null {
+            args.add("-ss")
+            args.add("$start")
+        }
+        args.add("-i")
+        args.add(path)
+        var filters: List<String> = []
+        if fps != null {
+            filters.add("fps=$fps")
+        } else if every > 1 {
+            filters.add("select=not(mod(n\\,$every))")
+        }
+        if size != null {
+            filters.add("scale=$w:$h")
+        }
+        if filters.count > 0 {
+            args.add("-vf")
+            args.add(filters.join(","))
+        }
+        args.add("-fps_mode")
+        args.add("passthrough")
+        if limit != null {
+            args.add("-frames:v")
+            args.add("$limit")
+        }
+        let channels = if gray then 1 else 3
+        for a in ["-an", "-f", "rawvideo", "-pix_fmt", if gray then "gray" else "rgb24", "pipe:1"] {
+            args.add(a)
+        }
+        let p = lift(os.start(program, args, stderr = os.Stdio.Pipe), "cannot run $program: ")?
+        let frameBytes = w * h * channels
+        var pending = ByteBuffer()
+        var count = 0
+        var stopped = false
+        while not stopped {
+            let chunk = lift(p.stdout.readBytes(max(65536, frameBytes)), "")?
+            if chunk.isEmpty {
+                break
+            }
+            pending.addBytes(chunk)
+            while pending.count >= frameBytes and not stopped {
+                let all = pending.toBytes()
+                let frame = all.slice(0, frameBytes).toList()
+                pending = ByteBuffer()
+                pending.addBytes(all.slice(frameBytes))
+                if not onFrame(count, Image(w, h, channels, frame)) {
+                    stopped = true
+                }
+                count += 1
+            }
+        }
+        if stopped {
+            p.close()
+            return Ok(count)
+        }
+        let problems = p.stderr.readAll().ok() ?? ""
+        let status = lift(p.wait(), "")?
+        if status != 0 {
+            return Err(VideoError("$program failed on $path: ${problems.trim()}"))
+        }
+        return Ok(count)
+    }
+
+    // The frames `eachFrame` gives, in a list.
+    pub fun frames(
+        path: String,
+        every: Int = 1,
+        fps: f64? = null,
+        start: f64? = null,
+        limit: Int? = null,
+        size: (Int, Int)? = null,
+        gray: Bool = false,
+    ): Result<List<Image>, VideoError> {
+        var out: List<Image> = []
+        _ = eachFrame(path, every, fps, start, limit, size, gray) { _, image ->
+            out.add(image)
+            true
+        }?
+        return Ok(out)
+    }
+
+    // The frame shown at `seconds`.
+    pub fun frameAt(path: String, seconds: f64, size: (Int, Int)? = null): Result<Image, VideoError> {
+        let got = frames(path, start = seconds, limit = 1, size = size)?
+        if got.count == 0 {
+            return Err(VideoError("$path has no frame at $seconds s"))
+        }
+        return Ok(got[0])
+    }
+
+    // The sound of the video (or audio file) at `path`, at `rate` frames
+    // a second in `channels` channels.
+    pub fun audio(path: String, rate: Int = 16000, channels: Int = 1): Result<Audio, VideoError> {
+        let p = lift(os.start(program, ["-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "$channels", "-ar", "$rate", "-f", "s16le", "pipe:1"], stderr = os.Stdio.Pipe), "cannot run $program: ")?
+        var data = ByteBuffer()
+        while true {
+            let chunk = lift(p.stdout.readBytes(), "")?
+            if chunk.isEmpty {
+                break
+            }
+            data.addBytes(chunk)
+        }
+        let problems = p.stderr.readAll().ok() ?? ""
+        let status = lift(p.wait(), "")?
+        if status != 0 {
+            return Err(VideoError("$program failed on $path: ${problems.trim()}"))
+        }
+        let bytes = data.toBytes()
+        var samples: List<f32> = []
+        samples.reserve(bytes.count / 2)
+        for i in 0..<bytes.count / 2 {
+            samples.add(f32(bytes.readI16(i * 2)) / f32(32768))
+        }
+        return Ok(Audio(rate, channels, samples))
+    }
+
+    // Writes `frames`, all of one size, to the video file `path` at `fps`
+    // frames a second, in the format its extension names (H.264 in
+    // YUV 4:2:0 for `.mp4`, as players expect).
+    pub fun write(path: String, frames: List<Image>, fps: f64 = 25.0): Result<Unit, VideoError> {
+        if frames.count == 0 {
+            return Err(VideoError("no frame to write"))
+        }
+        let w = frames[0].width
+        let h = frames[0].height
+        var args: List<String> = ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${w}x$h", "-r", "$fps", "-i", "pipe:0"]
+        if path.endsWith(".mp4") or path.endsWith(".mkv") or path.endsWith(".mov") {
+            args.add("-pix_fmt")
+            args.add("yuv420p")
+        }
+        args.add(path)
+        for f in frames {
+            if f.width != w or f.height != h {
+                return Err(VideoError("frames of ${f.width} × ${f.height} and ${w} × ${h} in one video"))
+            }
+        }
+        let p = lift(os.start(program, args, stdout = os.Stdio.Inherit, stderr = os.Stdio.Pipe), "cannot run $program: ")?
+        for f in frames {
+            let rgb = f.converted(3)
+            lift(p.stdin.writeBytes(Bytes.of(rgb.data)), "")?
+        }
+        p.stdin.close()
+        let problems = p.stderr.readAll().ok() ?? ""
+        let status = lift(p.wait(), "")?
+        if status != 0 {
+            return Err(VideoError("$program failed writing $path: ${problems.trim()}"))
+        }
+        return Ok(())
+    }
+}
+
+// The error of `r`, if any, as a `VideoError` after `what`.
+fun lift<T, E: Error>(r: Result<T, E>, what: String): Result<T, VideoError> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(VideoError("$what${e.message}"))
+}
+
+// `30000/1001` or `25` as frames a second.
+fun rate(text: String): f64 {
+    let parts = text.trim().split("/")
+    if parts.count == 2 {
+        let a = parts[0].toFloat() ?? 0.0
+        let b = parts[1].toFloat() ?? 0.0
+        return if b == 0.0 then 0.0 else a / b
+    }
+    return text.trim().toFloat() ?? 0.0
+}
+
+// The standard output of `program`, or its standard error as the error.
+fun run(program: String, args: List<String>): Result<String, VideoError> {
+    let out = lift(os.run(program, args), "cannot run $program: ")?
+    if out.status != 0 {
+        return Err(VideoError("$program failed: ${out.stderr.trim()}"))
+    }
+    return Ok(out.stdout)
+}

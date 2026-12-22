@@ -1,0 +1,355 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU: the default Direct3D 12 adapter's device, one direct command
+// queue, one command list recorded into one of two allocators in turn
+// (two frames in flight: the CPU records a frame while the GPU draws the
+// one before), and a fence the queue signals with each submission's
+// number. The HLSL compiler and DXGI are loaded with it.
+
+/// Frames the CPU records ahead of the GPU.
+pub const FRAMES_IN_FLIGHT: Int = 2
+
+/// A buffer in an upload or readback heap, mapped for the CPU.
+pub class GpuBuffer(internal let resource: Com, pub size: Int, internal let mapped: Ptr<u8>) {
+    internal get address: u64 = unsafe {
+        let m = method(resource, RESOURCE_GET_GPU_VIRTUAL_ADDRESS).cast<FnU64>().read()
+        m(resource)
+    }
+}
+
+/// A 2D texture on the GPU, and the state it was left in.
+pub class GpuImage(internal let resource: Com, pub width: Int, pub height: Int, internal let format: u32) {
+    internal var state: u32 = STATE_COMMON
+}
+
+internal type FnCreateDevice = @Convention(C) (Ptr<u8>?, u32, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnSerializeRoot = @Convention(C) (Ptr<u8>?, u32, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnCompile = @Convention(C) (Ptr<u8>?, u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, u32, u32, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnCreateFactory = @Convention(C) (u32, Ptr<u8>?, Ptr<u8>?) -> i32
+
+/// A Direct3D 12 device ready to draw Dovy-UI frames.
+pub class Gpu {
+    internal var device: Com? = null
+    internal var queue: Com? = null
+    // The allocators, one per frame in flight, and the fence value of the
+    // last submission recorded into each.
+    internal var allocators: List<Com> = []
+    internal var slotFence: List<u64> = [0, 0]
+    /// The slot of the frame being recorded (0 or 1): what the CPU writes
+    /// for it goes in buffers of its own.
+    pub var slot: Int = 0
+    internal var list: Com? = null
+    internal var fence: Com? = null
+    internal var event: Ptr<Unit>? = null
+    // The number the queue signalled last, and whether the list records.
+    internal var fenceValue: u64 = 0
+    internal var recording: Bool = false
+    internal var serializeRoot: FnSerializeRoot? = null
+    internal var compile: FnCompile? = null
+    internal var createFactory: FnCreateFactory? = null
+    /// What the device is: "Direct3D 12".
+    pub var name: String = "Direct3D 12"
+    /// Submissions so far, bytes copied each way, and how often the CPU
+    /// waited for the GPU.
+    pub var submissions: Int = 0
+    pub var bytesUp: Int = 0
+    pub var bytesDown: Int = 0
+    pub var waits: Int = 0
+
+    /// The default adapter's device, or why there is none (no Windows, no
+    /// d3d12.dll, no adapter with feature level 11.0).
+    pub static fun open(): Result<Gpu, D3dError> {
+        let create = d3dSymbol("d3d12.dll", "D3D12CreateDevice") ?? return Err(D3dError("no d3d12.dll", -1))
+        let serialize = d3dSymbol("d3d12.dll", "D3D12SerializeRootSignature") ?? return Err(D3dError("no D3D12SerializeRootSignature", -1))
+        let compile = d3dSymbol("d3dcompiler_47.dll", "D3DCompile") ?? return Err(D3dError("no d3dcompiler_47.dll", -1))
+        let g = Gpu()
+        g.serializeRoot = unsafe { serialize.cast<FnSerializeRoot>().read() }
+        g.compile = unsafe { compile.cast<FnCompile>().read() }
+        let factory = d3dSymbol("dxgi.dll", "CreateDXGIFactory2")
+        if factory != null {
+            g.createFactory = unsafe { factory.cast<FnCreateFactory>().read() }
+        }
+        let out = Raw(8)
+        let iid = iidDevice()
+        let make = unsafe { create.cast<FnCreateDevice>().read() }
+        // Feature level 11.0.
+        check("D3D12CreateDevice", unsafe { make(null, 0xb000, iid.at, out.at) })?
+        let d = out.readPtr(0) ?? return Err(D3dError("D3D12CreateDevice gave no device", -1))
+        g.device = d
+        let qd = Raw(16)
+        let qi = iidCommandQueue()
+        check("CreateCommandQueue", unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_COMMAND_QUEUE).cast<FnHrPPP>().read()
+        m(d, qd.at, qi.at, out.at)
+    } })?
+        g.queue = out.readPtr(0)
+        let ai = iidCommandAllocator()
+        for _ in 0..<FRAMES_IN_FLIGHT {
+            check("CreateCommandAllocator", unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_COMMAND_ALLOCATOR).cast<FnHrUPP>().read()
+        m(d, COMMAND_LIST_DIRECT, ai.at, out.at)
+    } })?
+            g.allocators.add(out.readPtr(0) ?? return Err(D3dError("no command allocator", -1)))
+        }
+        let alloc = g.allocators[0]
+        let li = iidGraphicsCommandList()
+        check("CreateCommandList", unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_COMMAND_LIST).cast<FnHrUUPPPP>().read()
+        m(d, 0, COMMAND_LIST_DIRECT, alloc, null, li.at, out.at)
+    } })?
+        let l = out.readPtr(0) ?? return Err(D3dError("no command list", -1))
+        g.list = l
+        // A list starts recording: closed until the first `begin`.
+        check("Close", unsafe { unsafe {
+        let m = method(l, LIST_CLOSE).cast<FnHr>().read()
+        m(l)
+    } })?
+        let fi = iidFence()
+        check("CreateFence", unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_FENCE).cast<FnHrU64UPP>().read()
+        m(d, 0, 0, fi.at, out.at)
+    } })?
+        g.fence = out.readPtr(0)
+        g.event = newEvent()
+        for raw in [out, iid, qd, qi, ai, li, fi] {
+            raw.release()
+        }
+        return Ok(g)
+    }
+
+    internal get dev: Com = device ?? fail("no Direct3D device")
+    internal get cmd: Com = list ?? fail("no command list")
+
+    // Waits until the GPU has done every submission so far.
+    internal fun idle() {
+        self.waitFor(fenceValue)
+    }
+
+    // Waits until the GPU has done submission `value`.
+    internal fun waitFor(value: u64) {
+        let f = fence ?? return
+        if unsafe {
+        let m = method(f, FENCE_GET_COMPLETED_VALUE).cast<FnU64>().read()
+        m(f)
+    } >= value {
+            return
+        }
+        waits += 1
+        unsafe {
+            unsafe {
+        let m = method(f, FENCE_SET_EVENT_ON_COMPLETION).cast<FnHrU64P>().read()
+        m(f, value, event?.cast<u8>())
+    }
+        }
+        waitEvent(event)
+    }
+
+    // Starts recording into the next slot, once the GPU is done with what
+    // was last recorded there (the frame before the one in flight).
+    internal fun begin(): Result<Unit, D3dError> {
+        slot = (slot + 1) % FRAMES_IN_FLIGHT
+        self.waitFor(slotFence[slot])
+        if allocators.isEmpty {
+            return Err(D3dError("no command allocator", -1))
+        }
+        let a = allocators[slot]
+        check("CommandAllocator.Reset", unsafe { unsafe {
+        let m = method(a, ALLOCATOR_RESET).cast<FnHr>().read()
+        m(a)
+    } })?
+        check("CommandList.Reset", unsafe { unsafe {
+        let m = method(self.cmd, LIST_RESET).cast<FnHrPP>().read()
+        m(self.cmd, a, null)
+    } })?
+        recording = true
+        return Ok(())
+    }
+
+    // Ends recording and hands the list to the queue, without waiting.
+    internal fun submit(): Result<Unit, D3dError> {
+        let l = self.cmd
+        recording = false
+        check("CommandList.Close", unsafe { unsafe {
+        let m = method(l, LIST_CLOSE).cast<FnHr>().read()
+        m(l)
+    } })?
+        let q = queue ?? return Err(D3dError("no queue", -1))
+        let lists = Raw(8).ptrAt(0, l)
+        unsafe {
+            unsafe {
+        let m = method(q, QUEUE_EXECUTE_COMMAND_LISTS).cast<FnVUP>().read()
+        m(q, 1, lists.at)
+    }
+        }
+        lists.release()
+        fenceValue += 1
+        slotFence[slot] = fenceValue
+        submissions += 1
+        return check("CommandQueue.Signal", unsafe { unsafe {
+        let m = method(q, QUEUE_SIGNAL).cast<FnHrPU64>().read()
+        m(q, fence, fenceValue)
+    } })
+    }
+
+    // Submits and waits for the GPU.
+    internal fun finish(): Result<Unit, D3dError> {
+        self.submit()?
+        self.idle()
+        return Ok(())
+    }
+
+    // A committed resource in a heap of `heap`'s kind, described by `desc`.
+    internal fun resource(heap: u32, desc: Raw, state: u32): Result<Com, D3dError> {
+        let props = Raw(20).u32At(0, heap).u32At(12, 1).u32At(16, 1)
+        let iid = iidResource()
+        let out = Raw(8)
+        let d = self.dev
+        let hr = unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_COMMITTED_RESOURCE).cast<FnHrPUPUPPP>().read()
+        m(d, props.at, 0, desc.at, state, null, iid.at, out.at)
+    } }
+        let r = out.readPtr(0)
+        for raw in [props, iid, out] {
+            raw.release()
+        }
+        check("CreateCommittedResource", hr)?
+        return Ok(r ?? fail("CreateCommittedResource gave no resource"))
+    }
+
+    /// A buffer of `size` bytes the CPU writes (`readback` false) or reads.
+    pub fun buffer(size: Int, readback: Bool = false): Result<GpuBuffer, D3dError> {
+        let desc = Raw(56).u32At(0, DIMENSION_BUFFER).u64At(16, u64(max(size, 256))).u32At(24, 1)
+            .u16At(28, 1).u16At(30, 1).u32At(32, 0).u32At(36, 1).u32At(44, 1)
+        let r = self.resource(if readback then HEAP_READBACK else HEAP_UPLOAD, desc, if readback then STATE_COPY_DEST else STATE_GENERIC_READ)
+        desc.release()
+        let res = r?
+        let out = Raw(8)
+        check("Resource.Map", unsafe { unsafe {
+        let m = method(res, RESOURCE_MAP).cast<FnHrUPP>().read()
+        m(res, 0, null, out.at)
+    } })?
+        let p = out.readPtr(0) ?? return Err(D3dError("Map gave no address", -1))
+        out.release()
+        return Ok(GpuBuffer(res, max(size, 256), p))
+    }
+
+    /// A `width` by `height` texture of `format`; one the GPU draws into
+    /// with `target`.
+    pub fun image(width: Int, height: Int, format: u32, target: Bool = false): Result<GpuImage, D3dError> {
+        let desc = Raw(56).u32At(0, DIMENSION_TEXTURE2D).u64At(16, u64(width)).u32At(24, u32(height))
+            .u16At(28, 1).u16At(30, 1).u32At(32, format).u32At(36, 1)
+            .u32At(48, if target then FLAG_ALLOW_RENDER_TARGET else 0)
+        let r = self.resource(HEAP_DEFAULT, desc, STATE_COMMON)
+        desc.release()
+        return Ok(GpuImage(r?, width, height, format))
+    }
+
+    // Records that `img` goes to `state`.
+    internal fun transition(img: GpuImage, state: u32) {
+        if img.state == state {
+            return
+        }
+        self.barrier(img.resource, img.state, state)
+        img.state = state
+    }
+
+    internal fun barrier(res: Com, from: u32, to: u32) {
+        let b = Raw(32).ptrAt(8, res).u32At(16, 0xFFFFFFFF).u32At(20, from).u32At(24, to)
+        unsafe {
+            unsafe {
+        let m = method(self.cmd, LIST_RESOURCE_BARRIER).cast<FnVUP>().read()
+        m(self.cmd, 1, b.at)
+    }
+        }
+        b.release()
+    }
+
+    // Records a copy of the rows `buf` holds from `offset`, `pitch` bytes
+    // apart, to the `w` by `h` box of `img` at `x`, `y`.
+    internal fun copyToImage(buf: GpuBuffer, offset: Int, pitch: Int, img: GpuImage, x: Int, y: Int, w: Int, h: Int) {
+        let dst = Raw(48).ptrAt(0, img.resource).u32At(8, 0).u32At(16, 0)
+        let src = Raw(48).ptrAt(0, buf.resource).u32At(8, 1).u64At(16, u64(offset))
+            .u32At(24, img.format).u32At(28, u32(w)).u32At(32, u32(h)).u32At(36, 1).u32At(40, u32(pitch))
+        unsafe {
+            unsafe {
+        let m = method(self.cmd, LIST_COPY_TEXTURE_REGION).cast<FnVPUUUPP>().read()
+        m(self.cmd, dst.at, u32(x), u32(y), 0, src.at, null)
+    }
+        }
+        dst.release()
+        src.release()
+    }
+
+    // Records a copy of the `w` by `h` box of `from` at `x`, `y` to `to`
+    // at `tx`, `ty`.
+    internal fun copyBox(from: GpuImage, x: Int, y: Int, w: Int, h: Int, to: GpuImage, tx: Int, ty: Int) {
+        let dst = Raw(48).ptrAt(0, to.resource)
+        let src = Raw(48).ptrAt(0, from.resource)
+        let box = Raw(24).u32At(0, u32(x)).u32At(4, u32(y)).u32At(8, 0).u32At(12, u32(x + w)).u32At(16, u32(y + h)).u32At(20, 1)
+        unsafe {
+            unsafe {
+        let m = method(self.cmd, LIST_COPY_TEXTURE_REGION).cast<FnVPUUUPP>().read()
+        m(self.cmd, dst.at, u32(tx), u32(ty), 0, src.at, box.at)
+    }
+        }
+        for raw in [dst, src, box] {
+            raw.release()
+        }
+    }
+
+    // The bytecode of entry `entry` of the HLSL `source` for `profile`.
+    internal fun shader(source: Bytes, entry: String, profile: String): Result<Com, D3dError> {
+        let c = compile ?? return Err(D3dError("no HLSL compiler", -1))
+        let text = source.toList()
+        let e = cText(entry)
+        let p = cText(profile)
+        let name = cText("ui.hlsl")
+        let code = Raw(8)
+        let errors = Raw(8)
+        // IEEE strictness: the arithmetic the reference rasterizer's rules
+        // were checked with, no reassociation.
+        let flags: u32 = (1 << 13) | (1 << 14)
+        let hr = unsafe {
+            let held = __bufferHold(text)
+            let r = c(held, u64(text.count), name.at, null, null, e.at, p.at, flags, 0, code.at, errors.at)
+            __bufferRelease(held)
+            r
+        }
+        let errs = errors.readPtr(0)
+        var why = ""
+        if errs != null {
+            let at = unsafe {
+        let m = method(errs, BLOB_GET_BUFFER_POINTER).cast<FnPtrOf>().read()
+        m(errs)
+    }
+            why = if at == null then "" else unsafe { String.fromC(at) }
+            release(errs)
+        }
+        let blob = code.readPtr(0)
+        for raw in [e, p, name, code, errors] {
+            raw.release()
+        }
+        if Int(hr) < 0 {
+            return Err(D3dError("D3DCompile of $entry: $why", Int(hr) & 0xFFFFFFFF))
+        }
+        return Ok(blob ?? fail("D3DCompile gave no code"))
+    }
+
+    /// Lets go of the device, once the GPU is done.
+    pub fun close() {
+        self.idle()
+        for a in allocators {
+            release(a)
+        }
+        allocators = []
+        for o in [list, fence, queue, device] {
+            release(o)
+        }
+        closeEvent(event)
+        list = null
+        fence = null
+        queue = null
+        device = null
+    }
+}

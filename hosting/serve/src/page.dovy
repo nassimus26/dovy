@@ -1,0 +1,758 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `page` API pages import (`import page`): the request, the response
+// being built, the visitor's session and HTML escaping. A page's run
+// keeps the request in `RunState.context` and what the page set for the
+// response in `RunState.values`, so one API serves every request.
+
+import fs
+import crypto
+import crypto.bcrypt
+import mail
+import mail.{Smtp, Message, Address, Security}
+import script.{ScriptApi, ScriptValue, HostCall, escapeHtml, urlDecode, urlEncode}
+
+// A request as every front end gives it: HTTP, FastCGI or CGI.
+pub value PageRequest(
+    pub method: String,
+    pub path: String,
+    pub query: String = "",
+    pub headers: List<(String, String)> = [],
+    pub body: Bytes = Bytes.empty(),
+    pub host: String = "",
+    pub https: Bool = false,
+    pub remote: String = "",
+) {
+    pub fun header(name: String): String? {
+        let lower = name.lower()
+        for (k, v) in headers {
+            if k.lower() == lower {
+                return v
+            }
+        }
+        return null
+    }
+}
+
+// What a page or a file answered.
+pub value PageResponse(
+    pub status: Int = 200,
+    pub headers: List<(String, String)> = [],
+    pub body: Bytes = Bytes.empty(),
+) {
+    pub fun header(name: String): String? {
+        let lower = name.lower()
+        for (k, v) in headers {
+            if k.lower() == lower {
+                return v
+            }
+        }
+        return null
+    }
+
+    pub static fun text(status: Int, text: String): PageResponse =
+        PageResponse(status, [("Content-Type", "text/plain; charset=utf-8")], text.bytes())
+}
+
+// `a=1&b=x%20y` as pairs, decoded, in order.
+pub fun parseForm(text: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    if text.isEmpty {
+        return out
+    }
+    for pair in text.split("&") {
+        if pair.isEmpty {
+            continue
+        }
+        let eq = pair.indexOf("=")
+        if eq == null {
+            out.add((urlDecode(pair), ""))
+        } else {
+            out.add(
+                (
+                    urlDecode(pair.__slice(0, eq.byte)),
+                    urlDecode(pair.__slice(eq.byte + 1, pair.byteCount))
+                ),
+            )
+        }
+    }
+    return out
+}
+
+// `a=1; b=2` as pairs.
+pub fun parseCookies(text: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for part in text.split(";") {
+        let p = part.trim()
+        let eq = p.indexOf("=") ?? continue
+        out.add((p.__slice(0, eq.byte), p.__slice(eq.byte + 1, p.byteCount)))
+    }
+    return out
+}
+
+fun first(pairs: List<(String, String)>, name: String): ScriptValue {
+    for (k, v) in pairs {
+        if k == name {
+            return ScriptValue.text(v)
+        }
+    }
+    return ScriptValue.Null
+}
+
+// A file sent with a form (`multipart/form-data`), kept in a temporary
+// file of the site until the page saves it or the request ends.
+pub value Upload(
+    pub field: String,
+    pub name: String,
+    pub type: String,
+    pub size: Int,
+    pub tmp: String,
+)
+
+// A `multipart/form-data` body: its plain fields, and its files with their
+// field, file name, type and bytes.
+pub value Multipart(pub fields: List<(String, String)>, pub files: List<FilePart>)
+
+// One file of a `multipart/form-data` body.
+pub value FilePart(pub field: String, pub name: String, pub type: String, pub data: Bytes)
+
+// The boundary of a `multipart/form-data` content type, or null.
+pub fun multipartBoundary(contentType: String): String? {
+    if not contentType.lower().startsWith("multipart/form-data") {
+        return null
+    }
+    for part in contentType.split(";") {
+        let p = part.trim()
+        if p.lower().startsWith("boundary=") {
+            var b = p.drop(9)
+            if b.startsWith("\"") and b.endsWith("\"") and b.charCount() >= 2 {
+                b = b.drop(1).dropLast(1)
+            }
+            return if b.isEmpty or b.byteCount > 200 { null } else { b }
+        }
+    }
+    return null
+}
+
+// Where `needle` starts in `hay`, from `from`, or null.
+fun findBytes(hay: Bytes, needle: Bytes, from: Int): Int? {
+    if needle.count == 0 {
+        return from
+    }
+    let first = needle[0]
+    var i = from
+    while i + needle.count <= hay.count {
+        let at = hay.indexOf(first, i) ?? return null
+        if at + needle.count > hay.count {
+            return null
+        }
+        var same = true
+        for k in 1..<needle.count {
+            if hay[at + k] != needle[k] {
+                same = false
+                break
+            }
+        }
+        if same {
+            return at
+        }
+        i = at + 1
+    }
+    return null
+}
+
+// The value of `name="..."` in a Content-Disposition header.
+fun dispositionParam(header: String, name: String): String? {
+    let key = "$name=\""
+    let at = header.indexOf(key) ?? return null
+    let rest = header.__slice(at.byte + key.byteCount, header.byteCount)
+    let end = rest.indexOf("\"") ?? return null
+    return rest.__slice(0, end.byte)
+}
+
+// Splits a `multipart/form-data` body; null when it is not well formed.
+pub fun parseMultipart(body: Bytes, boundary: String): Multipart? {
+    let delim = "--$boundary".bytes()
+    let crlf = "\r\n".bytes()
+    let blank = "\r\n\r\n".bytes()
+    var fields: List<(String, String)> = []
+    var files: List<FilePart> = []
+    var at = findBytes(body, delim, 0) ?? return null
+    while true {
+        var start = at + delim.count
+        if start + 2 <= body.count and body[start] == u8(45) and body[start + 1] == u8(45) {
+            break
+        }
+        start = (findBytes(body, crlf, start) ?? return null) + 2
+        let headEnd = findBytes(body, blank, start) ?? return null
+        let head = body.slice(start, headEnd).decodeUtf8() ?? return null
+        let dataStart = headEnd + 4
+        let next = findBytes(body, "\r\n--$boundary".bytes(), dataStart) ?? return null
+        let data = body.slice(dataStart, next)
+        var disposition = ""
+        var type = "application/octet-stream"
+        for line in head.split("\r\n") {
+            let colon = line.indexOf(":") ?? continue
+            let k = line.__slice(0, colon.byte).trim().lower()
+            let v = line.__slice(colon.byte + 1, line.byteCount).trim()
+            if k == "content-disposition" {
+                disposition = v
+            } else if k == "content-type" {
+                type = v
+            }
+        }
+        let field = dispositionParam(disposition, "name") ?? ""
+        let filename = dispositionParam(disposition, "filename")
+        if filename == null {
+            fields.add((field, data.decodeUtf8() ?? ""))
+        } else if filename != "" {
+            files.add(FilePart(field, filename, type, data))
+        }
+        at = next + 2
+    }
+    return Multipart(fields, files)
+}
+
+// The site's own settings pages may read through the API.
+pub value PageSite(
+    pub root: String = "",
+    pub writable: List<String> = [],
+    pub mail: MailSettings? = null,
+)
+
+// How pages send mail (`[mail]` in site.toml): the SMTP server, the
+// sender, and how many messages one request may send.
+pub value MailSettings(
+    pub host: String,
+    pub port: Int = 587,
+    pub security: String = "starttls",
+    pub username: String = "",
+    pub password: String = "",
+    pub from: String = "",
+    pub perRequest: Int = 5,
+)
+
+// The request as a page's run keeps it.
+pub fun requestValue(
+    r: PageRequest,
+    uploads: List<Upload> = [],
+    fields: List<(String, String)>? = null,
+    site: PageSite = PageSite(),
+): ScriptValue {
+    let contentType = r.header("Content-Type") ?? ""
+    let bodyText = if fields != null { "" } else { r.body.decodeUtf8() ?? "" }
+    var form = if contentType.lower().startsWith(
+        "application/x-www-form-urlencoded",
+    ) { bodyText } else { "" }
+    if fields != null {
+        form = fields.map { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }.join("&")
+    }
+    let mailSettings = site.mail
+    return ScriptValue.map([
+        "root": ScriptValue.text(site.root),
+        "writable": ScriptValue.list(site.writable.map { ScriptValue.text(it) }),
+        "mail": if mailSettings == null { ScriptValue.Null } else { ScriptValue.map([
+            "host": ScriptValue.text(mailSettings.host),
+            "port": ScriptValue.int(mailSettings.port),
+            "security": ScriptValue.text(mailSettings.security),
+            "username": ScriptValue.text(mailSettings.username),
+            "password": ScriptValue.text(mailSettings.password),
+            "from": ScriptValue.text(mailSettings.from),
+            "perRequest": ScriptValue.int(mailSettings.perRequest),
+        ]) },
+        "files": ScriptValue.list(uploads.map { u -> ScriptValue.map([
+            "field": ScriptValue.text(u.field),
+            "name": ScriptValue.text(u.name),
+            "type": ScriptValue.text(u.type),
+            "size": ScriptValue.int(u.size),
+            "tmp": ScriptValue.text(u.tmp),
+        ]) }),
+        "method": ScriptValue.text(r.method),
+        "path": ScriptValue.text(r.path),
+        "query": ScriptValue.text(r.query),
+        "form": ScriptValue.text(form),
+        "body": ScriptValue.text(bodyText),
+        "cookie": ScriptValue.text(r.header("Cookie") ?? ""),
+        "host": ScriptValue.text(r.host),
+        "https": ScriptValue.bool(r.https),
+        "remote": ScriptValue.text(r.remote),
+        "headers": ScriptValue.list(
+            r.headers.map { (k, v) -> ScriptValue.list(
+                [ScriptValue.text(k), ScriptValue.text(v)],
+            ) },
+        ),
+    ])
+}
+
+fun req(call: HostCall, field: String): String = call.run.context.asMap()?[field]?.asString() ?? ""
+
+fun reqHeaders(call: HostCall): List<(String, String)> {
+    var out: List<(String, String)> = []
+    let hs = call.run.context.asMap()?["headers"]?.asList() ?? return out
+    for h in hs {
+        let pair = h.asList() ?? continue
+        out.add((pair[0].asString() ?? "", pair[1].asString() ?? ""))
+    }
+    return out
+}
+
+// What a page sets for its response, kept in the run's values.
+pub const STATUS: String = "page:status"
+pub const HEADERS: String = "page:headers"
+pub const SESSION: String = "page:session"
+pub const SESSION_CHANGED: String = "page:sessionChanged"
+pub const LOG: String = "page:log"
+pub const SESSION_NEW_ID: String = "page:sessionNewId"
+pub const MAILS: String = "page:mails"
+pub const SAVED: String = "page:saved"
+
+fun addHeader(call: HostCall, name: String, value: String) {
+    var hs = call.run.values[HEADERS]?.asList() ?? []
+    hs.add(ScriptValue.list([ScriptValue.text(name), ScriptValue.text(value)]))
+    call.run.values[HEADERS] = ScriptValue.list(hs)
+}
+
+// A header name or value a page may set: no line breaks, which would let
+// it write headers of its own choosing.
+fun cleanHeader(text: String): Bool =
+    not text.contains("\r") and not text.contains("\n") and not text.contains("\u{0}")
+
+// The session's values, loaded by the server before the run when the
+// visitor has a session, or empty.
+fun sessionMap(call: HostCall): Map<String, ScriptValue> = call.run.values[SESSION]?.asMap() ?? [:]
+
+// The `page` API, version 1.
+pub fun pageApi(): ScriptApi = ScriptApi("page", version = 1)
+    .function("method", [], "String") { call -> Ok(ScriptValue.text(req(call, "method"))) }
+    .function("path", [], "String") { call -> Ok(ScriptValue.text(req(call, "path"))) }
+    .function("host", [], "String") { call -> Ok(ScriptValue.text(req(call, "host"))) }
+    .function("isHttps", [], "Bool") { call -> Ok(
+        ScriptValue.bool(call.run.context.asMap()?["https"]?.asBool() ?? false),
+    ) }
+    .function("remoteAddress", [], "String") { call -> Ok(ScriptValue.text(req(call, "remote"))) }
+    .function("query", ["name: String"], "String?") { call -> Ok(
+        first(parseForm(req(call, "query")), call.string(0)?),
+    ) }
+    .function("form", ["name: String"], "String?") { call -> Ok(
+        first(parseForm(req(call, "form")), call.string(0)?),
+    ) }
+    .function("param", ["name: String"], "String?") { call ->
+        let name = call.string(0)?
+        let f = first(parseForm(req(call, "form")), name)
+        Ok(if f.isNull { first(parseForm(req(call, "query")), name) } else { f })
+    }
+    .function("params", [], "Map<String, String>") { call ->
+        var m: Map<String, ScriptValue> = [:]
+        for (k, v) in parseForm(req(call, "query")) {
+            m[k] = ScriptValue.text(v)
+        }
+        for (k, v) in parseForm(req(call, "form")) {
+            m[k] = ScriptValue.text(v)
+        }
+        Ok(ScriptValue.map(m))
+    }
+    .function("body", [], "String") { call -> Ok(ScriptValue.text(req(call, "body"))) }
+    .function("header", ["name: String"], "String?") { call ->
+        let name = (call.string(0)?).lower()
+        for (k, v) in reqHeaders(call) {
+            if k.lower() == name {
+                return Ok(ScriptValue.text(v))
+            }
+        }
+        Ok(ScriptValue.Null)
+    }
+    .function("cookie", ["name: String"], "String?") { call -> Ok(
+        first(parseCookies(req(call, "cookie")), call.string(0)?),
+    ) }
+    .function("write", ["text: String"]) { call ->
+        call.run.write(call.string(0)?)?
+        Ok(ScriptValue.Null)
+    }
+    // What a template's `{{ value }}` and `{{{ value }}}` write: the value
+    // as text (nothing for null), escaped for HTML or as it is.
+    .function("writeEscaped", ["value: Any?"]) { call ->
+        call.run.write(escapeHtml(valueText(call.args[0])))?
+        Ok(ScriptValue.Null)
+    }
+    .function("writeValue", ["value: Any?"]) { call ->
+        call.run.write(valueText(call.args[0]))?
+        Ok(ScriptValue.Null)
+    }
+    .function("status", ["code: Int"]) { call ->
+        let code = call.int(0)?
+        if code < 100 or code > 599 {
+            return Err("$code is not an HTTP status")
+        }
+        call.run.values[STATUS] = ScriptValue.int(code)
+        Ok(ScriptValue.Null)
+    }
+    .function("setHeader", ["name: String", "value: String"]) { call ->
+        let name = call.string(0)?
+        let value = call.string(1)?
+        if not cleanHeader(name) or not cleanHeader(value) or name.isEmpty {
+            return Err("a header's name and value cannot hold line breaks")
+        }
+        let lower = name.lower()
+        if lower == "content-length" or lower == "transfer-encoding" or lower == "connection" {
+            return Err("the server sets `$name` itself")
+        }
+        addHeader(call, name, value)
+        Ok(ScriptValue.Null)
+    }
+    .function("setCookie", ["name: String", "value: String", "maxAge: Int"]) { call ->
+        let name = call.string(0)?
+        let value = call.string(1)?
+        let age = call.int(2)?
+        if not cleanHeader(name) or not cleanHeader(value) or name.contains(";") or name.contains("=") or value.contains(";") {
+            return Err("a cookie's name and value cannot hold `;`, `=` (in the name) or line breaks")
+        }
+        let secure = if call.run.context.asMap()?["https"]?.asBool() ?? false { "; Secure" } else { "" }
+        addHeader(call, "Set-Cookie", "$name=$value; Max-Age=$age; Path=/; HttpOnly; SameSite=Lax$secure")
+        Ok(ScriptValue.Null)
+    }
+    .function("redirect", ["url: String"]) { call ->
+        let url = call.string(0)?
+        if not cleanHeader(url) {
+            return Err("a redirect cannot hold line breaks")
+        }
+        call.run.values[STATUS] = ScriptValue.int(303)
+        addHeader(call, "Location", url)
+        Ok(ScriptValue.Null)
+    }
+    .function("escape", ["text: String"], "String") { call -> Ok(ScriptValue.text(escapeHtml(call.string(0)?))) }
+    .function("session", ["name: String"], "Any?") { call -> Ok(sessionMap(call)[call.string(0)?] ?? ScriptValue.Null) }
+    .function("setSession", ["name: String", "value: Any"]) { call ->
+        let name = call.string(0)?
+        if name.startsWith("_") {
+            return Err("session names starting with `_` are the server's")
+        }
+        setSessionValue(call, name, call.args[1])
+    }
+    .function("removeSession", ["name: String"]) { call ->
+        var m = sessionMap(call)
+        _ = m.remove(call.string(0)?)
+        call.run.values[SESSION] = ScriptValue.map(m)
+        call.run.values[SESSION_CHANGED] = ScriptValue.bool(true)
+        Ok(ScriptValue.Null)
+    }
+    .function("endSession", []) { call ->
+        call.run.values[SESSION] = ScriptValue.map([:])
+        call.run.values[SESSION_CHANGED] = ScriptValue.bool(true)
+        Ok(ScriptValue.Null)
+    }
+// A new session id with the same values: call it when a visitor signs in,
+// so an id someone planted before is worth nothing after
+// (`session_regenerate_id` in PHP).
+    .function("renewSession", []) { call ->
+        call.run.values[SESSION_NEW_ID] = ScriptValue.bool(true)
+        call.run.values[SESSION_CHANGED] = ScriptValue.bool(true)
+        Ok(ScriptValue.Null)
+    }
+// A message kept for the next page only, such as "Saved." after a redirect.
+    .function("flash", ["name: String", "message: String"]) { call ->
+        setSessionValue(call, "_flash:${call.string(0)?}", ScriptValue.text(call.string(1)?))
+    }
+    .function("takeFlash", ["name: String"], "String?") { call ->
+        let key = "_flash:${call.string(0)?}"
+        var m = sessionMap(call)
+        let v = m[key] ?? return Ok(ScriptValue.Null)
+        _ = m.remove(key)
+        call.run.values[SESSION] = ScriptValue.map(m)
+        call.run.values[SESSION_CHANGED] = ScriptValue.bool(true)
+        Ok(v)
+    }
+// A token against cross-site request forgery: put it in every form that
+// changes something, and check it before acting on the form.
+    .function("csrfToken", [], "String") { call -> Ok(ScriptValue.text(csrfToken(call)?)) }
+    .function("csrfField", [], "String") { call -> Ok(
+        ScriptValue.text("<input type=\"hidden\" name=\"_csrf\" value=\"${csrfToken(call)?}\">"),
+    ) }
+    .function("checkCsrf", [], "Bool") { call ->
+        let expected = sessionMap(call)["_csrf"]?.asString() ?? return Ok(ScriptValue.bool(false))
+        let sent = (first(parseForm(req(call, "form")), "_csrf").asString()) ?? (headerOf(call, "X-CSRF-Token") ?? "")
+        Ok(ScriptValue.bool(crypto.equal(expected.bytes(), sent.bytes())))
+    }
+// Passwords: a salted, slow hash to store, and its check
+// (`password_hash` and `password_verify` in PHP).
+    .function("hashPassword", ["password: String"], "String") { call ->
+        let salt = crypto.random(16)
+        let key = crypto.pbkdf2((call.string(0)?).bytes(), salt, PBKDF2_ROUNDS, 32).ok() ?? return Err("cannot hash the password")
+        Ok(ScriptValue.text("pbkdf2-sha256\$$PBKDF2_ROUNDS\$${salt.hex()}\$${key.hex()}"))
+    }
+    .function("verifyPassword", ["password: String", "hash: String"], "Bool") { call ->
+        Ok(ScriptValue.bool(verifyPassword(call.string(0)?, call.string(1)?)))
+    }
+// Whether a stored hash should be made again with `hashPassword` at the
+// visitor's next sign-in: a bcrypt hash from PHP, or fewer rounds than
+// today's (`password_needs_rehash` in PHP).
+    .function("passwordNeedsRehash", ["hash: String"], "Bool") { call ->
+        let h = call.string(0)?
+        let parts = h.split("\$")
+        let current = parts.count == 4 and parts[0] == "pbkdf2-sha256" and (parts[1].toInt() ?? 0) >= PBKDF2_ROUNDS
+        Ok(ScriptValue.bool(not current))
+    }
+// Every value a field was sent with: `tags=a&tags=b`, or PHP's `tags[]=a`.
+    .function("queryAll", ["name: String"], "List<String>") { call -> Ok(all(parseForm(req(call, "query")), call.string(0)?)) }
+    .function("formAll", ["name: String"], "List<String>") { call -> Ok(all(parseForm(req(call, "form")), call.string(0)?)) }
+// The address the visitor asked for, with its query.
+    .function("url", [], "String") { call ->
+        let scheme = if call.run.context.asMap()?["https"]?.asBool() ?? false { "https" } else { "http" }
+        let q = req(call, "query")
+        Ok(ScriptValue.text("$scheme://${req(call, "host")}${req(call, "path")}${if q.isEmpty { "" } else { "?$q" }}"))
+    }
+// Files sent with the form: field, name (as the visitor's computer named
+// it), type and size, in bytes.
+    .function("uploads", [], "List<Map<String, Any>>") { call -> Ok(ScriptValue.list(uploadList(call).map { publicUpload(it) })) }
+    .function("upload", ["field: String"], "Map<String, Any>?") { call ->
+        let f = call.string(0)?
+        for u in uploadList(call) {
+            if (u.asMap()?["field"]?.asString() ?? "") == f {
+                return Ok(publicUpload(u))
+            }
+        }
+        Ok(ScriptValue.Null)
+    }
+// Keeps the file sent in `field` at `path`, inside a folder site.toml lets
+// pages write (`move_uploaded_file` in PHP). Uploaded files are never run
+// or served from there.
+    .function("saveUpload", ["field: String", "path: String"]) { call ->
+        let f = call.string(0)?
+        let path = call.string(1)?
+        let u = uploadList(call).find({ (it.asMap()?["field"]?.asString() ?? "") == f }) ?? return Err("no file was sent in `$f`")
+        let rel = writablePath(call, path) ?? return Err("`$path` is not inside a folder site.toml lets pages write")
+        let root = req(call, "root")
+        let dest = fs.join(root, rel)
+        let slash = rel.lastIndexOf("/")
+        if slash != null {
+            _ = fs.createDir(fs.join(root, rel.__slice(0, slash.byte)), parents = true)
+        }
+        let tmp = u.asMap()?["tmp"]?.asString() ?? ""
+        match fs.rename(tmp, dest) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot save the file: ${e.message}")
+        }
+        var saved = call.run.values[SAVED]?.asList() ?? []
+        saved.add(ScriptValue.text(tmp))
+        call.run.values[SAVED] = ScriptValue.list(saved)
+        Ok(ScriptValue.Null)
+    }
+// A file name a visitor gave, made safe to keep: letters, digits, `-`,
+// `_` and `.`, no leading dot.
+    .function("safeFileName", ["name: String"], "String") { call -> Ok(ScriptValue.text(safeFileName(call.string(0)?))) }
+// Sends a plain-text mail through the server in `[mail]` of site.toml.
+    .function("mail", ["to: String", "subject: String", "text: String"]) { call -> sendMail(call) }
+    .function("deleteCookie", ["name: String"]) { call ->
+        let name = call.string(0)?
+        if not cleanHeader(name) or name.contains(";") or name.contains("=") {
+            return Err("a cookie's name cannot hold `;`, `=` or line breaks")
+        }
+        addHeader(call, "Set-Cookie", "$name=; Max-Age=0; Path=/")
+        Ok(ScriptValue.Null)
+    }
+// A cookie the page's JavaScript may read too (without HttpOnly).
+    .function("setScriptCookie", ["name: String", "value: String", "maxAge: Int"]) { call ->
+        let name = call.string(0)?
+        let value = call.string(1)?
+        if not cleanHeader(name) or not cleanHeader(value) or name.contains(";") or name.contains("=") or value.contains(";") {
+            return Err("a cookie's name and value cannot hold `;`, `=` (in the name) or line breaks")
+        }
+        let secure = if call.run.context.asMap()?["https"]?.asBool() ?? false { "; Secure" } else { "" }
+        addHeader(call, "Set-Cookie", "$name=$value; Max-Age=${call.int(2)?}; Path=/; SameSite=Lax$secure")
+        Ok(ScriptValue.Null)
+    }
+// A line in the site's error log, at the level `info` (`error_log` in PHP):
+// at most 100 lines of 4 KB each for a request.
+    .function("log", ["message: String"]) { call ->
+        let text = call.string(0)?
+        var lines = call.run.values[LOG]?.asList() ?? []
+        if lines.count < 100 {
+            lines.add(ScriptValue.text(if text.byteCount > 4096 { text.take(4096) } else { text }))
+            call.run.values[LOG] = ScriptValue.list(lines)
+        }
+        Ok(ScriptValue.Null)
+    }
+
+pub const PBKDF2_ROUNDS: Int = 120000
+
+fun setSessionValue(call: HostCall, name: String, value: ScriptValue): Result<ScriptValue, String> {
+    var m = sessionMap(call)
+    if m.count >= 256 and not m.containsKey(name) {
+        return Err("a session keeps at most 256 values")
+    }
+    m[name] = value
+    call.run.values[SESSION] = ScriptValue.map(m)
+    call.run.values[SESSION_CHANGED] = ScriptValue.bool(true)
+    return Ok(ScriptValue.Null)
+}
+
+fun csrfToken(call: HostCall): Result<String, String> {
+    let kept = sessionMap(call)["_csrf"]?.asString()
+    if kept != null {
+        return Ok(kept)
+    }
+    let token = crypto.random(24).hex()
+    _ = setSessionValue(call, "_csrf", ScriptValue.text(token))?
+    return Ok(token)
+}
+
+fun headerOf(call: HostCall, name: String): String? {
+    let lower = name.lower()
+    for (k, v) in reqHeaders(call) {
+        if k.lower() == lower {
+            return v
+        }
+    }
+    return null
+}
+
+fun all(pairs: List<(String, String)>, name: String): ScriptValue {
+    var out: List<ScriptValue> = []
+    for (k, v) in pairs {
+        if k == name or k == "$name[]" {
+            out.add(ScriptValue.text(v))
+        }
+    }
+    return ScriptValue.list(out)
+}
+
+// Checks a password against a hash `hashPassword` made.
+pub fun verifyPassword(password: String, hash: String): Bool {
+    // A bcrypt hash from PHP's `password_hash` (`$2y$10$...`), in a user
+    // table moved from PHP.
+    if hash.startsWith("\$2") {
+        return bcrypt.verify(password, hash)
+    }
+    let parts = hash.split("\$")
+    if parts.count != 4 or parts[0] != "pbkdf2-sha256" {
+        return false
+    }
+    let rounds = parts[1].toInt() ?? return false
+    if rounds < 1000 or rounds > 10000000 {
+        return false
+    }
+    let salt = fromHex(parts[2]) ?? return false
+    let want = fromHex(parts[3]) ?? return false
+    let got = crypto.pbkdf2(password.bytes(), salt, rounds, want.count).ok() ?? return false
+    return crypto.equal(got, want)
+}
+
+fun fromHex(text: String): Bytes? {
+    if text.byteCount % 2 != 0 {
+        return null
+    }
+    var out: List<u8> = List()
+    let b = text.bytes()
+    var i = 0
+    while i < b.count {
+        let hi = hexDigit(Int(b[i])) ?? return null
+        let lo = hexDigit(Int(b[i + 1])) ?? return null
+        out.add(u8(hi * 16 + lo))
+        i += 2
+    }
+    return Bytes(out)
+}
+
+fun hexDigit(c: Int): Int? = match {
+    c >= 48 and c <= 57  -> c - 48
+    c >= 97 and c <= 102 -> c - 87
+    c >= 65 and c <= 70  -> c - 55
+    else                 -> null
+}
+
+fun uploadList(call: HostCall): List<ScriptValue> = call.run.context.asMap()?["files"]?.asList() ?? []
+
+fun publicUpload(u: ScriptValue): ScriptValue {
+    let m = u.asMap() ?? return ScriptValue.Null
+    return ScriptValue.map([
+        "field": m["field"] ?? ScriptValue.text(""),
+        "name": m["name"] ?? ScriptValue.text(""),
+        "type": m["type"] ?? ScriptValue.text(""),
+        "size": m["size"] ?? ScriptValue.int(0),
+    ])
+}
+
+// `path` relative to the site when it is inside a writable folder, without
+// climbing out or into a hidden name.
+fun writablePath(call: HostCall, path: String): String? {
+    var parts: List<String> = []
+    for p in path.split("/") {
+        if p == "" or p == "." {
+            continue
+        }
+        if p == ".." or p.startsWith(".") or p.contains("\\") or p.contains("\u{0}") {
+            return null
+        }
+        parts.add(p)
+    }
+    if parts.count < 2 {
+        return null
+    }
+    let rel = parts.join("/")
+    for w in call.run.context.asMap()?["writable"]?.asList() ?? [] {
+        let dir = (w.asString() ?? continue).trimEnd()
+        let d = if dir.endsWith("/") { dir.dropLast(1) } else { dir }
+        if d != "" and rel.startsWith("$d/") {
+            return rel
+        }
+    }
+    return null
+}
+
+pub fun safeFileName(name: String): String {
+    let sb = StringBuilder()
+    for c in name.chars() {
+        let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.'
+        sb.appendChar(if ok { c } else { '_' })
+    }
+    var out = sb.build()
+    while out.startsWith(".") {
+        out = out.drop(1)
+    }
+    if out.byteCount > 120 {
+        out = out.takeLast(120)
+    }
+    return if out.isEmpty { "file" } else { out }
+}
+
+fun sendMail(call: HostCall): Result<ScriptValue, String> {
+    let to = call.string(0)?
+    let subject = call.string(1)?
+    let text = call.string(2)?
+    let cfg = call.run.context.asMap()?["mail"]?.asMap() ?? return Err("the site sends no mail: add `[mail]` to site.toml")
+    if not cleanHeader(to) or not cleanHeader(subject) or not to.contains("@") or to.contains(",") or to.contains("<") {
+        return Err("`$to` is not one mail address")
+    }
+    let sent = call.run.values[MAILS]?.asInt() ?? 0
+    let most = cfg["perRequest"]?.asInt() ?? 5
+    if sent >= most {
+        return Err("a page sends at most $most mails per request")
+    }
+    let security = match cfg["security"]?.asString() ?? "starttls" {
+        "tls"  -> Security.Tls
+        "none" -> Security.None
+        else   -> Security.StartTls
+    }
+    let server = Smtp(
+        cfg["host"]?.asString() ?? "",
+        port = cfg["port"]?.asInt() ?? 587,
+        security = security,
+        username = cfg["username"]?.asString() ?? "",
+        password = cfg["password"]?.asString() ?? "",
+    )
+    let from = cfg["from"]?.asString() ?? ""
+    let message = Message(from = Address(from), to = [Address(to)], subject = subject, text = text)
+    match mail.send(server, message) {
+        Ok(_)  -> {}
+        Err(e) -> return Err(e.message)
+    }
+    call.run.values[MAILS] = ScriptValue.int(sent + 1)
+    return Ok(ScriptValue.Null)
+}
+
+// A value as a page writes it: text as it is, null as nothing.
+fun valueText(v: ScriptValue): String = match v {
+    ScriptValue.Null   -> ""
+    ScriptValue.Str(s) -> s
+    else               -> v.show()
+}

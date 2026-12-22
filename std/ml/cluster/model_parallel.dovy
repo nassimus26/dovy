@@ -1,0 +1,1727 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tensor-parallel and pipeline-parallel training of an `ml` model on the
+// nodes of a cluster (29.10), each step the step one model takes on the
+// whole batch.
+//
+// A model is cut into parts, each kept on a node with its optimizer's
+// state: the shards of a tensor-parallel model (`TensorParallel`), or the
+// stages of a pipeline (`PipelineParallel`). Every part steps where it
+// is, with an optimizer built from a recipe, and copies its new state to
+// a backup node. A node lost during a step makes the step run again: its
+// parts move to the nodes that keep their copies, which take the step
+// from the state before it. The caller sends the batch (or the workers
+// load it, `stepLoaded`) and gets the loss; parameters never come back
+// unless asked for (`state`).
+//
+// Tensor parallelism splits each layer's matrix between the shards, as
+// Megatron-LM does: `ColumnLinear` gives each shard some of the outputs
+// and `RowLinear` some of the inputs, so a `ColumnLinear`, an activation
+// and a `RowLinear` need one sum between the shards forward (the
+// `RowLinear`'s partial outputs) and one backward (the `ColumnLinear`'s
+// partial input gradients), exchanged node to node. Both start from the
+// weights `Linear` with the same seed has, so a model and its
+// tensor-parallel twin train the same way.
+//
+// Pipeline parallelism keeps a stage, a run of layers, on each node: the
+// batch goes through in micro-batches, each stage handing its outputs to
+// the next node and the gradients back to the one before, as GPipe does,
+// so the stages work on different micro-batches at once. A stage's
+// gradients are summed over the micro-batches, weighted by rows. Layers
+// whose output for a row depends on the other rows of the batch
+// (`BatchNorm2d`) see one micro-batch at a time.
+
+import cluster
+import cluster.{Cluster, Node, RemoteError, RemoteErrorKind}
+import tensor.{Tensor, tensor, zeros}
+import ml.{Layer, Loss, Linear, Parameter, OptimizerRecipe, Shipment, ship, shipRows, splitRows, saveTensors, loadTensors, CheckpointError}
+import fs
+
+// --- Recipes ---
+
+// Gradient descent with `momentum`, as `ml.SGD`.
+pub fun sgd(rate: f32 = f32(0.01), momentum: f32 = f32(0)): OptimizerRecipe = OptimizerRecipe("sgd", [rate, momentum])
+
+// Adam, as `ml.Adam` (AdamW with a `weightDecay` above 0).
+pub fun adam(rate: f32 = f32(0.001), beta1: f32 = f32(0.9), beta2: f32 = f32(0.999), epsilon: f32 = f32(1e-8), weightDecay: f32 = f32(0)): OptimizerRecipe =
+    OptimizerRecipe("adam", [rate, beta1, beta2, epsilon, weightDecay])
+
+// --- Tensor-parallel layers ---
+
+// This shard's number and the number of shards, in a step of
+// `TensorParallel`; one shard of one outside it.
+fun shardOf(): (Int, Int) {
+    let p = syncKey.get()
+    if p == null or not p.tensorParallel {
+        return (0, 1)
+    }
+    return (p.share, p.nodes.count)
+}
+
+// This shard's part `from..<to` of `size`.
+fun spanFor(size: Int): (Int, Int) {
+    let (k, n) = shardOf()
+    if size < n {
+        fail("${size} cannot be split between ${n} shards")
+    }
+    return splitRows(size, n)[k]
+}
+
+fun registered(t: Tensor<f32>, axis: Int): Tensor<f32> {
+    let p = syncKey.get()
+    if p != null and p.tensorParallel {
+        p.register(t.shape, axis)
+    }
+    return t
+}
+
+fun columnWeight(inputs: Int, outputs: Int, seed: Int): Tensor<f32> {
+    let (a, b) = spanFor(outputs)
+    return registered(Linear(inputs, outputs, seed = seed).weight.value.slice(0, a, b).contiguous(), 0)
+}
+
+fun rowWeight(inputs: Int, outputs: Int, seed: Int): Tensor<f32> {
+    let (a, b) = spanFor(inputs)
+    return registered(Linear(inputs, outputs, seed = seed).weight.value.slice(1, a, b).contiguous(), 1)
+}
+
+fun columnBias(outputs: Int): Tensor<f32> {
+    let (a, b) = spanFor(outputs)
+    return registered(zeros([b - a]), 0)
+}
+
+fun wholeBias(outputs: Int): Tensor<f32> = registered(zeros([outputs]), -1)
+
+// The sum of every shard's `t`, exchanged between the shards' nodes;
+// `t` itself outside a step of `TensorParallel`.
+fun summed(t: Tensor<f32>): Tensor<f32> {
+    let p = syncKey.get()
+    if p == null or not p.tensorParallel {
+        return t
+    }
+    return tensor(exchange(t.toList()), t.shape)
+}
+
+// `Linear` with its outputs split between the shards of a step of
+// `TensorParallel`: each shard keeps their rows of the weight and the
+// bias, and gives its outputs from the whole input. Its input's gradient
+// is summed between the shards.
+//
+// With `sequence`, its input is this shard's rows (sequence
+// parallelism, after a `SequenceSplit`): they are gathered from every
+// shard first, and the input's gradient is summed and scattered back,
+// each shard keeping its rows.
+pub class ColumnLinear(inputs: Int, outputs: Int, seed: Int = 0, sequence: Bool = false) : Layer {
+    pub let weight: Parameter = Parameter(columnWeight(inputs, outputs, seed))
+    pub let bias: Parameter = Parameter(columnBias(outputs))
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 2 or x.shape[1] != inputs {
+            fail("ColumnLinear takes [batch, ${inputs}], not ${x.shape}")
+        }
+        input = if sequence { gatherRows(x) } else { x }
+        return input.matmulAdd(weight.value.t, bias.value)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        backwardParameters(grad)
+        let dx = grad.matmul(weight.value)
+        return if sequence { scatterRows(dx) } else { summed(dx) }
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        weight.accumulate(grad.t.matmul(input))
+        bias.accumulate(grad.sum(0))
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+}
+
+// `Linear` with its inputs split between the shards of a step of
+// `TensorParallel`, after a `ColumnLinear`: each shard keeps the columns
+// of the weight for its inputs, and the partial outputs are summed
+// between the shards before the bias, which every shard keeps whole.
+//
+// With `sequence` (sequence parallelism, before a `SequenceGather`), the
+// partial outputs are summed and scattered, each shard keeping its rows,
+// and the gradient of those rows is gathered from every shard backward.
+pub class RowLinear(inputs: Int, outputs: Int, seed: Int = 0, sequence: Bool = false) : Layer {
+    pub let weight: Parameter = Parameter(rowWeight(inputs, outputs, seed))
+    pub let bias: Parameter = Parameter(wholeBias(outputs))
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 2 or x.shape[1] != weight.value.shape[1] {
+            fail("RowLinear takes this shard's ${weight.value.shape[1]} of ${inputs} inputs, not ${x.shape}")
+        }
+        input = x
+        let partial = x.matmul(weight.value.t)
+        return if sequence { scatterRows(partial) + bias.value } else { summed(partial) + bias.value }
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let g = if sequence { gatherRows(grad) } else { grad }
+        accumulateFrom(g)
+        return g.matmul(weight.value)
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        accumulateFrom(if sequence { gatherRows(grad) } else { grad })
+    }
+
+    fun accumulateFrom(grad: Tensor<f32>) {
+        weight.accumulate(grad.t.matmul(input))
+        bias.accumulate(grad.sum(0))
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+}
+
+// This shard's heads `from..<to` of `heads`, as the features of `size`
+// they cover.
+fun headSpan(size: Int, heads: Int): (Int, Int) {
+    let (k, n) = shardOf()
+    if heads < n {
+        fail("${heads} heads cannot be split between ${n} shards")
+    }
+    let (a, b) = splitRows(heads, n)[k]
+    let width = size / heads
+    return (a * width, b * width)
+}
+
+fun headRows(size: Int, heads: Int, seed: Int): Tensor<f32> {
+    let (a, b) = headSpan(size, heads)
+    return registered(Linear(size, size, seed = seed).weight.value.slice(0, a, b).contiguous(), 0)
+}
+
+fun headBias(size: Int, heads: Int): Tensor<f32> {
+    let (a, b) = headSpan(size, heads)
+    return registered(zeros([b - a]), 0)
+}
+
+fun headColumns(size: Int, heads: Int, seed: Int): Tensor<f32> {
+    let (a, b) = headSpan(size, heads)
+    return registered(Linear(size, size, seed = seed).weight.value.slice(1, a, b).contiguous(), 1)
+}
+
+// `MultiHeadAttention` with its heads split between the shards of a step
+// of `TensorParallel`, as Megatron-LM splits them: each shard keeps the
+// rows of the query, key and value projections for its heads and the
+// matching columns of the output projection, attends with its heads
+// alone, and the partial outputs are summed between the shards before
+// the output bias. Its input's gradient is summed too. It starts from the
+// weights `MultiHeadAttention` with the same seed has, under the same
+// names.
+//
+// With `sequence` (sequence parallelism, after a `SequenceSplit` of a
+// `[batch, positions, size]` input), it takes and gives this shard's rows
+// of positions: they are gathered from every shard first, and the partial
+// outputs and the input's gradient are summed and scattered back.
+pub class ShardedAttention(size: Int, heads: Int, causal: Bool = true, seed: Int = 0, sequence: Bool = false) : Layer {
+    pub let queryWeight: Parameter = Parameter(headRows(size, heads, seed * 4 + 1))
+    pub let queryBias: Parameter = Parameter(headBias(size, heads))
+    pub let keyWeight: Parameter = Parameter(headRows(size, heads, seed * 4 + 2))
+    pub let keyBias: Parameter = Parameter(headBias(size, heads))
+    pub let valueWeight: Parameter = Parameter(headRows(size, heads, seed * 4 + 3))
+    pub let valueBias: Parameter = Parameter(headBias(size, heads))
+    pub let outputWeight: Parameter = Parameter(headColumns(size, heads, seed * 4 + 4))
+    pub let outputBias: Parameter = Parameter(wholeBias(size))
+    var input: Tensor<f32> = zeros([0])
+    var q: Tensor<f32> = zeros([0])
+    var k: Tensor<f32> = zeros([0])
+    var v: Tensor<f32> = zeros([0])
+    var weights: Tensor<f32> = zeros([0])
+    var context: Tensor<f32> = zeros([0])
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if size % heads != 0 {
+            fail("ShardedAttention: ${size} features do not split into ${heads} heads")
+        }
+        if sequence {
+            if x.rank != 2 or x.shape[1] != size {
+                fail("ShardedAttention with `sequence` takes this shard's rows, [rows, ${size}], not ${x.shape}")
+            }
+            input = gatherRows(x)
+            shape = sequenceShape()
+            if shape.count != 3 or shape[0] * shape[1] != input.shape[0] or shape[2] != size {
+                fail("ShardedAttention with `sequence` follows a `SequenceSplit` of [batch, positions, ${size}], not ${shape}")
+            }
+            q = split(input.matmulAdd(queryWeight.value.t, queryBias.value))
+            k = split(input.matmulAdd(keyWeight.value.t, keyBias.value))
+            v = split(input.matmulAdd(valueWeight.value.t, valueBias.value))
+            weights = q.matmul(k.transposed(-2, -1)).scaledSoftmax(scale(), causal = causal)
+            context = merge(weights.matmul(v))
+            return scatterRows(context.matmul(outputWeight.value.t)) + outputBias.value
+        }
+        if x.rank != 3 or x.shape[2] != size {
+            fail("ShardedAttention takes [batch, positions, ${size}], not ${x.shape}")
+        }
+        shape = x.shape
+        input = x.reshaped([-1, size])
+        q = split(input.matmulAdd(queryWeight.value.t, queryBias.value))
+        k = split(input.matmulAdd(keyWeight.value.t, keyBias.value))
+        v = split(input.matmulAdd(valueWeight.value.t, valueBias.value))
+        weights = q.matmul(k.transposed(-2, -1)).scaledSoftmax(scale(), causal = causal)
+        context = merge(weights.matmul(v))
+        let out = summed(context.matmul(outputWeight.value.t)) + outputBias.value
+        return out.reshaped([shape[0], shape[1], size])
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        if sequence {
+            return scatterRows(gradients(gatherRows(grad)))
+        }
+        let dx = gradients(grad)
+        return summed(dx).reshaped(shape)
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        _ = gradients(if sequence { gatherRows(grad) } else { grad })
+    }
+
+    // Adds the parameters' gradients and gives this shard's part of the
+    // input's gradient, `[batch * positions, size]`.
+    fun gradients(grad: Tensor<f32>): Tensor<f32> {
+        let g = grad.reshaped([-1, size])
+        outputWeight.accumulate(g.t.matmul(context))
+        outputBias.accumulate(g.sum(0))
+        let dcontext = split(g.matmul(outputWeight.value))
+        let dweights = dcontext.matmul(v.transposed(-2, -1))
+        let dv = weights.transposed(-2, -1).matmul(dcontext)
+        let dscores = weights.softmaxBackward(dweights, scale())
+        let dq = merge(dscores.matmul(k))
+        let dk = merge(dscores.transposed(-2, -1).matmul(q))
+        let dvm = merge(dv)
+        queryWeight.accumulate(dq.t.matmul(input))
+        queryBias.accumulate(dq.sum(0))
+        keyWeight.accumulate(dk.t.matmul(input))
+        keyBias.accumulate(dk.sum(0))
+        valueWeight.accumulate(dvm.t.matmul(input))
+        valueBias.accumulate(dvm.sum(0))
+        return dq.matmul(queryWeight.value) + dk.matmul(keyWeight.value) + dvm.matmul(valueWeight.value)
+    }
+
+    pub fun named(): List<(String, Parameter)> = [
+        ("query.weight", queryWeight),
+        ("query.bias", queryBias),
+        ("key.weight", keyWeight),
+        ("key.bias", keyBias),
+        ("value.weight", valueWeight),
+        ("value.bias", valueBias),
+        ("output.weight", outputWeight),
+        ("output.bias", outputBias),
+    ]
+
+    fun scale(): f32 = f32(1.0 / f64(size / heads).sqrt())
+
+    // This shard's heads.
+    fun local(): Int = queryWeight.value.shape[0] / (size / heads)
+
+    // [b * t, local * width] to [b, local, t, width].
+    fun split(x: Tensor<f32>): Tensor<f32> = x.reshaped([shape[0], shape[1], local(), size / heads]).transposed(1, 2)
+
+    // [b, local, t, width] to [b * t, local * width].
+    fun merge(x: Tensor<f32>): Tensor<f32> = x.transposed(1, 2).reshaped([shape[0] * shape[1], local() * (size / heads)])
+}
+
+// --- Sequence parallelism ---
+//
+// Between a `RowLinear` and the next `ColumnLinear`, every shard of a
+// tensor-parallel step would compute the same thing on the whole batch:
+// the normalizations, activations and dropout. With sequence parallelism
+// (Korthikanti et al.), each shard computes them on its rows only (the
+// rows of the batch, or of its positions), so their activations are split
+// between the shards too: a `SequenceSplit` cuts the input into rows, the
+// tensor-parallel layers made with `sequence = true` gather the rows
+// before their product and scatter their sums after it (an all-gather and
+// a reduce-scatter where an all-reduce was), and a `SequenceGather` joins
+// the rows for the layers that need the whole batch. A layer with
+// parameters between them is wrapped in `SequenceShared`, which adds up
+// their gradients, each shard's of its rows. Outside a step of
+// `TensorParallel` they change nothing.
+
+// The input's shape a `SequenceSplit` recorded in this step, if any.
+fun sequenceShape(): List<Int> {
+    let p = syncKey.get()
+    if p == null or not p.tensorParallel {
+        return []
+    }
+    return p.sequenceShape()
+}
+
+// This shard's rows of `x`, `[rows, features]`.
+fun ownRows(x: Tensor<f32>): Tensor<f32> {
+    let (k, n) = shardOf()
+    if n == 1 {
+        return x
+    }
+    let (a, b) = spanFor(x.shape[0])
+    return x.slice(0, a, b).contiguous()
+}
+
+// Every shard's rows of `[rows, features]`, joined in shard order.
+fun gatherRows(x: Tensor<f32>): Tensor<f32> {
+    let (_, n) = shardOf()
+    if n == 1 {
+        return x
+    }
+    let all = gatherAll(x.toList())
+    return tensor(all, [all.count / x.shape[1], x.shape[1]])
+}
+
+// This shard's rows of the sum of every shard's `[rows, features]`.
+fun scatterRows(x: Tensor<f32>): Tensor<f32> {
+    let (_, n) = shardOf()
+    if n == 1 {
+        return x
+    }
+    let (a, b) = spanFor(x.shape[0])
+    let f = x.shape[1]
+    return tensor(scatterSum(x.toList(), a * f, b * f), [b - a, f])
+}
+
+// Cuts its input into rows (all but its last axis), keeping this shard's
+// in a step of `TensorParallel`: `[rows, features]` for the layers after
+// it. The input's gradient is gathered from every shard.
+pub class SequenceSplit() : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return x
+        }
+        shape = x.shape
+        let p = syncKey.get() ?? fail("a SequenceSplit runs in a step")
+        p.setSequence(x.shape)
+        return ownRows(x.reshaped([-1, x.shape[x.rank - 1]]))
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return grad
+        }
+        return gatherRows(grad).reshaped(shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// Joins every shard's rows, in the shape the `SequenceSplit` before it
+// cut; the gradient of this shard's rows goes back.
+pub class SequenceGather() : Layer {
+    var features: Int = 0
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return x
+        }
+        features = x.shape[1]
+        let all = gatherRows(x)
+        let shape = sequenceShape()
+        var count = 1
+        for d in shape {
+            count *= d
+        }
+        if shape.count > 0 and shape[shape.count - 1] == features and count == all.count {
+            return all.reshaped(shape)
+        }
+        return all
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return grad
+        }
+        return ownRows(grad.reshaped([-1, features]))
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `inner`, a layer every shard keeps whole (`LayerNorm`), between a
+// `SequenceSplit` and a `SequenceGather`: each shard computes the
+// gradients of its parameters from its rows, and they are added up
+// between the shards.
+pub class SequenceShared(inner: any Layer) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = inner.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let before = grads()
+        let dx = inner.backward(grad)
+        share(before)
+        return dx
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        let before = grads()
+        inner.backwardParameters(grad)
+        share(before)
+    }
+
+    fun grads(): List<List<f32>> = inner.parameters().map { it.grad.toList() }
+
+    // Adds up what this backward pass added to the gradients, between
+    // the shards.
+    fun share(before: List<List<f32>>) {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return
+        }
+        let parameters = inner.parameters()
+        var flat: List<f32> = []
+        for (i, p) in parameters.indexed() {
+            let now = p.grad.toList()
+            for k in 0..<now.count {
+                flat.add(now[k] - before[i][k])
+            }
+        }
+        if flat.isEmpty {
+            return
+        }
+        let total = summed(tensor(flat, [flat.count])).toList()
+        var at = 0
+        for (i, p) in parameters.indexed() {
+            let size = p.value.count
+            var g: List<f32> = []
+            for k in 0..<size {
+                g.add(before[i][k] + total[at + k])
+            }
+            p.grad = tensor(g, p.value.shape)
+            at += size
+        }
+    }
+
+    pub fun named(): List<(String, Parameter)> = inner.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = inner.buffers()
+
+    pub override fun train(on: Bool) {
+        inner.train(on)
+    }
+}
+
+// --- Parts of a model on the nodes ---
+
+// What a node gets for its part of a step: the run, its step and the
+// attempt at it; the part (a shard or a stage) of `parts`, the node of
+// every part in this attempt, the nodes that may keep this part's state
+// from the last step, and the node that keeps a copy of the new state;
+// the optimizer's recipe; the batch (the whole of it for a shard; the
+// inputs for the first stage and the targets for the last), or the rows
+// the node loads; for a pipeline, the micro-batches' bounds.
+pub value PartJob(
+    pub run: String,
+    pub version: Int,
+    pub attempt: Int,
+    pub part: Int,
+    pub parts: Int,
+    pub nodes: List<Node>,
+    pub peers: List<Node>,
+    pub backup: Node?,
+    pub recipe: OptimizerRecipe,
+    pub x: Shipment,
+    pub y: Shipment,
+    pub rows: Rows? = null,
+    pub micro: List<Int> = [],
+    pub group: Int = 0,
+    pub groups: Int = 1,
+    pub slot: Int = 0,
+    pub dpNodes: List<Node> = [],
+    pub weight: f32 = f32(1),
+    pub seed: Replica? = null,
+    pub schedule: Int = 1,
+    pub shards: Int = 1,
+    pub chunks: Int = 1,
+)
+
+// With data parallelism on top (`replicas` above 1), the model's parts
+// are kept by each of `groups` groups of nodes, each group taking a run
+// of the batch's rows: `group` is the job's, `slot` its part's place
+// among all (`group * parts + part`), `dpNodes` the node of this part in
+// every group, whose gradients are added up before each steps, and
+// `weight` the group's share of the batch. `seed` is the part's state
+// from a checkpoint, before the first step after `resume`; `schedule` is
+// 0 for GPipe and 1 for 1F1B. A pipeline whose stages are split between
+// `shards` shards (data, pipeline and tensor parallelism at once) has part
+// `stage * shards + shard`. An interleaved pipeline keeps `chunks`
+// stages on each node: part `d` of `parts` holds stages `d`, `d + parts`,
+// and so on.
+
+// What a part gives back: the loss of its group's rows (for a pipeline,
+// from its last stage only), the rows it saw, and how many copies of its
+// stage it kept at once.
+pub value PartResult(pub loss: f32, pub rows: Int, pub copies: Int = 0)
+
+// How a pipeline orders its micro-batches: `GPipe` runs them all forward
+// and then all backward, keeping a copy of the stage for each; `OneFOneB`
+// alternates one forward and one backward once the pipeline is full, so
+// stage `i` of `n` keeps at most `n - i` copies (PipeDream-Flush).
+//
+// With `chunks` above 1 (`PipelineParallel(chunks = ...)`), each node
+// keeps that many model chunks, virtual stages taken in turn around the
+// nodes, and runs them in the interleaved 1F1B order of Megatron-LM
+// (Narayanan et al.): the pipeline fills and drains `chunks` times
+// faster, its idle time shrinking by as much.
+pub enum Schedule {
+    GPipe, OneFOneB
+}
+
+// One forward (`forward`) or backward pass of micro-batch `m` through
+// model chunk `chunk` of a node.
+pub value PipelineOp(pub forward: Bool, pub m: Int, pub chunk: Int)
+
+// The order in which part `d` of `parts` runs its passes over `count`
+// micro-batches: GPipe (`schedule` 0), 1F1B (1), or with `chunks` above
+// 1 interleaved 1F1B, which needs `count` to be a multiple of `parts`.
+pub fun pipelineOrder(schedule: Int, parts: Int, d: Int, chunks: Int, count: Int): List<PipelineOp> {
+    var out: List<PipelineOp> = []
+    if chunks == 1 {
+        if schedule == 0 {
+            for m in 0..<count {
+                out.add(PipelineOp(true, m, 0))
+            }
+            for k in 0..<count {
+                out.add(PipelineOp(false, count - 1 - k, 0))
+            }
+            return out
+        }
+        let warmup = min(parts - d - 1, count)
+        for m in 0..<warmup {
+            out.add(PipelineOp(true, m, 0))
+        }
+        for i in 0..<(count - warmup) {
+            out.add(PipelineOp(true, warmup + i, 0))
+            out.add(PipelineOp(false, i, 0))
+        }
+        for i in (count - warmup)..<count {
+            out.add(PipelineOp(false, i, 0))
+        }
+        return out
+    }
+    if count % parts != 0 {
+        fail("an interleaved pipeline of ${parts} nodes takes a multiple of ${parts} micro-batches, not ${count}")
+    }
+    let total = count * chunks
+    let warmup = if count == parts { total } else { min((parts - d - 1) * 2 + (chunks - 1) * parts, total) }
+    for k in 0..<warmup {
+        out.add(interleaved(true, k, parts, chunks))
+    }
+    for i in 0..<(total - warmup) {
+        out.add(interleaved(true, warmup + i, parts, chunks))
+        out.add(interleaved(false, i, parts, chunks))
+    }
+    for i in (total - warmup)..<total {
+        out.add(interleaved(false, i, parts, chunks))
+    }
+    return out
+}
+
+// The `k`-th forward or backward pass of a node in interleaved order:
+// micro-batches in runs of `parts`, each run through every chunk in
+// turn (the last chunk first backward).
+fun interleaved(forward: Bool, k: Int, parts: Int, chunks: Int): PipelineOp {
+    let round = (k / parts) % chunks
+    let chunk = if forward { round } else { chunks - 1 - round }
+    return PipelineOp(forward, (k / (parts * chunks)) * parts + k % parts, chunk)
+}
+
+// The ticks one step of a pipeline of `parts` nodes takes, each pass of
+// a chunk over a micro-batch taking one, with the passes of each node
+// in `pipelineOrder` waiting for the ones they need; and the ticks a
+// node is busy (the same on every node).
+pub fun pipelineTicks(schedule: Int, parts: Int, chunks: Int, count: Int): (Int, Int) {
+    let stages = parts * chunks
+    var orders: List<List<PipelineOp>> = []
+    for d in 0..<parts {
+        orders.add(pipelineOrder(schedule, parts, d, chunks, count))
+    }
+    // When each pass ends, by stage and micro-batch, forward and back.
+    var forwardEnd: List<Int> = []
+    var backwardEnd: List<Int> = []
+    for _ in 0..<(stages * count) {
+        forwardEnd.add(-1)
+        backwardEnd.add(-1)
+    }
+    var next: List<Int> = []
+    var free: List<Int> = []
+    for _ in 0..<parts {
+        next.add(0)
+        free.add(0)
+    }
+    var left = 0
+    for o in orders {
+        left += o.count
+    }
+    while left > 0 {
+        var moved = false
+        for d in 0..<parts {
+            if next[d] == orders[d].count {
+                continue
+            }
+            let op = orders[d][next[d]]
+            let s = op.chunk * parts + d
+            var ready = 0
+            var ok = true
+            if op.forward {
+                if s > 0 {
+                    let e = forwardEnd[(s - 1) * count + op.m]
+                    ok = e >= 0
+                    ready = e
+                }
+            } else {
+                if s < stages - 1 {
+                    let e = backwardEnd[(s + 1) * count + op.m]
+                    ok = e >= 0
+                    ready = e
+                } else {
+                    ready = forwardEnd[s * count + op.m]
+                }
+            }
+            if not ok {
+                continue
+            }
+            let start = max(free[d], ready)
+            free[d] = start + 1
+            if op.forward {
+                forwardEnd[s * count + op.m] = start + 1
+            } else {
+                backwardEnd[s * count + op.m] = start + 1
+            }
+            next[d] += 1
+            left -= 1
+            moved = true
+        }
+        if not moved {
+            fail("the pipeline's order waits on itself")
+        }
+    }
+    var ticks = 0
+    for f in free {
+        ticks = max(ticks, f)
+    }
+    return (ticks, 2 * count * chunks)
+}
+
+fun partKey(me: Cluster, run: String, version: Int, part: Int): String = "${me.node.id}|${run}|${version}|part|${part}"
+
+// On a node: part `part` of `run` as it was after `version` steps, empty
+// when it is not kept here.
+fun partHere(run: String, version: Int, part: Int): Replica {
+    let me = cluster.here() ?? fail("a part is kept on a node")
+    return runs.replica(partKey(me, run, version, part)) ?? Replica([], [], [], [])
+}
+
+// On a node: keeps `r` as part `part` of `run` after `version` steps (a
+// backup copy), dropping what steps before the last one left.
+fun keepPart(run: String, version: Int, part: Int, r: Replica): Int {
+    let me = cluster.here() ?? fail("a part is kept on a node")
+    runs.putReplica(partKey(me, run, version, part), r)
+    runs.drop("${me.node.id}|${run}|", version - 1)
+    return 0
+}
+
+// The job's part as the last step left it: kept here or by a peer; null
+// before the first step, when the part starts as built.
+fun findPart(me: Cluster, job: PartJob): Replica? {
+    let kept = runs.replica(partKey(me, job.run, job.version, job.slot))
+    if kept != null {
+        return kept
+    }
+    let run = job.run
+    let version = job.version
+    let part = job.slot
+    for peer in job.peers {
+        if peer.id == me.node.id {
+            continue
+        }
+        let got = me.run(peer) { partHere(run, version, part) }.ok()
+        if got != null and not got.isEmpty {
+            runs.putReplica(partKey(me, run, version, part), got)
+            return got
+        }
+    }
+    let seed = job.seed
+    if seed != null {
+        runs.putReplica(partKey(me, run, version, part), seed)
+        return seed
+    }
+    if job.version > 0 {
+        fail("lost replica: no node has part ${job.part} after step ${job.version}")
+    }
+    return null
+}
+
+fun load(parameters: List<Parameter>, r: Replica?) {
+    let replica = r ?? return
+    if replica.values.count != parameters.count {
+        fail("the part has ${parameters.count} parameters, and its state ${replica.values.count}")
+    }
+    for (i, p) in parameters.indexed() {
+        p.value = replica.values[i].unpacked()
+        p.zeroGrad()
+    }
+}
+
+// Steps `parameters`, whose gradients are the batch's, with an optimizer
+// built from `recipe` on the state `before` left (none before the first
+// step), and keeps the result here as the part after the next step, with
+// a copy on the job's backup node.
+fun stepAndKeep(me: Cluster, job: PartJob, parameters: List<Parameter>, before: Replica?, axes: List<Int>, chunks: List<Int> = []) {
+    if job.groups > 1 {
+        // Data parallelism: this part's gradients in every group, each
+        // weighted by its group's rows, added up in group order.
+        var flat: List<f32> = []
+        for p in parameters {
+            flat.addAll((p.grad * job.weight).toList())
+        }
+        let point = SyncPoint(job.run, job.version, job.attempt, job.group, job.dpNodes, job.weight, space = "d${job.part}.")
+        let total = syncKey.with(point) { exchange(flat) }
+        var at = 0
+        for p in parameters {
+            let n = p.value.count
+            p.grad = tensor(total.slice(at, at + n), p.value.shape)
+            at += n
+        }
+    }
+    let optimizer = job.recipe.make(parameters)
+    let r = before
+    if r != null {
+        var state: Map<String, Tensor<f32>> = [:]
+        for (i, name) in r.names.indexed() {
+            state[name] = r.state[i].unpacked()
+        }
+        if state["rate"] != null {
+            state["rate"] = tensor([job.recipe.settings[0]], [1])
+        }
+        optimizer.restoreState(state).ok() ?? fail("the part's optimizer state does not fit a `${job.recipe.kind}` optimizer")
+    }
+    optimizer.step()
+    let after = optimizer.stateTensors()
+    let next = Replica(parameters.map { ship(it.value) }, [], after.map { it.0 }, after.map { ship(it.1) }, axes, chunks)
+    let version = job.version + 1
+    runs.putReplica(partKey(me, job.run, version, job.slot), next)
+    runs.drop("${me.node.id}|${job.run}|", job.version)
+    let backup = job.backup ?? return
+    if backup.id == me.node.id {
+        return
+    }
+    let run = job.run
+    let part = job.slot
+    let copied = me.run(backup) { keepPart(run, version, part, next) }
+    if copied.isErr() {
+        fail("lost backup: the copy of part ${part} on ${backup}")
+    }
+}
+
+// The inputs and targets of a job: sent with it, or loaded by `data`.
+fun batchOf(job: PartJob, data: ((Rows) -> (Tensor<f32>, Tensor<f32>))?): (Tensor<f32>, Tensor<f32>) {
+    let rows = job.rows
+    if rows == null {
+        return (job.x.unpacked(), job.y.unpacked())
+    }
+    let loadRows = data ?? fail("the job's rows are loaded by the worker: pass `data`")
+    return loadRows(rows)
+}
+
+// Which axis each parameter is split along, from what the shard's layers
+// registered as they were made (in the order of `parameters()`); -1 for
+// the parameters of other layers.
+fun axesOf(parameters: List<Parameter>, registered: List<(List<Int>, Int)>): List<Int> {
+    var out: List<Int> = []
+    var at = 0
+    for p in parameters {
+        if at < registered.count and registered[at].0 == p.value.shape {
+            out.add(registered[at].1)
+            at += 1
+        } else {
+            out.add(-1)
+        }
+    }
+    return out
+}
+
+// On a shard's node, inside the remote task: the model `build` makes
+// there (with `ColumnLinear` and `RowLinear` layers, which take this
+// shard's part) takes the shard's state, computes the batch's loss and
+// gradients with the other shards, and steps.
+pub fun runShard(
+    job: PartJob,
+    build: () -> any Layer,
+    loss: (Tensor<f32>, Tensor<f32>) -> Loss,
+    data: ((Rows) -> (Tensor<f32>, Tensor<f32>))? = null,
+): PartResult {
+    let me = cluster.here() ?? fail("a shard runs on a node")
+    let (x, y) = batchOf(job, data)
+    let point = SyncPoint(job.run, job.version, job.attempt, job.part, job.nodes, f32(1), tensorParallel = true, space = "g${job.group}.")
+    return syncKey.with(point) {
+        let model = build()
+        let parameters = model.parameters()
+        let before = findPart(me, job)
+        load(parameters, before)
+        let l = loss(model.forward(x), y)
+        model.backwardParameters(l.grad)
+        stepAndKeep(me, job, parameters, before, axesOf(parameters, point.registered()))
+        PartResult(l.value, x.shape[0])
+    }
+}
+
+fun parcelKey(node: Node, job: PartJob, part: Int, kind: String, m: Int): String = "${node.id}|${job.run}|${job.version}|${kind}${job.attempt}g${job.group}p${part}|${m}"
+
+// On a node: keeps a tensor a neighbouring stage sent.
+fun putParcel(key: String, p: Shipment): Int {
+    runs.putParcel(key, p)
+    return 0
+}
+
+fun send(me: Cluster, job: PartJob, part: Int, kind: String, m: Int, t: Tensor<f32>) {
+    let to = job.nodes[part]
+    let key = parcelKey(to, job, part, kind, m)
+    let p = ship(t)
+    if to.id == me.node.id {
+        runs.putParcel(key, p)
+        return
+    }
+    let sent = me.run(to) { putParcel(key, p) }
+    if sent.isErr() {
+        fail("lost stage: the stage on ${to} cannot be reached")
+    }
+}
+
+fun receive(me: Cluster, job: PartJob, kind: String, m: Int): Tensor<f32> {
+    let key = parcelKey(me.node, job, job.part, kind, m)
+    let failed = failKey(me, job.run, job.version, job.attempt)
+    let missing = Shipment([-1], [])
+    let got = timeout(Duration(120000000000)) { runs.whenParcel(key, failed) ?? missing } ?? missing
+    if got.shape == [-1] {
+        fail("lost stage: micro-batch ${m} did not come (${kind})")
+    }
+    return got.unpacked()
+}
+
+// On a stage's node, inside the remote task: the stage `build(stage)`
+// makes there (one copy per micro-batch) takes the stage's state, runs
+// every micro-batch forward, handing outputs on, then backward, handing
+// gradients back, and steps with the gradients summed.
+pub fun runStage(
+    job: PartJob,
+    build: (Int) -> any Layer,
+    loss: (Tensor<f32>, Tensor<f32>) -> Loss,
+    data: ((Rows) -> (Tensor<f32>, Tensor<f32>))? = null,
+): PartResult {
+    let me = cluster.here() ?? fail("a stage runs on a node")
+    let stages = job.parts / job.shards
+    let stage = job.part / job.shards
+    let shard = job.part % job.shards
+    let last = stages - 1
+    let bounds = job.micro
+    let count = bounds.count - 1
+    let total = f32(bounds[count])
+    var x: Tensor<f32> = zeros([0])
+    var y: Tensor<f32> = zeros([0])
+    if job.chunks > 1 {
+        if job.part == 0 or job.part == job.parts - 1 {
+            let (bx, by) = batchOf(job, data)
+            x = bx
+            y = by
+        }
+        return chunkWork(me, job, build, loss, bounds, total, x, y)
+    }
+    if stage == 0 or stage == last {
+        let (bx, by) = batchOf(job, data)
+        x = bx
+        y = by
+    }
+    // GPipe keeps a copy of the stage per micro-batch; 1F1B at most one
+    // per micro-batch in flight, `parts - stage`, reused in turn.
+    let warmup = if job.schedule == 1 { min(stages - stage - 1, count) } else { count }
+    let copies = if job.schedule == 1 { min(stages - stage, count) } else { count }
+    // A stage split between shards: its shards meet as those of
+    // `TensorParallel` do, and shard `j` talks to shard `j` of the stages
+    // around it.
+    let point = SyncPoint(job.run, job.version, job.attempt, shard, job.nodes.slice(stage * job.shards, (stage + 1) * job.shards), f32(1), tensorParallel = job.shards > 1, space = "g${job.group}s${stage}.")
+    return syncKey.with(point) { stageWork(me, job, build, loss, point, stage, shard, last, warmup, copies, bounds, total, x, y) }
+}
+
+fun stageWork(
+    me: Cluster,
+    job: PartJob,
+    build: (Int) -> any Layer,
+    loss: (Tensor<f32>, Tensor<f32>) -> Loss,
+    point: SyncPoint,
+    stage: Int,
+    shard: Int,
+    last: Int,
+    warmup: Int,
+    copies: Int,
+    bounds: List<Int>,
+    total: f32,
+    x: Tensor<f32>,
+    y: Tensor<f32>,
+): PartResult {
+    let count = bounds.count - 1
+    var models: List<any Layer> = []
+    for _ in 0..<copies {
+        models.add(build(stage))
+    }
+    let before = findPart(me, job)
+    for model in models {
+        load(model.parameters(), before)
+    }
+    let run = StageRun(me, job, stage, shard, last, bounds, total, x, y, models, loss)
+    if job.schedule == 1 {
+        for m in 0..<warmup {
+            run.forward(m)
+        }
+        for i in 0..<(count - warmup) {
+            run.forward(warmup + i)
+            run.backward(i)
+        }
+        for i in (count - warmup)..<count {
+            run.backward(i)
+        }
+    } else {
+        for m in 0..<count {
+            run.forward(m)
+        }
+        for k in 0..<count {
+            run.backward(count - 1 - k)
+        }
+    }
+    let parameters = models[0].parameters()
+    for (i, p) in parameters.indexed() {
+        var sum = p.grad
+        for c in 1..<copies {
+            sum = sum + models[c].parameters()[i].grad
+        }
+        p.grad = sum
+    }
+    let axes = if job.shards > 1 { axesOf(parameters, point.registered()) } else { [] }
+    stepAndKeep(me, job, parameters, before, axes)
+    return PartResult(run.lossSum, Int(total), copies)
+}
+
+// A node's work in an interleaved pipeline: its chunks (stages `d`,
+// `d + parts`, ...) built by `build(stage)`, each with a copy per
+// micro-batch in flight through it, run in `pipelineOrder`; the chunks'
+// parameters step together, as one part.
+fun chunkWork(
+    me: Cluster,
+    job: PartJob,
+    build: (Int) -> any Layer,
+    loss: (Tensor<f32>, Tensor<f32>) -> Loss,
+    bounds: List<Int>,
+    total: f32,
+    x: Tensor<f32>,
+    y: Tensor<f32>,
+): PartResult {
+    let parts = job.parts
+    let d = job.part
+    let chunks = job.chunks
+    let stages = parts * chunks
+    let count = bounds.count - 1
+    let order = pipelineOrder(1, parts, d, chunks, count)
+    // The copies each chunk needs: the most micro-batches in flight.
+    var flight: List<Int> = []
+    var most: List<Int> = []
+    for _ in 0..<chunks {
+        flight.add(0)
+        most.add(0)
+    }
+    for op in order {
+        flight[op.chunk] += if op.forward { 1 } else { -1 }
+        most[op.chunk] = max(most[op.chunk], flight[op.chunk])
+    }
+    var models: List<List<any Layer>> = []
+    for c in 0..<chunks {
+        var copies: List<any Layer> = []
+        for _ in 0..<most[c] {
+            copies.add(build(c * parts + d))
+        }
+        models.add(copies)
+    }
+    let before = findPart(me, job)
+    var at = 0
+    for c in 0..<chunks {
+        let n = models[c][0].parameters().count
+        for model in models[c] {
+            loadFrom(model.parameters(), before, at)
+        }
+        at += n
+    }
+    if before != null and before.values.count != at {
+        fail("the part has ${at} parameters, and its state ${before.values.count}")
+    }
+    // The copy each micro-batch runs on, by chunk, and the free ones.
+    var free: List<List<Int>> = []
+    var held: List<List<Int>> = []
+    for c in 0..<chunks {
+        var f: List<Int> = []
+        for i in 0..<most[c] {
+            f.add(i)
+        }
+        free.add(f)
+        var h: List<Int> = []
+        for _ in 0..<count {
+            h.add(-1)
+        }
+        held.add(h)
+    }
+    var lossSum = f32(0)
+    var outGrads: List<Tensor<f32>> = []
+    for _ in 0..<count {
+        outGrads.add(zeros([0]))
+    }
+    for op in order {
+        let s = op.chunk * parts + d
+        let m = op.m
+        if op.forward {
+            let copy = free[op.chunk][0]
+            free[op.chunk] = free[op.chunk].drop(1)
+            held[op.chunk][m] = copy
+            let input = if s == 0 { x.slice(0, bounds[m], bounds[m + 1]).contiguous() } else { receive(me, job, "act.c${op.chunk}", m) }
+            let out = models[op.chunk][copy].forward(input)
+            if s == stages - 1 {
+                let w = f32(bounds[m + 1] - bounds[m]) / total
+                let l = loss(out, y.slice(0, bounds[m], bounds[m + 1]).contiguous())
+                lossSum += l.value * w
+                outGrads[m] = l.grad * w
+            } else {
+                send(me, job, (s + 1) % parts, "act.c${(s + 1) / parts}", m, out)
+            }
+        } else {
+            let copy = held[op.chunk][m]
+            let model = models[op.chunk][copy]
+            let g = if s == stages - 1 { outGrads[m] } else { receive(me, job, "grad.c${op.chunk}", m) }
+            if s == 0 {
+                model.backwardParameters(g)
+            } else {
+                send(me, job, (s - 1) % parts, "grad.c${(s - 1) / parts}", m, model.backward(g))
+            }
+            free[op.chunk].add(copy)
+        }
+    }
+    var parameters: List<Parameter> = []
+    var chunkOf: List<Int> = []
+    var copies = 0
+    for c in 0..<chunks {
+        let ps = models[c][0].parameters()
+        for (i, p) in ps.indexed() {
+            var sum = p.grad
+            for k in 1..<models[c].count {
+                sum = sum + models[c][k].parameters()[i].grad
+            }
+            p.grad = sum
+            parameters.add(p)
+            chunkOf.add(c)
+        }
+        copies += models[c].count
+    }
+    stepAndKeep(me, job, parameters, before, [], chunkOf)
+    return PartResult(lossSum, Int(total), copies)
+}
+
+// `load` for parameters `from..` of `r`.
+fun loadFrom(parameters: List<Parameter>, r: Replica?, from: Int) {
+    let replica = r ?? return
+    for (i, p) in parameters.indexed() {
+        p.value = replica.values[from + i].unpacked()
+        p.zeroGrad()
+    }
+}
+
+// A stage's work on its micro-batches: micro-batch `m` runs on copy
+// `m % copies` of the stage.
+class StageRun(
+    me: Cluster,
+    job: PartJob,
+    stage: Int,
+    shard: Int,
+    last: Int,
+    bounds: List<Int>,
+    total: f32,
+    x: Tensor<f32>,
+    y: Tensor<f32>,
+    models: List<any Layer>,
+    loss: (Tensor<f32>, Tensor<f32>) -> Loss,
+) {
+    internal var lossSum: f32 = f32(0)
+    var outGrads: List<Tensor<f32>> = []
+
+    internal fun forward(m: Int) {
+        let input = if stage == 0 { x.slice(0, bounds[m], bounds[m + 1]).contiguous() } else { receive(me, job, "act", m) }
+        let out = models[m % models.count].forward(input)
+        if stage == last {
+            let w = f32(bounds[m + 1] - bounds[m]) / total
+            let l = loss(out, y.slice(0, bounds[m], bounds[m + 1]).contiguous())
+            lossSum += l.value * w
+            outGrads.add(l.grad * w)
+        } else {
+            send(me, job, (stage + 1) * job.shards + shard, "act", m, out)
+        }
+    }
+
+    internal fun backward(m: Int) {
+        let g = if stage == last { outGrads[m] } else { receive(me, job, "grad", m) }
+        let model = models[m % models.count]
+        if stage == 0 {
+            model.backwardParameters(g)
+        } else {
+            send(me, job, (stage - 1) * job.shards + shard, "grad", m, model.backward(g))
+        }
+    }
+}
+
+// Marks attempt `attempt` failed on every node of `nodes`, waking the
+// parts that wait on a lost one.
+fun failEverywhere(c: Cluster, nodes: List<Node>, run: String, version: Int, attempt: Int) {
+    for n in nodes {
+        _ = c.run(n) { markFailed(run, version, attempt) }
+    }
+}
+
+fun liveIn(n: Node, live: List<Node>): Bool = live.any { it.id == n.id }
+
+// The node after `n` among `live`, ordered by id; null when it is alone.
+fun nextAfter(n: Node, live: List<Node>): Node? {
+    if live.count < 2 {
+        return null
+    }
+    var at = 0
+    for (i, l) in live.indexed() {
+        if l.id == n.id {
+            at = i
+        }
+    }
+    return live[(at + 1) % live.count]
+}
+
+// What a part of a step gets from the batch: the inputs and targets
+// sent with it, or the rows its node loads; for a pipeline, the bounds of
+// its group's micro-batches; and its group's share of the batch.
+value PartData(x: Shipment, y: Shipment, rows: Rows?, micro: List<Int>, weight: f32)
+
+// The parts of a model on the nodes of `on` that carry `label`, `groups`
+// times over (data parallelism on top): where each is and where its copy
+// is, the steps taken, and the step itself. Slot `group * parts + part`
+// holds part `part` of group `group`.
+class Parts(on: Cluster, parts: Int, groups: Int, label: String?, attempts: Int, kind: String, schedule: Int, shards: Int = 1, chunks: Int = 1) {
+    internal var steps: Int = 0
+    internal var owners: List<Node> = []
+    internal var backups: List<Node> = []
+    internal var lastRetried: Int = 0
+    internal var lastMoved: Int = 0
+    internal var lastResults: List<PartResult> = []
+    // Each part's state from a checkpoint, until the first step after
+    // `resume` has spread it.
+    internal var seeds: List<Replica> = []
+    var run: String = ""
+
+    // One step: `batch` gives what each part of each group gets from the
+    // batch (by part and group), `run` sends each its job. Gives every
+    // slot's result, in slot order.
+    internal fun step(recipe: OptimizerRecipe, batch: (Int, Int) -> PartData, run: shared (Node, PartJob) -> Result<PartResult, RemoteError>): Result<List<PartResult>, TrainError> {
+        if self.run == "" {
+            self.run = "${kind}-${on.node.id}-${runIds.take()}"
+        }
+        let name = self.run
+        let version = steps
+        let slots = parts * groups
+        var gone: List<String> = []
+        var retried = 0
+        for attempt in 0..<attempts {
+            var live: List<Node> = []
+            for n in on.nodes(label) {
+                if not gone.contains(n.id) {
+                    live.add(n)
+                }
+            }
+            if live.isEmpty {
+                return Err(TrainError("no worker node is left"))
+            }
+            var now: List<Node> = []
+            var peersOf: List<List<Node>> = []
+            for k in 0..<slots {
+                var peers: List<Node> = []
+                if owners.count == slots {
+                    if liveIn(owners[k], live) {
+                        peers.add(owners[k])
+                    }
+                    if liveIn(backups[k], live) and backups[k].id != owners[k].id {
+                        peers.add(backups[k])
+                    }
+                    if peers.isEmpty {
+                        return Err(TrainError("part ${k % parts} of group ${k / parts} was lost with its node and its copy: resume from a checkpoint"))
+                    }
+                    now.add(peers[0])
+                } else {
+                    now.add(live[k % live.count])
+                }
+                peersOf.add(peers)
+            }
+            var copies: List<Node> = []
+            for k in 0..<slots {
+                copies.add(nextAfter(now[k], live) ?? now[k])
+            }
+            var everyone: List<Node> = []
+            for n in now {
+                if not everyone.any({ it.id == n.id }) {
+                    everyone.add(n)
+                }
+            }
+            var tasks = List<Task<Result<PartResult, RemoteError>>>()
+            for k in 0..<slots {
+                let part = k % parts
+                let group = k / parts
+                let data = batch(part, group)
+                let groupNodes = now.slice(group * parts, (group + 1) * parts)
+                var dpNodes: List<Node> = []
+                for g in 0..<groups {
+                    dpNodes.add(now[g * parts + part])
+                }
+                let seed: Replica? = if seeds.count == parts { seeds[part] } else { null }
+                let job = PartJob(
+                    name, version, attempt, part, parts, groupNodes, peersOf[k], copies[k], recipe, data.x, data.y,
+                    rows = data.rows, micro = data.micro, group = group, groups = groups, slot = k, dpNodes = dpNodes,
+                    weight = data.weight, seed = seed, schedule = schedule, shards = shards, chunks = chunks,
+                )
+                let node = now[k]
+                let c = on
+                let all = everyone
+                tasks.add(async {
+                    let r = run(node, job)
+                    if r.isErr() {
+                        failEverywhere(c, all, name, version, attempt)
+                    }
+                    r
+                })
+            }
+            var results: List<PartResult> = []
+            var failure: RemoteError? = null
+            var lost = false
+            for t in tasks {
+                match await t {
+                    Ok(r) -> results.add(r)
+                    Err(e) -> {
+                        if lostNode(e) or e.message.contains("lost stage") or e.message.contains("lost backup") {
+                            lost = true
+                            let down = downNode(e)
+                            if down != null and not gone.contains(down) {
+                                gone.add(down)
+                            }
+                        } else {
+                            failure = failure ?? e
+                        }
+                    }
+                }
+            }
+            if failure != null {
+                return Err(TrainError("a part failed", failure))
+            }
+            if lost {
+                retried += 1
+                continue
+            }
+            var moved = 0
+            if owners.count == slots {
+                for k in 0..<slots {
+                    if owners[k].id != now[k].id {
+                        moved += 1
+                    }
+                }
+            }
+            owners = now
+            backups = copies
+            seeds = []
+            steps += 1
+            lastRetried = retried
+            lastMoved = moved
+            lastResults = results
+            return Ok(results)
+        }
+        return Err(TrainError("step ${version} failed on ${attempts} attempts"))
+    }
+
+    // Every part of the first group as the last step left it (every
+    // group's is the same), from its node or its copy; the checkpoint's
+    // before the first step after `resume`.
+    internal fun fetch(): Result<List<Replica>, TrainError> {
+        if seeds.count == parts {
+            return Ok(seeds)
+        }
+        if owners.isEmpty {
+            return Err(TrainError("no step was taken yet"))
+        }
+        var out: List<Replica> = []
+        let name = run
+        let version = steps
+        for k in 0..<parts {
+            var found: Replica? = null
+            for n in [owners[k], backups[k]] {
+                if found == null {
+                    let got = on.run(n) { partHere(name, version, k) }.ok()
+                    if got != null and not got.isEmpty {
+                        found = got
+                    }
+                }
+            }
+            out.add(found ?? return Err(TrainError("part ${k} was lost with its node and its copy")))
+        }
+        return Ok(out)
+    }
+
+    // Writes every part's parameters, optimizer state and split axes and
+    // the step count to `path`, beside it first and then renamed over it.
+    internal fun save(path: String): Result<Unit> {
+        let all = match fetch() {
+            Ok(r) -> r
+            Err(e) -> return Err(CheckpointError(e.message))
+        }
+        var tensors: List<(String, Tensor<f32>)> = [("parts", tensor([f32(parts)], [1])), ("steps", tensor([f32(steps / 16777216), f32(steps % 16777216)], [2]))]
+        for (k, r) in all.indexed() {
+            for (i, v) in r.values.indexed() {
+                tensors.add(("part.${k}.value.${i}", v.unpacked()))
+            }
+            for (i, n) in r.names.indexed() {
+                tensors.add(("part.${k}.state.${n}", r.state[i].unpacked()))
+            }
+            if r.axes.count > 0 {
+                tensors.add(("part.${k}.axes", tensor(r.axes.map { f32(it) }, [r.axes.count])))
+            }
+            if r.chunks.count > 0 {
+                tensors.add(("part.${k}.chunks", tensor(r.chunks.map { f32(it) }, [r.chunks.count])))
+            }
+        }
+        let partial = "${path}.partial"
+        saveTensors(tensors, partial)?
+        fs.rename(partial, path)?
+        return Ok(())
+    }
+
+    // Takes back a run `save` wrote: the next step, on this cluster's
+    // nodes however many they are now and in however many groups, is the
+    // one the saved run would have taken. Nothing changes when the file
+    // has another number of parts.
+    internal fun resume(path: String): Result<Unit> {
+        let all = loadTensors(path)?
+        let count = all["parts"] ?? return Err(CheckpointError("${path} is not a checkpoint of a model in parts"))
+        if Int(count.toList()[0]) != parts {
+            return Err(CheckpointError("${path} has ${Int(count.toList()[0])} parts, and this run ${parts}"))
+        }
+        let saved = all["steps"] ?? return Err(CheckpointError("${path} has no step count"))
+        var found: List<Replica> = []
+        for k in 0..<parts {
+            var values: List<Shipment> = []
+            while true {
+                let t = all["part.${k}.value.${values.count}"] ?? break
+                values.add(ship(t))
+            }
+            if values.isEmpty {
+                return Err(CheckpointError("${path} has no parameters for part ${k}"))
+            }
+            var names: List<String> = []
+            var state: List<Shipment> = []
+            let prefix = "part.${k}.state."
+            for (name, t) in all {
+                if name.startsWith(prefix) {
+                    names.add(name.drop(prefix.byteCount))
+                    state.add(ship(t))
+                }
+            }
+            let axes = (all["part.${k}.axes"]?.toList() ?? []).map { Int(it) }
+            let chunks = (all["part.${k}.chunks"]?.toList() ?? []).map { Int(it) }
+            found.add(Replica(values, [], names, state, axes, chunks))
+        }
+        let c = saved.toList()
+        seeds = found
+        steps = Int(c[0]) * 16777216 + Int(c[1])
+        owners = []
+        backups = []
+        run = ""
+        return Ok(())
+    }
+}
+
+// The whole of each parameter from its shards: joined along the axis it
+// is split on, or the first shard's when every shard has all of it.
+fun joined(shards: List<Replica>): List<Tensor<f32>> {
+    var out: List<Tensor<f32>> = []
+    for i in 0..<shards[0].values.count {
+        let axis = if shards[0].axes.count > i { shards[0].axes[i] } else { -1 }
+        if axis < 0 {
+            out.add(shards[0].values[i].unpacked())
+            continue
+        }
+        var parts: List<Tensor<f32>> = []
+        for s in shards {
+            parts.add(s.values[i].unpacked())
+        }
+        out.add(joinAlong(parts, axis))
+    }
+    return out
+}
+
+// `parts` joined along `axis` (of rank 1 or 2).
+fun joinAlong(parts: List<Tensor<f32>>, axis: Int): Tensor<f32> {
+    var shape = parts[0].shape
+    var size = 0
+    for p in parts {
+        size += p.shape[axis]
+    }
+    shape[axis] = size
+    var values: List<f32> = []
+    if axis == 0 {
+        for p in parts {
+            values.addAll(p.toList())
+        }
+        return tensor(values, shape)
+    }
+    let rows = shape[0]
+    let lists = parts.map { it.toList() }
+    for r in 0..<rows {
+        for (j, p) in parts.indexed() {
+            let w = p.shape[1]
+            values.addAll(lists[j].slice(r * w, (r + 1) * w))
+        }
+    }
+    return tensor(values, shape)
+}
+
+// The rows of each of `groups` groups, and its share of the batch.
+fun groupRows(rows: Int, groups: Int): List<(Int, Int, f32)> =
+    splitRows(rows, groups).map { (it.0, it.1, f32(it.1 - it.0) / f32(rows)) }
+
+// The loss of the batch from each group's, weighted by rows.
+fun weightedLoss(results: List<PartResult>, parts: Int, part: Int, spans: List<(Int, Int, f32)>): f32 {
+    var loss = f32(0)
+    for (g, span) in spans.indexed() {
+        loss += results[g * parts + part].loss * span.2
+    }
+    return loss
+}
+
+// Trains a model split between `shards` shards on the nodes of `on` that
+// carry `label` (every live node when it is null), with an optimizer
+// built from `recipe` on each shard; with `replicas` above 1, that many
+// groups of shards each take a run of the batch's rows and add their
+// gradients up before stepping (data and tensor parallelism at once).
+// The model is built on each node by the block the step's caller writes,
+// with `ColumnLinear`, `RowLinear` and `ShardedAttention` layers; its
+// twin with `Linear` and `MultiHeadAttention` layers of the same seeds
+// takes the same steps.
+pub class TensorParallel(
+    pub on: Cluster,
+    pub shards: Int,
+    pub recipe: OptimizerRecipe,
+    pub label: String? = null,
+    pub attempts: Int = 3,
+    pub replicas: Int = 1,
+) {
+    let parts: Parts = Parts(on, shards, replicas, label, attempts, "tp", 1)
+
+    // Steps taken, counted across `resume`.
+    pub get steps: Int = parts.steps
+    // The node of each shard, group after group.
+    pub get placement: List<Node> = parts.owners
+    // The node that keeps a copy of each shard, group after group.
+    pub get backups: List<Node> = parts.backups
+    // Attempts taken again in the last step because a node was lost.
+    pub get lastRetried: Int = parts.lastRetried
+    // Shards that moved to their copy's node in the last step.
+    pub get lastMoved: Int = parts.lastMoved
+
+    // One step on the batch `x`, `y`, each group's rows sent whole to
+    // each of its shards: `run` sends a job to a node, typically
+    // `{ node, job -> on.run(node) { runShard(job, makeModel, lossOf) } }`.
+    // Gives the batch's loss.
+    pub fun step(x: Tensor<f32>, y: Tensor<f32>, run: shared (Node, PartJob) -> Result<PartResult, RemoteError>): Result<f32, TrainError> {
+        let rows = x.shape[0]
+        if y.shape[0] != rows or rows < replicas {
+            return Err(TrainError("${rows} rows of inputs and ${y.shape[0]} of targets for ${replicas} groups"))
+        }
+        let spans = groupRows(rows, replicas)
+        let xs = spans.map { shipRows(x, it.0, it.1) }
+        let ys = spans.map { shipRows(y, it.0, it.1) }
+        let results = parts.step(recipe, { _, g -> PartData(xs[g], ys[g], null, [], spans[g].2) }, run)?
+        return Ok(weightedLoss(results, shards, 0, spans))
+    }
+
+    // One step on `rows` rows of batch `batch`, which each shard loads
+    // (its group's rows) with the `data` function its block passes to
+    // `runShard`.
+    pub fun stepLoaded(batch: Int, rows: Int, run: shared (Node, PartJob) -> Result<PartResult, RemoteError>): Result<f32, TrainError> {
+        if rows < replicas {
+            return Err(TrainError("${rows} rows for ${replicas} groups"))
+        }
+        let none = Shipment([0], [])
+        let spans = groupRows(rows, replicas)
+        let results = parts.step(recipe, { _, g -> PartData(none, none, Rows(batch, spans[g].0, spans[g].1), [], spans[g].2) }, run)?
+        return Ok(weightedLoss(results, shards, 0, spans))
+    }
+
+    // The whole parameters, joined from the shards, in the order of the
+    // twin model's `parameters()`.
+    pub fun state(): Result<List<Tensor<f32>>, TrainError> = Ok(joined(parts.fetch()?))
+
+    // Writes the run to `path`: every shard's parameters and optimizer
+    // state, and the step count.
+    pub fun save(path: String): Result<Unit> = parts.save(path)
+
+    // Takes back a run `save` wrote, with the same number of shards, on
+    // any number of nodes and replicas.
+    pub fun resume(path: String): Result<Unit> = parts.resume(path)
+}
+
+// Trains a model cut into `stages` stages on the nodes of `on` that carry
+// `label`, each step's batch going through in `micro` micro-batches in
+// the order `schedule` gives, with an optimizer built from `recipe` on
+// each stage; with `replicas` above 1, that many pipelines each take a
+// run of the batch's rows and add their gradients up, stage by stage,
+// before stepping (data and pipeline parallelism at once); with `shards`
+// above 1, each stage is split between that many shards, built with
+// `ColumnLinear`, `RowLinear` and `ShardedAttention` layers (tensor
+// parallelism too). Stage `i` is built on its node by the block the
+// step's caller writes; the stages in order take the steps of the whole
+// model. With `chunks` above 1, the `stages` stages are virtual: each
+// node keeps `chunks` of them (stages `d`, `d + stages / chunks`, ...)
+// and runs them in interleaved 1F1B order, which needs a number of
+// micro-batches that is a multiple of `stages / chunks`.
+pub class PipelineParallel(
+    pub on: Cluster,
+    pub stages: Int,
+    pub recipe: OptimizerRecipe,
+    pub micro: Int = 4,
+    pub label: String? = null,
+    pub attempts: Int = 3,
+    pub replicas: Int = 1,
+    pub schedule: Schedule = Schedule.OneFOneB,
+    pub shards: Int = 1,
+    pub chunks: Int = 1,
+) {
+    // The nodes of one pipeline: a stage, or with `chunks`, `chunks`
+    // stages on each.
+    let devices: Int = if chunks > 0 and stages % chunks == 0 { stages / chunks } else { stages }
+    let parts: Parts = Parts(on, devices * shards, replicas, label, attempts, "pp", if schedule == Schedule.OneFOneB { 1 } else { 0 }, shards = shards, chunks = chunks)
+
+    // Steps taken, counted across `resume`.
+    pub get steps: Int = parts.steps
+    // The node of each stage, pipeline after pipeline.
+    pub get placement: List<Node> = parts.owners
+    // The node that keeps a copy of each stage, pipeline after pipeline.
+    pub get backups: List<Node> = parts.backups
+    // Attempts taken again in the last step because a node was lost.
+    pub get lastRetried: Int = parts.lastRetried
+    // Stages that moved to their copy's node in the last step.
+    pub get lastMoved: Int = parts.lastMoved
+    // How many copies of itself each stage of the first pipeline kept at
+    // once in the last step.
+    pub get lastCopies: List<Int> = parts.lastResults.take(devices * shards).map { it.copies }
+
+    // The ticks a step takes with this schedule on `micro` micro-batches,
+    // each pass of a stage over a micro-batch taking one, and the ticks
+    // each node is busy: the rest is the pipeline filling and draining.
+    pub fun timeline(): (Int, Int) = pipelineTicks(if schedule == Schedule.OneFOneB { 1 } else { 0 }, devices, chunks, micro)
+
+    // Why the settings cannot run, if they cannot.
+    fun unfit(rows: Int): String? {
+        if chunks < 1 or stages % chunks != 0 {
+            return "${stages} stages do not split into chunks of ${chunks} on each node"
+        }
+        if chunks > 1 and (shards > 1 or schedule != Schedule.OneFOneB) {
+            return "an interleaved pipeline runs in 1F1B order, with whole stages"
+        }
+        if chunks > 1 and min(micro, rows) % devices != 0 {
+            return "an interleaved pipeline of ${devices} nodes takes a multiple of ${devices} micro-batches, not ${min(micro, rows)}"
+        }
+        return null
+    }
+
+    // One step on the batch `x`, `y`: each pipeline's inputs go to its
+    // first stage, its targets to its last. `run` sends a job to a node,
+    // typically
+    // `{ node, job -> on.run(node) { runStage(job, makeStage, lossOf) } }`
+    // with `fun makeStage(i: Int): any Layer`. Gives the batch's loss.
+    pub fun step(x: Tensor<f32>, y: Tensor<f32>, run: shared (Node, PartJob) -> Result<PartResult, RemoteError>): Result<f32, TrainError> {
+        let rows = x.shape[0]
+        if y.shape[0] != rows or rows < replicas {
+            return Err(TrainError("${rows} rows of inputs and ${y.shape[0]} of targets for ${replicas} pipelines"))
+        }
+        let spans = groupRows(rows, replicas)
+        let wrong = unfit(spans[spans.count - 1].1 - spans[spans.count - 1].0)
+        if wrong != null {
+            return Err(TrainError(wrong))
+        }
+        let none = Shipment([0], [])
+        let last = devices - 1
+        let xs = spans.map { shipRows(x, it.0, it.1) }
+        let ys = spans.map { shipRows(y, it.0, it.1) }
+        let n = shards
+        let results = parts.step(recipe, { k, g -> PartData(if k / n == 0 { xs[g] } else { none }, if k / n == last { ys[g] } else { none }, null, bounds(spans[g].1 - spans[g].0), spans[g].2) }, run)?
+        return Ok(weightedLoss(results, devices * shards, last * shards, spans))
+    }
+
+    // One step on `rows` rows of batch `batch`, which the first and last
+    // stages load (their pipeline's rows) with the `data` function their
+    // block passes to `runStage`.
+    pub fun stepLoaded(batch: Int, rows: Int, run: shared (Node, PartJob) -> Result<PartResult, RemoteError>): Result<f32, TrainError> {
+        if rows < replicas {
+            return Err(TrainError("${rows} rows for ${replicas} pipelines"))
+        }
+        let none = Shipment([0], [])
+        let last = devices - 1
+        let spans = groupRows(rows, replicas)
+        let wrong = unfit(spans[spans.count - 1].1 - spans[spans.count - 1].0)
+        if wrong != null {
+            return Err(TrainError(wrong))
+        }
+        let n = shards
+        let results = parts.step(recipe, { k, g -> PartData(none, none, if k / n == 0 or k / n == last { Rows(batch, spans[g].0, spans[g].1) } else { null }, bounds(spans[g].1 - spans[g].0), spans[g].2) }, run)?
+        return Ok(weightedLoss(results, devices * shards, last * shards, spans))
+    }
+
+    // The micro-batches' bounds over `rows` rows.
+    fun bounds(rows: Int): List<Int> {
+        var out = [0]
+        for (a, b) in splitRows(rows, min(micro, rows)) {
+            out.add(b)
+        }
+        return out
+    }
+
+    // Every stage's parameters, stage after stage, in the order of the
+    // whole model's `parameters()`.
+    pub fun state(): Result<List<Tensor<f32>>, TrainError> {
+        let all = parts.fetch()?
+        var out: List<Tensor<f32>> = []
+        if chunks > 1 {
+            // Stage `c * devices + d` is chunk `c` of node `d`.
+            for stage in 0..<stages {
+                let r = all[stage % devices]
+                for (i, v) in r.values.indexed() {
+                    if r.chunks.count > i and r.chunks[i] == stage / devices {
+                        out.add(v.unpacked())
+                    }
+                }
+            }
+            return Ok(out)
+        }
+        for stage in 0..<stages {
+            out.addAll(joined(all.slice(stage * shards, (stage + 1) * shards)))
+        }
+        return Ok(out)
+    }
+
+    // Writes the run to `path`: every stage's parameters and optimizer
+    // state, and the step count.
+    pub fun save(path: String): Result<Unit> = parts.save(path)
+
+    // Takes back a run `save` wrote, with the same number of stages, on
+    // any number of nodes and pipelines.
+    pub fun resume(path: String): Result<Unit> = parts.resume(path)
+}

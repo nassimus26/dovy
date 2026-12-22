@@ -95,6 +95,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-polyfill"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cf2bce30dfe09ef0bfaef228b9d414faaf7e563035494d7fe092dba54b300f4"
+dependencies = [
+ "critical-section",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -176,6 +185,12 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 dependencies = [
  "allocator-api2",
 ]
+
+[[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "bytes"
@@ -524,6 +539,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -631,7 +652,7 @@ checksum = "aeda16ab4059c5fd2a83f2b9c9e9c981327b18aa8e3b313f7e6563799d4f093e"
 
 [[package]]
 name = "dovy_cli"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -639,6 +660,7 @@ dependencies = [
  "clap",
  "dovy_codegen",
  "dovy_codegen_cranelift",
+ "dovy_codegen_gpu",
  "dovy_codegen_llvm",
  "dovy_hir",
  "dovy_interp",
@@ -646,6 +668,7 @@ dependencies = [
  "dovy_pkg",
  "dovy_syntax",
  "flate2",
+ "libc",
  "object",
  "serde_json",
  "tempfile",
@@ -655,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_codegen"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "dovy_mir",
  "target-lexicon",
@@ -663,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_codegen_cranelift"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -678,8 +701,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dovy_codegen_gpu"
+version = "0.4.0"
+dependencies = [
+ "dovy_mir",
+]
+
+[[package]]
 name = "dovy_codegen_llvm"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "dovy_codegen",
  "dovy_mir",
@@ -690,14 +720,14 @@ dependencies = [
 
 [[package]]
 name = "dovy_hir"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "dovy_syntax",
 ]
 
 [[package]]
 name = "dovy_interp"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "dovy_hir",
  "dovy_mir",
@@ -706,15 +736,17 @@ dependencies = [
 
 [[package]]
 name = "dovy_mir"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "dovy_hir",
  "dovy_syntax",
+ "postcard",
+ "serde",
 ]
 
 [[package]]
 name = "dovy_pkg"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "gix",
@@ -727,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_syntax"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "expect-test",
  "logos",
@@ -1802,6 +1834,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hash32"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0c35f58762feb77d74ebe43bdbc3210f09be9fe6742234d573bacc26ed92b67"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1829,6 +1870,20 @@ dependencies = [
  "foldhash",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "heapless"
+version = "0.7.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdc6457c0eb62c71aac4bc17216026d8410337c4126773b9c5daba343f17964f"
+dependencies = [
+ "atomic-polyfill",
+ "hash32",
+ "rustc_version",
+ "serde",
+ "spin",
+ "stable_deref_trait",
 ]
 
 [[package]]
@@ -2452,6 +2507,7 @@ dependencies = [
  "cobs",
  "embedded-io 0.4.0",
  "embedded-io 0.6.1",
+ "heapless",
  "serde",
 ]
 
@@ -2991,6 +3047,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api 0.4.14",
 ]
 
 [[package]]

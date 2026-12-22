@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The `dovy-db` command: a Dovy-DB server that PostgreSQL clients connect
+# to, alone or as a node of a cluster (`dovy run --release db/node --
+# --data DIR`). The image ghcr.io/nassimus26/dovy-db runs it.
+[package]
+name = "dovy-db"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_cluster = { path = "../cluster" }
+dovydb_server = { path = "../server" }

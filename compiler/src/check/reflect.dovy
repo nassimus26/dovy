@@ -5,7 +5,7 @@
 
 import syntax.{Kind, Tree}
 import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, U64}
-import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST}
+import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM}
 
 // Where an expansion was asked for: what reflection may see from there.
 internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
@@ -21,6 +21,9 @@ internal const META_TYPE: Int = 0           // owner: the type
 internal const META_FIELD: Int = 1          // a field of owner: adt, index
 internal const META_VARIANT: Int = 2        // a variant of owner: adt, index
 internal const META_VARIANT_FIELD: Int = 3  // a field of a variant: adt, variant, index
+internal const META_TRAIT: Int = 4          // a trait owner implements: adt is the trait
+internal const META_METHOD: Int = 5         // a method of owner: adt is the function
+internal const META_PARAM: Int = 6          // a parameter: adt is the function, index
 
 internal value Meta(internal kind: Int, internal owner: Type, internal adt: Int, internal index: Int, internal variant: Int)
 
@@ -108,7 +111,7 @@ extend BodyCk {
                 return null
             }
             let name = tree.textOf(nameN)
-            if name != "inner" and name != "type" {
+            if name != "inner" and name != "type" and name != "supertype" and name != "returnType" {
                 return null
             }
             let base = tree.firstNode(node)
@@ -119,6 +122,16 @@ extend BodyCk {
             if m.kind == META_TYPE and name == "inner" {
                 let t = self.innerType(m.owner) ?? return null
                 return Meta(META_TYPE, t, -1, 0, 0)
+            }
+            if m.kind == META_TYPE and name == "supertype" {
+                let t = self.supertypeOf(m.owner) ?? return null
+                return Meta(META_TYPE, t, -1, 0, 0)
+            }
+            if m.kind == META_METHOD and name == "returnType" {
+                return Meta(META_TYPE, types.subst(program.funcs[m.adt].ret, self.ownerSubst(m.owner)), -1, 0, 0)
+            }
+            if m.kind == META_PARAM and name == "type" {
+                return Meta(META_TYPE, self.paramTy(m.owner, m.adt, m.index), -1, 0, 0)
             }
             if m.kind == META_FIELD and name == "type" {
                 return Meta(META_TYPE, self.reflectedFieldTy(m.owner, m.adt, m.index), -1, 0, 0)
@@ -180,6 +193,73 @@ extend BodyCk {
             i += 1
         }
         return out
+    }
+
+    // The superclass of `t`, with `t`'s type arguments put in.
+    internal fun supertypeOf(t: Type): Type? {
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return null
+        }
+        let parent = program.adts[adt].parent ?? return null
+        return types.subst(parent, self.ownerSubst(t))
+    }
+
+    internal fun paramTy(owner: Type, f: Int, index: Int): Type =
+        types.subst(program.funcs[f].params[index].ty, self.ownerSubst(owner))
+
+    // The parameters of `f` that a caller writes: not the hidden ones the
+    // compiler fills (a call's site, a component's own).
+    internal fun reflectedParams(owner: Type, f: Int): List<Meta> {
+        var out: List<Meta> = []
+        var i = 0
+        while i < program.funcs[f].params.count {
+            let p = program.funcs[f].params[i]
+            let view = p.fallback >= 0 and program.funcs[p.fallback].name.startsWith("__noView")
+            if p.name != SITE_PARAM and not view {
+                out.add(Meta(META_PARAM, owner, f, i, 0))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // The methods and static functions written in the body of `t`'s
+    // type, in the order they are written, that reflection sees: not
+    // those the compiler generates, such as `show`.
+    internal fun reflectedMethods(t: Type): List<Meta> {
+        var out: List<Meta> = []
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return out
+        }
+        let site = self.reflectSite()
+        var found: List<Int> = []
+        for name in ck.cx.memberNames(adt) {
+            let m = ck.cx.member(adt, name) ?? continue
+            if m.kind != MEMBER_METHOD and m.kind != MEMBER_STATIC {
+                continue
+            }
+            let fd = program.funcs[m.id]
+            let own = fd.owner == adt and (fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod or fd.kind == FuncKind.Static)
+            if name.startsWith("__") or not own or ck.cx.source(m.id).kind != SOURCE_FUN {
+                continue
+            }
+            if self.reflectionSees(site, adt, name) {
+                found.add(m.id)
+            }
+        }
+        found.sort()
+        for f in found {
+            out.add(Meta(META_METHOD, t, f, 0, 0))
+        }
+        return out
+    }
+
+    // A method's own name, without its type's.
+    internal fun methodName(f: Int): String {
+        let parts = program.funcs[f].name.split(".")
+        return parts[parts.count - 1]
     }
 
     internal fun variantFieldTy(owner: Type, adt: Int, variant: Int, index: Int): Type {
@@ -253,8 +333,18 @@ extend BodyCk {
             return null
         }
         let name = tree.textOf(nameN)
+        // `T.constructor.params`, the same as `T.constructor`.
+        if name == "params" and tree.kinds[base] == Kind.FIELD_EXPR {
+            let inner = tree.child(base, Kind.NAME_REF)
+            if inner >= 0 and tree.textOf(inner) == "constructor" {
+                return self.metaList(base)
+            }
+        }
         let meta = self.metaOf(base) ?? return null
         var out: List<Meta> = []
+        if meta.kind == META_METHOD and name == "params" {
+            return self.reflectedParams(meta.owner, meta.adt)
+        }
         if meta.kind == META_VARIANT and name == "fields" {
             var i = 0
             while i < program.adts[meta.adt].variants[meta.index].fields.count {
@@ -269,6 +359,30 @@ extend BodyCk {
         let t = meta.owner
         if name == "fields" {
             return self.reflectedFields(t)
+        }
+        if name == "methods" {
+            return self.reflectedMethods(t)
+        }
+        if name == "constructor" {
+            let adt = types.adtOf(t)
+            if adt < 0 or program.adts[adt].kind == AdtKind.Enum or self.tupleArity(t) >= 0 or program.adts[adt].ctor < 0 {
+                return out
+            }
+            return self.reflectedParams(t, program.adts[adt].ctor)
+        }
+        if name == "traits" {
+            let adt = types.adtOf(t)
+            if adt < 0 {
+                return out
+            }
+            var seen: List<Int> = []
+            for i in program.adts[adt].impls {
+                if not seen.contains(i.traitRef.id) {
+                    seen.add(i.traitRef.id)
+                    out.add(Meta(META_TRAIT, t, i.traitRef.id, 0, 0))
+                }
+            }
+            return out
         }
         if name == "variants" {
             let adt = types.adtOf(t)
@@ -358,11 +472,20 @@ extend BodyCk {
             if name == "kind" {
                 return self.typeKind(t, start, end)
             }
-            if name == "constructor" or name == "methods" or name == "traits" or name == "supertype" {
-                notYetSaid(nameAt, tree.ends[nameN], "reflection's `$name`")
+            if name == "isNullable" {
+                return self.boolExpr(t.kind == TypeKind.Nullable or t.kind == TypeKind.Null, start, end)
+            }
+            if name == "isResult" {
+                return self.boolExpr(types.resultOf(t) != null, start, end)
+            }
+            if name == "hasSupertype" {
+                return self.boolExpr(self.supertypeOf(t) != null, start, end)
+            }
+            if name == "supertype" {
+                error(nameAt, "`${show(t)}` has no superclass", tree.ends[nameN], "ask first with `comptime if T.hasSupertype`")
                 return errorExpr(start, end)
             }
-            error(nameAt, "a type has no `$name` at compile time (here `${show(t)}`)", help = "a type gives `name`, `qualifiedName`, `kind`, `fields`, `variants`, `typeArgs` and `inner`")
+            error(nameAt, "a type has no `$name` at compile time (here `${show(t)}`)", help = "a type gives `name`, `qualifiedName`, `kind`, `fields`, `constructor`, `methods`, `variants`, `traits`, `supertype`, `hasSupertype`, `typeArgs` and `inner`")
             return errorExpr(start, end)
         }
         if k == META_FIELD {
@@ -400,7 +523,48 @@ extend BodyCk {
                 notYetSaid(nameAt, tree.ends[nameN], "reflection's `$name`")
                 return errorExpr(start, end)
             }
-            error(nameAt, "a field has no `$name` at compile time", help = "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)`")
+            error(nameAt, "a field has no `$name` at compile time", help = "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)` and set it with `x.set(field, value)`")
+            return errorExpr(start, end)
+        }
+        if k == META_TRAIT {
+            if name == "name" {
+                return self.strExpr(program.traits[meta.adt].name, start, end)
+            }
+            error(nameAt, "a trait has no `$name` at compile time", help = "a trait gives `name`, and `annotation<A>()`")
+            return errorExpr(start, end)
+        }
+        if k == META_METHOD {
+            let fk = program.funcs[meta.adt].kind
+            if name == "name" {
+                return self.strExpr(self.methodName(meta.adt), start, end)
+            }
+            if name == "isMut" {
+                return self.boolExpr(fk == FuncKind.MutMethod, start, end)
+            }
+            if name == "isStatic" {
+                return self.boolExpr(fk == FuncKind.Static, start, end)
+            }
+            error(nameAt, "a method has no `$name` at compile time", help = "a method gives `name`, `params`, `returnType`, `isMut` and `isStatic`; call it with `x.call(method, args...)`")
+            return errorExpr(start, end)
+        }
+        if k == META_PARAM {
+            let p = program.funcs[meta.adt].params[meta.index]
+            if name == "name" {
+                return self.strExpr(p.name, start, end)
+            }
+            if name == "hasDefault" {
+                return self.boolExpr(p.fallback >= 0, start, end)
+            }
+            if name == "isInout" {
+                return self.boolExpr(p.isInout, start, end)
+            }
+            if name == "isLazy" {
+                return self.boolExpr(p.isLazy, start, end)
+            }
+            if name == "isVariadic" {
+                return self.boolExpr(p.variadic, start, end)
+            }
+            error(nameAt, "a parameter has no `$name` at compile time", help = "a parameter gives `name`, `type`, `hasDefault`, `isInout`, `isLazy` and `isVariadic`")
             return errorExpr(start, end)
         }
         if k == META_VARIANT {
@@ -509,19 +673,31 @@ extend BodyCk {
             return false
         }
         let meta = self.metaOf(base) ?? return false
-        annField = -1
-        annVariant = -1
+        annIndex = 0
         if meta.kind == META_TYPE {
-            annAdt = types.adtOf(meta.owner)
-            if annAdt < 0 {
+            annOn = ON_ADT
+            annOwner = types.adtOf(meta.owner)
+            if annOwner < 0 {
                 return false
             }
         } else if meta.kind == META_FIELD {
-            annAdt = meta.adt
-            annField = meta.index
+            annOn = ON_FIELD
+            annOwner = meta.adt
+            annIndex = meta.index
         } else if meta.kind == META_VARIANT {
-            annAdt = meta.adt
-            annVariant = meta.index
+            annOn = ON_VARIANT
+            annOwner = meta.adt
+            annIndex = meta.index
+        } else if meta.kind == META_METHOD {
+            annOn = ON_FUNC
+            annOwner = meta.adt
+        } else if meta.kind == META_PARAM {
+            annOn = ON_PARAM
+            annOwner = meta.adt
+            annIndex = meta.index
+        } else if meta.kind == META_TRAIT {
+            annOn = ON_TRAIT
+            annOwner = meta.adt
         } else {
             return false
         }
@@ -561,7 +737,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         let nullable = types.nullable(UNIT)
-        if ck.cx.annotationArgs(annAdt, annField, annVariant, annId) != null {
+        if ck.cx.annotationArgsOn(annOn, annOwner, annIndex, annId) != null {
             let unit = alloc(E_LIT, UNIT, start, end)
             unit.lit = UNIT_LIT
             let u = body.exprs.count - 1
@@ -614,7 +790,7 @@ extend BodyCk {
         // A nullable parameter stays as it is: `T?`, not `T??`.
         let already = t.kind == TypeKind.Nullable
         let nullable = if already then t else types.nullable(t)
-        let args = ck.cx.annotationArgs(annAdt, annField, annVariant, annId)
+        let args = ck.cx.annotationArgsOn(annOn, annOwner, annIndex, annId)
         if args != null and k < args.count and args[k] >= 0 {
             let c = alloc(E_CALL, t, start, end)
             c.a = args[k]
@@ -657,14 +833,13 @@ extend BodyCk {
             if name == "annotation" {
                 return self.reflectAnnotation(call, start, end)
             }
-            if meta.kind == META_FIELD and name == "call" {
-                notYetSaid(nameAt, tree.ends[nameN], "reflection's `$name`")
-                return errorExpr(start, end)
+            if (name == "error" or name == "warning") and not (meta.kind == META_TYPE and types.adtOf(meta.owner) < 0) {
+                return self.declDiagnostic(meta, name, args, start, end)
             }
             error(nameAt, "`$name` cannot be called on what reflection gives")
             return errorExpr(start, end)
         }
-        if name != "get" and name != "set" and name != "isVariant" {
+        if name != "get" and name != "set" and name != "isVariant" and name != "call" {
             return -2
         }
         if args.count == 0 {
@@ -675,6 +850,12 @@ extend BodyCk {
             return -2
         }
         let fm = self.metaOf(first) ?? return -2
+        if fm.kind == META_METHOD and name == "call" {
+            return self.reflectMethodCall(base, fm, args.drop(1), start, end)
+        }
+        if name == "call" {
+            return -2
+        }
         if fm.kind == META_VARIANT and name == "isVariant" {
             return self.reflectIsVariant(base, fm, start, end)
         }
@@ -685,8 +866,7 @@ extend BodyCk {
             return -2
         }
         if name == "set" {
-            notYetSaid(nameAt, tree.ends[nameN], "reflection's `set`")
-            return errorExpr(start, end)
+            return self.reflectSet(base, fm, args, start, end)
         }
         if args.count != 1 {
             error(start, "`get` takes the field only", end)
@@ -697,13 +877,234 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if rt != fm.owner {
-            error(body.exprs[recv].start, "this field belongs to `${show(fm.owner)}`, and this is ${articled("`${show(rt)}`")}", body.exprs[recv].end, "read a field from the type it was listed from")
+            error(body.exprs[recv].start, "this field belongs to `${show(fm.owner)}`, and this is ${articled(show(rt))}", body.exprs[recv].end, "read a field from the type it was listed from")
             return errorExpr(start, end)
         }
         let e = alloc(E_FIELD, self.reflectedFieldTy(fm.owner, fm.adt, fm.index), start, end)
         e.a = recv
         e.b = fm.index
         return body.exprs.count - 1
+    }
+
+    // Whether this body is an expansion of an annotation's check (13.9).
+    internal fun inCheck(): Bool {
+        let x = ck.expansions[func] ?? return false
+        return ck.cx.isCheckTemplate(x.template)
+    }
+
+    // In an annotation's check, a parameter of the annotation reads the
+    // argument of the use being checked: the function that computes it,
+    // or -1.
+    internal fun checkArgOf(name: String): Int {
+        let x = ck.expansions[func] ?? return -1
+        if not ck.cx.isCheckTemplate(x.template) or x.bindings.count == 0 {
+            return -1
+        }
+        let adt = types.adtOf(x.bindings[0].ty)
+        if adt < 0 {
+            return -1
+        }
+        return ck.cx.checkArg(x.template, adt, name)
+    }
+
+    // The text of a string expression, computed now; null when it cannot
+    // be, such as text read from a variable.
+    internal fun compileTimeText(e: Int): String? {
+        if ty(e) != STR {
+            return null
+        }
+        self.ensureCalled()
+        var isConst: Map<Int, Bool> = [:]
+        var f = 0
+        while f < program.funcs.count {
+            if ck.cx.source(f).kind == SOURCE_CONST {
+                isConst[f] = true
+            }
+            f += 1
+        }
+        let before = ck.bodies[func]
+        ck.bodies[func] = body
+        let it = Interp(ck)
+        it.isConst = isConst
+        let why = it.evalIn(func, e)
+        if before != null {
+            ck.bodies[func] = before
+        } else {
+            ck.bodies.remove(func)
+        }
+        if why != null or it.returned.kind != V_STR {
+            return null
+        }
+        return it.returned.text
+    }
+
+    // The child of `node`, of one of the kinds `kinds`, named `name`, or -1.
+    internal fun namedWithin(tr: Tree, node: Int, kinds: List<Kind>, name: String): Int {
+        var at = node + 1
+        while at < tr.afters[node] {
+            if not tr.isToken(at) and kinds.contains(tr.kinds[at]) {
+                let n = tr.child(at, Kind.NAME)
+                if n >= 0 and tr.textOf(n) == name {
+                    return n
+                }
+            }
+            at += 1
+        }
+        return -1
+    }
+
+    // Where the declaration reflection gives is written, its name: the
+    // file, then the start and the end; null when not known.
+    internal fun declLocation(m: Meta): List<Int>? {
+        var src = FuncSource(SOURCE_NONE, -1, tree, -1)
+        var kinds: List<Kind> = []
+        var name = ""
+        if m.kind == META_TYPE or m.kind == META_FIELD or m.kind == META_VARIANT or m.kind == META_VARIANT_FIELD {
+            let adt = if m.kind == META_TYPE then types.adtOf(m.owner) else m.adt
+            if adt < 0 or program.adts[adt].ctor < 0 {
+                return null
+            }
+            src = ck.cx.source(program.adts[adt].ctor)
+            if m.kind == META_FIELD {
+                kinds = [Kind.FIELD, Kind.BODY_FIELD]
+                name = program.adts[adt].fields[m.index].name
+            } else if m.kind == META_VARIANT {
+                kinds = [Kind.VARIANT]
+                name = program.adts[adt].variants[m.index].name
+            } else if m.kind == META_VARIANT_FIELD {
+                kinds = [Kind.VARIANT]
+                name = program.adts[adt].variants[m.variant].name
+            }
+        } else if m.kind == META_METHOD {
+            src = ck.cx.source(m.adt)
+        } else if m.kind == META_PARAM {
+            let fd = program.funcs[m.adt]
+            name = fd.params[m.index].name
+            if fd.kind == FuncKind.Ctor {
+                src = ck.cx.source(m.adt)
+                kinds = [Kind.FIELD]
+            } else {
+                src = ck.cx.source(m.adt)
+                kinds = [Kind.PARAM]
+            }
+        } else {
+            return null
+        }
+        if src.node < 0 or (src.kind != SOURCE_CTOR and src.kind != SOURCE_FUN) {
+            return null
+        }
+        let tr = src.tree
+        var at = if name != "" then self.namedWithin(tr, src.node, kinds, name) else -1
+        if at < 0 {
+            at = tr.child(src.node, Kind.NAME)
+        }
+        if at < 0 {
+            return null
+        }
+        return [src.file, tr.starts[at], tr.ends[at]]
+    }
+
+    // `target.error(message)` and `field.warning(message)` in an
+    // annotation's check (13.9): a diagnostic at the declaration, with
+    // text the compiler knows.
+    internal fun declDiagnostic(m: Meta, name: String, args: List<Int>, start: Int, end: Int): Int {
+        let arg = if args.count == 1 then argExpr(args[0]) else -1
+        if arg < 0 {
+            error(start, "`$name` takes the message", end, "write `decl.$name(\"...\")`")
+            return errorExpr(start, end)
+        }
+        let e = expr(arg, want(STR))
+        let text = self.knownText(e) ?? self.compileTimeText(e) ?? {
+            error(start, "`$name` takes text the compiler knows", end, "write a string, with reflection such as `\${f.name}` inside")
+            return errorExpr(start, end)
+        }
+        let at = self.declLocation(m) ?? [file, start, end]
+        if name == "warning" {
+            var dup = false
+            for w in program.warnings {
+                if w.file == at[0] and w.start == at[1] and w.message == text {
+                    dup = true
+                }
+            }
+            if not dup {
+                program.warnings.add(Problem(at[0], at[1], at[2], text))
+            }
+        } else {
+            let d = BodyError(at[0], at[1], text, at[2])
+            if ck.cx.inGenerated or self.inCheck() {
+                var dup = false
+                for o in ck.held {
+                    if o.file == d.file and o.start == d.start and o.message == d.message {
+                        dup = true
+                    }
+                }
+                if not dup {
+                    ck.held.add(d)
+                }
+            } else {
+                ck.errors.add(d)
+            }
+        }
+        let u = alloc(E_LIT, UNIT, start, end)
+        u.lit = UNIT_LIT
+        return body.exprs.count - 1
+    }
+
+    // `x.set(field, value)`: the field assigned, as `x.field = value`
+    // would be, with the same checks.
+    internal fun reflectSet(base: Int, fm: Meta, args: List<Int>, start: Int, end: Int): Int {
+        let valueN = if args.count == 2 then argExpr(args[1]) else -1
+        if valueN < 0 {
+            error(start, "`set` takes the field and its value", end, "write `x.set(field, value)`")
+            return errorExpr(start, end)
+        }
+        let recv = expr(base, hintOf(fm.owner))
+        let rt = ty(recv)
+        if rt.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if rt != fm.owner {
+            error(body.exprs[recv].start, "this field belongs to `${show(fm.owner)}`, and this is ${articled(show(rt))}", body.exprs[recv].end, "set a field on the type it was listed from")
+            return errorExpr(start, end)
+        }
+        let t = self.reflectedFieldTy(fm.owner, fm.adt, fm.index)
+        let f = alloc(E_FIELD, t, start, end)
+        f.a = recv
+        f.b = fm.index
+        let target = body.exprs.count - 1
+        let ok = checkAssignable(target)
+        let value = expr(valueN, want(t))
+        if not ok {
+            return errorExpr(start, end)
+        }
+        let b = alloc(E_BLOCK, UNIT, start, end)
+        b.stmts = [Stmt(S_ASSIGN, target, value, -1)]
+        b.a = -1
+        return body.exprs.count - 1
+    }
+
+    // `x.call(method, args...)`: the method called on `x`, checked as
+    // `x.method(args...)` would be; a static function is called on the
+    // type.
+    internal fun reflectMethodCall(base: Int, m: Meta, args: List<Int>, start: Int, end: Int): Int {
+        let recv = expr(base, hintOf(m.owner))
+        let rt = ty(recv)
+        if rt.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if rt != m.owner {
+            error(body.exprs[recv].start, "this method belongs to `${show(m.owner)}`, and this is ${articled(show(rt))}", body.exprs[recv].end, "call a method on the type it was listed from")
+            return errorExpr(start, end)
+        }
+        let fk = program.funcs[m.adt].kind
+        if fk == FuncKind.MutMethod {
+            let why = changeable(recv, m.adt)
+            if why != null {
+                error(start, "`${self.methodName(m.adt)}` is a `mut fun`: $why", end, whyHelp)
+            }
+        }
+        let receiver = if fk == FuncKind.Static then -1 else recv
+        return finishCall(m.adt, receiver, args, start, end, INFER)
     }
 
     // The receiver of a reflective call on an enum value, checked to be
@@ -715,7 +1116,7 @@ extend BodyCk {
             return -1
         }
         if rt != owner {
-            error(body.exprs[recv].start, "this variant belongs to `${show(owner)}`, and this is ${articled("`${show(rt)}`")}", body.exprs[recv].end, "ask about a variant of the type it was listed from")
+            error(body.exprs[recv].start, "this variant belongs to `${show(owner)}`, and this is ${articled(show(rt))}", body.exprs[recv].end, "ask about a variant of the type it was listed from")
             return -1
         }
         return recv
@@ -826,7 +1227,7 @@ extend BodyCk {
             return notYetAt(start, end, "this form of `comptime for`")
         }
         let items = self.metaList(list) ?? {
-            errorAt(list, "`comptime for` goes over what reflection lists", "use `T.fields`, `T.variants` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`")
+            errorAt(list, "`comptime for` goes over what reflection lists", "use `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`")
             return errorExpr(start, end)
         }
         var stmts: List<Stmt> = []
@@ -843,6 +1244,8 @@ extend BodyCk {
                 t = self.reflectedFieldTy(m.owner, m.adt, m.index)
             } else if m.kind == META_VARIANT_FIELD {
                 t = self.variantFieldTy(m.owner, m.adt, m.variant, m.index)
+            } else if m.kind == META_PARAM {
+                t = self.paramTy(m.owner, m.adt, m.index)
             }
             metaTypes.add(MetaType(name, t, isField))
             let e = block(blk, DISCARD)
@@ -1390,7 +1793,7 @@ extend BodyCk {
         }
         let targs = types.argsOf(t)
         let def = program.adts[adt]
-        if def.kind == AdtKind.Enum or self.tupleArity(t) >= 0 {
+        if def.kind == AdtKind.Enum {
             error(start, "`${show(t)}` has no constructor to call", end, "`construct` makes a value or a class")
             return errorExpr(start, end)
         }

@@ -56,7 +56,7 @@ const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
 
 // The functions `builtinCall` knows besides the conversions: any other
 // name it is given is unknown.
-const BUILTIN_CALLS: List<String> = ["compileError", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
+const BUILTIN_CALLS: List<String> = ["compileError", "assertCompiles", "assertCompileError", "assertCompileWarning", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
 // Something wrong in a body: its file, where it starts, and the message;
@@ -89,6 +89,10 @@ pub class Checker(pub cx: Collected) {
     internal var checked: List<Int> = []
     internal var retState: List<Int> = []
     pub var bodies: Map<Int, Body> = [:]
+    // The ambient types each function requires of its callers, as the
+    // checks of Dovy-UI infer them (30.11): the type's name and the
+    // smallest name of a function that reads it, for editors to show.
+    pub var ambientRequires: Map<Int, List<(String, String)>> = [:]
     // What `dovy check --effects NAME` asked for, once the lock proofs ran.
     pub var effectsReport: String? = null
     // Why a body could not be checked by this compiler yet.
@@ -97,6 +101,8 @@ pub class Checker(pub cx: Collected) {
     internal var autoShardMarked: Set<Int>? = null
     // The `@CallSite` parameters (13.2), once found: `func * 4096 + index`.
     internal var callSiteParams: Set<Int>? = null
+    // The `@FunctionName` parameters (13.2), once found: `func * 4096 + index`.
+    internal var functionNameParams: Set<Int>? = null
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -478,6 +484,8 @@ pub class Checker(pub cx: Collected) {
         let outerTrait = cx.inTrait()
         cx.setInTrait(if program.funcs[f].kind == FuncKind.Member then program.funcs[f].owner else -1)
         cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
+        let outerCode = cx.inGeneratedCode
+        cx.inGeneratedCode = cx.generatedAt(f, false) >= 0
         cx.inTestBody = cx.source(f).kind == SOURCE_TEST
         let errorsBefore = errors.count
         // This body's errors, apart from those of bodies it makes check,
@@ -487,6 +495,7 @@ pub class Checker(pub cx: Collected) {
         let body = ck.run()
         bodyStart = outerStart
         cx.inGenerated = outerGenerated
+        cx.inGeneratedCode = outerCode
         cx.inTestBody = outerTest
         cx.setInTrait(outerTrait)
         // Generated code has the position of what asked for it.
@@ -903,6 +912,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // its count among the calls of the same function before it (30.2).
     internal var declNode: Int = -1
     internal var siteCounts: Map<Int, Int>? = null
+    // The calls of this body made again by each turn of a loop, outside
+    // any `key(...) { }` inside it, by where they start (30.11).
+    internal var loopCalls: Set<Int>? = null
     // The type whose members are in scope, or -1.
     internal var selfAdt: Int = -1
     // The trait whose members are in scope, or -1.
@@ -978,9 +990,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var unwrapped: Map<Int, String> = [:]
     internal var forLoaded: List<String>? = null
     // What `annotationCall` read.
-    internal var annAdt: Int = -1
-    internal var annField: Int = -1
-    internal var annVariant: Int = -1
+    internal var annOn: Int = -1
+    internal var annOwner: Int = -1
+    internal var annIndex: Int = 0
     internal var annId: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
@@ -1192,7 +1204,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun ancestor(ty: Type, owner: Int): Type? {
         var t = ty
         while true {
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if adt < 0 {
                 return null
             }
@@ -1382,7 +1394,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         def.ret = t
         if t != ERROR and not self.shareable(t, []) {
-            errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", "use a value type or a `shared class`")
+            let help = self.shareHelp(t, "use a value type or a `shared class`")
+            errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", help)
         }
     }
 
@@ -2612,6 +2625,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun forLoop(node: Int): Int {
+        // In an annotation's check (13.9), a loop over what reflection
+        // lists is unrolled, as `comptime for`.
+        if self.inCheck() {
+            var head = -1
+            var seen = 0
+            for n in tree.nodes(node) {
+                if tree.kinds[n] != Kind.LABEL {
+                    seen += 1
+                    if seen == 2 {
+                        head = n
+                    }
+                }
+            }
+            if head >= 0 and self.metaList(head) != null {
+                return self.comptimeFor(node, tree.starts[node], tree.ends[node])
+            }
+        }
         forPat = -1
         forLoaded = null
         self.readLabel(node)
@@ -3278,7 +3308,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == TypeKind.Adt or k == TypeKind.App {
             // Every declared type gets `show` (chapter 2.14), unless it
             // writes one of another signature.
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             let m = if adt >= 0 then ck.cx.member(adt, "show") else null
             if m != null and m.kind == MEMBER_METHOD {
                 let def = program.funcs[m.id]
@@ -3330,6 +3360,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let name = tree.textOf(node)
         if self.metaOf(node) != null {
             return self.metaAsValue(node)
+        }
+        let checkArg = self.checkArgOf(name)
+        if checkArg >= 0 {
+            let c = alloc(E_CALL, program.funcs[checkArg].ret, start, end)
+            c.a = checkArg
+            c.b = -1
+            return body.exprs.count - 1
         }
         let l = lookupLocal(name)
         if l >= 0 {
@@ -4373,7 +4410,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if op >= B_LT and op <= B_GE {
             ok = k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str
         } else {
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if adt >= 0 and program.adts[adt].kind == AdtKind.Class {
                 ok = true
             } else if adt >= 0 {
@@ -4414,6 +4451,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // --------------------------------------------------- if and return
 
     internal fun ifExpr(node: Int, expect: Expect): Int {
+        // In an annotation's check (13.9), the compiler takes the branch.
+        if self.inCheck() {
+            return self.comptimeIf(node, expect)
+        }
         let parts = tree.nodes(node)
         if parts.count == 0 {
             return errorAtNode(node)
@@ -5980,6 +6021,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return body.exprs.count - 1
             }
         }
+        if name == "assertCompiles" or name == "assertCompileError" or name == "assertCompileWarning" {
+            return self.compileAssertion(name, args, start, end)
+        }
         var exprs: List<Int> = []
         for a in args {
             if (tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0) and (BUILTIN_CALLS.contains(name) or CONVERSIONS.contains(name)) {
@@ -6052,7 +6096,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if name == "__tag" and (generated or ck.cx.inStd(file)) and exprs.count > 0 {
             let e = expr(exprs[0], INFER)
             let t = ty(e)
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if (adt < 0 or program.adts[adt].kind != AdtKind.Enum) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
                 error(start, "`__tag` takes an enum", end)
                 return errorExpr(start, end)
@@ -6065,7 +6109,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if name == "__address" and (inPrelude or ck.cx.inStd(file)) and exprs.count > 0 {
             let e = expr(exprs[0], INFER)
             let t = ty(e)
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if (adt < 0 or (program.adts[adt].kind != AdtKind.Class and adt != preludeAdt("List"))) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
                 error(start, "`__address` takes a class instance", end)
                 return errorExpr(start, end)
@@ -7406,6 +7450,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         cVarargs = self.cVariadic(f)
         var written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
+        written = self.fillFunctionNames(f, written, start, end)
         written = self.fillCallSites(f, written, start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
             let root = self.rootLocal(receiver)
@@ -7612,6 +7657,89 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
+    // A `@FunctionName` parameter left out of a call gets the qualified
+    // name of the function its previous argument names (13.2), as a
+    // wrapping annotation sees it in `target.qualifiedName`; an argument
+    // that names no function is an error.
+    internal fun fillFunctionNames(f: Int, written: Written, start: Int, end: Int): Written {
+        var named = ck.functionNameParams
+        if named == null {
+            var found: Set<Int> = []
+            for u in program.annotations {
+                if u.on == ON_PARAM {
+                    let def = program.annotationDefs[u.ann]
+                    if def.builtin and def.name == "FunctionName" {
+                        found.add(u.id * 4096 + u.index)
+                    }
+                }
+            }
+            ck.functionNameParams = found
+            named = found
+        }
+        let set = named ?? return written
+        if set.isEmpty {
+            return written
+        }
+        var items = written.items
+        var places = written.places
+        var i = 1
+        while i < program.funcs[f].params.count {
+            if places.contains(i) or not set.contains(f * 4096 + i) {
+                i += 1
+                continue
+            }
+            var fn = -1
+            var k = 0
+            while k < places.count {
+                if places[k] == i - 1 {
+                    fn = namedFunction(items[k])
+                }
+                k += 1
+            }
+            var text = ""
+            if fn >= 0 {
+                var name = program.funcs[fn].name
+                if name.endsWith("\$body") {
+                    name = name.take(name.byteCount - 5)
+                }
+                let pkg = ck.cx.pkgName(ck.cx.pkgOf(ck.cx.source(fn).file))
+                text = if pkg == "" then name else "$pkg.$name"
+            } else {
+                let callee = program.funcs[f].name
+                let prev = program.funcs[f].params[i - 1].name
+                error(start, "`$callee` takes a function by its name as `$prev`", end, "name a top-level function there, such as `exchangeRate`, not a lambda or a variable")
+            }
+            let lit = alloc(E_LIT, STR, start, end)
+            lit.lit = strLit(text)
+            items.add(body.exprs.count - 1)
+            places.add(i)
+            i += 1
+        }
+        return Written(items, places)
+    }
+
+    // The function a function value `{ a, b -> f(a, b) }` calls as it is,
+    // as naming a top-level function makes it; -1 for any other value.
+    internal fun namedFunction(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind != E_LAMBDA {
+            return -1
+        }
+        let c = body.exprs[x.a]
+        if c.kind != E_CALL or c.b >= 0 or c.items.count != x.items.count {
+            return -1
+        }
+        var i = 0
+        while i < c.items.count {
+            let a = body.exprs[c.items[i]]
+            if a.kind != E_LOCAL or a.a != x.items[i] {
+                return -1
+            }
+            i += 1
+        }
+        return c.a
+    }
+
     // A `@CallSite` parameter left out of a call gets the call's site
     // (13.2): the calling function's name hashed with the count of such
     // calls before it in the body.
@@ -7653,6 +7781,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     siteCounts = out
                     counts = out
                 }
+                checkKeyed(f, places, start, end)
                 let k = (counts ?? [:])[start] ?? 0
                 var h = -3750763034362895579
                 let name = program.funcs[func].name
@@ -7693,6 +7822,45 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             i += 1
         }
         return Written(items, places)
+    }
+
+    // A component called again by each turn of a loop needs a key, or its
+    // state jumps between turns when the items change (30.11).
+    internal fun checkKeyed(f: Int, places: List<Int>, start: Int, end: Int) {
+        let params = program.funcs[f].params
+        var view = false
+        var key = -1
+        var i = 0
+        while i < params.count {
+            if params[i].fallback >= 0 and program.funcs[params[i].fallback].name.startsWith("__noView") {
+                view = true
+            }
+            if key < 0 and params[i].name == "key" {
+                key = i
+            }
+            i += 1
+        }
+        if not view or key < 0 or places.contains(key) {
+            return
+        }
+        var calls = loopCalls
+        if calls == null {
+            var out: Set<Int> = []
+            if declNode >= 0 {
+                loopWalk(tree, declNode, false, &out)
+            }
+            loopCalls = out
+            calls = out
+        }
+        if (calls ?? []).contains(start) {
+            let name = program.funcs[f].name
+            error(
+                start,
+                "`$name` is called by each turn of a loop without a key (30.11)",
+                end,
+                "give it one that tells the items apart, `key = item.id`, or put it in `key(item.id) { }`",
+            )
+        }
     }
 
     internal fun matchArgs(fname: String, params: List<Param>, args: List<Int>, at: Int, atEnd: Int, inf: Infer): Written? {
@@ -7750,7 +7918,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         cVarargs = false
         // A wrapped function's hidden call site is never written, so the
         // last parameter is the one before it.
-        let shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
+        var shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
+        // So are the parameters a component takes without declaring them
+        // (30.2), just before it.
+        while shownCount > 0 and params[shownCount - 1].fallback >= 0
+            and program.funcs[params[shownCount - 1].fallback].name.startsWith("__noView") {
+            shownCount -= 1
+        }
         if extra >= 0 and variadic < 0 and not cVar and shownCount > 1 {
             let last = shownCount - 1
             var writtenPositional = 0
@@ -8721,6 +8895,43 @@ internal fun defaulted(p: Param): Bool = p.fallback >= 0 or p.name == SITE_PARAM
 // The count of each call in the element `node` of `tree` among the earlier
 // calls of the same callee, as written, the arms of an `if` or a `match`
 // each counted from the count before it (30.2); by where each call starts.
+// The calls under `node` that each turn of a loop makes again (`for` and
+// `while` bodies, the content of components called there included, local
+// functions not), outside any `key(...) { }` inside the loop (30.11).
+internal fun loopWalk(tree: Tree, node: Int, inLoop: Bool, out: inout Set<Int>) {
+    let kids = tree.nodes(node)
+    let kind = tree.kinds[node]
+    var inner = inLoop
+    if kind == Kind.CALL_EXPR {
+        if inLoop {
+            out.add(tree.starts[node])
+        }
+        // The content of a component (`Row { }`, a name with a capital) is
+        // built by each turn; that of a function (`key(id) { }`,
+        // `render { }`) is not this loop's.
+        let callee = if kids.count > 0 then tree.textOf(kids[0]) else ""
+        let parts = callee.split(".")
+        let last = parts[parts.count - 1]
+        let first = if last.byteCount > 0 then last.byteAt(0) else u8(0)
+        if not (first >= 0x41 and first <= 0x5A) {
+            inner = false
+        }
+    }
+    var i = 0
+    while i < kids.count {
+        var looped = inner
+        if kind == Kind.FOR_STMT or kind == Kind.WHILE_STMT {
+            looped = inLoop or i + 1 == kids.count
+        } else if kind == Kind.FUN_DECL {
+            looped = false
+        } else if kind == Kind.CALL_EXPR and i == 0 {
+            looped = inLoop
+        }
+        loopWalk(tree, kids[i], looped, &out)
+        i += 1
+    }
+}
+
 internal fun siteWalk(tree: Tree, node: Int, counts: inout Map<String, Int>, out: inout Map<Int, Int>) {
     let kids = tree.nodes(node)
     var armsFrom = kids.count

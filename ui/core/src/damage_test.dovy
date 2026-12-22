@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Damage and frame pacing (30.3).
+
+@View
+fun Desk(log: State<String>) {
+    let on = state(false)
+    let name = state("")
+    Column(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+        Text("Settings", Type.Title)
+        Checkbox(on, label = "Notify me")
+        TextField(name, label = "Name")
+        Button("Save") { log.value = log.peek() + "saved;" }
+        Text("Saved: ${log.value}")
+    }
+}
+
+// The frame `drawn` gives, checked against a whole frame drawn afresh.
+fun sameAsWhole(screen: Screen, scale: f32) {
+    screen.idle()
+    let w = screen.window
+    let kept = w.drawn(scale)
+    let fresh = w.rasterize(scale)
+    assert(kept.width == fresh.width and kept.height == fresh.height)
+    let a = kept.rgba()
+    let b = fresh.rgba()
+    if a != b {
+        var x0 = 100000
+        var y0 = 100000
+        var x1 = -1
+        var y1 = -1
+        var i = 0
+        while i < a.count {
+            if a[i] != b[i] {
+                let p = i / 4
+                let x = p % kept.width
+                let y = p / kept.width
+                x0 = min(x0, x)
+                y0 = min(y0, y)
+                x1 = max(x1, x)
+                y1 = max(y1, y)
+            }
+            i += 1
+        }
+        print("differ in $x0,$y0 .. $x1,$y1; work ${w.lastFrameWork}")
+    }
+    assert(a == b)
+}
+
+fun isKept(w: FrameWork): Bool = match w {
+    FrameWork.Kept -> true
+    else           -> false
+}
+
+fun partialArea(w: FrameWork): f32 = match w {
+    FrameWork.Partial(d) -> d.w * d.h
+    else                 -> -1
+}
+
+test "an unchanged frame is not drawn again" {
+    let screen = render(width = 360, height = 300) { Desk(state("")) }
+    let w = screen.window
+    screen.idle()
+    let first = w.drawn(2)
+    let again = w.drawn(2)
+    assert(isKept(w.lastFrameWork))
+    assert(first === again)
+}
+
+test "a change draws its box again, with the pixels of a whole frame" {
+    for scale in [f32(1), f32(2)] {
+        let screen = render(width = 360, height = 300) { Desk(state("")) }
+        sameAsWhole(screen, scale)
+        screen.find(byLabel("Notify me")).click()
+        sameAsWhole(screen, scale)
+        let area = partialArea(screen.window.lastFrameWork)
+        assert(area > 0 and area < 360 * 300 * scale * scale / 4)
+        screen.find(byLabel("Name")).click()
+        screen.find(byLabel("Name")).type("Ada")
+        sameAsWhole(screen, scale)
+        screen.find(byText("Save")).click()
+        sameAsWhole(screen, scale)
+        screen.pressTab()
+        sameAsWhole(screen, scale)
+        screen.resize(400, 320)
+        sameAsWhole(screen, scale)
+    }
+}
+
+test "menus, dialogs and scrolling keep whole-frame pixels" {
+    let (screen, _, _) = settings()
+    sameAsWhole(screen, 2)
+    screen.find(byLabel("File")).click()
+    sameAsWhole(screen, 2)
+    screen.press(Key.Down)
+    sameAsWhole(screen, 2)
+    screen.press(Key.Escape)
+    sameAsWhole(screen, 2)
+    let (table, _, _) = planetsScreen()
+    sameAsWhole(table, 1)
+    table.find(byRole(Role.Row).containing(byText("Mars"))).click()
+    sameAsWhole(table, 1)
+    table.find(byText("Moons") + byRole(Role.ColumnHeader)).click()
+    sameAsWhole(table, 1)
+}

@@ -411,10 +411,12 @@ impl FnLower<'_, '_> {
         };
         let result = match name.rsplit('.').next().unwrap_or(name) {
             "count" => Val::Op(self.list_len(current(self))),
-            "get" => {
+            "get" | "getUnchecked" => {
                 let index = Operand::Copy(param(self, 0));
                 let p = current(self);
-                self.check_index(p, index);
+                if name.ends_with("get") {
+                    self.check_index(p, index);
+                }
                 match self.elem_place(p, index, elem) {
                     Some(place) => self.take(at(place), elem),
                     None => Val::None,
@@ -521,6 +523,20 @@ impl FnLower<'_, '_> {
                 let p = current(self);
                 let old = Operand::Copy(param(self, 0));
                 self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rehash), args: vec![p, old] });
+                Val::None
+            }
+            // `xs.__prefetch(i)`: the address of element `i`, unchecked,
+            // since a prefetch reads nothing, handed to the hint.
+            "__prefetch" => {
+                let p = current(self);
+                let index = Operand::Copy(param(self, 0));
+                if let Some(emty) = self.l.mty(elem) {
+                    let size = self.l.program.size_of(emty);
+                    let at = self.compute(MTy::Ptr, Rvalue::Offset(p, index, size));
+                    let elems = self.int(i64::from(LIST_ELEMS), MTy::Ptr);
+                    let addr = self.compute(MTy::Ptr, Rvalue::Offset(at, elems, 1));
+                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Prefetch), args: vec![addr] });
+                }
                 Val::None
             }
             // `bytes.__crc32c(seed)` on a `List<u8>`: its CRC-32C
@@ -683,6 +699,54 @@ impl FnLower<'_, '_> {
                 let one = self.int(1, MTy::I64);
                 self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
                 self.term_to(Terminator::Goto(head), exit);
+                self.assign(len, Rvalue::Use(end));
+                self.term_to(Terminator::Goto(done), done);
+                Val::None
+            }
+            "copyRunRaw" => {
+                // `n` elements of a number type copied from another list
+                // over this one's from `at`, all in range (`__setRun`):
+                // the list made unique, then one copy of memory.
+                let at = Operand::Copy(param(self, 0));
+                let from = Operand::Copy(param(self, 1));
+                let start = Operand::Copy(param(self, 2));
+                let n = Operand::Copy(param(self, 3));
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: true };
+                let zero = self.int(0, MTy::I64);
+                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n.clone(), zero, site));
+                let (go, done) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: positive, then: go, els: done }, go);
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                if let (Some(dst), Some(src)) = (self.elem_place(p, at, elem), self.elem_place(from, start, elem)) {
+                    let size = self.int(self.l.program.size_of(dst.ty) as i64, MTy::I64);
+                    let bytes = self.compute(MTy::I64, Rvalue::Bin(BinOp::Mul, num, n, size, site));
+                    self.push(Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::CopyBytes),
+                        args: vec![Operand::Addr(dst), Operand::Addr(src), bytes],
+                    });
+                }
+                self.term_to(Terminator::Goto(done), done);
+                Val::None
+            }
+            "appendUnset" => {
+                // `n` elements of a number type, not written: one
+                // reservation, then the length moves.
+                let n = Operand::Copy(param(self, 0));
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: true };
+                let zero = self.int(0, MTy::I64);
+                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n, zero, site));
+                let (go, done) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: positive, then: go, els: done }, go);
+                self.reserve_op(slot, lt, n);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+                let start = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                let end = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, num, start, n, site));
                 self.assign(len, Rvalue::Use(end));
                 self.term_to(Terminator::Goto(done), done);
                 Val::None

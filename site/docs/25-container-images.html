@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Container images · Dovy documentation</title>
+<meta name="description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. Every build of Dovy and of its products runs on the smallest Linux image: built on musl, dovy, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you…">
+<link rel="canonical" href="https://dovy.cc/docs/25-container-images.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/25-container-images.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Container images">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Container images · Dovy documentation">
+<meta property="og:description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. Every build of Dovy and of its products runs on the smallest Linux image: built on musl, dovy, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you…">
+<meta property="og:url" content="https://dovy.cc/docs/25-container-images.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Container images",
+  "description": "Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. Every build of Dovy and of its products runs on the smallest Linux image: built on musl, dovy, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you…",
+  "url": "https://dovy.cc/docs/25-container-images.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Container images", "item": "https://dovy.cc/docs/25-container-images.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html" aria-current="page">Container images</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="21-producer-consumer.html">Producers and consumers</a></li>
+<li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Container images</h1>
+<p class="hero-lead">Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. <strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with <code>dovy</code> are fully static, so they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.</p>
+</header>
+<p>The images are OCI images: Docker, Podman, containerd, Kubernetes and every other OCI runtime run them.</p>
+<h2 id="the-images">The images</h2>
+<div class="table"><table>
+<tr><th>Image</th><th>What it is</th><th>Ports</th><th>Tags</th></tr>
+<tr><td><code>dovy</code></td><td>The <code>dovy</code> command on Debian, with the C toolchain it links with and clang for release builds; <code>dovy</code> is the entry point and <code>/work</code> the working directory</td><td><code>latest</code>, each version (<code>0.3.0</code>)</td></tr>
+<tr><td><code>dovy:alpine</code></td><td>The same on Alpine, with a static <code>dovy</code> built on musl; the programs it builds are static</td><td><code>alpine</code>, <code>0.3.0-alpine</code></td></tr>
+<tr><td><code>dovy-db</code></td><td><a href="../dovy-db/index.html">Dovy-DB</a>, for PostgreSQL clients, alone or as a cluster</td><td>5432, cluster 7700</td><td><code>latest</code>, each version</td></tr>
+<tr><td><code>dovy-cache</code></td><td><a href="../dovy-cache/index.html">Dovy-Cache</a>, for Redis clients</td><td>6379, metrics 9121</td><td><code>latest</code>, each version</td></tr>
+<tr><td><code>dovy-stream</code></td><td><a href="../dovy-stream/index.html">Dovy-Stream</a>, for Kafka clients</td><td>9092, metrics 9308</td><td><code>latest</code>, each version</td></tr>
+</table></div>
+<p>The three servers are static programs on an empty image with only CA certificates (for TLS to other services, such as S3). Each runs as an unprivileged user (65532), keeps its data in the volume <code>/data</code>, and takes its usual options after the image name, which replace the defaults.</p>
+<h2 id="registries">Registries</h2>
+<p>Each image is on the three registries under the same name; pick the one you prefer, they hold the same bytes.</p>
+<div class="table"><table>
+<tr><th>Registry</th><th>Name</th><th>Example</th></tr>
+<tr><td>GitHub Container Registry</td><td><code>ghcr.io/nassimus26/&lt;image&gt;</code></td><td><code>ghcr.io/nassimus26/dovy-db:0.3.0</code></td></tr>
+<tr><td>Quay.io</td><td><code>quay.io/nassimus26/&lt;image&gt;</code></td><td><code>quay.io/nassimus26/dovy-db:0.3.0</code></td></tr>
+<tr><td>Docker Hub</td><td><code>docker.io/nassimus26/&lt;image&gt;</code></td><td><code>docker.io/nassimus26/dovy-db:0.3.0</code></td></tr>
+</table></div>
+<p>Pin a version (<code>:0.3.0</code>) in production; <code>latest</code> follows each release.</p>
+<h2 id="the-toolchain">The toolchain</h2>
+<p>Build and run a project without installing anything:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
+cd hello &amp;&amp; docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
+<p>Use it in CI, or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.3.0</code>).</p>
+<h2 id="your-program-on-an-empty-image">Your program on an empty image</h2>
+<p>A program built on <code>dovy:alpine</code> is static, so its own image needs nothing else:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FROM ghcr.io/nassimus26/dovy:alpine AS build
+WORKDIR /work
+COPY . .
+RUN dovy build --release -o /app
+
+FROM scratch
+COPY --from=build /app /app
+ENTRYPOINT ["/app"]</code></pre></div>
+<p>A program that makes TLS connections needs CA certificates too: add <code>COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/</code> to the second stage. From any other system, <code>dovy build --target linux-x64-musl</code> (or <code>linux-arm64-musl</code>) builds the same static program (<a href="20-cross-platform.html">Cross-platform</a>).</p>
+<h2 id="dovy-db">Dovy-DB</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d --name db -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db
+psql "host=localhost user=dovy password=secret"</code></pre></div>
+<p>The default command is <code>--listen 0.0.0.0:5432 --data /data</code>.</p>
+<div class="table"><table>
+<tr><th>Setting</th><th>How</th></tr>
+<tr><td>The first user</td><td><code>DOVY_DB_USER</code> (default <code>dovy</code>) with <code>DOVY_DB_PASSWORD</code>, or <code>DOVY_DB_PASSWORD_FILE</code> for a Docker or Kubernetes secret</td></tr>
+<tr><td>More users</td><td><code>--user NAME:PASSWORD_FILE</code>, once per user; clients authenticate with SCRAM-SHA-256</td></tr>
+<tr><td>No password</td><td>Refused when listening beyond the loopback interface, unless <code>--trust</code> is given</td></tr>
+<tr><td>TLS</td><td><code>--tls-cert FILE --tls-key FILE</code> (PEM chain, PKCS#8 key), and <code>--require-tls</code> to refuse plain connections</td></tr>
+<tr><td>Stop</td><td><code>docker stop</code> sends SIGTERM: the server stops accepting, then syncs the database</td></tr>
+</table></div>
+<p>A cluster runs the same image on each node, with its id, its cluster address and the seeds; it waits for <code>--nodes</code> nodes before it serves. Ranges keep 3 replicas (<code>--replicas</code>), are split as they grow, and move by themselves when a node joins or is lost for <code>--lost-after</code> seconds (10). A node added later takes <code>--join</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d --name db1 --network dovy -v db1:/data -e DOVY_DB_PASSWORD=secret ghcr.io/nassimus26/dovy-db \
+  --listen 0.0.0.0:5432 --data /data --node-id 1 --cluster db1:7700 --seeds db1:7700 --nodes 3
+# db2 and db3 the same, with --node-id 2 / 3 and --cluster db2:7700 / db3:7700
+docker run -d --name db4 --network dovy -v db4:/data -e DOVY_DB_PASSWORD=secret ghcr.io/nassimus26/dovy-db \
+  --listen 0.0.0.0:5432 --data /data --node-id 4 --cluster db4:7700 --seeds db1:7700,db2:7700 --join</code></pre></div>
+<p>Every node answers SQL. <a href="../dovy-db/clusters.html">Clusters</a> explains ranges, rebalancing and failover.</p>
+<h2 id="dovy-cache">Dovy-Cache</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --port 6379 --requirepass secret
+redis-cli -a secret PING</code></pre></div>
+<p>The default command is <code>--bind 0.0.0.0 --port 6379 --metrics-port 9121</code>, with no password: give <code>--requirepass</code> (or ACL users) on any network others reach. Options follow Redis's names: <code>--maxmemory 512mb --maxmemory-policy allkeys-lru</code>, TLS with <code>--tls-port</code>, <code>--tls-cert-file</code> and <code>--tls-key-file</code>. A cluster gives each node <code>--node-id</code>, <code>--cluster HOST:PORT</code>, <code>--seeds</code> and <code>--nodes</code>, with <code>--dir /data</code> to keep its logs across restarts (<a href="../dovy-cache/operations.html">Operations</a>, <a href="../dovy-cache/clusters.html">Clusters</a>).</p>
+<h2 id="dovy-stream">Dovy-Stream</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
+<p>The default command is <code>--listen 0.0.0.0:9092 --advertise localhost --data /data --metrics 0.0.0.0:9308</code>. Kafka clients connect to the address the broker advertises, so publish the same port on the host (<code>-p 9092:9092</code>), and on any other network set <code>--advertise</code> to the host name clients use. SASL (<code>--sasl</code>, <code>--scram-user NAME:FILE</code>), TLS (<code>--tls-cert</code>, <code>--tls-key</code>), tiered storage (<code>--tier-s3 s3://bucket/prefix</code>) and clusters (<code>--node-id</code>, <code>--cluster</code>, <code>--seeds</code>, <code>--nodes</code>) are in <a href="../dovy-stream/operations.html">Operations</a> and <a href="../dovy-stream/clusters.html">Clusters</a>.</p>
+<h2 id="without-containers">Without containers</h2>
+<p>The same static servers are attached to each <a href="https://github.com/nassimus26/dovy/releases/latest">release</a> as <code>dovy-db-linux-x64.tar.gz</code>, <code>dovy-cache-linux-x64.tar.gz</code> and <code>dovy-stream-linux-x64.tar.gz</code> (and <code>-arm64</code>), each with its software bill of materials; they run on any Linux. The static <code>dovy</code> for Alpine and other musl systems is <code>dovy-linux-x64-musl.tar.gz</code> (and <code>-arm64-musl</code>).</p>
+<h2 id="how-they-are-made">How they are made</h2>
+<p>The release workflow builds <code>dovy</code> and the servers on Alpine on an x64 and an Arm runner (<code>tools/packaging/build-musl.sh</code>), checks that each server is static and starts on an empty image, attaches them to the release, then packs them into the images without compiling again (<code>tools/packaging/server.Dockerfile</code>, <code>Dockerfile</code>, <code>Dockerfile.alpine</code>) and pushes them to the three registries.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="24-tools-and-plugins.html"><small>Previous</small>Tools and plugins</a><a class="next" href="20-cross-platform.html"><small>Next</small>Native cross-platform: write it once, run everywhere</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-images">The images</a></li>
+<li><a href="#registries">Registries</a></li>
+<li><a href="#the-toolchain">The toolchain</a></li>
+<li><a href="#your-program-on-an-empty-image">Your program on an empty image</a></li>
+<li><a href="#dovy-db">Dovy-DB</a></li>
+<li><a href="#dovy-cache">Dovy-Cache</a></li>
+<li><a href="#dovy-stream">Dovy-Stream</a></li>
+<li><a href="#without-containers">Without containers</a></li>
+<li><a href="#how-they-are-made">How they are made</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

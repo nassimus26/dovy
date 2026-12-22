@@ -21,8 +21,12 @@ import json
 import json.{JsonMember, JsonValue}
 import os
 
-// The version of the toolchain, as the bill names its tool.
-pub const TOOLCHAIN_VERSION: String = "0.2.0"
+// The version of the toolchain: the workspace version of Cargo.toml
+// (`CARGO_PKG_VERSION` of the Rust compiler). The bill names its tool with
+// it, `dovyc lsp` gives it as `serverInfo` and the C build cache keys carry
+// it. The selfhost test `dovyc_version_is_the_workspace_version` keeps it
+// in step with Cargo.toml.
+pub const TOOLCHAIN_VERSION: String = "0.4.0"
 
 const TOOLCHAIN_LICENSE: String = "MIT OR Apache-2.0"
 

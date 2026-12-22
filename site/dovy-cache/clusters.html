@@ -15,7 +15,12 @@
 <meta property="og:description" content="A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged: redis-cli -c and redis-py's RedisCluster were run against one while a n…">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/clusters.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -91,18 +96,23 @@
 <li><a href="api-reference.html">API reference</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="operations.html">Operations</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>Clusters</h1>
 <p class="hero-lead">A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged: <code>redis-cli -c</code> and redis-py's <code>RedisCluster</code> were run against one while a node joined and another was killed, and kept every key.</p>
 </header>
@@ -125,7 +135,12 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
 <p>When a leader's node is lost, the group's other replicas elect a new leader within an election timeout, with every acknowledged write. Until then, clients get <code>TRYAGAIN</code> or <code>MOVED</code> to the old leader, and retry. There is no separate sentinel process.</p>
 <h2 id="moving-slots">Moving slots</h2>
 <p>Slots move between groups online, while clients keep using them:</p>
-<p>1. The keys of the slots leave through the old group's log, as one entry: from that point the old group writes those slots no more. 2. They enter the new group through its log. 3. The metadata hands the slots to the new group; clients now get <code>MOVED</code> to its leader. 4. The old group drops its copy through its log.</p>
+<ol>
+<li>The keys of the slots leave through the old group's log, as one entry: from that point the old group writes those slots no more.</li>
+<li>They enter the new group through its log.</li>
+<li>The metadata hands the slots to the new group; clients now get <code>MOVED</code> to its leader.</li>
+<li>The old group drops its copy through its log.</li>
+</ol>
 <p>A write that meets a slot during its move waits until the move ends, then goes to the slot's new leader. Every step can run again, so a new metadata leader finishes a move its predecessor started, and nothing is lost or written twice. A whole slot moves at once, so <code>ASK</code> is not needed.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
@@ -133,6 +148,7 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
 <tr><td><code>CLUSTER MOVESLOTSRANGE group start end [start end ...]</code></td><td>The same, by ranges</td></tr>
 <tr><td><code>CLUSTER REBALANCE</code></td><td>Spreads the slots evenly over the groups</td></tr>
 <tr><td><code>CLUSTER GROUPS</code></td><td>Each group, how many slots it owns, and its leader</td></tr>
+<tr><td><code>CLUSTER SETSLOT slot NODE node-id</code></td><td>Redis's way, as <code>redis-cli --cluster reshard</code> and client tests drive it: moves the slot, with its keys, to a group the node leads, and answers once clients are sent there. <code>IMPORTING</code>, <code>MIGRATING</code> and <code>STABLE</code> check their arguments and answer <code>OK</code>: the move above carries the keys itself, so there is nothing to prepare and no <code>MIGRATE</code> to run</td></tr>
 </table></div>
 <p><code>CLUSTER INFO</code> shows <code>cluster_slots_migrating</code> while a move is under way.</p>
 <h2 id="rebalancing">Rebalancing</h2>
@@ -146,11 +162,24 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
 <p><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>CLUSTER INFO</code>, <code>CLUSTER KEYSLOT</code>, <code>CLUSTER COUNTKEYSINSLOT</code>, <code>CLUSTER GETKEYSINSLOT</code>, <code>CLUSTER MYID</code>, <code>MOVED</code>, <code>CROSSSLOT</code>, <code>TRYAGAIN</code>, <code>CLUSTERDOWN</code>, <code>ASKING</code>, <code>READONLY</code> and <code>READWRITE</code> behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis.</p>
 <p>A Redis node is a primary or a replica, never both, and clients keep one role per node. A Dovy-Cache node usually leads one group and follows others, so <code>CLUSTER SLOTS</code> and <code>CLUSTER SHARDS</code> list each slot range's leader, and as its replicas only the nodes that lead no group. As on a Redis primary, <code>DBSIZE</code>, <code>KEYS</code>, <code>SCAN</code>, <code>RANDOMKEY</code> and <code>FLUSHALL</code> work on the groups the node leads, so their sum over the primaries counts each key once.</p>
 <p>After <code>READONLY</code>, a node answers reads of every slot whose group it keeps a replica of, as a Redis replica does, and <code>DBSIZE</code>, <code>KEYS</code> and <code>SCAN</code> see every group it keeps. A client that sends <code>READONLY</code> to any node can spread its reads; clients that pick replicas from <code>CLUSTER SLOTS</code> (redis-py's <code>read_from_replicas</code>, Lettuce's <code>ReadFrom.REPLICA</code>) do so only for the nodes listed as replicas. A replica may be a moment behind its leader; writes still get <code>MOVED</code> to the leader, and <code>READWRITE</code> sends reads back there too.</p>
+<h2 id="replica-only-nodes">Replica-only nodes</h2>
+<p>A node started with <code>--replica-only</code> (and <code>--seeds</code> naming nodes of the cluster) keeps copies of groups and never leads one or votes: it receives a group's log as a Raft learner, so it adds read capacity without slowing writes, which still need a majority of the voters only. It keeps no logs on disk; when it restarts it gets the metadata and its group from their leaders again.</p>
+<p>The metadata's leader gives each replica-only node one group to read, the one read by the fewest, and keeps them spread evenly as groups and nodes come and go; a replica-only node lost for longer than <code>--lost-after</code> reads nothing any more. Such a node is listed under its group's leader in <code>CLUSTER SLOTS</code> and <code>CLUSTER SHARDS</code>, as a <code>slave</code> in <code>CLUSTER NODES</code>, and <code>ROLE</code> names its primary, so a cluster of three nodes and three replica-only nodes looks to clients exactly like a Redis Cluster of three primaries and three replicas. It answers reads after <code>READONLY</code> and sends writes to the leader with <code>MOVED</code>; <code>DBSIZE</code>, <code>KEYS</code> and <code>SCAN</code> on it see the group it reads, as on a Redis replica. ioredis's and redis-py's cluster suites, which expect that layout, pass against it.</p>
+<p>dovy-cache --node-id 4 --port 7004 --cluster 10.0.0.4:7104 --seeds 10.0.0.1:7101 --replica-only</p>
+<h2 id="sentinel">Sentinel</h2>
+<p>A cluster started with <code>--sentinel-master NAME</code> on every node is what Sentinel clients expect: one primary and its replicas. The slots stay in one group whatever nodes join, its leader is the primary and the other nodes its replicas, and commands on keys of several slots run together on the primary, as on one server. Every node answers the <code>SENTINEL</code> commands clients use under that name (<code>GET-MASTER-ADDR-BY-NAME</code>, <code>MASTERS</code>, <code>MASTER</code>, <code>REPLICAS</code>, <code>SLAVES</code>, <code>SENTINELS</code>, <code>CKQUORUM</code>, <code>FAILOVER</code>, <code>MYID</code>, <code>IS-MASTER-DOWN-BY-ADDR</code>, <code>RESET</code>), so the nodes are the client's Sentinels too, and each publishes <code>+switch-master NAME old-ip old-port new-ip new-port</code> to its subscribers when the leader changes. Failover is Raft's: no quorum of Sentinels to configure, and no write acknowledged by the old primary is lost. <code>SENTINEL FAILOVER</code> hands the leadership to another node.</p>
+<p>dovy-cache --node-id 1 --port 26379 --cluster 10.0.0.1:27379 --seeds 10.0.0.2:27379,10.0.0.3:27379 --sentinel-master orders</p>
+<p>redis-py's Sentinel suite passes against it (53 tests); with redis-py's <code>Sentinel(...).master_for("orders")</code> writing while the primary was killed with <code>kill -9</code>, the client found the new primary after an election and every write acknowledged read back.</p>
+<h2 id="pubsub">Pub/sub</h2>
+<p><code>PUBLISH</code> on any node reaches the subscribers of every node, as in Redis Cluster: each node passes its messages on to every other node, in the order they were published, through a queue per node, so a slow or lost node delays no other (a queue that fills while its node is away drops what does not fit, as Redis drops a lost bus link's backlog). Its answer counts the receivers on the node it was sent to, as Redis Cluster's does. Shard channels live with their slot: <code>SSUBSCRIBE</code> and <code>SPUBLISH</code> go to the leader of the channel's slot and get <code>MOVED</code> elsewhere, and the channels of one <code>SSUBSCRIBE</code> must share a slot (<code>CROSSSLOT</code>). Tested by <code>cluster_test.dovy</code> and ioredis's cluster suite.</p>
 <h2 id="tested-under-faults">Tested under faults</h2>
 <p><code>cache/core/src/sim_test.dovy</code> runs a three-node cluster inside one process on the simulated network and disks of <code>cluster.simulate</code>: messages dropped and delayed, writes torn by a crash. Two clients write while a node is cut off and healed; the node then crashes and a new node takes its place, and the cluster moves its replicas over; then another node crashes and restarts from what its disk kept. Every write a client was told succeeded must read back, the shared list must hold each value at most once and on every replica alike, and a run with the same seed must give the same result. Eight seeds run with the tests; 230 seeds ran clean on 2026-12-16. The runs found two bugs, fixed: a group's new log directory was not yet durable in its parent when a crash came, and a metadata leader that had never seen a dead node did not replace it.</p>
+<h2 id="a-redis-replica-of-a-dovy-cache-node">A Redis replica of a Dovy-Cache node</h2>
+<p>A stock Redis server (7.0 or later) can replicate a Dovy-Cache node that is not in a cluster: start it with <code>--replicaof HOST PORT</code>, or send it <code>REPLICAOF HOST PORT</code>. The node answers its <code>PSYNC</code> with <code>+FULLRESYNC</code>, an empty RDB file, then the whole keyspace as commands, database by database, and from then on every write, as Redis's own replication stream does. Writes whose result depends on the moment (<code>SPOP</code>, <code>INCRBYFLOAT</code>, relative expiry, scripts, stream IDs chosen by the server) reach the replica as the state they left, so the replica holds the same values; keys that expire or are evicted reach it as <code>DEL</code>. HyperLogLogs travel in Redis's dense format, so <code>PFCOUNT</code> agrees. <code>WAIT</code> counts the replicas that have acknowledged a write, and <code>ROLE</code> and <code>INFO replication</code> list them. Use it to keep a Redis replica beside Dovy-Cache, for backups with Redis's tools or to move a dataset back to Redis.</p>
 <h2 id="not-yet">Not yet</h2>
 <ul>
-<li><code>cache.invalidate(f)</code> across the nodes of a cluster.</li>
+<li>A replica that reconnects starts again with a full copy: partial resynchronisation from the replica's last offset is not kept.</li>
+<li>A node of a cluster refuses <code>PSYNC</code>: its replicas are Dovy-Cache nodes, through Raft.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -166,7 +195,11 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
 <li><a href="#moving-slots">Moving slots</a></li>
 <li><a href="#rebalancing">Rebalancing</a></li>
 <li><a href="#clients">Clients</a></li>
+<li><a href="#replica-only-nodes">Replica-only nodes</a></li>
+<li><a href="#sentinel">Sentinel</a></li>
+<li><a href="#pubsub">Pub/sub</a></li>
 <li><a href="#tested-under-faults">Tested under faults</a></li>
+<li><a href="#a-redis-replica-of-a-dovy-cache-node">A Redis replica of a Dovy-Cache node</a></li>
 <li><a href="#not-yet">Not yet</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -176,12 +209,12 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

@@ -27,6 +27,8 @@ mod imp {
         #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), link_name = "malloc_usable_size")]
         fn c_usable_size(p: *const c_void) -> usize;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        fn mallopt(param: c_int, value: c_int) -> c_int;
         fn setenv(name: *const core::ffi::c_char, value: *const core::ffi::c_char, overwrite: c_int) -> c_int;
         fn access(path: *const core::ffi::c_char, mode: c_int) -> c_int;
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -35,7 +37,8 @@ mod imp {
         fn _NSGetExecutablePath(buf: *mut core::ffi::c_char, size: *mut u32) -> c_int;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+        #[cfg_attr(target_os = "freebsd", link_name = "__error")]
+        #[cfg_attr(target_os = "android", link_name = "__errno")]
         fn errno_location() -> *mut c_int;
     }
 
@@ -89,6 +92,35 @@ mod imp {
         crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { c_exit(code) }
+    }
+
+    /// Sets the system's allocator. On glibc a block above a threshold is
+    /// a mapping of its own, which goes back to the system when freed; the
+    /// threshold adapts, but only up, one freed block at a time (to 32 MiB
+    /// at most), so what a program holds after freeing depends on the
+    /// order it freed in. Here it is fixed at 1 MiB: blocks of that size
+    /// or more are mappings, which the runtime keeps for the next request
+    /// of their size within the program's peak (`pool.rs`, `HUGE_FROM`),
+    /// and smaller ones come from the heap, which gives memory back to the
+    /// system only above 128 MiB free at its end, so that a loop's blocks
+    /// are found again without page faults. The number of arenas is left
+    /// alone: with a single one the page faults and the peak were lower
+    /// still, but tasks that allocate at the same time ran 3.6 times
+    /// slower on four carriers.
+    /// Left alone when `GLIBC_TUNABLES` is set: the person running the
+    /// program chose.
+    pub fn tune_allocator() {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        // SAFETY: `mallopt` takes any values and `getenv` a C string.
+        unsafe {
+            if !getenv(c"GLIBC_TUNABLES".as_ptr()).is_null() {
+                return;
+            }
+            const M_TRIM_THRESHOLD: c_int = -1;
+            const M_MMAP_THRESHOLD: c_int = -3;
+            mallopt(M_MMAP_THRESHOLD, 1 << 20);
+            mallopt(M_TRIM_THRESHOLD, 128 << 20);
+        }
     }
 
     pub fn alloc(size: usize) -> *mut u8 {
@@ -266,6 +298,48 @@ mod imp {
         unsafe { munmap(p.cast(), size) };
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe extern "C" {
+        fn mremap(addr: *mut c_void, old: usize, new: usize, flags: c_int, ...) -> *mut c_void;
+    }
+
+    /// A mapping of `len` bytes (a multiple of the page size) for a block
+    /// that grows: a new one when `old` is null, else the mapping `old` of
+    /// `old_len` bytes made `len` long, moved if it must be, its bytes
+    /// kept. Null when there is no memory, `old` then being as it was, and
+    /// always where the system does not lengthen mappings.
+    ///
+    /// # Safety
+    /// `old` is null or came from here with `old_len`, and nothing else
+    /// uses it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub unsafe fn remap(old: *mut u8, old_len: usize, len: usize) -> *mut u8 {
+        const MREMAP_MAYMOVE: c_int = 1;
+        // SAFETY: a fresh anonymous mapping, or the caller's own.
+        let p = unsafe {
+            if old.is_null() {
+                mmap(core::ptr::null_mut(), len, PROT_RW, MAP_PRIVATE | MAP_ANON, -1, 0)
+            } else {
+                mremap(old.cast(), old_len, len, MREMAP_MAYMOVE)
+            }
+        };
+        if p as isize == -1 { core::ptr::null_mut() } else { p.cast() }
+    }
+
+    /// # Safety
+    /// As the other `remap`; it never gives a mapping.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pub unsafe fn remap(_old: *mut u8, _old_len: usize, _len: usize) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
+    /// # Safety
+    /// `p` must come from `remap` with `len`, and nothing uses it.
+    pub unsafe fn unmap(p: *mut u8, len: usize) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { munmap(p.cast(), len) };
+    }
+
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
     const MAP_NORESERVE: c_int = 0x40;
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
@@ -303,7 +377,7 @@ mod imp {
             }
             // A stack takes the pages it touches, not two megabytes at
             // the first one.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             madvise(first as *mut u8, len, 15);
         }
         first as *mut u8
@@ -650,6 +724,24 @@ mod imp {
                 let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
                 report(pc, fp);
             }
+            // A handler that was there before, such as the Go runtime's of
+            // a Go archive linked into the program (chapter 15.11), which
+            // turns a fault in Go code into a Go panic: it gets the fault.
+            let prev = if sig == SIGSEGV { &PREV_SEGV } else { &PREV_BUS };
+            let handler = prev[0].load(Ordering::Relaxed);
+            if handler > 1 {
+                // SAFETY: the handler and its flags as `sigaction` gave them.
+                unsafe {
+                    if prev[1].load(Ordering::Relaxed) as c_int & os::SA_SIGINFO != 0 {
+                        let f: unsafe extern "C" fn(c_int, *const u8, *const u8) = core::mem::transmute(handler);
+                        f(sig, info, ctx);
+                    } else {
+                        let f: unsafe extern "C" fn(c_int) = core::mem::transmute(handler);
+                        f(sig);
+                    }
+                }
+                return;
+            }
             // Any other fault, or the signal sent by something else, ends
             // the program as it would have without this handler: with the
             // default action back, the signal is raised again, and it
@@ -699,6 +791,11 @@ mod imp {
             }
         }
 
+        /// The handler of `SIGSEGV` and of `SIGBUS` before the runtime's,
+        /// and its flags: faults that are not overflows go to it.
+        static PREV_SEGV: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        static PREV_BUS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
         /// Report stack overflows of the program's threads with `report`.
         pub fn init(report: fn(usize, usize) -> !) {
             REPORT.store(report as usize, Ordering::Relaxed);
@@ -706,10 +803,14 @@ mod imp {
             let mut action = os::DEFAULT;
             action.handler = on_fault as *const () as usize;
             action.flags = os::SA_SIGINFO | os::SA_ONSTACK;
-            // SAFETY: `action` is a complete `struct sigaction`.
-            unsafe {
-                sigaction(SIGSEGV, &action, core::ptr::null_mut());
-                sigaction(os::SIGBUS, &action, core::ptr::null_mut());
+            for (sig, prev) in [(SIGSEGV, &PREV_SEGV), (os::SIGBUS, &PREV_BUS)] {
+                let mut old = os::DEFAULT;
+                // SAFETY: `action` and `old` are complete `struct sigaction`s.
+                unsafe { sigaction(sig, &action, &mut old) };
+                if old.handler != action.handler {
+                    prev[1].store(old.flags as usize, Ordering::Relaxed);
+                    prev[0].store(old.handler, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -1095,6 +1196,9 @@ mod imp {
         }
     }
 
+    /// Nothing to set here.
+    pub fn tune_allocator() {}
+
     pub fn alloc(size: usize) -> *mut u8 {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on
         // 64-bit Windows, which covers every Dovy layout.
@@ -1237,6 +1341,18 @@ mod imp {
         // SAFETY: guaranteed by the caller.
         unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
     }
+
+    /// Mappings that lengthen, for blocks that grow: not on this system.
+    ///
+    /// # Safety
+    /// None: it never gives a mapping.
+    pub unsafe fn remap(_old: *mut u8, _old_len: usize, _len: usize) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
+    /// # Safety
+    /// Never called: `remap` gives no mapping here.
+    pub unsafe fn unmap(_p: *mut u8, _len: usize) {}
 
     /// Gives the rest of this thread's time slice to another thread.
     pub fn yield_thread() {
@@ -1584,3 +1700,208 @@ mod pool_slot {
 }
 
 pub use pool_slot::set as pool_slot_set;
+
+/// What the system says of this process (chapter 20.10): times in
+/// nanoseconds, sizes in bytes; 0 where the system does not say.
+#[derive(Default)]
+pub struct ProcessStats {
+    pub user_nanos: i64,
+    pub system_nanos: i64,
+    pub resident_bytes: i64,
+    pub virtual_bytes: i64,
+    pub peak_resident_bytes: i64,
+    pub open_files: i64,
+    pub threads: i64,
+    pub minor_faults: i64,
+    pub major_faults: i64,
+    pub voluntary_switches: i64,
+    pub involuntary_switches: i64,
+}
+
+pub use process_stats::get as process_stats;
+
+#[cfg(unix)]
+mod process_stats {
+    use super::ProcessStats;
+    use core::ffi::{c_char, c_int, c_long, c_void};
+
+    #[repr(C)]
+    struct Timeval {
+        sec: i64,
+        usec: c_long,
+    }
+
+    /// `struct rusage`: two times, then fourteen longs, on every unix the
+    /// runtime supports.
+    #[repr(C)]
+    struct Rusage {
+        utime: Timeval,
+        stime: Timeval,
+        maxrss: c_long,
+        ixrss: c_long,
+        idrss: c_long,
+        isrss: c_long,
+        minflt: c_long,
+        majflt: c_long,
+        nswap: c_long,
+        inblock: c_long,
+        oublock: c_long,
+        msgsnd: c_long,
+        msgrcv: c_long,
+        nsignals: c_long,
+        nvcsw: c_long,
+        nivcsw: c_long,
+    }
+
+    unsafe extern "C" {
+        fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "opendir$INODE64")]
+        fn opendir(name: *const c_char) -> *mut c_void;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "readdir$INODE64")]
+        fn readdir(dir: *mut c_void) -> *const u8;
+        fn closedir(dir: *mut c_void) -> c_int;
+    }
+
+    /// The entries of a directory, `.` and `..` included; 0 if it cannot
+    /// be read.
+    fn entries(path: &[u8]) -> i64 {
+        // SAFETY: `path` ends with a NUL; the directory is closed once read.
+        unsafe {
+            let d = opendir(path.as_ptr().cast());
+            if d.is_null() {
+                return 0;
+            }
+            let mut n = 0;
+            while !readdir(d).is_null() {
+                n += 1;
+            }
+            closedir(d);
+            n
+        }
+    }
+
+    pub fn get() -> ProcessStats {
+        let mut s = ProcessStats::default();
+        // SAFETY: an all-zero `rusage` is valid, and `getrusage` fills it.
+        let mut u: Rusage = unsafe { core::mem::zeroed() };
+        // SAFETY: `RUSAGE_SELF` is 0 everywhere; `u` is writable.
+        if unsafe { getrusage(0, &mut u) } == 0 {
+            s.user_nanos = u.utime.sec * 1_000_000_000 + u.utime.usec as i64 * 1000;
+            s.system_nanos = u.stime.sec * 1_000_000_000 + u.stime.usec as i64 * 1000;
+            // Kilobytes on Linux and the BSDs, bytes on Apple's systems.
+            let unit = if cfg!(any(target_os = "macos", target_os = "ios")) { 1 } else { 1024 };
+            s.peak_resident_bytes = u.maxrss as i64 * unit;
+            s.minor_faults = u.minflt as i64;
+            s.major_faults = u.majflt as i64;
+            s.voluntary_switches = u.nvcsw as i64;
+            s.involuntary_switches = u.nivcsw as i64;
+        }
+        // The directory of open descriptors, less `.`, `..` and the one
+        // reading it.
+        let dir: &[u8] = if cfg!(any(target_os = "linux", target_os = "android")) { b"/proc/self/fd\0" } else { b"/dev/fd\0" };
+        s.open_files = (entries(dir) - 3).max(0);
+        #[cfg(target_os = "linux")]
+        linux(&mut s);
+        s
+    }
+
+    /// Resident and virtual memory and threads, from `/proc`.
+    #[cfg(target_os = "linux")]
+    fn linux(s: &mut ProcessStats) {
+        let mut buf = [0u8; 4096];
+        let n = read_file(b"/proc/self/statm\0", &mut buf);
+        let mut words = buf[..n].split(|b| *b == b' ').map(number);
+        unsafe extern "C" {
+            fn sysconf(name: c_int) -> c_long;
+        }
+        // SAFETY: always safe to call; `_SC_PAGESIZE` is 30 on Linux.
+        let page = (unsafe { sysconf(30) } as i64).max(4096);
+        s.virtual_bytes = words.next().unwrap_or(0) * page;
+        s.resident_bytes = words.next().unwrap_or(0) * page;
+        let n = read_file(b"/proc/self/status\0", &mut buf);
+        for line in buf[..n].split(|b| *b == b'\n') {
+            if let Some(rest) = line.strip_prefix(b"Threads:") {
+                s.threads = number(rest);
+            }
+        }
+    }
+
+    /// The digits in `w`, as a number.
+    #[cfg(target_os = "linux")]
+    fn number(w: &[u8]) -> i64 {
+        w.iter().filter(|b| b.is_ascii_digit()).fold(0i64, |v, b| v.wrapping_mul(10).wrapping_add(i64::from(b - b'0')))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_file(path: &[u8], buf: &mut [u8]) -> usize {
+        unsafe extern "C" {
+            fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+            fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+            fn close(fd: c_int) -> c_int;
+        }
+        // SAFETY: `path` ends with a NUL; `buf` is writable for its length.
+        unsafe {
+            let fd = open(path.as_ptr().cast(), 0);
+            if fd < 0 {
+                return 0;
+            }
+            let n = read(fd, buf.as_mut_ptr().cast(), buf.len());
+            close(fd);
+            n.max(0) as usize
+        }
+    }
+}
+
+#[cfg(windows)]
+mod process_stats {
+    use super::ProcessStats;
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessTimes(p: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn K32GetProcessMemoryInfo(p: *mut c_void, counters: *mut MemoryCounters, cb: u32) -> i32;
+        fn GetProcessHandleCount(p: *mut c_void, count: *mut u32) -> i32;
+    }
+
+    pub fn get() -> ProcessStats {
+        let mut s = ProcessStats::default();
+        // SAFETY: the pseudo-handle of this process, and writable outputs.
+        unsafe {
+            let me = GetCurrentProcess();
+            let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+            if GetProcessTimes(me, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
+                // In units of 100 ns.
+                s.user_nanos = user as i64 * 100;
+                s.system_nanos = kernel as i64 * 100;
+            }
+            let mut m = MemoryCounters { cb: core::mem::size_of::<MemoryCounters>() as u32, ..Default::default() };
+            if K32GetProcessMemoryInfo(me, &mut m, m.cb) != 0 {
+                s.resident_bytes = m.working_set_size as i64;
+                s.peak_resident_bytes = m.peak_working_set_size as i64;
+                s.virtual_bytes = m.pagefile_usage as i64;
+                s.minor_faults = i64::from(m.page_fault_count);
+            }
+            let mut handles = 0u32;
+            if GetProcessHandleCount(me, &mut handles) != 0 {
+                s.open_files = i64::from(handles);
+            }
+        }
+        s
+    }
+}

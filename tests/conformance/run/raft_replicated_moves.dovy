@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replicated state (chapter 29.9), the parts beyond one fixed group:
+// follower reads on a replica's own copy; the replicas moving when a
+// replica's node is lost (the next node of the ranking takes its place
+// and catches up, and the state goes on); effects as data, carried out by
+// the leader after commit with their idempotency keys; and versions of
+// behaviour, switched by the log once every replica has the newer one,
+// with a build that dropped the group's behaviour refusing to apply.
+import cluster
+import cluster.{ClusterConfig, Cluster}
+import cluster.consensus
+import cluster.consensus.{Replicated, ReplicatedOptions, Step, Applied, EffectKey}
+import sync.{CopyOnWriteList}
+
+value Count(n: Int, behaviours: List<Int>)
+
+lazy let mails: CopyOnWriteList<String> = CopyOnWriteList<String>()
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 600 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+fun counter(on: Cluster, name: String, behaviour: Int = 1, oldest: Int = 0): Replicated<Count, Int> {
+    let options = ReplicatedOptions(replicas = 3, compactEvery = 4, grace = Duration(1500000000), checkEvery = Duration(200000000), behaviour = behaviour, oldestBehaviour = oldest)
+    return consensus.replicatedWith<Count, Int, String>(on, name, Count(0, []), options, { s, add, at ->
+        var seen = s.behaviours
+        seen.add(at.behaviour)
+        // Behaviour 2 counts twice; entries before the switch keep 1.
+        let by = if at.behaviour >= 2 { 2 * add } else { add }
+        Step<Count, String>(Count(s.n + by, seen), ["mail for +$add"])
+    }, { mail, key -> mails.add("${key.index}.${key.position} $mail") }).ok() ?? fail("replicated")
+}
+
+fun total(r: Replicated<Count, Int>): Int = r.read({ it.n }).ok() ?? -1
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed])).ok() ?? fail("c")
+    let d = cluster.join(ClusterConfig(name = "d", seeds = [seed])).ok() ?? fail("d")
+    let nodes = [a, b, c, d]
+    print(waitFor { nodes.all({ it.nodes().count == 4 }) })
+    let counters = nodes.map { counter(it, "count") }
+    print("replicas: ${counters.filter({ it.isReplica }).count}")
+
+    // Commands with effects; the leader mails once each, with its key.
+    for i in 1..5 {
+        _ = counters[i % 4].apply(i).ok() ?? fail("apply")
+    }
+    print("total ${total(counters[3])}")
+    print(waitFor { mails.snapshot().count >= 5 })
+    let keys = mails.snapshot().map({ it.split(" ")[0] })
+    print("effects carried out: ${Set.of(keys).count == 5}")
+
+    // Follower reads on every replica.
+    for r in counters.filter({ it.isReplica }) {
+        let local = r.readLocal(body = { it.n }).ok() ?? -1
+        let stale = r.readLocal(maxStaleness = Duration(2000000000), body = { it.n }).ok() ?? -1
+        print("follower read $local, bounded staleness $stale")
+    }
+
+    // A replica's node is lost: the spare node takes its place.
+    let replicaNodes = counters[0].replicas.map({ it.id })
+    let spare = nodes.find({ n -> not replicaNodes.contains(n.node.id) }) ?? fail("spare")
+    let lostIndex = (0..3).toList().find({ i -> replicaNodes.contains(nodes[i].node.id) and nodes[i].node.id != (counters[0].leader()?.id ?? "") }) ?? fail("lost")
+    counters[lostIndex].close()
+    nodes[lostIndex].close()
+    let keep = (0..3).toList().filter({ it != lostIndex })
+    let spareIndex = (0..3).toList().find({ nodes[it].node.id == spare.node.id }) ?? fail("spare index")
+    print("spare becomes a replica: ${waitFor { counters[spareIndex].isReplica }}")
+    print("the lost node left the set: ${waitFor { keep.all({ i -> not counters[i].replicas.map({ it.id }).contains(nodes[lostIndex].node.id) }) }}")
+    _ = counters[keep[0]].apply(10).ok() ?? fail("apply after the move")
+    print(keep.map({ total(counters[it]) }))
+    print("the new replica caught up: ${waitFor { (counters[spareIndex].readLocal(maxStaleness = Duration(2000000000), body = { it.n }).ok() ?? -1) == 25 }}")
+
+    // A newer behaviour on every build: the group switches to it.
+    let v2 = keep.map({ counter(nodes[it], "v2", 2) })
+    _ = v2[0].apply(1).ok() ?? fail("v2")
+    print("a new group on the newer build applies it: ${v2[1].read({ it.behaviours }).ok() ?? []}")
+    // Builds that apply 2 and still 1, beside one that applies only 1:
+    // the group keeps 1 until every replica runs a newer build.
+    let up = keep.map({ i -> if i == keep[2] { counter(nodes[i], "up", 1) } else { counter(nodes[i], "up", 2, 1) } })
+    _ = up[0].apply(1).ok() ?? fail("up")
+    sleep(Duration(600000000))
+    _ = up[1].apply(1).ok() ?? fail("up")
+    print("mixed builds that keep behaviour 1 stay on it: ${up[0].read({ it.behaviours }).ok() ?? []} total ${up[0].read({ it.n }).ok() ?? -1}")
+    for r in up {
+        r.close()
+    }
+
+    // A build that dropped behaviour 1, among builds that still apply it:
+    // it refuses to apply and says why.
+    let mixed = keep.map({ i -> if i == keep[2] { counter(nodes[i], "mixed", 2, 2) } else { counter(nodes[i], "mixed", 1) } })
+    // As leader it refuses the command; as follower it stops applying.
+    let first = mixed[0].apply(1)
+    let newest = mixed[2]
+    print("the newer build refuses: ${first.isErr() or waitFor { newest.problem() != null }}")
+    for r in v2 {
+        r.close()
+    }
+    for r in mixed {
+        r.close()
+    }
+    for i in keep {
+        counters[i].close()
+    }
+    for i in keep {
+        nodes[i].close()
+    }
+}

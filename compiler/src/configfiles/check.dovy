@@ -826,3 +826,46 @@ pub fun checkProject(meta: Meta, root: String): List<Checked> {
     }
     return out
 }
+
+// The databases the project's configuration lists under `subscribers`
+// (`[subscribers.billing]`): those a `@Published(to = [...])` may name,
+// as `listed_subscribers` of crates/dovy_cli/src/config/mod.rs.
+pub fun listedSubscribers(root: String): List<String> {
+    var out: List<String> = []
+    for path in projectFiles(root) {
+        let format = formatOf(path) ?? continue
+        let text = fs.readText(path).ok() ?? continue
+        for e in read(text, format).entries {
+            if e.path.count >= 2 and norm(e.path[0]) == "subscribers" {
+                let n = norm(e.path[1])
+                if not out.contains(n) {
+                    out.add(n)
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The message and help for a database `to` names that `listed` lacks,
+// or null when it is listed (`unlisted_subscribers` of mod.rs).
+pub fun unlistedSubscriber(ty: String, name: String, version: Int, n: String, listed: List<String>): (String, String)? {
+    if listed.contains(norm(n)) {
+        return null
+    }
+    var near: String? = null
+    var best = 3
+    for l in listed {
+        let d = editDistance(l, n)
+        if d < best {
+            best = d
+            near = l
+        }
+    }
+    let add = "add `[subscribers.$n]` with `password = \"\${env:...}\"` to config/app.toml"
+    let help = match near {
+        null -> add
+        l -> "did you mean `$l`? Otherwise $add"
+    }
+    return ("`$ty` publishes `$name` version $version to `$n`, a database the configuration does not list", help)
+}

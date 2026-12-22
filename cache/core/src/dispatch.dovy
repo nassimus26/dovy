@@ -8,6 +8,9 @@
 // not one of those (`SELECT`, `INFO`, `PUBLISH`...). `name` is in lower
 // case; the arity was checked.
 pub fun runKeyed(c: Cx, a: List<Bytes>, name: String): Reply? = match name {
+    // The most common first: a match on text tries its arms in order.
+    "get" -> cmdGet(c, a)
+    "set" -> cmdSet(c, a)
     "del" | "unlink" -> cmdDel(c, a)
     "exists" -> cmdExists(c, a)
     "type" -> cmdType(c, a)
@@ -29,8 +32,6 @@ pub fun runKeyed(c: Cx, a: List<Bytes>, name: String): Reply? = match name {
     "expiretime" -> cmdTtl(c, a, 1000, true)
     "pexpiretime" -> cmdTtl(c, a, 1, true)
     "persist" -> cmdPersist(c, a)
-    "get" -> cmdGet(c, a)
-    "set" -> cmdSet(c, a)
     "setnx" -> cmdSetNx(c, a)
     "setex" -> cmdSetEx(c, a, 1000)
     "psetex" -> cmdSetEx(c, a, 1)

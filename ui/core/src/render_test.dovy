@@ -39,8 +39,9 @@ test "the display list draws what layout placed" {
     var texts: List<String> = []
     for op in ops {
         match op {
-            Glyphs(_, _, t, _, _) -> texts.add(t)
-            else                  -> {}
+            Glyphs(_, _, t, _, _)  -> texts.add(t)
+            Text(_, _, t, _, _, _) -> texts.add(t)
+            else                   -> {}
         }
     }
     assert(texts.contains("Welcome to Dovy"))
@@ -52,8 +53,8 @@ test "the display list draws what layout placed" {
 test "pixels follow state: a default button lights up once enabled" {
     let screen = render(width = 400, height = 300) { Welcome() }
     let b = screen.find(byLabel("Continue")).first()?.bounds ?? fail("no button")
-    let x = Int(b.x) + 3
-    let y = Int(b.y) + 3
+    let x = Int(b.x) + 6
+    let y = Int(b.y + b.h / 2)
     assert(screen.image().at(x, y) == Theme.light.palette.surface)
     screen.find(byLabel("I agree")).click()
     assert(screen.image().at(x, y) == Theme.light.palette.accent)
@@ -63,11 +64,11 @@ test "the keyboard's focus is drawn as a ring, the pointer's is not" {
     let screen = render(width = 400, height = 300) { Welcome() }
     screen.find(byLabel("Cancel")).click()
     let b = screen.find(byLabel("Cancel")).first()?.bounds ?? fail("no button")
-    assert(screen.image().at(Int(b.x) - 1, Int(b.y) + 4) != Theme.light.palette.ring)
+    assert(screen.image().at(Int(b.x) - 2, Int(b.y + b.h / 2)) != Theme.light.palette.ring)
     screen.pressTab()
     screen.pressShiftTab()
     expect(screen.find(byLabel("Cancel"))).toBeFocused()
-    assert(screen.image().at(Int(b.x) - 1, Int(b.y) + 4) == Theme.light.palette.ring)
+    assert(screen.image().at(Int(b.x) - 2, Int(b.y + b.h / 2)) == Theme.light.palette.ring)
 }
 
 test "a lazy list draws inside its box only" {

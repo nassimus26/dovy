@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18. Tooling · Dovy specification</title>
+<meta name="description" content="One tool for everything is Locked. The details are Locked as well.">
+<link rel="canonical" href="https://dovy.cc/spec/18-tooling.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/18-tooling.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 18. Tooling">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="18. Tooling · Dovy specification">
+<meta property="og:description" content="One tool for everything is Locked. The details are Locked as well.">
+<meta property="og:url" content="https://dovy.cc/spec/18-tooling.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "18. Tooling",
+  "description": "One tool for everything is Locked. The details are Locked as well.",
+  "url": "https://dovy.cc/spec/18-tooling.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "18. Tooling", "item": "https://dovy.cc/spec/18-tooling.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html" aria-current="page">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>18. Tooling</h1>
+<p class="hero-lead">One tool for everything is <strong>Locked</strong>. The details are <strong>Locked</strong> as well.</p>
+</header>
+<h2 id="181-the-dovy-command">18.1 The <code>dovy</code> command</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>dovy new &lt;name&gt;</code></td><td>Create a project. <code>--template</code> picks a starting point: <code>app</code> (the default), <code>lib</code>, <code>web</code>, <code>cli</code>, <code>wasm-web</code>, <code>python</code>, <code>c</code></td></tr>
+<tr><td><code>dovy init</code></td><td>Turn the current directory into a project</td></tr>
+<tr><td><code>dovy task &lt;name&gt;</code></td><td>Run a task declared under <code>[tasks]</code> in <code>dovy.toml</code>, such as <code>dev = "run --watch"</code> or <code>seed = "run tools/seed.dovy"</code>; <code>dovy task</code> lists them (below)</td></tr>
+<tr><td><code>dovy db new</code> / <code>migrate</code> / <code>status</code></td><td>Manage database migrations; <a href="24-conveniences.html#246-databases">chapter 24</a></td></tr>
+<tr><td><code>dovy upgrade</code></td><td>Update the <code>dovy</code> tool itself</td></tr>
+<tr><td><code>dovy run</code></td><td>Build and run. <code>dovy run script.dovy</code> runs a single file</td></tr>
+<tr><td><code>dovy build</code></td><td>Build. <code>--release</code> for an optimized binary, <code>--target</code> to cross-compile</td></tr>
+<tr><td><code>dovy targets</code></td><td>List the targets and what each still needs on this machine (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>)</td></tr>
+<tr><td><code>dovy check</code></td><td>Type-check without generating code; the fastest feedback. <code>--watch</code> checks again on every change, incrementally; <code>--effects NAME</code> prints what the functions called <code>NAME</code> may do and through which call: park, hold a lock, take other classes' locks (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td></tr>
+<tr><td><code>dovy test</code></td><td>Run tests; <a href="19-testing.html">chapter 19</a></td></tr>
+<tr><td><code>dovy bench</code></td><td>Run benchmarks</td></tr>
+<tr><td><code>dovy fmt</code></td><td>Format the project</td></tr>
+<tr><td><code>dovy lint</code></td><td>Run the lints; <code>--fix</code> applies the automatic fixes</td></tr>
+<tr><td><code>dovy fix</code></td><td>Apply compiler suggestions; <code>--edition</code> migrates to the next edition</td></tr>
+<tr><td><code>dovy doc</code></td><td>Generate HTML documentation; <code>--open</code> to view it</td></tr>
+<tr><td><code>dovy repl</code></td><td>Interactive session</td></tr>
+<tr><td><code>dovy add</code> / <code>remove</code> / <code>update</code> / <code>outdated</code></td><td>Manage dependencies from GitHub and other Git hosts; <a href="12-modules-and-packages.html#124-dependencies-versions-and-resolution">chapter 12</a></td></tr>
+<tr><td><code>dovy tree</code> / <code>why</code></td><td>Show the dependency graph; <code>dovy tree --json</code> lists the packages with their versions and source directories, for editors</td></tr>
+<tr><td><code>dovy fetch</code> / <code>vendor</code></td><td>Download locked dependencies; copy them into <code>vendor/</code> for offline builds</td></tr>
+<tr><td><code>dovy cache clean</code></td><td>Empty the machine's package cache</td></tr>
+<tr><td><code>dovy audit</code></td><td>Check dependencies against known vulnerabilities</td></tr>
+<tr><td><code>dovy licences</code></td><td>Print the licence notices a distributed build must include (Dovy's and every linked dependency's); <code>--check</code> against the project's allowed licences (<a href="26-evolution.html#267-licence">26.7</a>)</td></tr>
+<tr><td><code>dovy release</code></td><td>Check the public API and create the version tag</td></tr>
+<tr><td><code>dovy publish</code>, <code>dovy search</code></td><td>Propose a released version to the registry, and search it (<a href="12-modules-and-packages.html#the-registry">12.4</a>)</td></tr>
+<tr><td><code>dovy migrate</code></td><td>Translate a Java, Python, PHP or Rust project; <a href="16-migration.html">chapter 16</a></td></tr>
+<tr><td><code>dovy bind</code></td><td>Generate bindings for a C, C++ or Rust library; <a href="15-interop.html">chapter 15</a></td></tr>
+<tr><td><code>dovy sbom</code> / <code>sign</code> / <code>verify</code></td><td>Print the bill of materials of a binary; sign an output with its bill of materials and provenance, and check them (18.12)</td></tr>
+<tr><td><code>dovy blame</code></td><td>Show the original source line of a migrated declaration; <a href="16-migration.html#168-source-maps">16.8</a></td></tr>
+<tr><td><code>dovy profile</code></td><td>Run under the CPU, memory, lock or task profiler, or attach to a running program; <a href="20-debugging.html#209-profiling">20.9</a></td></tr>
+<tr><td><code>dovy monitor</code></td><td>Watch a running program live: memory, CPU, fibers, scheduler, heap snapshots and the profilers, in the terminal or a web page; <a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a></td></tr>
+<tr><td><code>dovy debug core &lt;file&gt;</code></td><td>Open a core file with fibers and readable values; <a href="20-debugging.html#207-post-mortem">20.7</a></td></tr>
+<tr><td><code>dovy cluster check</code> / <code>status</code></td><td>Prove two builds can run side by side in a rolling upgrade; inspect a running cluster (<a href="23-targets-and-execution.html#2310-clusters">23.10</a>)</td></tr>
+<tr><td><code>dovy lsp</code> / <code>dovy dap</code></td><td>Language server and debug adapter, started by editors</td></tr>
+<tr><td><code>dovy clean</code></td><td>Remove build output</td></tr>
+<tr><td><code>dovy explain E0412</code></td><td>Explain an error code with an example</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p><strong>Tasks.</strong> A project names the commands it runs often under <code>[tasks]</code> in <code>dovy.toml</code> (<a href="12-modules-and-packages.html#123-the-manifest">12.3</a>), and everyone who works on it runs them the same way.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[tasks]
+dev = "run --watch"
+seed = ["run", "tools/seed.dovy", "--", "the first shop"]
+ci = "task checks"
+checks = "test --release"</code></pre></div>
+<ul>
+<li>A task is a <code>dovy</code> command, written without <code>dovy</code>: a string split at its blanks, or the list of its words when one holds a blank. <code>dovy task dev</code> runs <code>dovy run --watch</code>. It is not a shell line: there are no pipes, variables or <code>&amp;&amp;</code>, so a task does the same on every system. A step that needs another program is a Dovy script the task runs (<code>dovy run tools/release.dovy</code>, <a href="#187-repl-and-scripts">18.7</a>), which starts it with <code>os.run</code>.</li>
+<li><code>dovy task</code> without a name lists the tasks with their commands. An unknown name is an error that lists them.</li>
+<li><code>dovy task NAME -- WORDS</code> adds <code>WORDS</code> after the task's own: <code>dovy task dev -- --release</code> runs <code>dovy run --watch --release</code>.</li>
+<li>A task runs in the directory of the manifest that declares it, wherever in the project <code>dovy task</code> was typed, with the exit status of its command.</li>
+<li>In a workspace (<a href="12-modules-and-packages.html#126-workspaces">12.6</a>) a member has its own tasks and the workspace's: the manifests from the working directory up are read, and the nearest that declares the name wins.</li>
+<li>A task may run another (<code>ci</code> above). One that comes back to itself is refused: <code></code>the task <code>a</code> runs itself: a → b → a<code></code>.</li>
+<li>A name is made of letters, digits, <code>-</code>, <code>_</code>, <code>.</code> and <code>:</code>. A task that is not a string or a list of strings stops every command that reads the manifest.</li>
+<li>Status: implemented in both compilers, tested by the <code>selfhost_unit</code> test <code>dovyc_runs_tasks_and_watches_runs_as_dovy_does</code>.</li>
+</ul>
+<p>The tool is one static binary with no dependencies. It contains the compiler, the Cranelift and LLVM backends, the formatter, the test runner, the language server and the package manager. The MLIR backend for tensors and GPU kernels is a toolchain component, fetched and checked against its signature the first time a project imports <code>tensor</code> or <code>gpu</code>, and pinned to the compiler's version (<a href="21-implementation.html#what-is-given-up">21.8</a>).</p>
+</details>
+<h2 id="182-diagnostics">18.2 Diagnostics</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error[E0412]: this value may be null
+  --&gt; src/orders/pricing.dovy:42:17
+   |
+41 |     let user = repo.find(id)
+   |                ------------- `find` returns `User?`
+42 |     let name = user.name
+   |                 ^^^^ `user` is `User?` here
+   |
+help: handle the missing case
+   |
+42 |     let name = user?.name ?? "unknown"
+   |</code></pre></div>
+<ul>
+<li>Every error has a code, a primary location, the related locations that explain it, and a suggested fix when one exists.</li>
+<li>The compiler reports as many independent errors as it can in one run.</li>
+<li>A misspelled name gets a "did you mean" suggestion, from the names in scope and from importable packages, with the import to add.</li>
+<li>Suggestions are machine-applicable: <code>dovy fix</code> and the editor apply them.</li>
+<li>Every fix has a class. A <code>proven</code> fix keeps what the program does: removing an unused import, renaming an unused binding to <code>_name</code>, dropping a <code>@MustUse</code> result with <code>let _ =</code>. <code>dovy fix</code> applies those alone, again until none is left. A <code>compiles</code> fix makes the problem go away but changes what the program does or exposes (another name for a misspelled one, arms added to a <code>match</code>, <code>pub</code>, <code>weak</code>, a class made a <code>value</code>), so someone has to choose it: <code>dovy fix</code> lists them, and <code>dovy fix --compiles</code> applies one when it is the only fix of its problem. <code>--dry-run</code> changes no file.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Output is available as JSON for other tools: <code>dovy check --json</code> prints every problem, the checker's and the lints, with its place, message, help and fixes (title, class, edits), and <code>cause</code>, the index of the first problem with the same message and help, which the same change fixes (a name missing at each of its uses). Agents repair a program in one round from it: apply the <code>proven</code> fixes, choose among the others, once per cause.</li>
+<li>Status: implemented for the fixes the editor offers, in both compilers (<code>crates/dovy_cli/src/fix.rs</code>, <code>compiler/src/fix.dovy</code>; tests <code>fix.rs</code> and <code>selfhost_lsp.rs</code>, which checks that both give the same JSON, fixes and files).</li>
+</ul>
+</details>
+<h2 id="183-formatter">18.3 Formatter</h2>
+<p><code>dovy fmt</code> has one style and no options. It sorts imports, uses four-space indentation, a 100-column limit and trailing commas in multi-line lists. Formatting never changes meaning, and formatted code formats to itself. Projects do not debate style.</p>
+<ul>
+<li><strong>Line breaks are the author's.</strong> The formatter keeps every line break, with at most one blank line in a row and none just inside braces. It adds breaks only to bring code under 100 columns: after the <code>=</code> of a declaration when the rest then fits, otherwise by putting each element of the longest <code>()</code> or <code>[]</code> list on its own line. A comment at the end of a line does not count toward the limit.</li>
+<li><strong>A list is on one line or one element per line.</strong> Once one element of an argument, parameter, list or map literal starts a line, every element does, the closing bracket gets its own line, and the last element a trailing comma. A list on one line has none.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Indentation</strong> is four spaces per open bracket; a continued line (after <code>=</code>, a binary operator, or starting with <code>.</code>) gets one more level, and the links of a method chain line up under it.</li>
+<li><strong>Spaces</strong> follow one rule per token pair: around binary and assignment operators and <code>-&gt;</code>, after <code>,</code> and <code>:</code>, none inside <code>()</code> and <code>[]</code> or around <code>.</code>, <code>?.</code>, <code>..</code> and type arguments, <code> : </code> before a parent list (<code>class Car(...) : Drivable</code>). Strings are never touched.</li>
+<li><strong>Alignment</strong>: the <code>-&gt;</code> of consecutive one-line <code>match</code> arms line up; a comment at the end of a line keeps the author's spacing, so aligned comments stay aligned.</li>
+<li><strong>Imports</strong> are sorted by path within each group; a blank line separates groups.</li>
+<li><strong>Safety</strong>: the formatter refuses a file with syntax errors, and checks every result: it must parse to the same tokens, apart from trailing commas and the order of imports. <code>dovy fmt --check</code> lists the files that are not formatted and fails, for CI.</li>
+</ul>
+</details>
+<h2 id="184-lints">18.4 Lints</h2>
+<div class="table"><table>
+<tr><th>Level</th><th>Meaning</th><th>Examples</th></tr>
+<tr><td>Error</td><td>Rejected by the compiler</td><td>Unused <code>Result</code>, a <code>match</code> arm that can never match (<a href="08-control-flow.html#82-match">8.2</a>)</td></tr>
+<tr><td>Warning</td><td>Reported by every build</td><td>Unused binding or import, <code>dyn</code> in a non-migrated package, deprecated API</td></tr>
+<tr><td>Suggestion</td><td>Reported by <code>dovy lint</code></td><td><code>class</code> that could be a <code>value</code>, <code>open class</code> that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements</td></tr>
+</table></div>
+<p>A lint is silenced with <code>@Suppress("name")</code> on a declaration, or configured for the project in <code>dovy.toml</code>. <code>dovy lint --deny warnings</code> is the usual setting for continuous integration.</p>
+<h2 id="185-editor-support">18.5 Editor support</h2>
+<p><code>dovy lsp</code> implements the Language Server Protocol, so one implementation serves VS Code, IntelliJ, Neovim, Zed and the rest.</p>
+<div class="table"><table>
+<tr><th>Feature</th><th></th></tr>
+<tr><td>Completion</td><td>Members, imports, named arguments, <code>match</code> arms, annotation arguments</td></tr>
+<tr><td>Navigation</td><td>Definition, implementations of a trait, references, call hierarchy, type hierarchy</td></tr>
+<tr><td>Information</td><td>Types on hover, inferred types and parameter names inline, documentation</td></tr>
+<tr><td>Editing</td><td>Rename, extract function or variable, inline, change signature, convert <code>class</code> to <code>value</code></td></tr>
+<tr><td>Diagnostics</td><td>Errors and lints as you type, with quick fixes</td></tr>
+<tr><td>Generated code</td><td>Show what <code>@Derive</code> and other annotations produced</td></tr>
+<tr><td>Migration</td><td>Show the original Java, Python, PHP or Rust for a migrated declaration</td></tr>
+</table></div>
+<p>The language server uses the same incremental queries as the compiler, so it never disagrees with a build.</p>
+<p>Migrated code: <code>dovy migrate</code> writes before each part its source map, <code>// FILE:FIRST-LAST</code>, the original's path from the project's directory and its lines (16.8). Hover on that comment shows the original's lines, go to definition opens them, and the <code>dovy/originalSource</code> request gives, for any position, the original of the part around it (<code>uri</code>, <code>range</code>, <code>language</code>, <code>code</code>).</p>
+<h3 id="the-intellij-platform-plugin">The IntelliJ platform plugin</h3>
+<p>Dovy ships a plugin for the IntelliJ platform, so Android Studio and IntelliJ IDEA support Dovy as a first-class language. The plugin holds no compiler: every answer comes from the <code>dovy</code> binary, so the IDE and a build never disagree.</p>
+<div class="table"><table>
+<tr><th>Feature</th><th>How</th></tr>
+<tr><td>Highlighting, folding, brace matching, commenting</td><td>A lexer generated from the grammar of chapter 22, so the editor colours code before the language server starts</td></tr>
+<tr><td>Everything in the table above</td><td><code>dovy lsp</code>, through the platform's Language Server Protocol client</td></tr>
+<tr><td>Build, run and test</td><td>Run configurations for <code>dovy build</code>, <code>dovy run</code> and <code>dovy test</code>, with gutter icons on <code>main</code> and on each <code>test</code>; failures link to their source lines</td></tr>
+<tr><td>Debugging</td><td><code>dovy dap</code>, through the platform's Debug Adapter Protocol support: breakpoints, stepping, fibers as threads</td></tr>
+<tr><td>Projects</td><td>A new-project wizard; <code>dovy.toml</code> recognised as a project; dependencies shown as libraries</td></tr>
+<tr><td>Toolchain</td><td>Finds <code>dovy</code> on the path, or downloads and pins the version the project's manifest asks for</td></tr>
+<tr><td>Android</td><td>In an Android Studio project, a Dovy module builds through the Gradle plugin below</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p>The Gradle plugin, <code>dev.dovy.android</code>, makes a Dovy package one module of an Android app. It runs <code>dovy build --target android-arm64</code> (and the other Android ABIs the app lists), puts the native libraries into the APK or AAB, and adds the generated Kotlin interface of <a href="23-targets-and-execution.html">23.1</a> to the module's sources, so Kotlin code calls Dovy functions directly. <code>./gradlew assembleDebug</code> and the Run button of Android Studio build the Dovy code with the rest of the app, and the debugger steps from Kotlin into Dovy.</p>
+<ul>
+<li>Status of the IntelliJ plugin (<code>editors/intellij</code>, builds against Android Studio 2026.1):<ul><li>The <code>.dovy</code> file type, highlighting, brace matching and commenting, from the grammar shared with VS Code.</li><li><code>dovy lsp</code> through the platform's LSP client.</li><li>Run configurations for <code>run</code>, <code>build</code>, <code>test</code> and <code>check</code>, from gutter icons on <code>main</code> and each <code>test</code>.</li><li>Test results as a tree, and debugging through <code>dovy dap</code> (breakpoints, stepping, variables, parked fibers as threads).</li><li>File &gt; New &gt; Project, generated code shown on hover, <code>dovy.lock</code> dependencies under External Libraries.</li><li>It downloads a matching toolchain when none is found, checked against <code>SHA256SUMS</code>.</li><li>Code &gt; Show Original Source for migrated code (16.8).</li><li><code>editors/release-intellij.sh</code> publishes it to the JetBrains Marketplace.</li><li>The Gradle plugin <code>dev.dovy.android</code> (<code>editors/gradle-android</code>): <code>dovy build --target android-arm64</code> and <code>android-x64</code> for the ABIs the module lists, the Dovy-UI shell's JNI glue built with the NDK's clang, and the libraries and the shell's Java classes added to the module's main source set, so <code>assembleDebug</code> packages them; tested with Gradle TestKit. The Kotlin interface of 23.1: from the C header <code>dovy build</code> writes, an <code>object</code> named after the library (<code>calc-lib</code> gives <code>dovy.calc_lib.CalcLib</code>, <code>kotlinPackage</code> changes the package) with an <code>external fun</code> for each <code>@Export</code> function, numbers, <code>Bool</code>, <code>c.Str</code> parameters (as <code>String</code>) and pointers (as <code>Long</code>) crossing, and its JNI glue (<code>lib&lt;name&gt;_kt.so</code>, built by the NDK's clang for each ABI) converting strings on the calling thread; a function with another type is left out with a comment. Tested by compiling the generated Kotlin with the Kotlin compiler and calling a Dovy library built for the host through it. Each build type gets its own libraries (<code>debug</code> a dev build, <code>release</code> and the others <code>--release</code>) in its own source set, built by its <code>pre&lt;Type&gt;Build</code>, so <code>bundleRelease</code> packages optimized Dovy code in the App Bundle, signed by the app's signing config (Play App Signing's upload key). Without Gradle, <code>ui/shell-android/apk.sh -b -k upload.jks</code> makes the signed bundle with bundletool and jarsigner, and <code>aab-check.py</code> checks a bundle or APK offline: its layout, each library's machine, 16 KiB pages and the signature. Not yet: <code>@Layout(C)</code> values, returned strings, and stepping from Kotlin into Dovy.</li></ul></li>
+<li>Configuration files (24.3): the server checks the files of a project's <code>config/</code> directory (TOML, YAML, JSON, properties) against the program's <code>@Derive(Config)</code> types as they are typed, completes their keys and values with each setting's documentation, type and default, shows a key's setting on hover and goes from a key to its field; both plugins send these files to it.</li>
+<li>Status of the VS Code extension (<code>editors/vscode</code>, a <code>.vsix</code>):<ul><li>The grammar and language configuration, with <code>dovy</code> blocks in Markdown coloured too.</li><li><code>dovy lsp</code>, and a <code>dovy</code> debug type over <code>dovy dap</code> (F5 works without <code>launch.json</code>).</li><li>Tasks to build, run, test and check, and a problem matcher.</li><li>The Test Explorer lists every <code>test</code> block and runs them, one or all.</li><li>Dovy: Show Generated Code and Dovy: Show Original Source (16.8).</li><li>Tested inside a real VS Code by <code>npm run test:vscode</code>.</li><li>The release workflow publishes it as <code>nmoualek.dovy</code> to the Visual Studio Marketplace, and to Open VSX when its token is set.</li></ul></li>
+</ul>
+</details>
+<h2 id="186-documentation">18.6 Documentation</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">/// Returns the price of `order` including tax.
+///
+/// Fails if the order has no lines.
+///
+/// ```dovy
+/// let order = Order(lines = [Line("tea", quantity = 2, unit = Money(450))])
+/// let total = price(order, taxRate = 0.2)?
+/// assert total &gt; order.subtotal
+/// ```
+pub fun price(order: Order, taxRate: f64): Money</code></pre></div>
+<p><code>dovy doc</code> generates searchable HTML from <code>///</code> comments for every public declaration, with cross-links, source links and the trait implementations of each type. Code blocks in documentation are compiled and run by <code>dovy test</code>, so examples cannot go stale:</p>
+<ul>
+<li><strong>Which blocks.</strong> A block fenced with <code> </code><code></code>dovy <code> in a </code>///<code> comment of one of the project's own files. Blocks in another language and blocks without a language are text. </code> <code></code><code>dovy no-run </code> is compiled and reported as ignored, for an example that must not run where the tests run.</li>
+<li><strong>What a block is.</strong> The body of a test in the file's package, named <code>doc: NAME</code>, where <code>NAME</code> is what the comment documents (<code>doc: price</code>, <code>doc: List&lt;T&gt;.second</code>); a second example of the same declaration is <code>doc: NAME #2</code>. It sees what the file sees, the package's declarations and the file's imports (an import that only the file's examples use is not reported as unused), and what any test sees (<a href="19-testing.html">19.2</a>). <code>assert</code>, <code>?</code> and the annotations' defaults (the time limit) are those of a test.</li>
+<li><strong>Where it is reported.</strong> Each line of an example keeps its line and column, so a compile error, a failed assertion and an editor's test tree point into the comment.</li>
+<li><strong>Selecting.</strong> <code>dovy test</code> runs the examples with the other tests; <code>dovy test --doc</code> runs only them, and a filter selects them by name as any test. <code>dovy build</code>, <code>dovy run</code> and <code>dovy check</code> do not compile them.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: implemented in <code>dovy test</code> (<code>crates/dovy_cli/src/docexamples.rs</code>) and in the test command of the compiler written in Dovy (<code>compiler/src/driver/docexamples.dovy</code>), with the same reports (<code>selfhost_test</code>). Not yet: examples in the comments of dependencies and <code>dovy doc</code> showing an example's result. A public declaration without documentation is a lint in library packages.</p>
+</details>
+<h2 id="187-repl-and-scripts">18.7 REPL and scripts</h2>
+<ul>
+<li><code>dovy repl</code> evaluates expressions and declarations interactively, with completion and type display, using the Cranelift JIT. It can load the current project.</li>
+<li>A single file runs with <code>dovy run file.dovy</code>. A first line <code>#!/usr/bin/env dovy run</code> makes it executable. A running program can load such files too, without a rebuild, sandboxed: see <a href="31-scripting.html">chapter 31</a>.</li>
+<li><strong>Scripts.</strong> A file run this way that is outside any project and has no <code>main</code> is a script, and only a script may hold statements at the top level (<a href="22-grammar.html">grammar</a>). The rules:<ul><li>The statements, in order, are the body of a generated <code>fun main(args: List&lt;String&gt;): Result&lt;Unit&gt;</code>. <code>args</code> is in scope, <code>?</code> works at the top level, and an <code>Err</code> that reaches the end is reported like one returned from <code>main</code> (<a href="09-errors.html">9.6</a>).</li><li>A top-level <code>let</code> or <code>var</code> is a local of that body. Functions and types declared in the script cannot see it; they take what they need as parameters, or the script uses <code>const</code> and <code>lazy let</code> as any file does.</li><li>Declarations may come before or after the statements that use them.</li><li>A file with both a <code>main</code> and top-level statements is an error. A file of a project is never a script, so a package cannot depend on the order of its files.</li><li><strong>Dependencies</strong> are declared in the comments at the top of the file, one per line, each written as an entry of the manifest's <code>[dependencies]</code> (<a href="12-modules-and-packages.html#123-the-manifest">12.3</a>): <code>//! dep: http = "2.1"</code>, <code>//! dep: utils = { path = "../utils" }</code>.</li><li>The top of the file is its <code>#!</code> line, blank lines and comments, up to the first line of code. A <code>//! dep:</code> line further down is an error, since it would declare nothing.</li><li>They are resolved as a project's are, with paths starting at the file's directory, and locked next to the script in <code>file.dovy.lock</code> on first run. Commit the lock file with the script.</li><li>The script imports their packages under the key of each line. A file with a <code>main</code> run by itself may declare dependencies the same way.</li><li>A line that is not one entry, a key declared twice and a key that is not an import name are errors, reported with the script's name and the line.</li><li>Dependencies on Python packages are a project's: a script that reaches one through a dependency is told to become a project.</li><li><code>dovy build</code>, <code>dovy check</code>, <code>dovy run --watch</code> and the language server read the same lines.</li><li><strong>The second run starts at once.</strong> <code>dovy run file.dovy</code> keeps the executable it built, with the fingerprint of everything it was built from (<a href="#1810-build-cache">18.10</a>): the next run of the file, unchanged, with the same options and the same compiler, starts that executable without checking or building. A change to the script, to a dependency or to an option builds again and replaces what was kept. A build that gave warnings is not kept, so they show again. The builds are in <code>~/.dovy/cache/scripts</code>, one per script; one not used for thirty days is removed, and <code>dovy cache clean</code> removes them all.</li><li><code>dovy fmt file.dovy</code> formats a script: a file outside every project that is not a file of declarations is formatted with its statements.</li><li>Status: implemented for <code>dovy run</code>, <code>build</code>, <code>check</code> and <code>fmt</code> on a single file, in both compilers, with the <code>#!</code> line read as a comment; tested by the <code>selfhost_unit</code> test <code>dovyc_runs_scripts_with_dependencies_as_dovy_does</code> (a path dependency, its lock file, each mistake, the build kept and replaced, formatting). Each compiler keeps its own builds.</li></ul></li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Notebooks.</strong> <code>dovy jupyter install</code> registers a Jupyter kernel. Each cell is compiled with Cranelift together with the cells before it: imports gathered once, declarations kept by name (a later one replaces an earlier one), each cell's statements inside the scope of the one before so a name may be bound again, and the value of a cell's last expression shown through <code>jupyter.show</code> (a type implementing <code>jupyter.Rich</code> shows itself as HTML, SVG or an image). A cell that fails is not kept. Status: implemented, with the cells before the new one run again with their output hidden; not yet: one process kept between cells through the REPL's JIT, so each cell runs once.</li>
+<li><strong><code>dovy run --watch</code></strong> builds and starts the program, and builds and starts it again whenever a file of it changes: the loop of working on a service.<ul><li>What is watched: every source file of the program (the project's, its dependencies' and the standard library's), <code>dovy.toml</code>, and the files under <code>config/</code> and <code>migrations/</code>. They are read again four times a second, so no editor or file system has to say that it wrote.</li><li>A change is built first, and the program keeps running meanwhile. When the build fails, its errors are shown and the last build keeps running (<code>[shop] not restarted: the build failed; the last build keeps running</code>): a mistake half typed does not take the service down.</li><li>When the build succeeds, the running program is asked to end as a deploy would ask it (<code>SIGTERM</code>, which <code>os.awaitShutdown</code> hears, <a href="17-standard-library.html#ending-in-order">17.12</a>), ended by force if it has not left after five seconds, and the new build is started (<code>[shop] restarted</code>). On Windows, which has no such request, it is ended.</li><li>A program that ends by itself is reported with its status (<code>[shop] ended with status 0; waiting for a change</code>) and started again at the next change.</li><li>What follows <code>--</code> goes to the program at each start. The program reads the terminal and writes to it as under <code>dovy run</code>; the lines of <code>dovy</code> itself go to the standard error.</li><li>Ctrl-C ends the program and <code>dovy</code>, both hearing it from the terminal. A <code>SIGTERM</code> or <code>SIGINT</code> sent to <code>dovy</code> alone ends the program first, in order, then <code>dovy</code>, with the status a program ended by that signal has.</li><li>Status: implemented in both compilers, tested by the <code>selfhost_unit</code> test <code>dovyc_runs_tasks_and_watches_runs_as_dovy_does</code> (a change, a build that fails, a program that leaves, a configuration file, the request to end). Not yet: replacing changed functions in the running process without restarting it, which waits for the JIT of <a href="21-implementation.html#218-three-backends-one-behaviour">21.8</a>. <code>dovy test --watch</code> is the same loop for the tests (<a href="19-testing.html#1912-running-tests">19.12</a>).</li></ul></li>
+</ul>
+</details>
+<h2 id="188-code-from-schemas">18.8 Code from schemas</h2>
+<p>Interface descriptions are imported like packages, and the compiler generates typed code from them at build time. Nothing generated is checked in.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import proto "proto/orders.proto"            // messages as values, services as traits, gRPC clients and servers
+import openapi "api/payments.yaml" as pay    // a typed HTTP client, or controller traits to implement
+import sql "migrations/"                     // the schema used to check queries</code></pre></div>
+<p><code>import openapi "file" as name</code> reads an OpenAPI 3.0 or 3.1 document, in JSON or YAML, found next to the importing file or under the project. The package it binds holds:</p>
+<ul>
+<li>each schema of <code>components.schemas</code> as a value (a class when it refers to itself), an enum when it is a string enum whose values are variant names, or a one-field value for any other type; objects written inline get names from where they are (<code>NewTodoOwner</code>). Properties keep their names on the wire through <code>@Name</code> and get Dovy names (<code>due_at</code> is <code>dueAt</code>); a property that is not required is <code>T? = null</code>, and a one-property object is <code>@AsObject</code>, so JSON writes it as the document does;</li>
+<li><code>Api</code>, an <code>@HttpClient</code> trait with a method per operation, named by its <code>operationId</code>, so <code>ApiClient(base)</code> calls the service. A 404 response makes the result nullable;</li>
+<li><code>ApiService</code>, the same operations as a server answers them (<code>web.Created&lt;T&gt;</code> for a 201, <code>Unit</code> for a 204, a <code>Result</code> with <code>web.HttpStatus</code> when the document lists error responses), and <code>ApiController&lt;S: ApiService&gt;(service)</code>, a controller serving the document's routes by calling it.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: <code>import openapi</code> is implemented (<code>run/openapi_import.dovy</code>). Not read yet: <code>allOf</code> of several schemas, <code>oneOf</code> of several, constraints (<code>minLength</code>, <code>pattern</code>, ...) as 24.1 annotations, cookie parameters, bodies other than JSON, and YAML anchors. <code>import proto</code> is described in <a href="24-conveniences.html#grpc">24.5</a>; <code>import sql</code> is not implemented.</p>
+</details>
+<h2 id="189-profiling">18.9 Profiling</h2>
+<p><code>dovy profile cpu</code>, <code>memory</code>, <code>locks</code> and <code>tasks</code> run a program under a profiler, or attach to a running one by process id. Every program carries an always-on flight recorder, recordings export to pprof and OTLP, and production recordings feed profile-guided optimization. The full requirements are in <a href="20-debugging.html#209-profiling">20.9</a>.</p>
+<h2 id="1810-build-cache">18.10 Build cache</h2>
+<p>Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache.</p>
+<p>Several <code>dovy</code> may run at once, in two terminals or as the members of a workspace built together (<a href="12-modules-and-packages.html#126-workspaces">12.6</a>). What they share, the downloaded packages, the C libraries built from source, the interpreters and the toolchains under <code>~/.dovy</code>, is changed by one at a time: each takes the lock of <code>~/.dovy/.lock</code> for the steps that may write there and gives it back before compiling. One that waits more than a second says so (<code>Waiting for another dovy that is using ...</code>). A project without dependencies shares nothing and never waits. Where the directory cannot be written or the file system has no locks, the build goes on without one.</p>
+<p>Reports are coloured when standard error is a terminal, never when <code>NO_COLOR</code> is set, and also when <code>CLICOLOR_FORCE</code> is set to anything but <code>0</code>, for output that goes through a pipe to something that shows colours.</p>
+<h2 id="1811-supply-chain-safety">18.11 Supply-chain safety</h2>
+<ul>
+<li><code>dovy.lock</code> records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.</li>
+<li>Compile-time code cannot reach the network or the file system outside the project (<a href="13-annotations-and-comptime.html">chapter 13</a>), so building a dependency cannot run arbitrary actions.</li>
+<li><code>dovy audit</code> reports dependencies with known vulnerabilities, and uses of <code>unsafe</code> and foreign code in the dependency tree.</li>
+</ul>
+<h2 id="1812-bill-of-materials-and-provenance">18.12 Bill of materials and provenance</h2>
+<p>The compiler knows every input of a build, so it writes them down.</p>
+<ul>
+<li><strong>A bill of materials with every release build.</strong> <code>dovy build --release</code> writes <code>&lt;output&gt;.sbom.json</code> next to the output, in CycloneDX; <code>--sbom spdx</code> writes SPDX instead, <code>--sbom none</code> writes nothing, and <code>--sbom</code> on a dev build writes one. It lists the compiler and its version, the runtime and the parts of it that were linked, every package with its source, commit and the checksum of <code>dovy.lock</code>, every C library with its version and the hash of what was linked, the target and the build options, and the licence of each. Only what is in the output is listed, as in <code>THIRD-PARTY-NOTICES.txt</code> (<a href="26-evolution.html">26</a>).</li>
+<li><strong>Cryptography is listed too.</strong> The algorithms and protocols the program reaches through <code>crypto</code> and <code>tls</code> are listed as CycloneDX cryptographic assets, with their primitive, OID, functions and classical and quantum security levels, so a cryptographic bill of materials is the same file read differently. They are found in the compiled program, not declared: an algorithm the program cannot reach is not listed.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Reproducible.</strong> The file holds no clock and no machine name unless <code>SOURCE_DATE_EPOCH</code> gives a date, so the same build gives the same file, and its hash can be published with the binary.</li>
+<li><strong>Provenance.</strong> <code>dovy build --provenance</code> writes <code>&lt;output&gt;.provenance.json</code>, an in-toto statement in the SLSA format: the hash of the output, the hashes of the sources and the lock file, the compiler, and the command.</li>
+<li><strong>Signing.</strong> <code>dovy sign &lt;output&gt; --key &lt;file&gt;</code> signs the output, its bill of materials and its provenance together, with ML-DSA-65 and Ed25519 side by side, and writes <code>&lt;output&gt;.sig</code>. <code>dovy verify &lt;output&gt; --key &lt;file&gt;</code> checks all three. A key held by a signing service or a hardware token is used through <code>--key-command</code>.</li>
+<li><strong>In the binary.</strong> <code>[build] embed-sbom = true</code> stores the compressed bill of materials in a section of the executable that is never loaded, and <code>dovy sbom &lt;binary&gt;</code> prints it.</li>
+<li>Status:<ul><li>Done:</li><li><code>dovy build --release</code> writes <code>&lt;output&gt;.sbom.json</code> in CycloneDX 1.6. <code>--sbom spdx</code> writes SPDX 2.3 instead, <code>--sbom none</code> writes nothing, and <code>--sbom</code> on a dev build writes one.</li><li>It lists the compiler, the standard library, the runtime with the components linked (read from the binary's symbols), each package with a function the program reaches (with its version, source, commit, checksum, <code>[package] license</code> and a package URL for GitHub, GitLab and Bitbucket), the C libraries and, when the program uses Python, the Python packages of the lock file with their hashes, the system libraries linked, the target, the build mode, <code>--cpu</code>, <code>--pgo</code> and the SHA-256 of <code>dovy.lock</code>.</li><li>The same build writes the same bytes. The serial number is a hash of the content, and the date comes only from <code>SOURCE_DATE_EPOCH</code> (SPDX, which requires one, otherwise says 1970-01-01).</li><li><code>--provenance</code> writes <code>&lt;output&gt;.provenance.json</code>, an in-toto statement with an SLSA 1.0 predicate: the output's hash, the hash of <code>dovy.toml</code>, <code>dovy.lock</code> and each source file, the compiler and the command.</li><li><code>dovy sign &lt;output&gt; --key &lt;file&gt;</code> signs the output and whichever of its bill of materials and provenance are beside it, with ML-DSA-65 and Ed25519 (AWS-LC), into <code>&lt;output&gt;.sig</code>. <code>dovy sign --new-key &lt;file&gt;</code> makes a key pair, and <code>--key-command</code> hands the text to sign to another program. <code>dovy verify</code> fails when a signed file changed, when a bill or provenance beside the output is not signed, or when either signature does not match.</li><li><code>dovy sbom &lt;binary&gt;</code> prints the bill inside the binary, or else the one beside it.</li><li>The CycloneDX bill lists the algorithms the program reaches through <code>crypto</code> and <code>tls</code> as <code>cryptographic-asset</code> components (hashes, MACs and key derivations on each reached hash, AEAD ciphers, signatures, key agreement, ML-KEM, ML-DSA, RSA-OAEP, the CBC ciphers of <code>crypto.legacy</code>, and TLS 1.3 as a protocol), each a dependency of the program.</li><li><code>[build] embed-sbom = true</code> links the program a second time with its CycloneDX bill, gzipped, in a section of its own: <code>.dovy_sbom</code> on Linux, which no segment loads, and <code>__DOVY,__sbom</code> on macOS, which the program never reads. The bill inside lists everything the one beside lists but the program's own hash. Windows and cross builds refuse it for now.</li><li>Not yet: <code>embed-sbom</code> on Windows and in cross builds, cryptographic assets in the SPDX bill, the licences of C libraries and Python packages, the hash of the C libraries as linked rather than as fetched, and a bill for C libraries built with <code>[lib] type = "c"</code>.</li></ul></li>
+</ul>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="17-standard-library.html"><small>Previous</small>17. Standard library</a><a class="next" href="19-testing.html"><small>Next</small>19. Testing</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#181-the-dovy-command">18.1 The dovy command</a></li>
+<li><a href="#182-diagnostics">18.2 Diagnostics</a></li>
+<li><a href="#183-formatter">18.3 Formatter</a></li>
+<li><a href="#184-lints">18.4 Lints</a></li>
+<li><a href="#185-editor-support">18.5 Editor support</a></li>
+<li><a href="#186-documentation">18.6 Documentation</a></li>
+<li><a href="#187-repl-and-scripts">18.7 REPL and scripts</a></li>
+<li><a href="#188-code-from-schemas">18.8 Code from schemas</a></li>
+<li><a href="#189-profiling">18.9 Profiling</a></li>
+<li><a href="#1810-build-cache">18.10 Build cache</a></li>
+<li><a href="#1811-supply-chain-safety">18.11 Supply-chain safety</a></li>
+<li><a href="#1812-bill-of-materials-and-provenance">18.12 Bill of materials and provenance</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

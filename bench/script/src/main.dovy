@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Times each program of `programs/` in each engine of `script`: the load
+// (parse, check and compile), then `bench(n)` called once, best of three.
+// `dovy run --release -- ENGINE NAME N` (ENGINE: compact, fast or full)
+// prints `load_ms call_ms result`.
+
+import script.{ScriptHost, ScriptValue, Limits, Engine}
+import fs
+import time.{Instant}
+
+fun main(args: List<String>): Result<Unit> {
+    // `fast`: the full engine with its in-process interpreter; `full`:
+    // the full engine with every call in the worker.
+    let engine = if args[0] == "compact" then Engine.Compact else Engine.Full
+    let name = args[1]
+    let n = args[2].toInt() ?? 0
+    let source = fs.readText("programs/$name.dovy")?
+    let host = ScriptHost(engine = engine, cache = false, inProcess = args[0] == "fast", limits = Limits(time = 600s, depth = 100000))
+    var best = 1.0e18
+    var bestLoad = 1.0e18
+    var result = ""
+    for _ in 0..<3 {
+        let t0 = Instant.now()
+        let s = host.compile("$name.dovy", source)?
+        let t1 = Instant.now()
+        let r = s.call("bench", [ScriptValue.int(n)])?
+        let t2 = Instant.now()
+        bestLoad = min(bestLoad, f64((t1 - t0).nanos) / 1.0e6)
+        best = min(best, f64((t2 - t1).nanos) / 1.0e6)
+        result = r.show()
+    }
+    print("${bestLoad} ${best} $result")
+    return Ok(())
+}

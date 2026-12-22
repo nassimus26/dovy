@@ -751,6 +751,27 @@ fn dovyc_lays_out_the_units_of_dovy() {
     assert!(failures.is_empty(), "{} of {} projects differ:\n{}", failures.len(), projects.len(), failures.join("\n"));
 }
 
+/// `dovyc` has the toolchain's version once, `TOOLCHAIN_VERSION` in
+/// `driver/bill.dovy` (the bill, `dovyc lsp`'s `serverInfo` and the C build
+/// cache keys read it), and it is the workspace version of Cargo.toml, the
+/// `CARGO_PKG_VERSION` this compiler uses in the same places.
+#[test]
+fn dovyc_version_is_the_workspace_version() {
+    let bill = std::fs::read_to_string(root().join("compiler/src/driver/bill.dovy")).unwrap();
+    let line =
+        bill.lines().find(|l| l.starts_with("pub const TOOLCHAIN_VERSION: String = ")).expect("TOOLCHAIN_VERSION");
+    let version = line.rsplit('=').next().unwrap().trim().trim_matches('"');
+    assert_eq!(
+        version,
+        env!("CARGO_PKG_VERSION"),
+        "compiler/src/driver/bill.dovy: TOOLCHAIN_VERSION is not Cargo.toml's version"
+    );
+    for file in ["compiler/src/lsp.dovy", "compiler/src/driver/cbuild.dovy"] {
+        let text = std::fs::read_to_string(root().join(file)).unwrap();
+        assert!(text.contains("TOOLCHAIN_VERSION"), "{file} no longer reads TOOLCHAIN_VERSION");
+    }
+}
+
 /// `dovyc` reads the standard library's files from `std/` in the order
 /// `dovy` lists them, which is the order a unit holds them in.
 #[test]
@@ -1968,13 +1989,15 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     let built = Command::new(&rust).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     write(&base, "util/dovy.toml", "[package]\nname = \"util\"\nversion = \"0.3.1\"\nlicense = \"MIT\"\n");
-    write(&base, "util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n");
+    // A call the optimizer keeps, so the release build has code of `util`
+    // and of `app` for the size report to list.
+    write(&base, "util/src/lib.dovy", "@NoInline\npub fun twice(x: Int): Int = x * 2\n");
     write(&base, "unused/dovy.toml", "[package]\nname = \"unused\"\nversion = \"1.0.0\"\n");
     write(&base, "unused/src/lib.dovy", "pub fun nothing(): Int = 0\n");
     let app = base.join("app");
     let manifest = "[package]\nname = \"app\"\nversion = \"2.0.0\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\nunused = { path = \"../unused\" }\n";
     write(&app, "dovy.toml", manifest);
-    let source = "import util.twice\nimport crypto\n\nfun main() {\n    print(twice(21))\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
+    let source = "import util.twice\nimport crypto\n\n@NoInline\nfun shown(x: Int) {\n    print(twice(x))\n}\n\nfun main() {\n    shown(21)\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
     write(&app, "src/main.dovy", source);
     // `who` runs its compiler in the project; the outputs of the two go
     // side by side, in `out-rust` and `out-dovy`.
@@ -2188,7 +2211,7 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
             ("native", &["--cpu", "native"][..], None),
         ] {
             // A processor without AVX2 cannot run what is built for it.
-            if name.starts_with("v3") && !std::arch::is_x86_feature_detected!("avx2") {
+            if name.starts_with("v3") && !has_avx2() {
                 continue;
             }
             let (a, b) = (lanes("rust", name, more), lanes("dovy", name, more));
@@ -2758,11 +2781,71 @@ fn dovyc_manages_migrations_as_dovy_does() {
         |who: &str| std::fs::read_to_string(base.join(who).join("migrations/0003_tags_and_owners.sql")).unwrap();
     assert_eq!(written("rust"), written("dovy"));
     assert!(written("dovy").contains("create table todo_tags (todoId integer not null, tagId integer not null);\n"));
+    assert!(written("dovy").contains("create index ix_todo_tags_todoid on todo_tags (todoId);\n"));
+    assert!(written("dovy").contains("-- down\ndrop table tags;\n"));
     assert_eq!(same(&["db", "diff"]).1, "the migrations match the mapped types\n");
-    put("src/main.dovy", TODOS);
     for who in ["rust", "dovy"] {
         std::fs::remove_file(base.join(who).join("migrations/0003_tags_and_owners.sql")).unwrap();
     }
+    // In a dialect's types.
+    let (code, _, err) = same(&["db", "diff", "for postgres", "--dialect", "postgres"]);
+    assert_eq!(code, Some(0), "{err}");
+    let written = |who: &str| std::fs::read_to_string(base.join(who).join("migrations/0003_for_postgres.sql")).unwrap();
+    assert_eq!(written("rust"), written("dovy"));
+    assert!(written("dovy").contains("create table tags (id bigint primary key, label text not null);\n"));
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("migrations/0003_for_postgres.sql")).unwrap();
+    }
+    let (code, _, err) = same(&["db", "diff", "--dialect", "oracle"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("`oracle` is not a dialect"), "{err}");
+    put("src/main.dovy", TODOS);
+
+    // The development ledger: validate, undo, repair and baseline.
+    assert_eq!(same(&["db", "migrate"]).0, Some(0));
+    assert_eq!(
+        same(&["db", "validate"]),
+        (Some(0), "the development ledger matches the migrations\n".into(), String::new())
+    );
+    let (code, _, err) = same(&["db", "undo"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("has no `-- down` section"), "{err}");
+    put(
+        "migrations/0002_add_done.sql",
+        "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n",
+    );
+    let (code, out, _) = same(&["db", "undo"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n")
+    );
+    let (code, _, _) = same(&["db", "migrate"]);
+    assert_eq!(code, Some(0));
+    put(
+        "migrations/0001_create_todos.sql",
+        "create table todos (id integer primary key, title text not null, done boolean);\n",
+    );
+    let (code, _, err) = same(&["db", "validate"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("does not match the migrations"), "{err}");
+    let (code, out, _) = same(&["db", "repair"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("took the new checksum of migrations/0001_create_todos.sql"), "{out}");
+    assert_eq!(same(&["db", "repair"]).1, "nothing to repair\n");
+    put("migrations/0001_create_todos.sql", first);
+    same(&["db", "repair"]);
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("target/db/applied")).unwrap();
+    }
+    let (code, out, _) = same(&["db", "baseline", "1"]);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("baselined at 1: 1 migration(s) taken as applied"), "{out}");
+    let (_, out, _) = same(&["db", "status"]);
+    assert!(out.contains(" pending  migrations/0002_add_done.sql\n"), "{out}");
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("target/db/applied")).unwrap();
+    }
+    put("migrations/0002_add_done.sql", "alter table todos add column done boolean;\n");
 
     // What is refused: a name with no letter, migrations that build no
     // schema.
@@ -2797,6 +2880,11 @@ fn dovyc_manages_migrations_as_dovy_does() {
         ),
         ("done: Bool)", "done: Bool, due: Int)", "`Todo` has a field `due`, which the table `todos` has not"),
         ("@Table(\"todos\")", "@Table(\"tasks\")", "`Todo` is mapped to the table `tasks`, which no migration creates"),
+        (
+            "@Table(\"todos\")",
+            "@Filter(\"open\", \"doen = false\")\n@Table(\"todos\")",
+            "the condition of `@Filter` on `Todo`, `doen = false`: the table `todos` has no column `doen`; did you mean `done`?",
+        ),
     ] {
         let changed = TODOS.replace(from, to);
         assert_ne!(changed, TODOS);
@@ -2897,6 +2985,26 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
     };
     assert_eq!(kept("rust"), kept("dovy"));
     assert_eq!(kept("dovy").len(), 5, "four cells and the notebook's script");
+
+    // The script an editor sees while a cell is written, which the kernel
+    // gives `dovy lsp` for completion and inspection: the cursor's place
+    // in characters, then the kept cells and the cell as typed.
+    let view = |code: &str, cursor: usize| {
+        let c = cursor.to_string();
+        let a = run("rust", &["jupyter", "compose", "--state", "rust-notebook", "--cursor", &c], code);
+        let b = run("dovy", &["jupyter", "compose", "--state", "dovy-notebook", &format!("--cursor={c}")], code);
+        assert_eq!(a, b, "compose of {code:?}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+    let (code, out, err) = view("import text\nlet é = x.\n", 22);
+    assert_eq!(code, Some(0), "{err}");
+    let (at, text) = out.split_once('\n').unwrap();
+    assert!(text.starts_with("import text\nimport jupyter\n") && !text.contains("dovy-cell"), "{text}");
+    assert!(text.chars().take(at.parse().unwrap()).collect::<String>().ends_with("if true {\nlet é = x."), "{text}");
+    let (_, out, _) = view("import te", 9);
+    let (at, text) = out.split_once('\n').unwrap();
+    assert_eq!(text.chars().take(at.parse().unwrap()).collect::<String>(), "import te");
+    assert_eq!(run("dovy", &["jupyter", "compose", "--state", "dovy-notebook"], "").0, Some(2));
 
     // The kernel installed: the same Python file, and a spec that names
     // the compiler that wrote it (and, for `dovyc`, where its library is).
@@ -3136,29 +3244,26 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
         "the stack and the values at the breakpoint"
     );
 
-    // Parked fibers are threads, each with its Dovy stack (20.3).
+    // Parked fibers are threads, each with its Dovy stack (20.3): a
+    // `fiber N` thread, or the carrier's own thread when the carrier,
+    // with nothing else to run, waits on the parked fiber's stack.
     let fibers = |who: &str| -> Vec<Vec<String>> {
         let (mut s, _) = stopped(who, "fibers.dovy", 6).unwrap();
         let threads = s.request("threads", json!({}));
-        let ids: Vec<Value> = threads["threads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("fiber ")))
-            .map(|t| t["id"].clone())
-            .collect();
+        let ids: Vec<Value> = threads["threads"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect();
         let mut out = Vec::new();
         for id in ids {
             let stack = s.request("stackTrace", json!({ "threadId": id }));
-            out.push(
-                stack["stackFrames"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|f| f["name"] == "waitFor")
-                    .map(|f| format!("waitFor {}", f["line"]))
-                    .collect(),
-            );
+            let waits: Vec<String> = stack["stackFrames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["name"] == "waitFor")
+                .map(|f| format!("waitFor {}", f["line"]))
+                .collect();
+            if !waits.is_empty() {
+                out.push(waits);
+            }
         }
         assert_eq!(s.end(), Some(0), "{who}");
         out
@@ -3640,7 +3745,6 @@ fn programs_end_in_order_when_asked() {
         return;
     }
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::process::ExitStatusExt;
     use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(dir.path()).unwrap();
@@ -3739,13 +3843,13 @@ fn programs_end_in_order_when_asked() {
         send("TERM", child.id());
         reader.read_to_string(&mut seen).unwrap();
         let status = child.wait().unwrap();
-        assert_eq!(status.signal(), Some(15), "{who} asked twice: {seen}");
+        assert_eq!(signal_of(status), Some(15), "{who} asked twice: {seen}");
         assert_eq!(seen, "true\ntrue\nready\nthe system asked\ntrue\ntrue\ntrue\nhanging\n", "{who}");
         // A program that does not listen ends at the first request.
         let (mut child, mut reader, mut seen) = started(&ending, &["deaf"], "ready");
         send("TERM", child.id());
         reader.read_to_string(&mut seen).unwrap();
-        assert_eq!(child.wait().unwrap().signal(), Some(15), "{who} deaf");
+        assert_eq!(signal_of(child.wait().unwrap()), Some(15), "{who} deaf");
         assert_eq!(seen, "ready\n", "{who}");
 
         // Signals as events: each arrival is told to the fiber that
@@ -4589,4 +4693,30 @@ fn tree_of(dir: &Path) -> Vec<(String, String)> {
     walk(dir, dir, &mut out);
     out.sort();
     out
+}
+
+/// Whether this processor runs code built for x86-64-v3 (AVX2).
+fn has_avx2() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+/// The signal that ended a process, where the system has signals.
+fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
 }

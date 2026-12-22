@@ -19,6 +19,8 @@ import json
 import crypto
 import cache
 import encoding.binary
+import events
+import fencing
 pub import time.{Instant}
 pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort, patch}
 
@@ -58,6 +60,10 @@ pub enum DbErrorKind {
     Mapping
     // The driver failed: the connection, the file, the server.
     Driver
+    // A transaction under a fencing token older than one the database
+    // admitted (29.4): the lease it ran under has a newer holder. Running
+    // it again does not help.
+    Fenced
 }
 
 pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
@@ -67,6 +73,8 @@ pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
     // deadlock (40P01) goes away when the transaction runs again, so
     // `@Retry` retries it.
     override get isTransient: Bool = kind == DbErrorKind.Conflict or detail.contains("[40001]") or detail.contains("[40P01]")
+
+    override get kindName: String = "$kind"
 
     pub fun show(): String = "$kind: $detail"
 }
@@ -106,6 +114,11 @@ pub trait Driver {
     // (`alter table t set history = on`, read with `for system_time`):
     // `@History` then uses them, and writes no `<table>_history`.
     fun keepsVersions(): Bool = false
+
+    // The database's kind, for code that writes SQL for it or takes its
+    // locks (the `migrate` package of `db-drivers`): "postgres", "mysql",
+    // "sqlite", "dovydb", "memory", or "sql" for any other.
+    fun dialect(): String = "sql"
 
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
@@ -153,6 +166,8 @@ pub value Migration(pub name: String, pub text: String)
 // through this database reads the primary, so a client sees its writes.
 pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickiness: Duration = 1s) {
     var depth = 0
+    // Whether `dovy_fences` was made, for transactions under a fence.
+    var fencesReady = false
     // Inside a read-only transaction.
     var reading = false
     // The replica the open transaction runs on, or -1 for the primary.
@@ -290,6 +305,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         }
     }
 
+    // The driver writes go to, outside the routing to replicas: for tools
+    // such as the `migrate` package, which run their own transactions.
+    pub fun primary(): any Driver = driver
+
+    // The kind of database this is (`Driver.dialect`).
+    pub fun dialect(): String = driver.dialect()
+
     // The driver statements of the open transaction run on.
     fun current(): any Driver {
         if onReplica >= 0 {
@@ -313,6 +335,21 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
+        // A write under a fence outside a transaction is one, so that the
+        // fence is checked with it.
+        if depth == 0 and fencing.fence() != null and writeTarget(text) != null {
+            let outer = transaction {
+                let r: Result<Exec, any Error> = match execute(text, params) {
+                    Ok(v) -> Ok(v)
+                    Err(e) -> Err(e)
+                }
+                r
+            }
+            return match outer {
+                Ok(v) -> Ok(v)
+                Err(e) -> Err((e as? DbError) ?? DbError(DbErrorKind.Driver, e.message))
+            }
+        }
         if reading {
             return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${text.trim()}"))
         }
@@ -574,12 +611,29 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             onReplica = nextReplica % replicas.count
             nextReplica += 1
         }
+        let f = fencing.fence()
+        if f != null and not fencesReady {
+            current().execute("create table if not exists dovy_fences (name text primary key, token bigint not null)", [])?
+            fencesReady = true
+        }
         current().execute("begin", [])?
+        if f != null {
+            match admitFence(f) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    _ = current().execute("rollback", [])
+                    ended()
+                    return Err(e)
+                }
+            }
+        }
         depth = 1
         // A failure inside (a bug, a timeout) rolls back too, then goes on
         // failing: left open, the transaction would hold the failed work,
         // and the next call on this connection would join it and commit it.
-        let caught = catchFailure { body() }
+        // Events published inside wait for the commit (24.9).
+        let held = events.Held()
+        let caught = catchFailure { events.holding(held) { withBeforeCommit(held, body) } }
         depth = 0
         let out = match caught {
             Ok(r) -> r
@@ -587,6 +641,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 reading = false
                 _ = current().execute("rollback", [])
                 ended()
+                events.dropHeld(held)
                 let hooks = onRollback
                 onCommit = []
                 onRollback = []
@@ -605,11 +660,57 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         let hooks = if committed { onCommit } else { onRollback }
         onCommit = []
         onRollback = []
+        if committed {
+            events.deliverHeld(held)
+        } else {
+            events.dropHeld(held)
+        }
         for h in hooks {
             h()
         }
         closed?
         return out
+    }
+
+    // Inside a transaction just begun under fence `f`: refused when the
+    // database admitted a newer token of the same lease; else the token is
+    // recorded in `dovy_fences`, whose row stays locked until the commit,
+    // so a newer holder's transaction waits for this one and an older one
+    // is refused once this one commits (29.4).
+    fun admitFence(f: fencing.Fence): Result<Unit, DbError> {
+        let d = current()
+        let found = d.query("select token from dovy_fences where name = ? for update", [SqlValue.Text(f.name)])?
+        if found.rows.isEmpty {
+            d.execute("insert into dovy_fences (name, token) values (?, ?)", [SqlValue.Text(f.name), SqlValue.Integer(f.token)])?
+            return Ok(Unit)
+        }
+        let newest = match found.rows[0][0] {
+            SqlValue.Integer(n) -> n
+            SqlValue.Text(t) -> t.toInt() ?? 0
+            else -> 0
+        }
+        if newest > f.token {
+            return Err(DbError(DbErrorKind.Fenced, "${fencing.StaleFence(f, newest).message} [55F01]"))
+        }
+        if newest < f.token {
+            d.execute("update dovy_fences set token = ? where name = ?", [SqlValue.Integer(f.token), SqlValue.Text(f.name)])?
+        }
+        return Ok(Unit)
+    }
+
+    // `body`, then, when it succeeded, the handlers of `Phase.BeforeCommit`
+    // for the events it published, still inside: their failure rolls the
+    // transaction back.
+    fun withBeforeCommit<R>(held: events.Held, body: () -> Result<R>): Result<R> {
+        let r = body()
+        if r.ok() == null {
+            return r
+        }
+        let failed = events.beforeCommit(held)
+        if failed != null {
+            return Err(DbError(DbErrorKind.Driver, "a handler run before the commit failed: ${failed.message}"))
+        }
+        return r
     }
 
     // Run `action` once the outermost transaction open commits, outside
@@ -658,7 +759,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // runs the whole transaction again, a new one each time, up to `times`
     // attempts, waiting `delay`, then `backoff` times longer each time.
     // Inside one, it joins it and is not retried: the outermost retries.
-    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, body: () -> Result<R>): Result<R> {
+    // `on`: the kinds of error retried (`@Retry(on = ["Conflict"])`), or
+    // with none, the transient ones.
+    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, body: () -> Result<R>): Result<R> {
         if depth > 0 {
             return run(propagation, readOnly, body)
         }
@@ -669,7 +772,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             match out {
                 Ok(_) -> return out
                 Err(e) -> {
-                    if attempt >= times or not e.isTransient {
+                    let wanted = if on.count == 0 then e.isTransient else on.contains(e.kindName)
+                    if attempt >= times or not wanted {
                         return out
                     }
                 }
@@ -735,6 +839,12 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Apply the migrations not applied yet, in the order of their names,
     // each in a transaction, and record them in `dovy_migrations`. The
     // names applied are returned.
+    //
+    // Deprecated: kept for one release. The `migrate` package of
+    // `db-drivers` replaces it (`migrate.Migrator(db).migrate()`), with
+    // checksums, a lock against concurrent startup, rollback, repeatable
+    // and code migrations, and validation at startup. The two share the
+    // `dovy_migrations` table.
     pub fun apply(migrations: List<Migration>): Result<List<String>, DbError> {
         driver.execute("create table if not exists dovy_migrations (name text primary key)", [])?
         let done = driver.query("select name from dovy_migrations", [])?
@@ -766,7 +876,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     // Apply the `.sql` files of a directory, `0001_create_todos.sql` and
-    // so on, as `apply` does.
+    // so on, as `apply` does. Deprecated as `apply` is: use the `migrate`
+    // package.
     pub fun migrate(dir: String = "migrations"): Result<List<String>, DbError> {
         let names = match fs.list(dir) {
             Ok(n) -> n
@@ -839,6 +950,28 @@ lazy let filtersOffKey: ContextKey<List<String>> = ContextKey<List<String>>()
 
 // A database held in memory, empty.
 pub fun memory(): Database = Database(MemoryDriver())
+
+// A test's own database (19.7, 24.10): empty, in memory, with the
+// migrations of `dir` applied when the project has them, and gone with
+// the test, so no test sees another's rows. A migration that fails fails
+// the test.
+pub fun TestKit.database(dir: String = "migrations"): Database {
+    let db = memory()
+    if fs.exists(dir) {
+        match db.migrate(dir) {
+            Ok(_) -> {}
+            Err(e) -> fail("test.database(): ${e.detail}")
+        }
+    }
+    return db
+}
+
+// Makes the next `writes` writes through `db` fail with a conflict, as a
+// row changed by a concurrent transaction would (24.6), so that a test
+// checks what `@Retry(on = ["Conflict"])` or the caller does then.
+pub fun TestKit.conflict(db: Database, writes: Int = 1) {
+    db.conflictNextWrites(writes)
+}
 
 fun text(v: SqlValue): String = match v {
     SqlValue.Text(s) -> s

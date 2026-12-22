@@ -1,0 +1,9 @@
+stride 1, limit 3402: [5, 4, 9, 7] true true true true
+  parameters only: true true
+stride 1, limit 1: [5, 4, 9, 7] true true true true
+  parameters only: true true
+stride 2, limit 3402: [5, 4, 4, 3] true true true true
+  parameters only: true true
+stride 2, limit 1: [5, 4, 4, 3] true true true true
+  parameters only: true true
+shared [6, 6, 20, 20]: true true true true

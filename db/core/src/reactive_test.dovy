@@ -210,3 +210,161 @@ test "a live aggregate gives the count and sum of its rows again at each change"
     a.close()
     db.close()
 }
+
+internal fun intOf(d: Datum): Int = match d {
+    Datum.I(x) -> x
+    else -> -1
+}
+
+// Random inserts, updates and deletes under a live top-n: at checkpoints
+// the window the events built is the one sorting the table gives.
+internal fun topNAgainstModel(storage: Storage, descending: Bool, limit: Int) {
+    let db = liveDb("top-$descending")
+    let t = liveTable(db, "scores", storage)
+    var model = Map<Int, Int>()
+    var seed = 12345
+    let roll = { m: Int ->
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        seed % m
+    }
+    for i in 0..<20 {
+        let n = roll(50)
+        model[insertRow(db, t, n, "r$i")] = n
+    }
+    let top = t.liveTop(db, [LiveOrder(0, descending)], limit).must()
+    var shown = Map<Int, Int>()
+    let first = top.next() ?? fail("ended")
+    match first.must() {
+        LiveEvent.Snapshot(rows, _) -> {
+            for r in rows {
+                shown[r.id] = intOf(r.values[0])
+            }
+        }
+        else -> fail("expected the snapshot")
+    }
+    let big = if descending { 1000000 } else { -1000000 }
+    for round in 0..<8 {
+        for _ in 0..<25 {
+            let ids = model.keys
+            let what = roll(3)
+            if what == 0 or ids.isEmpty {
+                let n = roll(50)
+                model[insertRow(db, t, n, "x")] = n
+            } else if what == 1 {
+                let id = ids[roll(ids.count)]
+                let n = roll(50)
+                let x = db.begin()
+                // A column table's update moves the row to a new id.
+                let moved = t.update(x, id, [Datum.I(n), Datum.S("u")]).must() ?? id
+                _ = x.commit().must()
+                _ = model.remove(id)
+                model[moved] = n
+            } else {
+                let id = ids[roll(ids.count)]
+                let x = db.begin()
+                _ = t.delete(x, id).must()
+                _ = x.commit().must()
+                _ = model.remove(id)
+            }
+        }
+        // A sentinel at the head of the order: once its event comes, every
+        // commit before it has been seen.
+        let sentinel = insertRow(db, t, big + round, "s")
+        model[sentinel] = big + round
+        var seen = false
+        while not seen {
+            let e = (top.next() ?? fail("ended")).must()
+            match e {
+                LiveEvent.Added(r, _) -> {
+                    shown[r.id] = intOf(r.values[0])
+                    if r.id == sentinel { seen = true }
+                }
+                LiveEvent.Changed(r, _) -> {
+                    shown[r.id] = intOf(r.values[0])
+                }
+                LiveEvent.Removed(id, _) -> {
+                    _ = shown.remove(id)
+                }
+                else -> fail("a second snapshot")
+            }
+        }
+        let order = model.entries.sortedWith({ a, b ->
+            let c = if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 }
+            let d = if descending { -c } else { c }
+            if d != 0 { d } else if a.0 < b.0 { -1 } else { 1 }
+        })
+        let want = order.take(limit)
+        assert shown.count == want.count
+        for (id, n) in want {
+            assert shown[id] == n
+        }
+        let rows = top.rows()
+        let wantIds: List<Int> = want.map { it.0 }
+        assert rows.map { it.id } == wantIds
+    }
+    top.close()
+    db.close()
+}
+
+test "a live top-n keeps its window equal to the query's, descending" {
+    topNAgainstModel(Storage.Rows, true, 5)
+}
+
+test "a live top-n keeps its window equal to the query's, ascending on a column table" {
+    topNAgainstModel(Storage.Columns, false, 4)
+}
+
+test "a live top-n with an offset lets rows in as others leave" {
+    let db = liveDb("top-offset")
+    let t = liveTable(db, "scores", Storage.Rows)
+    let a = insertRow(db, t, 10, "a")
+    let b = insertRow(db, t, 20, "b")
+    let c = insertRow(db, t, 30, "c")
+    // Ascending, skip one, show two: b and c.
+    let top = t.liveTop(db, [LiveOrder(0)], 2, 1, select = [1]).must()
+    match (top.next() ?? fail("ended")).must() {
+        LiveEvent.Snapshot(rows, _) -> {
+            assert rows.map { it.id } == [b, c]
+            assert rows[0].values == [Datum.S("b")]
+        }
+        else -> fail("expected the snapshot")
+    }
+    // A row before the window pushes b into place 1 and c out.
+    let d = insertRow(db, t, 5, "d")
+    var got = List<String>()
+    for _ in 0..<2 {
+        match (top.next() ?? fail("ended")).must() {
+            LiveEvent.Added(r, _) -> got.add("+${r.id}")
+            LiveEvent.Removed(id, _) -> got.add("-$id")
+            else -> got.add("?")
+        }
+    }
+    assert got == ["-$c", "+$a"]
+    assert top.rows().map { it.id } == [a, b]
+    // Deleting d brings c back.
+    let x = db.begin()
+    _ = t.delete(x, d).must()
+    _ = x.commit().must()
+    got = List<String>()
+    for _ in 0..<2 {
+        match (top.next() ?? fail("ended")).must() {
+            LiveEvent.Added(r, _) -> got.add("+${r.id}")
+            LiveEvent.Removed(id, _) -> got.add("-$id")
+            else -> got.add("?")
+        }
+    }
+    assert got == ["-$a", "+$c"]
+    // A change inside the window that keeps its place is Changed.
+    let y = db.begin()
+    _ = t.update(y, b, [Datum.I(21), Datum.S("b2")]).must()
+    _ = y.commit().must()
+    match (top.next() ?? fail("ended")).must() {
+        LiveEvent.Changed(r, _) -> {
+            assert r.id == b and r.values == [Datum.S("b2")]
+        }
+        else -> fail("expected Changed")
+    }
+    assert t.liveTop(db, [LiveOrder(0)], -1).isErr()
+    top.close()
+    db.close()
+}

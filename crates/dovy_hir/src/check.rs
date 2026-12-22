@@ -6,6 +6,7 @@
 
 mod assigned;
 mod autoshard;
+mod compiles;
 mod dynamic;
 mod infer;
 mod lanes;
@@ -460,8 +461,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
 /// The functions [`Checker::builtin_call`] knows besides the conversions:
 /// any other name it is given is unknown.
-const BUILTIN_CALLS: [&str; 11] = [
+const BUILTIN_CALLS: [&str; 14] = [
     "compileError",
+    "assertCompiles",
+    "assertCompileError",
+    "assertCompileWarning",
     "print",
     "__identity",
     "__tag",
@@ -606,6 +610,10 @@ struct BodyCk<'a> {
     /// While a call's arguments are matched: for each parameter, whether
     /// it is `lazy` and whether it is variadic.
     arg_modes: Vec<(bool, bool)>,
+    /// While a call's arguments are matched: how many of the last
+    /// parameters, before a wrapped function's site, are those a
+    /// component takes without declaring them (30.2).
+    view_tail: usize,
     /// The `@CallSite` arguments filled in this body so far.
     call_sites: u64,
     /// The function's declaration, read for the sites of its calls of
@@ -615,6 +623,9 @@ struct BodyCk<'a> {
     /// calls of the same function before it, arms of one `if` or `match`
     /// counted from the same number (30.2).
     site_counts: Option<std::collections::HashMap<u32, u64>>,
+    /// The calls of this body made again by each turn of a loop, outside
+    /// any `key(...) { }` inside it, by where they start (30.11).
+    loop_calls: Option<std::collections::HashSet<u32>>,
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
     /// The `let`s declared without a value, with their written types.
@@ -697,6 +708,7 @@ impl<'a> BodyCk<'a> {
         };
         let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
         let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
+        let outer_code = std::mem::replace(&mut cx.in_generated_code, generated_at.is_some());
         let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
         let mut ck = BodyCk {
             cx,
@@ -734,6 +746,8 @@ impl<'a> BodyCk<'a> {
             call_sites: 0,
             decl: None,
             site_counts: None,
+            loop_calls: None,
+            view_tail: 0,
             lazy_locals: Vec::new(),
             deferred: Vec::new(),
             loops: Vec::new(),
@@ -782,12 +796,13 @@ impl<'a> BodyCk<'a> {
                     let name = ck.cx.hir.funcs[func.0 as usize].name.clone();
                     let shown = ck.show(ty);
                     let range = ck.cx.hir.funcs[func.0 as usize].span.range;
+                    let help = ck.cx.hir.share_help(ty, "use a value type or a `shared class`");
                     ck.error_help(
                         range,
                         format!(
                             "`{name}` is read from any fiber, so its type must be safe to share, and `{shown}` is not"
                         ),
-                        "use a value type or a `shared class`",
+                        help,
                     );
                 }
             }
@@ -842,6 +857,7 @@ impl<'a> BodyCk<'a> {
         }
         ck.cx.in_test_body = outer_test;
         ck.cx.in_generated_body = outer_generated;
+        ck.cx.in_generated_code = outer_code;
         ck.cx.in_trait = outer_trait;
         // Generated code has the position of what asked for it.
         if let Some(at) = generated_at {
@@ -953,6 +969,33 @@ impl<'a> BodyCk<'a> {
 
     fn error(&mut self, range: TextRange, message: impl Into<String>) {
         self.cx.error(self.file, range, message, None);
+    }
+
+    /// The text of a string the compiler knows: a literal, or an
+    /// interpolation of literals such as reflection's `${T.name}`.
+    pub(crate) fn known_text(&self, e: ExprId) -> Option<String> {
+        match self.kind(e).clone() {
+            ExprKind::Lit(Lit::Str(t)) => Some(t),
+            ExprKind::Interp(parts) => parts
+                .iter()
+                .map(|p| match p {
+                    InterpPart::Text(t) => Some(t.clone()),
+                    InterpPart::Expr(x) => match self.kind(*x) {
+                        ExprKind::Lit(Lit::Str(t)) => Some(t.clone()),
+                        ExprKind::Lit(Lit::Int(i)) => Some(i.to_string()),
+                        ExprKind::Lit(Lit::Bool(b)) => Some(b.to_string()),
+                        _ => None,
+                    },
+                })
+                .collect::<Option<Vec<String>>>()
+                .map(|v| v.concat()),
+            _ => None,
+        }
+    }
+
+    /// Whether this body is an expansion of an annotation's check (13.9).
+    pub(crate) fn in_check(&self) -> bool {
+        self.cx.reflect.expansions.get(&self.func).is_some_and(|x| self.cx.check_templates.contains(&x.template))
     }
 
     fn error_help(&mut self, range: TextRange, message: impl Into<String>, help: impl Into<String>) {
@@ -1182,7 +1225,7 @@ impl<'a> BodyCk<'a> {
                 self.error_help(
                     range,
                     format!("a `shared` function can capture only what is safe to share between fibers, and `{v}` is a `{shown}`"),
-                    "make the class a `shared class`, or pass what it needs as a parameter",
+                    self.cx.hir.share_help(ty, "make the class a `shared class`, or pass what it needs as a parameter"),
                 );
             }
         }
@@ -1250,7 +1293,9 @@ impl<'a> BodyCk<'a> {
                     format!(
                         "an `async` block can use only what is safe to share between fibers, and `{v}` is a `{shown}`"
                     ),
-                    "make the class a `shared class`, or give the task a value with what it needs",
+                    self.cx
+                        .hir
+                        .share_help(ty, "make the class a `shared class`, or give the task a value with what it needs"),
                 );
             }
             let vars: Vec<String> = captures
@@ -1335,7 +1380,10 @@ impl<'a> BodyCk<'a> {
                             "a `seq` block can use only what is safe to share between fibers, and `{}` is a `{shown}`",
                             local.name
                         ),
-                        "make the class a `shared class`, or pass the block a value with what it needs",
+                        self.cx.hir.share_help(
+                            local.ty,
+                            "make the class a `shared class`, or pass the block a value with what it needs",
+                        ),
                     );
                 }
             }
@@ -1668,6 +1716,7 @@ impl<'a> BodyCk<'a> {
             || (Some(tr.trait_) == self.cx.hir.show_trait && self.showable(ty))
             || (Some(tr.trait_) == self.cx.hir.ord_trait && self.has_order(ty))
             || self.cx.hir.primitive_operator(ty, tr).is_some()
+            || (Some(tr.trait_) == self.cx.hir.c_layout_trait && crate::foreign::crosses(self.cx, ty))
     }
 
     fn show_trait(&self, tr: &TraitRef) -> String {
@@ -3777,6 +3826,14 @@ impl<'a> BodyCk<'a> {
     }
 
     fn for_loop(&mut self, node: &SyntaxNode) -> ExprId {
+        // In an annotation's check (13.9), a loop over what reflection
+        // lists is unrolled, as `comptime for`.
+        if self.in_check()
+            && let Some(head) = node.children().filter(|n| n.kind() != LABEL).nth(1)
+            && self.meta_list(&head).is_some()
+        {
+            return self.comptime_for(node, node.text_range());
+        }
         self.for_pat = None;
         self.for_loaded = None;
         self.read_label(node);
@@ -5269,6 +5326,11 @@ impl<'a> BodyCk<'a> {
         if self.meta_of(node).is_some() {
             return self.meta_as_value(node, range);
         }
+        if let Some(f) = self.check_arg(&name) {
+            let ty = self.cx.hir.funcs[f.0 as usize].ret;
+            let call = ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![], targs: vec![] };
+            return self.alloc(call, ty, range);
+        }
         if let Some(l) = self.lookup_local(&name) {
             let ty = self.body.locals[l.0 as usize].ty;
             let e = self.alloc(ExprKind::Local(l), ty, range);
@@ -6262,6 +6324,10 @@ impl<'a> BodyCk<'a> {
     }
 
     fn if_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        // In an annotation's check (13.9), the compiler takes the branch.
+        if self.in_check() {
+            return self.comptime_if(node, expect);
+        }
         let range = node.text_range();
         let parts: Vec<SyntaxNode> = node.children().collect();
         let Some(cond) = parts.first() else { return self.error_expr(range) };
@@ -7647,6 +7713,13 @@ impl<'a> BodyCk<'a> {
         }
         self.c_varargs = self.cx.hir.c_variadic.contains(&func);
         self.arg_modes = self.cx.hir.funcs[func.0 as usize].params.iter().map(|p| (p.lazy, p.variadic)).collect();
+        self.view_tail = self.cx.hir.funcs[func.0 as usize]
+            .params
+            .iter()
+            .rev()
+            .filter(|p| p.name != crate::wrap::SITE_PARAM)
+            .take_while(|p| crate::wrap::is_view_param(self.cx, p))
+            .count();
         let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
         self.arg_modes.clear();
         self.c_varargs = false;
@@ -7799,6 +7872,46 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// A `@FunctionName` parameter left out of a call gets the qualified
+    /// name of the function its previous argument names (13.2), as a
+    /// wrapping annotation sees it in `target.qualifiedName`; an argument
+    /// that names no function is an error.
+    fn fill_function_name(&mut self, func: FuncId, i: usize, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
+        let named = written.iter().find(|(k, _)| *k == i - 1).map(|(_, e)| *e).and_then(|e| {
+            let ExprKind::Lambda { body, ref params, .. } = self.body.exprs[e.0 as usize].kind else { return None };
+            let ExprKind::Call { func: f, receiver: None, ref args, .. } = self.body.exprs[body.0 as usize].kind else {
+                return None;
+            };
+            let direct = args.len() == params.len()
+                && args
+                    .iter()
+                    .zip(params)
+                    .all(|((_, a), p)| matches!(self.body.exprs[a.0 as usize].kind, ExprKind::Local(l) if l == *p));
+            direct.then_some(f)
+        });
+        let text = match named {
+            Some(f) => {
+                let def = &self.cx.hir.funcs[f.0 as usize];
+                let name = def.name.strip_suffix("$body").unwrap_or(&def.name).to_string();
+                let pkg = self.cx.pkgs.pkg_of(def.span.file);
+                let pkg = &self.cx.pkgs.names[pkg];
+                if pkg.is_empty() { name } else { format!("{pkg}.{name}") }
+            }
+            None => {
+                let callee = self.cx.hir.funcs[func.0 as usize].name.clone();
+                let prev = self.cx.hir.funcs[func.0 as usize].params[i - 1].name.clone();
+                self.error_help(
+                    range,
+                    format!("`{callee}` takes a function by its name as `{prev}`"),
+                    "name a top-level function there, such as `exchangeRate`, not a lambda or a variable".to_string(),
+                );
+                String::new()
+            }
+        };
+        let e = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+        written.push((i, e));
+    }
+
     /// A `@CallSite` parameter left out of a call gets the call's site
     /// (13.2): a number that tells this call apart from every other call
     /// in the same function, the same each time the program is built.
@@ -7807,6 +7920,13 @@ impl<'a> BodyCk<'a> {
     fn fill_call_sites(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
         let n = self.cx.hir.funcs[func.0 as usize].params.len();
         for i in 0..n {
+            if i > 0
+                && !written.iter().any(|(k, _)| *k == i)
+                && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "FunctionName")
+            {
+                self.fill_function_name(func, i, written, range);
+                continue;
+            }
             let hidden = self.cx.hir.funcs[func.0 as usize].params[i].name == crate::wrap::SITE_PARAM;
             if written.iter().any(|(k, _)| *k == i)
                 || !(hidden || self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "CallSite"))
@@ -7824,6 +7944,7 @@ impl<'a> BodyCk<'a> {
                     }
                     self.site_counts = Some(out);
                 }
+                self.check_keyed(func, written, range);
                 let k = self.site_counts.as_ref().and_then(|m| m.get(&u32::from(range.start())).copied()).unwrap_or(0);
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
                 for b in self.cx.hir.funcs[self.func.0 as usize].name.bytes() {
@@ -7848,6 +7969,34 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// A component called again by each turn of a loop needs a key, or
+    /// its state jumps between turns when the items change (30.11).
+    fn check_keyed(&mut self, func: FuncId, written: &[(usize, ExprId)], range: TextRange) {
+        let params = &self.cx.hir.funcs[func.0 as usize].params;
+        if !params.iter().any(|p| crate::wrap::is_view_param(self.cx, p)) {
+            return;
+        }
+        let Some(key) = params.iter().position(|p| p.name == "key") else { return };
+        if written.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        if self.loop_calls.is_none() {
+            let mut out = std::collections::HashSet::new();
+            if let Some(d) = self.decl.clone() {
+                loop_walk(&d, false, &mut out);
+            }
+            self.loop_calls = Some(out);
+        }
+        if self.loop_calls.as_ref().is_some_and(|m| m.contains(&u32::from(range.start()))) {
+            let name = self.cx.hir.funcs[func.0 as usize].name.clone();
+            self.error_help(
+                range,
+                format!("`{name}` is called by each turn of a loop without a key (30.11)"),
+                "give it one that tells the items apart, `key = item.id`, or put it in `key(item.id) { }`".to_string(),
+            );
+        }
+    }
+
     /// The arguments matched to `params` (name, type, has a default), in
     /// the order written; `None` after reporting a mismatch.
     fn match_args(
@@ -7866,6 +8015,8 @@ impl<'a> BodyCk<'a> {
         let mut ok = true;
         let extra = self.extra_arg.take();
         let modes = std::mem::take(&mut self.arg_modes);
+        // Taken now: checking an argument that is itself a call resets it.
+        let c_varargs = std::mem::take(&mut self.c_varargs);
         let variadic = modes.iter().position(|m| m.1);
         // The variadic parameter's arguments: single values and spread
         // lists, and where in `written` the list goes.
@@ -7894,8 +8045,9 @@ impl<'a> BodyCk<'a> {
         // A wrapped function's hidden call site is never written, so the
         // last parameter is the one before it.
         let sited = params.last().is_some_and(|p| p.0 == crate::wrap::SITE_PARAM);
-        let shown_len = if sited { params.len() - 1 } else { params.len() };
-        let to_last = extra.is_some() && variadic.is_none() && !self.c_varargs && shown_len > 1 && {
+        let view_tail = std::mem::take(&mut self.view_tail);
+        let shown_len = if sited { params.len() - 1 } else { params.len() } - view_tail;
+        let to_last = extra.is_some() && variadic.is_none() && !c_varargs && shown_len > 1 && {
             let last = shown_len - 1;
             let written_positional = list.iter().filter(|x| x.0.is_none()).count();
             let named_seen = list.iter().any(|x| x.0.is_some());
@@ -7972,7 +8124,7 @@ impl<'a> BodyCk<'a> {
                         spread.push((e, is_spread));
                         continue;
                     }
-                    if positional > params.len() && self.c_varargs && !amp {
+                    if positional > params.len() && c_varargs && !amp {
                         let e = self.expr(&expr, Expect::Infer);
                         ok &= self.c_vararg(e, a.text_range());
                         written.push((positional - 1, e));
@@ -8431,6 +8583,9 @@ impl<'a> BodyCk<'a> {
                 range,
             );
         }
+        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning") {
+            return self.compile_assertion(name, args, range);
+        }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
             if !BUILTIN_CALLS.contains(&name) && !CONVERSIONS.contains(&name) {
                 self.unknown(name, name_range);
@@ -8498,22 +8653,7 @@ impl<'a> BodyCk<'a> {
                     return self.error_expr(range);
                 }
                 let e = self.expr(&exprs[0], Expect::Ty(Ty::Str));
-                let text = match self.kind(e).clone() {
-                    ExprKind::Lit(Lit::Str(t)) => Some(t),
-                    ExprKind::Interp(parts) => parts
-                        .iter()
-                        .map(|p| match p {
-                            InterpPart::Text(t) => Some(t.clone()),
-                            InterpPart::Expr(x) => match self.kind(*x) {
-                                ExprKind::Lit(Lit::Str(t)) => Some(t.clone()),
-                                _ => None,
-                            },
-                        })
-                        .collect::<Option<Vec<String>>>()
-                        .map(|v| v.concat()),
-                    _ => None,
-                };
-                match text {
+                match self.known_text(e) {
                     Some(t) => self.error(range, t),
                     None => self.error_help(
                         range,
@@ -9429,6 +9569,36 @@ fn empty_literal(node: &SyntaxNode) -> bool {
 /// The count of each call in `node` among the earlier calls of the same
 /// callee, as written, the arms of an `if` or a `match` each counted from
 /// the count before it (30.2); by where each call starts.
+/// The calls under `node` that each turn of a loop makes again (`for` and
+/// `while` bodies, the content of components called there included, local
+/// functions not), outside any `key(...) { }` inside the loop (30.11).
+fn loop_walk(node: &SyntaxNode, in_loop: bool, out: &mut std::collections::HashSet<u32>) {
+    let kids: Vec<SyntaxNode> = node.children().collect();
+    let mut inner = in_loop;
+    if node.kind() == CALL_EXPR {
+        if in_loop {
+            out.insert(u32::from(node.text_range().start()));
+        }
+        // The content of a component (`Row { }`, a name with a capital) is
+        // built by each turn; that of a function (`key(id) { }`,
+        // `render { }`) is not this loop's.
+        let callee = kids.first().map(|c| c.text().to_string()).unwrap_or_default();
+        let last = callee.rsplit('.').next().unwrap_or("");
+        if !last.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            inner = false;
+        }
+    }
+    for (i, kid) in kids.iter().enumerate() {
+        let looped = match node.kind() {
+            FOR_STMT | WHILE_STMT => in_loop || i + 1 == kids.len(),
+            FUN_DECL => false,
+            CALL_EXPR if i == 0 => in_loop,
+            _ => inner,
+        };
+        loop_walk(kid, looped, out);
+    }
+}
+
 fn site_walk(
     node: &SyntaxNode,
     counts: &mut std::collections::HashMap<String, u64>,

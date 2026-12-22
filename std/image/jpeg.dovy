@@ -1,0 +1,594 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Baseline and extended sequential JPEG files (ITU-T T.81) with Huffman
+// coding: gray or YCbCr, any chroma subsampling, restart intervals, scans
+// interleaved or one component at a time. Chroma is upsampled by
+// repetition and the inverse DCT is computed in floating point, so the
+// pixels differ from libjpeg's by a step or two. Progressive and
+// arithmetic-coded files are refused, as are CMYK ones.
+
+// The zigzag order of a block's coefficients.
+const ZIGZAG: List<Int> = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+// A Huffman table as T.81 F.2.2.3 decodes it: for each code length, the
+// largest code (-1 for none), the smallest, and where its values start.
+value Huffman(maxCode: List<Int>, minCode: List<Int>, start: List<Int>, values: List<Int>)
+
+fun huffman(counts: List<Int>, values: List<Int>): Huffman {
+    var maxCode: List<Int> = [-1]
+    var minCode: List<Int> = [0]
+    var start: List<Int> = [0]
+    var code = 0
+    var k = 0
+    for l in 1..16 {
+        let n = counts[l - 1]
+        start.add(k)
+        minCode.add(code)
+        code += n
+        k += n
+        maxCode.add(if n > 0 then code - 1 else -1)
+        code *= 2
+    }
+    return Huffman(maxCode, minCode, start, values)
+}
+
+// A component of the frame.
+value Component(id: Int, h: Int, v: Int, table: Int)
+
+// The bits of the entropy-coded data, with the stuffed zero bytes taken
+// out; at a marker it gives zeros.
+class BitReader(let data: List<u8>, internal var pos: Int) {
+    var bits: Int = 0
+    var count: Int = 0
+
+    internal fun bit(): Int {
+        if count == 0 {
+            var byte = 0
+            if pos < data.count {
+                byte = Int(data[pos])
+                if byte == 0xFF {
+                    let next = if pos + 1 < data.count then Int(data[pos + 1]) else 0
+                    if next == 0 {
+                        pos += 2
+                    } else {
+                        // A marker: left for the caller.
+                        byte = 0
+                    }
+                } else {
+                    pos += 1
+                }
+            }
+            bits = byte
+            count = 8
+        }
+        count -= 1
+        return (bits >> count) & 1
+    }
+
+    internal fun receive(n: Int): Int {
+        var v = 0
+        for _ in 0..<n {
+            v = v * 2 + bit()
+        }
+        return v
+    }
+
+    internal fun decode(t: Huffman): Int? {
+        var code = bit()
+        var l = 1
+        while code > t.maxCode[l] {
+            l += 1
+            if l > 16 {
+                return null
+            }
+            code = code * 2 + bit()
+        }
+        let k = t.start[l] + code - t.minCode[l]
+        return if k < t.values.count then t.values[k] else null
+    }
+
+    // Past a restart marker: the bits left are dropped.
+    internal fun restart() {
+        count = 0
+        while pos + 1 < data.count and not (data[pos] == 0xFF and data[pos + 1] >= 0xD0 and data[pos + 1] <= 0xD7) {
+            pos += 1
+        }
+        if pos + 1 < data.count {
+            pos += 2
+        }
+    }
+}
+
+// The cosines of the inverse DCT: `c(u) cos((2x + 1) u π / 16) / 2`.
+fun idctTable(): List<f64> {
+    var out: List<f64> = []
+    for x in 0..<8 {
+        for u in 0..<8 {
+            let c = if u == 0 then 1.0 / 2.0.sqrt() else 1.0
+            out.add(c * (f64(2 * x + 1) * f64(u) * 3.141592653589793 / 16.0).cos() / 2.0)
+        }
+    }
+    return out
+}
+
+// The image of a JPEG file's bytes.
+pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
+    let d = bytes.toList()
+    if d.count < 4 or d[0] != 0xFF or d[1] != 0xD8 {
+        return Err(ImageError("not a JPEG file"))
+    }
+    var quant: List<List<Int>> = [[], [], [], []]
+    var dcTables: List<Huffman?> = [null, null, null, null]
+    var acTables: List<Huffman?> = [null, null, null, null]
+    var components: List<Component> = []
+    var width = 0
+    var height = 0
+    var restart = 0
+    var adobe = -1
+    // Each component's coefficients, block after block, by row of blocks.
+    var planes: List<f64> = []
+    var offsets: List<Int> = []
+    var blocksWide: List<Int> = []
+    var blocksHigh: List<Int> = []
+    var hMax = 1
+    var vMax = 1
+    let cosines = idctTable()
+    var at = 2
+    while at + 4 <= d.count {
+        if d[at] != 0xFF {
+            at += 1
+            continue
+        }
+        let marker = Int(d[at + 1])
+        if marker == 0xFF {
+            at += 1
+            continue
+        }
+        if marker == 0xD9 {
+            break
+        }
+        if marker == 0x01 or (marker >= 0xD0 and marker <= 0xD7) {
+            at += 2
+            continue
+        }
+        let length = bytes.readU16(at + 2, bigEndian = true)
+        let start = at + 4
+        let end = at + 2 + length
+        if end > d.count {
+            return Err(ImageError("a segment is cut short"))
+        }
+        match {
+            marker == 0xDB -> {
+                var p = start
+                while p < end {
+                    let precision = (Int(d[p]) >> 4)
+                    let id = (Int(d[p]) & 3)
+                    p += 1
+                    var table: List<Int> = []
+                    for _ in 0..<64 {
+                        if precision == 0 {
+                            table.add(Int(d[p]))
+                            p += 1
+                        } else {
+                            table.add(bytes.readU16(p, bigEndian = true))
+                            p += 2
+                        }
+                    }
+                    quant[id] = table
+                }
+            }
+            marker == 0xC4 -> {
+                var p = start
+                while p < end {
+                    let cls = (Int(d[p]) >> 4)
+                    let id = (Int(d[p]) & 3)
+                    var counts: List<Int> = []
+                    var total = 0
+                    for l in 0..<16 {
+                        let n = Int(d[p + 1 + l])
+                        counts.add(n)
+                        total += n
+                    }
+                    var values: List<Int> = []
+                    for k in 0..<total {
+                        values.add(Int(d[p + 17 + k]))
+                    }
+                    p += 17 + total
+                    if cls == 0 {
+                        dcTables[id] = huffman(counts, values)
+                    } else {
+                        acTables[id] = huffman(counts, values)
+                    }
+                }
+            }
+            marker == 0xC0 or marker == 0xC1 -> {
+                if d[start] != 8 {
+                    return Err(ImageError("${d[start]}-bit samples are not read"))
+                }
+                height = bytes.readU16(start + 1, bigEndian = true)
+                width = bytes.readU16(start + 3, bigEndian = true)
+                let n = Int(d[start + 5])
+                if n != 1 and n != 3 {
+                    return Err(ImageError("$n components: only gray and YCbCr files are read"))
+                }
+                if width == 0 or height == 0 {
+                    return Err(ImageError("an image of $width × $height pixels"))
+                }
+                for k in 0..<n {
+                    let p = start + 6 + k * 3
+                    let c = Component(Int(d[p]), (Int(d[p + 1]) >> 4), (Int(d[p + 1]) & 15), (Int(d[p + 2]) & 3))
+                    if c.h < 1 or c.h > 4 or c.v < 1 or c.v > 4 {
+                        return Err(ImageError("sampling factors ${c.h} × ${c.v}"))
+                    }
+                    components.add(c)
+                    hMax = max(hMax, c.h)
+                    vMax = max(vMax, c.v)
+                }
+                let mcuWide = (width + 8 * hMax - 1) / (8 * hMax)
+                let mcuHigh = (height + 8 * vMax - 1) / (8 * vMax)
+                for c in components {
+                    let bw = mcuWide * c.h
+                    let bh = mcuHigh * c.v
+                    blocksWide.add(bw)
+                    blocksHigh.add(bh)
+                    offsets.add(planes.count)
+                    planes.reserve(planes.count + bw * bh * 64)
+                    for _ in 0..<bw * bh * 64 {
+                        planes.add(0.0)
+                    }
+                }
+            }
+            marker == 0xC2 or marker == 0xC6 or marker == 0xCA or marker == 0xCE -> {
+                return Err(ImageError("progressive JPEG files are not read"))
+            }
+            marker >= 0xC3 and marker <= 0xCF and marker != 0xC4 and marker != 0xC8 and marker != 0xCC -> {
+                return Err(ImageError("lossless and arithmetic-coded JPEG files are not read"))
+            }
+            marker == 0xDD -> {
+                restart = bytes.readU16(start, bigEndian = true)
+            }
+            marker == 0xEE -> {
+                if length >= 12 and d[start] == 0x41 and d[start + 1] == 0x64 {
+                    adobe = Int(d[start + 11])
+                }
+            }
+            marker == 0xDA -> {
+                if components.count == 0 {
+                    return Err(ImageError("a scan before the frame header"))
+                }
+                let n = Int(d[start])
+                var scan: List<Int> = []
+                var dcOf: List<Int> = []
+                var acOf: List<Int> = []
+                for k in 0..<n {
+                    let id = Int(d[start + 1 + k * 2])
+                    let tables = Int(d[start + 2 + k * 2])
+                    var index = -1
+                    for i in 0..<components.count {
+                        if components[i].id == id {
+                            index = i
+                        }
+                    }
+                    if index < 0 {
+                        return Err(ImageError("a scan of an unknown component"))
+                    }
+                    scan.add(index)
+                    dcOf.add((tables >> 4))
+                    acOf.add((tables & 15))
+                }
+                let reader = BitReader(d, end)
+                let ok = scanData(reader, scan, dcOf, acOf, components, dcTables, acTables, quant, &planes, offsets, blocksWide, blocksHigh, width, height, hMax, vMax, restart)
+                if not ok {
+                    return Err(ImageError("the entropy-coded data is corrupt"))
+                }
+                // The next marker is where the reader stopped.
+                at = reader.pos
+                continue
+            }
+            else -> {}
+        }
+        at = end
+    }
+    if components.count == 0 {
+        return Err(ImageError("no frame header"))
+    }
+    // The inverse DCT of every block, into each component's samples.
+    // Each component at full size: chroma halved across, or across and
+    // down, is upsampled as libjpeg's "fancy" upsampling does (a
+    // triangle filter); other ratios repeat samples.
+    var samples: List<List<u8>> = []
+    var rowWidths: List<Int> = []
+    var scaleX: List<Int> = []
+    var scaleY: List<Int> = []
+    for ci in 0..<components.count {
+        let c = components[ci]
+        let plane = inverse(planes, offsets[ci], blocksWide[ci], blocksHigh[ci], cosines)
+        let fx = hMax / c.h
+        let fy = vMax / c.v
+        let w = blocksWide[ci] * 8
+        let compW = (width * c.h + hMax - 1) / hMax
+        let compH = (height * c.v + vMax - 1) / vMax
+        if fx == 2 and (fy == 1 or fy == 2) and hMax % c.h == 0 and vMax % c.v == 0 {
+            samples.add(fancy(plane, w, compW, compH, fy))
+            rowWidths.add(compW * 2)
+            scaleX.add(1)
+            scaleY.add(1)
+        } else {
+            samples.add(plane)
+            rowWidths.add(w)
+            scaleX.add(fx)
+            scaleY.add(fy)
+        }
+    }
+    let channels = if components.count == 1 then 1 else 3
+    var out: List<u8> = []
+    out.reserve(width * height * channels)
+    // Adobe's transform 0 means the three components are RGB already.
+    let rgb = components.count == 3 and adobe == 0
+    for y in 0..<height {
+        for x in 0..<width {
+            if channels == 1 {
+                out.add(samples[0][y * rowWidths[0] + x])
+                continue
+            }
+            var v: List<f64> = []
+            for ci in 0..<3 {
+                v.add(f64(samples[ci][y / scaleY[ci] * rowWidths[ci] + x / scaleX[ci]]))
+            }
+            if rgb {
+                out.add(u8(Int(v[0])))
+                out.add(u8(Int(v[1])))
+                out.add(u8(Int(v[2])))
+            } else {
+                let yy = v[0]
+                let cb = v[1] - 128.0
+                let cr = v[2] - 128.0
+                out.add(clampByte(yy + 1.402 * cr))
+                out.add(clampByte(yy - 0.344136 * cb - 0.714136 * cr))
+                out.add(clampByte(yy + 1.772 * cb))
+            }
+        }
+    }
+    return Ok(Image(width, height, channels, out))
+}
+
+// Samples of `compW` × `compH` (rows of `stride` bytes) doubled across,
+// and down too when `fy` is 2, by libjpeg's triangle filters
+// (`h2v1_fancy_upsample`, `h2v2_fancy_upsample`): rows of `compW * 2`.
+fun fancy(plane: List<u8>, stride: Int, compW: Int, compH: Int, fy: Int): List<u8> {
+    let outW = compW * 2
+    var out: List<u8> = []
+    out.reserve(outW * compH * fy)
+    for y in 0..<compH {
+        for half in 0..<fy {
+            // The column sums, from this row and the nearer one beside it.
+            var sums: List<Int> = []
+            for x in 0..<compW {
+                let here = Int(plane[y * stride + x])
+                if fy == 1 {
+                    sums.add(here * 4)
+                } else {
+                    let other = if half == 0 then max(y - 1, 0) else min(y + 1, compH - 1)
+                    sums.add(here * 3 + Int(plane[other * stride + x]))
+                }
+            }
+            if compW == 1 {
+                let v = if fy == 1 then sums[0] / 4 else (sums[0] * 4 + 8) >> 4
+                out.add(u8(v))
+                out.add(u8(v))
+                continue
+            }
+            for x in 0..<compW {
+                let this = sums[x]
+                let last = if x > 0 then sums[x - 1] else this
+                let next = if x + 1 < compW then sums[x + 1] else this
+                if fy == 1 {
+                    // Sums are 4× the sample here.
+                    if x == 0 {
+                        out.add(u8(this / 4))
+                    } else {
+                        out.add(u8((this * 3 / 4 + last / 4 + 1) >> 2))
+                    }
+                    if x == compW - 1 {
+                        out.add(u8(this / 4))
+                    } else {
+                        out.add(u8((this * 3 / 4 + next / 4 + 2) >> 2))
+                    }
+                } else {
+                    if x == 0 {
+                        out.add(u8((this * 4 + 8) >> 4))
+                    } else {
+                        out.add(u8((this * 3 + last + 8) >> 4))
+                    }
+                    if x == compW - 1 {
+                        out.add(u8((this * 4 + 7) >> 4))
+                    } else {
+                        out.add(u8((this * 3 + next + 7) >> 4))
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+fun clampByte(v: f64): u8 {
+    let r = v.round()
+    return if r <= 0.0 then u8(0) else if r >= 255.0 then u8(255) else u8(Int(r))
+}
+
+// Decodes one scan's blocks into `planes`, dequantized; false when its
+// data is not valid.
+fun scanData(
+    reader: BitReader,
+    scan: List<Int>,
+    dcOf: List<Int>,
+    acOf: List<Int>,
+    components: List<Component>,
+    dcTables: List<Huffman?>,
+    acTables: List<Huffman?>,
+    quant: List<List<Int>>,
+    planes: inout List<f64>,
+    offsets: List<Int>,
+    blocksWide: List<Int>,
+    blocksHigh: List<Int>,
+    width: Int,
+    height: Int,
+    hMax: Int,
+    vMax: Int,
+    restart: Int,
+): Bool {
+    var predictions: List<Int> = [0, 0, 0, 0]
+    // The blocks a scan visits: by MCU when interleaved; one component's
+    // own blocks, covering only its samples, when not.
+    var units: List<(Int, Int, Int)> = []
+    if scan.count == 1 {
+        let ci = scan[0]
+        let c = components[ci]
+        let compW = (width * c.h + hMax - 1) / hMax
+        let compH = (height * c.v + vMax - 1) / vMax
+        for by in 0..<(compH + 7) / 8 {
+            for bx in 0..<(compW + 7) / 8 {
+                units.add((0, bx, by))
+            }
+        }
+    }
+    let mcuWide = (width + 8 * hMax - 1) / (8 * hMax)
+    let mcuHigh = (height + 8 * vMax - 1) / (8 * vMax)
+    let total = if scan.count == 1 then units.count else mcuWide * mcuHigh
+    for unit in 0..<total {
+        if restart > 0 and unit > 0 and unit % restart == 0 {
+            reader.restart()
+            predictions = [0, 0, 0, 0]
+        }
+        if scan.count == 1 {
+            let (_, bx, by) = units[unit]
+            if not block(reader, 0, scan[0], bx, by, dcOf, acOf, dcTables, acTables, quant, components, &planes, offsets, blocksWide, &predictions) {
+                return false
+            }
+            continue
+        }
+        let mx = unit % mcuWide
+        let my = unit / mcuWide
+        for k in 0..<scan.count {
+            let ci = scan[k]
+            let c = components[ci]
+            for v in 0..<c.v {
+                for h in 0..<c.h {
+                    if not block(reader, k, ci, mx * c.h + h, my * c.v + v, dcOf, acOf, dcTables, acTables, quant, components, &planes, offsets, blocksWide, &predictions) {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    return true
+}
+
+// One block of component `ci` at block (`bx`, `by`), in natural order.
+fun block(
+    reader: BitReader,
+    k: Int,
+    ci: Int,
+    bx: Int,
+    by: Int,
+    dcOf: List<Int>,
+    acOf: List<Int>,
+    dcTables: List<Huffman?>,
+    acTables: List<Huffman?>,
+    quant: List<List<Int>>,
+    components: List<Component>,
+    planes: inout List<f64>,
+    offsets: List<Int>,
+    blocksWide: List<Int>,
+    predictions: inout List<Int>,
+): Bool {
+    let dc = dcTables[dcOf[k]] ?? return false
+    let ac = acTables[acOf[k]] ?? return false
+    let q = quant[components[ci].table]
+    if q.count != 64 {
+        return false
+    }
+    let base = offsets[ci] + (by * blocksWide[ci] + bx) * 64
+    var coefficients: List<Int> = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    let s = reader.decode(dc) ?? return false
+    let diff = if s == 0 then 0 else signExtend(reader.receive(s), s)
+    predictions[ci] = predictions[ci] + diff
+    coefficients[0] = predictions[ci] * q[0]
+    var i = 1
+    while i < 64 {
+        let rs = reader.decode(ac) ?? return false
+        let r = rs >> 4
+        let size = rs & 15
+        if size == 0 {
+            if r == 15 {
+                i += 16
+                continue
+            }
+            break
+        }
+        i += r
+        if i > 63 {
+            return false
+        }
+        coefficients[ZIGZAG[i]] = signExtend(reader.receive(size), size) * q[i]
+        i += 1
+    }
+    for n in 0..<64 {
+        planes[base + n] = f64(coefficients[n])
+    }
+    return true
+}
+
+fun signExtend(v: Int, size: Int): Int = if v < (1 << (size - 1)) then v - (1 << size) + 1 else v
+
+// The samples of a component from its blocks' coefficients: rows of
+// `blocksWide * 8` bytes.
+fun inverse(plane: List<f64>, offset: Int, blocksWide: Int, blocksHigh: Int, cosines: List<f64>): List<u8> {
+    let rowBytes = blocksWide * 8
+    var out: List<u8> = []
+    out.reserve(rowBytes * blocksHigh * 8)
+    for _ in 0..<rowBytes * blocksHigh * 8 {
+        out.add(0)
+    }
+    var tmp: List<f64> = []
+    for _ in 0..<64 {
+        tmp.add(0.0)
+    }
+    for by in 0..<blocksHigh {
+        for bx in 0..<blocksWide {
+            let base = offset + (by * blocksWide + bx) * 64
+            // Rows: tmp[y][u] = Σ_v cos(y, v) F[v][u].
+            for y in 0..<8 {
+                for u in 0..<8 {
+                    var sum = 0.0
+                    for v in 0..<8 {
+                        sum += cosines[y * 8 + v] * plane[base + v * 8 + u]
+                    }
+                    tmp[y * 8 + u] = sum
+                }
+            }
+            for y in 0..<8 {
+                for x in 0..<8 {
+                    var sum = 0.0
+                    for u in 0..<8 {
+                        sum += cosines[x * 8 + u] * tmp[y * 8 + u]
+                    }
+                    out[(by * 8 + y) * rowBytes + bx * 8 + x] = clampByte(sum + 128.0)
+                }
+            }
+        }
+    }
+    return out
+}

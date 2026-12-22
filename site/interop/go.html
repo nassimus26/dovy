@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling Go from Dovy</title>
+<meta name="description" content="Go packages and modules imported by path, compiled into the program by the Go toolchain, with typed bindings and no cgo to write. And Dovy libraries called from Go.">
+<meta property="og:title" content="Calling Go from Dovy">
+<meta property="og:description" content="Go packages and modules imported by path, compiled into the program by the Go toolchain, with typed bindings and no cgo to write. And Dovy libraries called from Go.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/interop/go.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<link rel="canonical" href="https://dovy.cc/interop/go.html">
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css?v=20261220docsr">
+<link rel="stylesheet" href="../ecosystem.css?v=20261218d6">
+<link rel="stylesheet" href="../interop.css?v=20261215e">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body class="ix">
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html" aria-current="page">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <div class="wrap crumbs"><a href="../interop.html">Interoperability</a> / Go</div>
+  <section class="ix-sec" id="go">
+    <div class="wrap">
+      <span class="kicker">Calling Go</span>
+      <h2>Go packages, imported by path <span class="tag done">Works</span></h2>
+      <p class="pitch">Go's standard library and any Go module are one <code>import go</code> away. <code>dovy</code> drives the Go toolchain you have: it compiles the packages your program imports into one archive linked into the executable, reads their API from what Go compiled, and writes typed bindings. Nobody writes cgo, C or a header, and the program still ships as one file.</p>
+      <div class="split">
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>terminal</em></div>
+<pre><code class="sh">$ dovy add --go github.com/google/uuid
+Added go github.com/google/uuid v1.6.0
+  use  import go "github.com/google/uuid"</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>main.dovy</em></div>
+<pre><code class="dovy">import go "strings"
+import go "strconv"
+import go "github.com/google/uuid"
+
+fun main() {
+    print(strings.ToUpper("héllo, go"))   // HÉLLO, GO
+    match strconv.Atoi("x42") {
+        Ok(n) -&gt; print(n)
+        // strconv.Atoi: parsing "x42": invalid syntax (*strconv.NumError)
+        Err(e) -&gt; print("${e.message} (${e.type})")
+    }
+    print(uuid.NewString())
+}</code></pre>
+        </div>
+      </div>
+      <ul class="caps">
+        <li class="done"><strong>Types as Go programmers expect</strong><span><code>string</code> as <code>String</code>, slices as <code>List</code>, maps as <code>Map</code>, <code>[]byte</code> as <code>Bytes</code>, several results as a tuple, structs and pointers as classes with methods, getters and setters, nullable where Go allows <code>nil</code>.</span></li>
+        <li class="done"><strong>Errors are values, panics are caught</strong><span>A trailing <code>error</code> is a <code>Result</code>, with Go's message, its type and the error itself for <code>errors.Is</code>. A panic, a nil dereference included, fails only the calling fiber.</span></li>
+        <li class="done"><strong>One Go runtime, fibers in parallel</strong><span>Every Go package of a program shares one runtime and one collector, which keeps each value while Dovy holds it. Fibers call Go in parallel, each pinned for its call.</span></li>
+        <li class="done"><strong>Modules, pinned</strong><span><code>[go-dependencies]</code> with versions or local paths, <code>[go] version</code> to pin the Go release, checksums in <code>dovy-go.sum</code>. A build with nothing changed does not run Go.</span></li>
+        <li class="done"><strong>Both compilers</strong><span>The Rust compiler and the compiler written in Dovy share the bridge generator and write the same bindings, checked by the same test.</span></li>
+        <li class="plan"><strong>Next</strong><span>Dovy closures as Go callbacks, generic functions, channels as Dovy channels, offline builds from vendored modules.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="from-go">
+    <div class="wrap">
+      <span class="kicker">Go calling Dovy</span>
+      <h2>A Dovy library is a Go package <span class="tag done">Works</span></h2>
+      <p class="pitch">Give a Dovy C library a Go module path and <code>dovy build</code> writes a Go package beside it: the archive, the header, a <code>go.mod</code> and a Go function for each exported Dovy function, with strings converted and freed. Go calls it from any goroutine; each call runs on a Dovy fiber.</p>
+      <div class="split">
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div>
+<pre><code class="sh">[lib]
+type = "c"
+go = "example.com/mathlib"</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>main.go</em></div>
+<pre><code class="go">import "example.com/mathlib"
+
+func main() {
+	fmt.Println(mathlib.Add(40, 2))      // 42, computed by Dovy
+	fmt.Println(mathlib.Greet("Gopher"))
+}</code></pre>
+        </div>
+      </div>
+      <p class="note">Go code needs cgo, so a C compiler: the one <code>dovy</code> links with. Windows builds with the MSVC tools cannot link Go's archives; use a <code>windows-gnu</code> target there. The tutorial <a href="../tutorials/15-calling-go.html">Calling Go</a> walks through a whole project.</p>
+    </div>
+  </section>
+
+  <section class="foundation band">
+    <div class="wrap">
+      <h2>Other languages</h2>
+      <p class="poc-chips lang-nav"><a class="poc-chip" href="c.html">C</a><a class="poc-chip" href="python.html">Python</a><a class="poc-chip" href="rust.html">Rust</a><a class="poc-chip on" href="go.html" aria-current="page">Go</a><a class="poc-chip" href="java.html">Java</a><a class="poc-chip" href="cpp.html">C++</a><a class="poc-chip" href="javascript.html">JavaScript</a></p>
+      <div class="cta">
+        <a class="btn primary" href="../interop.html">All of interoperability</a>
+        <a class="btn" href="../docs/15-interoperability.html#calling-go">Interoperability guide</a>
+        <a class="btn ghost" href="../spec/15-interop.html#1511-go">Specification, 15.11</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="../img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="../spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html">Home</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interoperability</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js?v=20261218hero" defer></script>
+</body>
+</html>

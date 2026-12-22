@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Dovy newsletter: release notes, benchmarks and tutorials</title>
+<meta name="description" content="Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.">
+<meta property="og:title" content="The Dovy newsletter: release notes, benchmarks and tutorials">
+<meta property="og:description" content="Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/newsletter.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="The Dovy newsletter: release notes, benchmarks and tutorials">
+<meta name="twitter:description" content="Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.">
+<link rel="canonical" href="https://dovy.cc/newsletter.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "The Dovy newsletter: release notes, benchmarks and tutorials",
+  "description": "Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.",
+  "url": "https://dovy.cc/newsletter.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "The Dovy newsletter", "item": "https://dovy.cc/newsletter.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section id="share" class="share-band" aria-labelledby="share-title">
+    <div class="wrap share-inner">
+      <div class="share-text">
+        <h1 class="as-h2" id="share-title">Dovy deserves to be known. Share it.</h1>
+        <p>Dovy is new and independent, and grows by word of mouth. If you think a language that reads like Python, runs faster than C and ships as one file should exist, one share helps more than you think.</p>
+      </div>
+      <div class="share-side">
+      <div class="share-buttons" data-url="https://dovy.cc/" data-text="Dovy: write it like Python or Kotlin, run it faster than C, ship it as one file. A native cross-platform language for AI, mathematics and the web.">
+        <a class="share-btn s-linkedin" data-net="linkedin" href="https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fdovy.cc%2F" target="_blank" rel="noopener noreferrer" aria-label="Share on LinkedIn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM3 9h4v12H3zM9 9h3.8v1.7h.05c.53-1 1.83-2.05 3.77-2.05C20.6 8.65 21 11.3 21 14.7V21h-4v-5.6c0-1.34-.03-3.06-1.86-3.06-1.87 0-2.15 1.46-2.15 2.96V21H9z"/></svg>LinkedIn</a>
+        <a class="share-btn s-x" data-net="x" href="https://x.com/intent/post?url=https%3A%2F%2Fdovy.cc%2F&amp;text=Dovy%3A%20write%20it%20like%20Python%20or%20Kotlin%2C%20run%20it%20faster%20than%20C%2C%20ship%20it%20as%20one%20file." target="_blank" rel="noopener noreferrer" aria-label="Share on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.75 3h3.07l-6.7 7.66L22 21h-6.17l-4.83-6.32L5.47 21H2.4l7.17-8.2L2 3h6.33l4.37 5.77zm-1.08 16.2h1.7L7.4 4.73H5.58z"/></svg>X</a>
+        <a class="share-btn s-facebook" data-net="facebook" href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fdovy.cc%2F" target="_blank" rel="noopener noreferrer" aria-label="Share on Facebook"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 8.5V6.8c0-.8.2-1.3 1.4-1.3H17V2.2c-.3 0-1.3-.2-2.5-.2C12 2 10.4 3.5 10.4 6.3v2.2H8v3.3h2.4V22H14V11.8h2.6l.4-3.3z"/></svg>Facebook</a>
+        <a class="share-btn s-reddit" data-net="reddit" href="https://www.reddit.com/submit?url=https%3A%2F%2Fdovy.cc%2F&amp;title=Dovy%3A%20write%20it%20like%20Python%2C%20run%20it%20faster%20than%20C%2C%20ship%20it%20as%20one%20file" target="_blank" rel="noopener noreferrer" aria-label="Share on Reddit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12.1a2.2 2.2 0 0 0-3.73-1.58 10.8 10.8 0 0 0-5.8-1.84l1-4.6 3.2.68a1.56 1.56 0 1 0 .16-.77l-3.57-.76a.4.4 0 0 0-.47.3l-1.1 5.15a10.8 10.8 0 0 0-5.88 1.84A2.2 2.2 0 1 0 3.4 14a4.3 4.3 0 0 0-.05.66c0 3.37 3.92 6.1 8.75 6.1s8.75-2.73 8.75-6.1a4.3 4.3 0 0 0-.05-.66A2.2 2.2 0 0 0 22 12.1zM7.3 13.66a1.56 1.56 0 1 1 1.56 1.56 1.56 1.56 0 0 1-1.56-1.56zm8.7 4.12c-1.07 1.07-3.1 1.15-3.7 1.15s-2.64-.08-3.7-1.15a.4.4 0 1 1 .57-.57c.67.67 2.1.91 3.13.91s2.46-.24 3.13-.91a.4.4 0 1 1 .57.57zm-.3-2.56a1.56 1.56 0 1 1 1.56-1.56 1.56 1.56 0 0 1-1.56 1.56z"/></svg>Reddit</a>
+        <a class="share-btn s-hn" data-net="hackernews" href="https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fdovy.cc%2F&amp;t=Dovy%3A%20a%20native%20cross-platform%20language%2C%20faster%20than%20C" target="_blank" rel="noopener noreferrer" aria-label="Share on Hacker News"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v18H3zm8.1 10.6V17h1.8v-3.4L16 7.4h-2l-2 4.1-2-4.1H8z"/></svg>Hacker News</a>
+        <a class="share-btn s-whatsapp" data-net="whatsapp" href="https://wa.me/?text=Dovy%3A%20write%20it%20like%20Python%20or%20Kotlin%2C%20run%20it%20faster%20than%20C%2C%20ship%20it%20as%20one%20file.%20https%3A%2F%2Fdovy.cc%2F" target="_blank" rel="noopener noreferrer" aria-label="Share on WhatsApp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.3 14.2c-.2.6-1.3 1.2-1.8 1.3-.5.1-1 .1-1.7-.1-.4-.1-.9-.3-1.5-.6-2.7-1.2-4.4-3.9-4.6-4.1-.1-.2-1.1-1.4-1.1-2.7s.7-1.9.9-2.2c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.8 2c.1.2.1.3 0 .5l-.3.5-.4.4c-.1.1-.3.3-.1.6.2.3.7 1.2 1.6 1.9 1 .9 1.9 1.2 2.2 1.3.3.1.4.1.6-.1l.8-1c.2-.3.4-.2.6-.1l1.9.9c.3.1.5.2.5.3.1.2.1.7-.1 1.3z"/></svg>WhatsApp</a>
+        <a class="share-btn s-mail" data-net="email" href="mailto:?subject=Dovy%3A%20a%20language%20that%20reads%20like%20Python%20and%20runs%20faster%20than%20C&amp;body=Hi%2C%0A%0AI%20came%20across%20Dovy%20and%20thought%20you%20would%20find%20it%20interesting.%0A%0ADovy%20is%20a%20new%20programming%20language%3A%0A%0A-%20Write%20it%20like%20Python%20or%20Kotlin%3A%20short%2C%20readable%20code.%0A-%20Run%20it%20faster%20than%20C%3A%20it%20compiles%20to%20native%20machine%20code.%0A-%20Ship%20it%20as%20one%20file%3A%20one%20executable%2C%20nothing%20to%20install.%0A-%20One%20codebase%20for%20Windows%2C%20macOS%2C%20Linux%2C%20iOS%2C%20Android%20and%20the%20web.%0A-%20Built%20for%20AI%2C%20mathematics%20and%20the%20web%2C%20with%20its%20own%20database%2C%20cache%2C%20streaming%2C%20AI%20and%20UI%20libraries%20written%20in%20Dovy.%0A%0AThe%20website%20has%20live%20examples%20you%20can%20run%20in%20the%20browser%2C%20benchmarks%20and%20a%20getting-started%20guide%3A%0A%0Ahttps%3A//dovy.cc/%0A%0AWorth%20a%20look%21" aria-label="Share by email"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zm2 2v.5l7 4.5 7-4.5V7zm14 2.9-7 4.5-7-4.5V17h14z"/></svg>Email</a>
+        <button type="button" class="share-btn s-copy" data-net="copy" aria-label="Copy the link to dovy.cc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h10a2 2 0 0 1 2 2v10h-2V5H9zM5 7h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm0 2v10h10V9z"/></svg><span>Copy link</span></button>
+        <button type="button" class="share-btn s-native" data-net="native" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16a3 3 0 0 0-2.4 1.2l-6.7-3.4a3 3 0 0 0 0-1.6l6.7-3.4A3 3 0 1 0 15 7l-6.7 3.4a3 3 0 1 0 0 3.2L15 17a3 3 0 1 0 3-1z"/></svg>More…</button>
+      </div>
+        <form id="newsletter" class="share-news" method="post" action="newsletter.php">
+          <label for="share-news-email">Keep me informed</label>
+          <div class="news-row">
+            <input id="share-news-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required>
+            <button class="btn primary" type="submit">Subscribe</button>
+          </div>
+          <small>Release notes and benchmark results. Confirm by email; <a href="newsletter.php?unsubscribe">unsubscribe</a> any time.</small>
+        </form>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="home-examples.js?v=20261218fib" defer></script>
+<script src="common.js?v=20261218ex" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="search.js?v=20261220a" defer></script>
+<script src="share.js?v=1" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+</body>
+</html>

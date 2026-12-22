@@ -1,0 +1,124 @@
+WEBVTT
+
+00:00:00.150 --> 00:00:02.770
+Code that runs fast, but is hard to read?
+
+00:00:03.000 --> 00:00:05.860
+Or readable code that runs fast?
+
+00:00:06.160 --> 00:00:07.850
+Dovy led our benchmark,
+
+00:00:07.850 --> 00:00:10.480
+ahead of C, Rust, and Python.
+
+00:00:10.940 --> 00:00:14.530
+Dovy brings together the best ideas from
+modern languages.
+
+00:00:14.750 --> 00:00:17.100
+Lightweight fibers run tasks concurrently.
+
+00:00:17.390 --> 00:00:20.230
+Its compiler can even catch potential
+deadlocks.
+
+00:00:20.760 --> 00:00:24.140
+Dovy checks SQL queries at compile time.
+
+00:00:24.600 --> 00:00:27.329
+Call C libraries and import Python
+modules.
+
+00:00:27.730 --> 00:00:29.947
+Add Rust crates with automatic bindings.
+
+00:00:30.820 --> 00:00:33.080
+Run machine learning in native Dovy code.
+
+00:00:34.850 --> 00:00:38.035
+Data frames, plots, and notebooks for data
+science.
+
+00:00:39.285 --> 00:00:43.069
+Train with automatic differentiation, and
+run on the GPU.
+
+00:00:44.319 --> 00:00:47.314
+Define the layers, then train, in a dozen
+lines.
+
+00:00:48.564 --> 00:00:52.048
+Train across a cluster. Nodes can fail or
+join mid-run.
+
+00:00:53.298 --> 00:00:57.210
+Up to twenty-eight times less memory than
+PyTorch, and no warm-up.
+
+00:00:58.140 --> 00:01:01.410
+One language for math, AI, web services,
+and user interfaces.
+
+00:01:02.660 --> 00:01:04.630
+Dovy-UI runs on desktop,
+
+00:01:04.630 --> 00:01:06.710
+mobile, and the web.
+
+00:01:07.410 --> 00:01:11.079
+Its database, cache, and event streaming
+are written in Dovy too.
+
+00:01:12.329 --> 00:01:16.893
+Dovy-DB: every data model, in one
+transaction, across many nodes.
+
+00:01:18.143 --> 00:01:19.650
+One database per service.
+
+00:01:20.900 --> 00:01:24.328
+The owner decides who receives a table, in
+one annotation.
+
+00:01:25.578 --> 00:01:28.680
+Each service picks where to keep it. Dovy
+keeps it in sync.
+
+00:01:29.930 --> 00:01:33.178
+And a generated map you can zoom and
+explore shows it all.
+
+00:01:35.928 --> 00:01:41.716
+One static file, on Alpine or in an empty
+container. Dovy-DB, Cache and Stream too.
+
+00:01:42.966 --> 00:01:46.753
+Dovy also runs as scripts: checked,
+sandboxed, and limited.
+
+00:01:48.003 --> 00:01:55.245
+Web pages on PHP hosting, without the
+usual hacks: uploads never run, and pages
+cannot run commands.
+
+00:01:56.495 --> 00:01:59.230
+Dovy's cryptography is already
+post-quantum.
+
+00:02:00.480 --> 00:02:05.578
+Extensive documentation: many tutorials,
+guides, and a full specification.
+
+00:02:06.828 --> 00:02:11.049
+Open to contributions. Join the community
+on dovy.cc.
+
+00:02:12.099 --> 00:02:14.126
+Readable code. Native speed.
+
+00:02:14.349 --> 00:02:15.553
+Large ecosystem.
+
+00:02:16.326 --> 00:02:17.549
+Try Dovy.

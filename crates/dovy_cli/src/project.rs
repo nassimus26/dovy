@@ -49,6 +49,9 @@ pub struct Unit {
     /// A Python extension module, `[lib] type = "python"` (chapter 15.3):
     /// a library whose `@Export`s Python imports; its C code.
     pub python_module: Option<crate::python::Extension>,
+    /// A Java library, `[lib] type = "java"` (chapter 15.5): its Java
+    /// sources and Maven coordinates.
+    pub java_lib: Option<crate::java::JavaLib>,
     /// The interpreter `[python] version` pins for the target (12.11).
     pub python_home: Option<crate::python::Pinned>,
     /// `[profile.dev] deps = "release"`: dev builds compile dependencies
@@ -545,12 +548,15 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             migrations: Vec::new(),
             python_env: None,
             python_module: None,
+            java_lib: None,
             python_home: None,
             packages: Vec::new(),
             package_only: false,
         };
         add_script_dependencies(&mut unit, &path, triple, deps)?;
         crate::cimport::add_bindings(&mut unit)?;
+        crate::gobridge::add_bindings(&mut unit)?;
+        crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
@@ -568,10 +574,10 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let src = root.join("src");
     let library = match graph.packages[0].manifest.lib_type.as_deref() {
         None => false,
-        Some("c") | Some("python") => true,
+        Some("c") | Some("python") | Some("java") => true,
         Some(other) => {
             return Err(format!(
-                "[lib] type = \"{other}\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`) and Python modules (`type = \"python\"`)"
+                "[lib] type = \"{other}\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`), Python modules (`type = \"python\"`) and Java libraries (`type = \"java\"`)"
             ));
         }
     };
@@ -579,6 +585,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     if library && !src.join("lib.dovy").is_file() {
         let kind = if python_module {
             "a Python module (`[lib] type = \"python\"`)"
+        } else if graph.packages[0].manifest.lib_type.as_deref() == Some("java") {
+            "a Java library (`[lib] type = \"java\"`)"
         } else {
             "a C library (`[lib] type = \"c\"`)"
         };
@@ -613,6 +621,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             name: package_name(&p.manifest.name),
             migrated: p.manifest.migrated,
             python_module: i == 0 && p.manifest.lib_type.as_deref() == Some("python"),
+            java_module: i == 0 && p.manifest.lib_type.as_deref() == Some("java"),
             features: features[i].clone(),
             off: off[i].clone(),
         });
@@ -646,6 +655,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         migrations,
         python_env: None,
         python_module: None,
+        java_lib: None,
         python_home,
         packages: graph
             .packages
@@ -669,7 +679,14 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     if python_module {
         unit.python_module = Some(crate::python::add_extension(&mut unit)?);
     }
+    if let Some(config) = &graph.packages[0].manifest.lib_java {
+        let version =
+            graph.packages[0].manifest.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
+        unit.java_lib = Some(crate::java::add_glue(&mut unit, config, &version)?);
+    }
     crate::cimport::add_bindings(&mut unit)?;
+    crate::gobridge::add_bindings(&mut unit)?;
+    crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
     crate::proto::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
@@ -750,6 +767,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             name: package_name(&p.manifest.name),
             migrated: p.manifest.migrated,
             python_module: false,
+            java_module: false,
             features: features[i].clone(),
             off: off[i].clone(),
         });
@@ -861,7 +879,13 @@ fn c_libraries_locked(
     triple: &str,
     deps: &DepOptions,
 ) -> Result<crate::cimport::CLibs, String> {
-    let c_deps: Vec<_> = graph.packages.iter().flat_map(|p| p.manifest.c_dependencies.iter().cloned()).collect();
+    // A library declared for other targets only is left out (12.11).
+    let target = crate::targets::name_of(triple);
+    let c_deps: Vec<_> = graph
+        .packages
+        .iter()
+        .flat_map(|p| p.manifest.c_dependencies.iter().filter(|d| d.for_target(target)).cloned())
+        .collect();
     let mut c_libs = crate::cimport::system_libs(&c_deps)?;
     if c_deps.iter().all(|d| matches!(d.source, dovy_pkg::manifest::CSource::System(_))) {
         return Ok(c_libs);
@@ -922,8 +946,13 @@ fn walk(dir: &Path, package: &str, tests: bool, out: &mut Vec<(String, PathBuf)>
                 continue;
             }
             if !is_package_name(&name) {
+                // A directory with no Dovy source below it holds data
+                // (`src/EN/strings.txt`), not a package.
+                if !has_sources(&path) {
+                    continue;
+                }
                 return Err(format!(
-                    "{} cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`)",
+                    "{} cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`); only a directory holding no `.dovy` file may be named otherwise",
                     path.display()
                 ));
             }
@@ -981,7 +1010,9 @@ pub fn create(dir: &Path) -> Result<(), String> {
 
 /// The files the unit's sources embed (`embed("path")`, chapter 13.4), by
 /// each source's index and the path as written. A path is read from the
-/// source's own directory, and must stay inside the project.
+/// source's own directory, and must stay inside the package that holds
+/// the source (the nearest directory above it with a `dovy.toml`, so a
+/// dependency embeds its own files), or inside the project.
 pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<Vec<u8>, String>> {
     let mut out = std::collections::HashMap::new();
     let inside = unit.root.as_ref().and_then(|r| r.canonicalize().ok());
@@ -994,7 +1025,13 @@ pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<
             let read = match base.join(&path).canonicalize() {
                 Err(e) => Err(format!("{e}")),
                 Ok(full) => {
-                    let limit = inside.clone().or_else(|| base.canonicalize().ok());
+                    // In a project, a dependency's file reads inside its
+                    // own package; a single file reads beside itself.
+                    let package = inside
+                        .as_ref()
+                        .and_then(|_| base.canonicalize().ok())
+                        .and_then(|b| b.ancestors().find(|d| d.join("dovy.toml").is_file()).map(Path::to_path_buf));
+                    let limit = package.or_else(|| inside.clone()).or_else(|| base.canonicalize().ok());
                     if limit.is_some_and(|l| !full.starts_with(&l)) {
                         Err("it is outside the project".to_string())
                     } else {

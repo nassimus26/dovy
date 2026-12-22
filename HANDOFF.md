@@ -1006,10 +1006,10 @@ that compares their dumps.
    partition snapshot after each entry: third 3-node run 3x slower).
    Rerun: one node producers 44 to 81%, consumers 80%; three nodes
    producers 20 to 39%, consumers 97%; 3-node runs vary ~25% (merges share
-   the 4 cores and disk). Left (5.3 at 96%): fiber switch cost in the
-   runtime (park_locked + context switches ~25% of a leader's CPU), finish
-   the docs.
-   Findings of 16 Dec evening (not yet acted on): a 3-node leader uses only
+   the 4 cores and disk). Left then (5.3 at 96%; set to 100% on 18 Dec by
+   lane 15, the throughput work moved to Phase 7's performance row): fiber
+   switch cost in the runtime, the docs. Both done 19 Dec (entry below).
+   Findings of 16 Dec evening (acted on 17 and 19 Dec): a 3-node leader uses only
    ~0.6 core during a produce run, so the cluster waits, it is not CPU
    bound; park_locked's self time is idle spinning (`spin`, SPIN_NANOS 50
    us). DOVY_THREADS=2 per node gave ~+10%. Skipping the Raft log's fsync
@@ -1027,6 +1027,184 @@ that compares their dumps.
    24-52%, consume 91% / 137%; nosync 1 node 60-110%, 3 nodes 31-65%. Quick 3-node check script: two runs of p100-all and
    p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
    bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
+   **17 Dec (thread "Finish Dovy-Stream", new account).** Runtime: a
+   carrier spins for work only while fewer than half the running carriers
+   spin, for an adaptive 2-50 us (`spin`, `SPINNING`, `Worker.spin_nanos`,
+   stat "spins skipped"); park_locked's idle spin had been 15% of a
+   leader's CPU. Small buffered writes to regular files (WRITE_FD/WRITE_AT,
+   <= 1 MiB, fstat S_ISREG) run on the carrier instead of an I/O thread
+   (`fs::write_inline`). 3 nodes: 213k -> ~270k rec/s (100 B), 25k -> 32k
+   (1 KiB); 1 node 1 KiB 64k -> 80k. What is left on 3 nodes is OS thread
+   wake-ups (futex, ~20%: io threads for fsync, epoll poller, cond
+   signals), memmove of Bytes copies (~10%: Db.write/flush, Raft
+   FileLog.write, ByteBuffer.addBytes, fs text API copies), and fsync
+   waits; next ideas: one shared Raft WAL per node (group commit across
+   partitions, as TiKV's raft-engine), fewer copies in the fs API.
+   Security: `--tls-cert/--tls-key` (TLS 1.3 on the client port, one
+   listener), `--sasl` (sasl.dovy: SaslHandshake 0-1 with v0 bare frames,
+   SaslAuthenticate 0-2; SCRAM-SHA-256/512 against the SCRAM store, PLAIN
+   checked by PBKDF2 against the same credentials; final nonce accepted if
+   it ENDS with the server's, as Kafka does, since librdkafka <= 2.3 repeats
+   its part), `--super-users`, `--acl-default` (deny by default with SASL),
+   `--scram-user NAME:FILE` (StreamServer.addScramUser). ACLs are checked on
+   every API as Kafka's authorizer does (table in stream/docs/operations.md),
+   for `Header.principal`. Metrics (metrics.dovy): `--metrics HOST:PORT`,
+   `/metrics` in Prometheus text, `StreamServer.metricsText()`. Orderly stop:
+   SIGTERM -> `StreamServer.drain` (Raft transferLeader of every led group to
+   a live voter) -> close -> db.close; a node stopped under 5,000 rec/s
+   gave no producer error. Tests: security_test.dovy (broker suite 39/39);
+   by hand confluent-kafka over SASL_PLAINTEXT and SASL_SSL, kcat (librdkafka
+   2.3). Found and fixed in std: `TlsServerConfig.fromPem` (moved from
+   Dovy-Cache), `http.Listening.close` wakes its accept loop. Found, NOT
+   fixed (runtime/structured concurrency): `TaskScope.close()` cancelling a
+   task while it awaits its own `async` children (an http `serve` that is
+   shutting down) reports "deadlock: every fiber is waiting"; repro: spawn
+   `listening.serve(router)` in a scope, `listening.close()`, then at once
+   `scope.close()`; `join()` instead works. Not offered still: topic IDs
+   (Fetch 13+, Produce 12+), KIP-890 txn v2, KIP-848, KIP-932, TLS and a
+   secret on the cluster port (std/cluster: affects DB and cache too),
+   mutual TLS, OAUTHBEARER.
+   17 Dec evening (same thread): produce() proposes each partition's
+   Append to its Raft group with `async` and awaits them together
+   (`PendingAppend`, `produced`), was one after another; Dovy-DB's
+   `writeTable` (memtable flush) now goes through the streaming
+   `TableWriter` (1 MiB writes, block cache warmed in `endBlock`); the
+   runtime's `dovy_rt_fiber_join` spins then `yield_thread`s while the
+   finished fiber's carrier leaves its stack (its fiber-yield loop took
+   LOCK 1.5M times a run). Rerun: 3 nodes 100 B 369k (57% of Kafka),
+   1 KiB 37k (32%), acks=1 346k (46%), consume 1.33M (81%, machine
+   variance: morning binary measures the same); 1 node 70/37/52/58%.
+   Left on 3 nodes: per-partition fdatasync (~14% CPU, one file per
+   group), thread wake-ups, copies (Raft log + DB WAL + table). Tools in
+   the thread: A/B one case with two binaries alternately (3M records),
+   perf from /usr/lib/linux-tools/*/perf, DOVY_RUNTIME_STATS=1 lock sites.
+   Owner (17 Dec 18:47Z): do not mention on the site or in docs that Dovy
+   loses to Kafka; the Kafka comparison chart and figures were taken off
+   dovy-stream.html, ecosystem.html and stream/docs/status.md (raw data
+   stays in bench/stream, bench/results). Perf against Kafka is this
+   lane's top priority; publish a comparison again only once it wins.
+   17 Dec 21Z: SharedLog (std/cluster/consensus/sharedlog.dovy): every
+   Raft group of a node in one file `<raft>/shared.log`, synced once per
+   round (RaftService dedupes DataSync by path), snapshots stay in
+   group-N/, old per-group logs migrate on first open; group erase goes
+   through `service.drop(g, erase = true)` (broker and cache no longer
+   delete group dirs themselves). Test run/raft_shared_log.dovy. A/B:
+   3 nodes 1 KiB +13%, 100 B within noise. LANE STOPPED here by the owner
+   (token budget, 17 Dec 20:54Z). Next when resumed: thread wake-ups
+   (futex ~20%: io threads for fsync, poller) and copies (Raft entry
+   bytes copied into the DB WAL and tables). Release/mixed conformance was
+   not run in full on this last round (only dev raft_* and the broker,
+   cache, db/cluster, db/replica suites): CI on main covers it.
+   **19 Dec (cloud thread "Finish 5.3: fiber switch cost").** perf on a
+   3-node p100-all run (perf from apt `linux-tools-generic`, binary
+   /usr/lib/linux-tools-6.8.0-*/perf; works as root in the container):
+   2.5 cores busy, 53% idle carriers spinning, 24% `idle_main` = the 18 Dec
+   `pool::spill` walking up to 256 KiB of free blocks per class every 2 ms
+   (a cold pointer chase; 40% of a node once the spin was gone), and
+   780k `epoll_wait`/s from spinners. The spin came from the 17 Dec night
+   burst rule (BURST_UNTIL, for bench/ai): a broker starts tasks all the
+   time, so every idle carrier spun to each burst's end. Fixed in
+   fiber.rs/pool.rs: a carrier spins to a burst's end only while its burst
+   spins' time mostly ends with a NEW TASK (`burst_found`/`burst_missed`,
+   decay 1/64, retry 1/256 per spin, 4 ms credit); others spin as outside
+   a burst (half-the-running cap, adaptive 2-50 us); socket polls while
+   spinning at most every 5 us and one spinner at a time (SPIN_POLLING);
+   `spill` backs off 2 ms -> 256 ms while it moves nothing. Things that
+   did NOT work, measured: halving/doubling a burst budget, or a hit/miss
+   count score, or "found within 100/200 us" (LM in bench/ai 15-40% slower
+   or Stream still 27-47% spinning; LM and Stream burst spins both take
+   100-400 us, what differs is what they find: LM new tasks 2/3 of the
+   time, Stream 9%). Stats: DOVY_RUNTIME_STATS=1 now prints "spins that
+   found nothing" (with time) and "socket polls while spinning". Results
+   (bench/results/2026-12-19-stream-scheduler-linux-x64.md, raw
+   bench/stream/raw/dovy-{1,3}-sched-*): 3 nodes p100-all 180k -> 300k,
+   p1k-all 14k -> 40k, acks=1 178k -> 330k, consume 0.98M -> 1.47M, lat
+   p50 54 -> 2 ms; 1 node within noise (medians -4 to -13%, ranges
+   overlap); 1.25 cores busy instead of 2.5. bench/ai LM/MLP/CNN within
+   noise (LM median 33.4 -> 34.8 ms, runs 31-39 both). Fast loop used:
+   keep stream/server/target/release/dovy_stream.o and relink with
+   `cc dovy_stream.o <target/release/build/dovy_cli-*/out/libdovy_runtime_crypto.a> -o X -Wl,--gc-sections -lm`
+   after `cargo build --release -p dovy_cli` (40 s instead of 6 min);
+   same for bench/ai (/tmp/.dovy-build/release/<name>.o with
+   out/runtime/.../libdovy_runtime.a). Kafka 4.4.0 tools from
+   archive.apache.org. Conformance: dev suite all passed; release subset
+   (task, sync, channel, par, async, memory, lazy, raft, select, time).
+   One 3-node "after" run.sh set stopped after a p1k-all with a 21 s stall
+   (run.sh is set -e; logs lost); the rerun passed all 15 cases.
+   20 Dec, the stalls found and fixed: `SharedLog` (one file per node for
+   all its groups' Raft logs) rewrote itself synchronously in the Raft loop
+   every ~3 s at load (150-800 ms, growing with the file, plus 46-255 ms
+   freeing the old file's blocks on close); loop gaps up to 2.6 s gave
+   elections, a node counted lost (topic create refused "replication
+   factor 3 larger than available brokers: 2") and producer tails of
+   6-21 s. Found with scratchpad stall.sh: 3 nodes with `--metrics`,
+   a 1 s sampler of CPU and metrics, node logs kept. Now
+   `sharedlog.dovy` rewrites in a task (`startRewrite`/`pollRewrite`/
+   `swapRewrite`, `writeTaken`, `copyRange`): catch-up in 4 MiB parts,
+   swap by rename-aside plus background remove (<= 9 ms), open recovers a
+   half-done swap (test `run/raft_shared_log_rewrite`).
+   `bench/results/2026-12-20-stream-raft-rewrite-linux-x64.md`: 3 nodes
+   p1k-all 27.9k -> 40.6k, worst latency 20.7 s -> 2.6 s, acks=1 267k ->
+   333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
+   (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
+   same with the old sharedlog and the old runtime, so it predates both;
+   CI does not run the broker suite. Fixed 20 Dec: `clockWatch` kept one
+   watch per node id in a process-wide `lazy let` and returned it for a
+   later cluster with the same id, whose handler and sampling loop were
+   never started (also a real bug for a node restarted in-process); a
+   watch is now reused only while its cluster is open. Broker suite 39/39.
+   Before each merge of this lane, also run the broker suite:
+   `cd stream/broker && ../../target/release/dovy test` (needs
+   `apt-get install -y librdkafka-dev`; ~1 min), with the raft and cluster
+   conformance (`DOVY_CONFORMANCE_ONLY=raft,cluster`).
+   20 Dec, copies (`bench/results/2026-12-20-stream-copies-linux-x64.md`):
+   Raft log and WAL records framed in place (`frameBuffer`/`sealFrame` in
+   filelog.dovy, `Wal.appendCommit`: 8 zero bytes, CRC-32C from seed
+   0xDFB7EFED which makes them neutral, header written over; same file
+   format), `FrameReader` and broker `Conn` read one ByteBuffer from an
+   offset (they copied all that waited per frame/read). Profile: CPU per
+   record -25%, memmove per record -31%; bench rates within this
+   machine's spread. Copies left: `__string(bytes.toList())` in fs/net
+   writes (needs a List<u8> runtime entry in both compilers),
+   `Bytes.slice` copying, dovydb TableWriter, broker `placed`. Under load
+   (3 nodes, 1.7 CPUs): 13k context switches/s, 18k futex/s, 700
+   fdatasync/s.
+   20 Dec, wake-ups and syncs
+   (`bench/results/2026-12-20-stream-wakeups-linux-x64.md`): futex trace
+   by caller: carrier park 71k, wake after unlock 49k, LOCK contention
+   40k, ticker 27k, io_main 13k (of 241k per 8 s, 3 nodes). The ticker now
+   lingers 100 ms (2 ms ticks) after busy queues instead of being woken
+   via LOCK on every queue fill (`TICKER_LINGER`): ticker futex 27k ->
+   21k, rates unchanged within noise. Syncs are already batched: one
+   fdatasync of raft/shared.log per Raft round for all groups, ~245/s per
+   node at 1.8 ms, so the loop waits ~40% of the time.
+   20 Dec, sync pipelined (`bench/results/2026-12-20-stream-sync-pipeline-linux-x64.md`):
+   service.dovy runs one sync at a time in a task (`SyncRun`,
+   `startSync`/`endSync`, `ServiceCommand.Synced`); each round's replies,
+   committed entries and reads wait in `SyncRun.held` for a sync started
+   after its appends; leaders count their own log only up to
+   `Raft.markDurable` (`durableLimit`, set by `RaftHost.durableLimit` when
+   logs are files and `syncEntries`); replaced files are closed at the
+   next `dataSync` (SharedLog swap, FileLog snapshot). Stop waits for the
+   running sync and syncs inline once more. Broker suite 39/39 plus seeds
+   20-39 keep every acknowledged record. 1 node 100 B +16%; 3 nodes flat
+   (this 4-core machine is CPU-bound with Kafka's Java tools beside the
+   brokers).
+   20 Dec, global LOCK (`bench/results/2026-12-20-runtime-lock-sites-linux-x64.md`,
+   DOVY_RUNTIME_STATS=1 on a 3-node run): 604k takes per node, 362 slow
+   waits (130 ms), held 215 ms in all: not contended. Busiest sites
+   shield 147k, catch_leave 96k, task_end_wait 67k (fast paths would save
+   ~0.2% of a core; catch_leave could skip LOCK when the fiber has no live
+   tasks and no failure, as the function above it does). The 40k
+   lll_lock_wake in the futex trace are condvar waiters (park_locked,
+   io_main) re-taking LOCK inside pthread_cond_wait: removing them needs
+   per-carrier wait locks and a new lost-wakeup protocol; ~3-5% of a core
+   per node, not measurable here, left for a quiet machine with bench/ai. Earlier list, for reference: thread
+   wake-ups (futex in cond signal from `unlock`, the I/O thread for each
+   fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
+   Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
+   🔄), stream/docs/status.md (Kafka percentages removed per the owner's
+   17 Dec rule). Site progress bars need no change (Phase 7 stays 20%).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -1075,19 +1253,779 @@ that compares their dumps.
    Cross-package pitfall: `extend Window { }` members are not visible
    from another package, so shell-facing API is class members of
    Window (`send`, `drawn`, `frameCount`, `elementAt`). Roadmap 5.5 =
-   23% (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
+   23% then (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
    (query.dovy `reaching`, lazy.dovy `reachByScroll`; test actions use
    it by default), `window.clipboard` (trait `Clipboard`,
    `MemoryClipboard`; Mod+X/C/V in text fields) and the X11 clipboard
    (`ui/shell-linux/src/clipboard.dovy`, tested against `xclip`; apt
-   xclip). Typed handles need compiler work: a function and a type may
-   not share a name in a package today ("declared twice"), so each
-   `@View F` declaring a handle type `F` (spec 30.2) must be added to
-   name resolution in both compilers. Left, in order: typed handles
-   (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), Wayland,
-   IME/clipboard/menus and AT-SPI for the Linux shell, text shaping,
-   then GPU rendering (needs hardware the cloud lacks).
+   xclip). 17 Dec (thread "Finish Dovy-UI", branch
+   claude/project-thread-tdyptf): real text and a modern look. `ttf.dovy`
+   reads TrueType (cmap 4/12, glyf simple+composite, hmtx, GPOS pair
+   kerning incl. extension lookups, old kern); `raster.dovy` is an exact
+   signed-area coverage rasterizer (Path: lines, quads, round rects,
+   circles); `typeface.dovy` bundles Inter Regular/SemiBold (subset, OFL,
+   `ui/core/fonts/`, embedded with `embedBytes`), caches glyph masks at
+   quarter-pixel pens, `addFont` for other scripts, `textWidth` measures
+   as drawn. New Ops: Text, Round, RoundStroke, Shadow, Polygon, Icon,
+   Picture; `rasterize(scale)` for HiDPI. `editing.dovy`: caret,
+   selection, IME composition, word moves, undo/redo, drag select,
+   `TextArea`. `overlays.dovy`: `Select`, `MenuButton`/`MenuItem`/
+   `MenuDivider` in popups (K_POPUP, laid out after the tree), tooltips
+   (`Modifier.tooltip`, 500ms hover), `toast()`, `window.tick(d)`.
+   `widgets.dovy`: Card, Divider, Badge, Avatar, Spinner, Icon (30
+   `Icons`), Picture. `table.dovy`: `DataTable<T,K>` with `TableColumn`
+   (sort by header, End align, selection, onOpen) over LazyColumn. Shell:
+   scale from DOVY_UI_SCALE/GDK_SCALE/Xft.dpi, XIM input method, hover,
+   caret blink, real clock. Embedded files may now come from anywhere in
+   the source's package (nearest dovy.toml), so a dependency embeds its
+   own assets (project.rs `embeds`, unit.dovy `embedLines`). Control
+   style bytes: controls <7, popups 7-10, widgets 20-25, table 30-31.
+   Then: `ui/examples/tasks` (a task tracker app, golden board.png), a
+   bare `Spacer()` takes weight 1, Space types a space in fields, and the
+   Windows shell `ui/shell-windows` (package `uishell`, same API: Win32 +
+   GDI SetDIBitsToDevice, WndProc C callback into a `shared class` inbox
+   with modifiers captured at send time, IMM composition, CF_UNICODETEXT
+   clipboard, SendInput `Driver`). Test it under Wine: memory
+   compiler-tools-state.md has the docker recipe (wine64 + Xvfb :5 in
+   container u26); build with a dovy carrying the Windows runtime
+   (`DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`,
+   apt gcc-mingw-w64-x86-64), `dovy test --target windows-x64-gnu
+   --no-run`, then `wine64 uishell_test.exe` (4 pass).
+   Roadmap 5.5 = 31%. Typed handles: both compilers declare, for each
+   `@View fun F` (annotation recognised by its name, like @Builder), an
+   empty class `F` with the types (collect.rs `declare_view_type` /
+   collect.dovy `declareViewType`), kept in `view_types`; the function then
+   takes the name in value positions and `func_views` maps it back, so `F`
+   in a type position resolves to the class (test
+   run/view_handle_type.dovy). ui: `byType<T>()` = byView(T.name),
+   `ref<T>()` + `Modifier.ref(r)` (uses the element's id). Built-ins
+   are marked `@Component` (a marker annotation both compilers also
+   recognise), and `byType<TextField>()` matches them by kind/style or the
+   `Modifier.component` tag (query.dovy `isBuiltin`).
+   17 Dec late: `DatePicker` (datepicker.dovy, styles 11-14: a popup
+   month, days are Role.Cell named by full date, today from
+   `Instant.now()` in `TimeZone.system()`, so tests use `test.clock` +
+   `test.env.set("TZ", "UTC")`), `NavigationRail`/`Chip`/`InputChip`/
+   `IconButton` (navigation.dovy, styles 15-17; popup-range styles
+   7..19 all dispatch through overlays.dovy popupKey/paint/measure),
+   `toBeChecked`, strict `Query.setText/setValue/select`. Components that
+   read colours while composing must read `w.themeState.value` (tracked),
+   not `w.palette()` (peek), or a theme change leaves them stale.
+   Tutorial 14 and docs/19 are real projects (`hotel`, `mail`) with
+   `ui = { path = "../dovy/ui/core" }`; the tutorials test symlinks the
+   repo as `dovy` beside them. A `@View` with 4+ params no longer warns
+   about the generated args tuple (`in_generated_code` / `inGeneratedCode`).
+   `expose { }` (30.2) done in both compilers: collect.rs `exposed_of`/
+   `view_type_text`/`exposed_body` and compiler/src/hir/expose.dovy make
+   the class `F` with closure fields, and the `$body` is re-parsed with
+   the block opened and `__expose(__dovy_view_F(...))` at its end;
+   prelude `ViewHandle`, `ViewType.fromHandle`, `__exposing`; ui Scope
+   keeps the handle, `Handle.view<F>()`. Tests: run/view_expose,
+   errors/view_expose, query_test.
+   `modifier`/`key`/`ref` on every @View: wrap.rs / wrap.dovy add them
+   (VIEW_PARAMS, defaults prelude `__noView*`, `__withView` sets
+   `__viewArgs`); checker skips them for trailing lambdas; ui
+   `rootModsOf`, `Window.rootMods` given to the first element emitted at
+   the component's level. Test run/view_params, components_test.
+   `provide(Theme.x) { }` restyles its subtree: emit records the provided
+   State per element (`elTheme`), paint sets `paintTheme`.
+   30.11 loop keys: check.rs `check_keyed`/`loop_walk`, checker.dovy
+   `checkKeyed`/`loopWalk` (errors/view_key).
+   AT-SPI (Linux screen readers): shell-linux/src/dbus.dovy (libdbus
+   @Foreign, DBusWriter) and atspi.dovy (application root, one object per
+   element named by Handle.key, Accessible/Component/Action/Text, focus
+   events, empty Cache.GetItems); started by openWindow on both backends
+   when AT_SPI_BUS_ADDRESS or org.a11y.Bus answers (DOVY_UI_ACCESSIBILITY=0
+   turns it off). Window.rootElement/focusedElement/elementByKey in ui.
+   Test: own dbus-daemon + at-spi2-registryd, pyatspi (python3.12 here)
+   walks the tree and presses the button. Not yet in status.md/roadmap
+   rows; not yet tested with Orca, focus events untested. ui/core tests
+   SIGSEGV about 1 run in 10 on main too (flaky, not investigated).
+   PAUSED 12-17 22:55Z at the user's ask.
+   19 Dec (local session): the group root of 30.2 is in. A component
+   given `modifier`/`ref` whose body emits several elements or none runs
+   inside a `K_FRAGMENT` element (window.dovy `runBody`/`rootCount`,
+   `Scope.grouped`); the shape is decided after a run and the body runs
+   again once when it changes. Transparent groups (`FocusGroup` and
+   fragments) now get the box covering their members after layout
+   (layout.dovy `groupBoxes`, undone by `ungroupBoxes` before the next
+   layout); before this, taps on anything inside a `FocusGroup` were
+   lost, since its box was 0x0. Tests in components_test.dovy.
+   19 Dec (cloud): the other compile-time checks of 30.11 are in, in
+   both compilers, as one pass after the bodies (crates/dovy_hir/src/
+   views.rs = compiler/src/check/views.dovy `viewChecks`, last in
+   `after_bodies`/`afterBodies`). They key on annotations declared in
+   ui/core/src/scope.dovy and matched by name (non-builtin defs):
+   `@AmbientRead` (ambient), `@AmbientProvide` (provide), `@AmbientRoot`
+   on the content parameter of `render` and of both shells' `openWindow`/
+   `run`, `@AmbientDefault` (Theme), `@ChildOf("Row Column")` on
+   `Modifier.weight` and `@ChildOf("Grid")` on `span`/`cellAt`,
+   `@Container` on Row/Column/Stack/Flow/Box/Grid/Scroll/Lazy*.
+   Ambient: requirements flow through every function (plain helpers too)
+   to callers, cut by a `provide` lambda of that type, solved to a fixed
+   point; a root lambda left with one is an error at the root call naming
+   the smallest reader name. `ambient`/`provide` are reflective
+   (`comptime if T.name`), so calls go to expansions: the pass maps them
+   to `cx.reflect.expansions[f].template` / `ck.expansions` and takes T
+   from the bindings. Child modifiers: the parent is the nearest enclosing
+   `@Component`/`@View` call; only a `@Container` not named is an error.
+   Rules and rejected options in spec/decisions.md (two 2026-12-19 rows),
+   detail list under the 30.11 table. Tests: errors/view_ambient,
+   errors/view_child_modifier (dovyc check gives the same text). The
+   runtime test of a missing provider now passes content as a value.
+   Left, in order: the rest
+   of 30.11's compiler column (an unbounded child in a scroll where the
+   types show it; inferred requirements shown by the IDE), Wayland rest
+   (clipboard via wl_data_device, text-input-v3, fractional scale, own
+   title bar for GNOME; shell-linux/src/wayland.dovy, test needs
+   `weston --backend=headless --socket=wayland-dovy` with
+   XDG_RUNTIME_DIR), UI Automation on Windows, the macOS shell, complex-script shaping (HarfBuzz-like),
+   publishing `ui`/`uishell` where users get them without a clone, then
+   GPU rendering (needs hardware the cloud lacks).
+   20 Dec (lane 8's thread, moved here from the Java library by the peer
+   "Dovy ecosystem work", which asked for this order: responsive row,
+   components row, renderer, shells, themes/`@Preview`/`ui.test`, then the
+   web row): responsive layout is at 90%. `ui/core/src/device.dovy`:
+   `Device` (@AmbientDefault value: size, PointerKind, hover, safeArea
+   Insets, keyboard, textScale; `minTarget` 48 under touch) held in
+   `Window.deviceState`, put in the root ambients in `start()`; shells and
+   tests set it with `Window.setDevice` / `Screen.setDevice` (Window
+   members, since `extend Window` is invisible to other packages).
+   `layoutWindow` lays the root out inside the safe area and above the
+   keyboard; buttons, checkboxes, menu items and the audit use
+   `minTarget()`; Text sizes multiply by `textScale()`. Adaptive
+   components: `NavigationBar` and `NavigationSuite` (navigation.dovy, by
+   `sizeClassOf(device().width)`), `Dialog(fullScreenWhenCompact = true)`
+   as a sheet (`isSheet` in layout.dovy, flat paint in render.dovy),
+   popups as bottom sheets when `popupsAsSheets()` (touch and not
+   expanded; overlays.dovy), `DataTable` rows as cards on compact (no
+   header there, so no sorting on compact). Table tests now render at 640
+   wide (table.png regenerated; table-cards.png new). Tests in
+   device_test.dovy. Left in the row: the shells reporting pointer kind,
+   insets, keyboard and text size. Row 1 is done (100%): the scroll
+   check is part 3 of views.rs / check/views.dovy (`@Fills`, `@Bounds`,
+   `@Scrolls("vertical")` reads a literal `vertical` argument, a
+   non-literal axis is skipped), test errors/view_scroll; the solver's
+   per-function requirements are kept in `Hir.ambient_requires` /
+   `Checker.ambientRequires` and both LSPs give an inlay hint
+   " needs ambient<T>" after the header (PARAM_LIST or RET_TYPE end);
+   the add-type action only takes hints starting with ":". Tests:
+   lsp.rs and selfhost_lsp.rs `the_ambient_values_a_function_needs*`.
+   Renderer row 35%: ui/core/src/damage.dovy. `Window.drawn(scale)`
+   (moved there from window.dovy) keeps `LastFrame` (image, ops, op
+   keys); keys diffed as a multiset, damage = box of new and gone ops
+   (`opBounds`, margins generous), redrawn with `Image.redraw` clipped
+   to it; `lastFrameWork` says Kept / Partial / Whole. Exactness needed
+   `Path.mask(..., imageW, imageH)`: coverage always accumulated from the
+   image origin (a path's box always holds (0,0) because `close()` marks
+   it), the clip only picks kept pixels; and `addClipped` splits lines at
+   the box's edges. Goldens unchanged. Flake seen 1 in ~12 `dovy test`
+   runs of ui/core: the runner aborts with "corrupted double-linked list"
+   (a runtime heap bug, not reproducible on demand; a re-run passes).
+   Found since: it needs parallel tests (`dovy test --jobs 1`: 0 of 15
+   runs fail; default jobs: about 1 in 12, SIGABRT or SIGSEGV); `main`
+   before this lane's work gave 0 of 10, so more rendering per test
+   thread exposes it. Copying the glyph masks out of the `shared class
+   FontSet` cache did not help (1 of 24), so suspect reference counts of
+   values shared between threads (`static const` themes, `shared class`
+   fonts) in the runtime. Use `--jobs 1` until the runtime lane fixes it.
+   Row 6 68%: `@Preview` (ui/core/src/preview.dovy, a `Registry` filled
+   by the annotation's `apply`; the entry's function is `shared () ->
+   Unit`, a plain one is refused in a comptime registry); dark previews
+   use `Window.setTheme`, since `provide` does not restyle the paper.
+   Left there: previews shown by the IDE plugins (a `dovy` command that
+   runs `writePreviews` is the likely path), live reload, the inspector.
+   Renderer 40%: the glyph atlas (atlas.dovy: `GlyphAtlas` shelves,
+   `Window.glyphQuads`, `Image.drawQuads` checks it pixel for pixel).
+   Public members a shell or another package needs must be on the
+   `Window` class itself (`drawn`, `lastFrameWork`, `partialFrames`,
+   `glyphQuads` delegate to internal extension functions): `extend
+   Window` members are invisible outside `ui`. The X11 shell sends only
+   the damaged rows/box (`Image.bgraRows`); its tests need Xvfb plus
+   libdbus-1-dev, libwayland-dev, libxkbcommon-dev and libxtst-dev
+   (apt), run as `DISPLAY=:97 dovy test --jobs 1` after `Xvfb :97 &`.
+   libxi-dev too since the shells report device facts.
+   Responsive 94%: the shells set `Device` at open (`facts`,
+   `pointersOf` over XInput 2 `XIQueryDevice` on X11, the seat's
+   capability bits on Wayland, `GetSystemMetrics(SM_DIGITIZER /
+   SM_MOUSEPRESENT)` and HKCU Accessibility `TextScaleFactor` on
+   Windows). Windows: `dovy test --target windows-x64-gnu --no-run`
+   builds (dovy with `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu` in its
+   own `CARGO_TARGET_DIR`, apt gcc-mingw-w64-x86-64), but Wine 9 from apt
+   aborts in this container on any exe, a C hello included ("free():
+   invalid pointer"), so its new test is unrun. A device plugged in while
+   the window is open is not seen yet (XI hierarchy events, WM_POINTER).
+   Renderer 48%: shaping (ui/core/src/shape.dovy): `shape(text, weight)`
+   gives `Shaped(face, glyph, kern, advance, blank)` left to right and is
+   the one path of `textWidth`, `Image.glyphs` and `glyphQuadsOf`; text
+   with no RTL/Arabic character takes the old per-character loop, so
+   Latin pixels and goldens are unchanged. RTL lines: `bidiLevels`
+   (UAX #9 subset) + `visualOrder` (L2) + `mirrored`; Arabic:
+   `joiningOf` forms through `Font.substitute(g, "init"|"medi"|"fina"|
+   "isol")` and `Font.ligature(glyphs, at, "rlig"|"liga")` (ttf.dovy,
+   GSUB types 1, 4 and 7). Tests use fonts/test/DejaVuSans-ArabicHebrew.ttf
+   (pyftsubset of DejaVu Sans, licence beside it). Left: GPOS mark
+   positioning, carets/selection/hit-testing in RTL text (editing.dovy
+   still measures logical prefixes), the paragraph direction from
+   `Window.rtl` rather than the first strong letter, other complex
+   scripts (Indic needs reordering GSUB).
+   Row 6 72%: the inspector (ui/core/src/inspector.dovy; `Window.inspect`,
+   `inspectAt`, `highlight`, `inspectJson`, `inspecting`, `onInspect`,
+   `inspectedNode` on the class; pick mode runs first in
+   `dispatchInside`). Left: the IDE side (plugins showing previews and
+   the tree; a `dovy preview`/`dovy inspect` command would be the bridge),
+   live reload, the performance targets.
+   Web row 35% (ui/shell-web, package `uiweb`): `host.js` (embedded,
+   served at /dovy-ui/host.js) draws frames (32-byte LE header + RGBA of
+   the box) and keeps the semantic DOM layer from JSON `dom` messages
+   (`DomDiff`: put/del ops, `order`, `focus`, `title`); page -> program
+   JSON: down/move/up/wheel/key/text/compose/resize(w,h,dpr,touch,hover)/
+   activate/focus. `domNodes(window)` maps `Window.inspect()` by role.
+   `startWeb(title, port = 0, hashFrames)` returns `WebHost` (a plain
+   class: a shared class method may not call `Listening.close`, which can
+   park); the server runs on the host's own `TaskScope`, and `stop()`
+   closes the listener, waits for `serve` to return (channel `done`),
+   then closes the scope: closing the scope while `serve` still runs
+   deadlocks (runtime cancel of nested tasks), and `_ = async {...}` is
+   awaited at the end of its block, so it cannot detach a server. In
+   tests, run a child process in `async` and keep the test fiber turning
+   (as the AT-SPI test does). web_test's browser test needs node with
+   playwright (present in the cloud image), else it skips. Left: the
+   program as WebAssembly in the page (Phase 7 targets; no wasm32
+   codegen exists yet, only target names in targets.rs), WebGPU, the
+   1.5 MB budget; the DOM layer's scroll containers as one element moved
+   by a transform (spec 30.7) are not done (every node is placed flat).
+   Renderer 52%: frame pacing (ui/core/src/pacing.dovy `FramePacer`,
+   `Window.moving`); the shells' `pump()` now runs tick + present only
+   when the pacer's slot is due, so a test must wait for the frame
+   (`until(app) { ... }`) rather than assume the pump that took the input
+   drew it; `AppWindow.runFor(d)` runs the paced loop for a while. The
+   runtime has no wait on a file descriptor, so input is still polled
+   (4 ms steps).
+   Heap crash of parallel ui/core tests (1 run in 12), fixed 20 Dec: the
+   prelude's `ContextKey` kept plain values (`currentWindow`'s `Window`)
+   in one shared map, whose buffer then had plain counts; one fiber's
+   cycle collector walked it while other threads changed it, and a
+   removed entry (the map keeps it until a later rebuild by any fiber)
+   was let go on another thread. Values now sit in a one-field
+   `ContextCell` cleared on the setting fiber (a constructor parameter
+   is a field: a two-field cell held the value twice and still raced).
+   Regression: conformance `run/context_plain_values.dovy` (fails 10/10
+   on the old prelude). The checker now refuses the hole in general: a
+   generic `shared class` given a non-shareable type is not shareable
+   (`errors/shared_generic.dovy`, both compilers; prelude shared classes
+   are `trusted`). Also: the LLVM backend's pool-slot asm is
+   `sideeffect`. Debugging tools that worked: a load loop (two copies at
+   once) to raise the rate, gdb `-batch` loops, and a temporary pool
+   marker (write 0xDEADF00D at free, check at free and in the
+   collector's `children`) that named the freed block.
+   21 Dec: the main-branch failures fixed. selfhost_lower
+   Badge.fromHandle: a view handle type's members now take the place of
+   the @View function's name in both compilers (Rust `view_ats` beside
+   builders/soas in collect.rs; dovyc `viewAts`/`viewEnds` read by
+   `askedAt` in collected.dovy). DAP fiber count: not a compiler
+   difference: a carrier with nothing else to run waits (cond_wait in
+   `park_locked`) on the parked fiber's own stack, so that fiber has
+   `off_cpu = false` and lldb shows it as the carrier's thread, not
+   `fiber N`; selfhost_unit and debugger.rs now count `waitFor` frames on
+   every thread. Shells (5.5 desktop row 30% -> 42%): `ContextMenu`
+   (ui/core contextmenu.dovy; `InputEvent.ContextMenu`, Key.ContextMenu,
+   F6-F12, Shift+F10), drops (`Modifier.onDrop`, `Dropped`,
+   `InputEvent.DragOver/DragLeave/Drop`, `Window.takesDropAt`;
+   dragdrop.dovy), file dialogs (`Window.fileDialogs: any FileDialogs`,
+   `chooseFile/Files/Folder/SaveFile`, `FileChoice`,
+   `ScriptedFileDialogs`; files.dovy). X11: button 3, XDND 5 in
+   shell-linux/src/dnd.dovy (non-blocking; `DragSource` in driver.dovy
+   plays a file manager from a second connection), portal FileChooser in
+   shell-linux/src/files.dovy (test: dbus-daemon + python3.12 Gio fake
+   portal; plain python3 here has no working gi). Wayland: BTN_RIGHT
+   only; wl_data_device drops not yet. Windows: WM_RBUTTONUP, VK_APPS,
+   WM_DROPFILES (shell32), GetOpenFileNameW/GetSaveFileNameW (comdlg32),
+   SHBrowseForFolderW (+ole32 CoTaskMemFree); `Driver.rightClick`,
+   `Driver.dropFiles` (posts a DROPFILES block); a new test builds with
+   `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`
+   and `dovy test --target windows-x64-gnu --no-run`, but Wine still
+   aborts on any exe here. Gotchas: `@Foreign("Sym")` aliases of a
+   symbol already declared fail codegen (DuplicateDefinition); members
+   in `extend Window` are not visible from other packages, so shell-facing
+   API goes in window.dovy. Web: `contextmenu`, drag events (file names
+   only), F-keys; the Chromium test right-clicks and finds the menu.
+   Windows UI Automation (21 Dec, ui/shell-windows/src/uia.dovy): COM
+   objects built by hand (64-byte block: 6 vtable pointers, id at 48,
+   refcount at 56) for IRawElementProviderSimple/Fragment/FragmentRoot,
+   Invoke/Toggle/Value; `UiaTree` (shared class) copies the ui tree only
+   once a client asked (WM_GETOBJECT with UiaRootObjectId); the pump
+   syncs it and raises focus events. MinGW has no
+   libuiautomationcore.a, so UiaReturnRawElementProvider etc. come from
+   LoadLibraryW + GetProcAddress (a Ptr becomes a fn by writing it to a
+   slot and reading it back as the @Convention(C) type). Its test walks
+   the tree through the vtables and presses the button by Invoke; built
+   and linked, never run (Wine aborts here). Shells row 50%.
+   Arabic marks and RTL caret (21 Dec, ui/core shape.dovy, ttf.dovy
+   `markOffset`, editing.dovy `sideways`): GPOS types 4/5/6 from the
+   `mark`/`mkmk` features; `Shaped` carries dx/dy (font units, y up),
+   first/count/attached; letter ligatures match over letters only (the
+   fonts' IgnoreMarks), marks inside follow with their component.
+   `charEdges`/`caretStops`/`caretNear`/`caretBeside`/`selectionSpans`
+   drive the caret, clicks and selection; arrows move visually when the
+   line needs shaping, plain LTR keeps the old logical path. The test
+   font subset was re-cut with marks and GPOS (pyftsubset from the
+   system DejaVuSans.ttf). DejaVu's marks are drawn pre-raised, so
+   anchor offsets are small; test positions by pixels, not sign of dy.
+   Not done: right-aligning RTL text in fields, Indic reordering.
+   Live reload and previews (21 Dec): ui/core reload.dovy
+   (`Window.saveState`/`restoreState`, `keepForReload` after each frame
+   reads/writes the file in `DOVY_UI_STATE`; keys are
+   `scopeIdentity:slotIndex` or `:k<key>`; only Int/i64/i32/f64/f32/Bool/
+   String states, through closures set in `state<T>()` because `T.name`
+   and reflective calls don't work inside a generic class's methods).
+   `dovy run --watch` sets DOVY_UI_STATE to `<exe stem>.ui-state` beside
+   the build (watchrun.rs and compiler/src/run.dovy, emptied on round 1).
+   `dovy test --previews DIR` (Rust CLI only; dovyc has no such flag yet)
+   adds a generated `<previews>` test calling `ui.writePreviews(DIR)`
+   (no import inside package ui) and runs only it; test
+   crates/dovy_cli/tests/ui_previews.rs; ui/examples/tasks has two
+   @Preview functions. VS Code: editors/vscode/src/previews.ts, command
+   `dovy.showPreviews` (webview, redraw on save; tsc and esbuild pass,
+   the in-VS Code test was not extended since VS Code can't be fetched
+   here). Not done: reloading changed functions in place (the spec's
+   machine-code reuse), inspector tree in the IDEs.
+   Wayland drops and clipboard (21 Dec, shell-linux/src/wldrop.dovy):
+   wl_data_device_manager v3, offers' types, accept/set_actions on
+   enter, receive into a non-blocking pipe read in `pump`; the selection
+   is the clipboard (`WlClipboard`; copy = own wl_data_source,
+   `lastSerial` from button/key/enter). set_actions/finish only on drag
+   offers: Weston kills the client for them on selection offers.
+   Headless Weston has NO seat: test with `apt-get install weston` and
+   `DISPLAY=:99 weston --backend=x11 --socket=wayland-x11`
+   (XDG_RUNTIME_DIR set). Weston's clipboard module copies every
+   selection and re-offers only text/plain;charset=utf-8, so tests wait
+   for an offer of their own type.
+   IntelliJ previews (21 Dec): editors/intellij/.../preview/
+   DovyPreviews.kt (tool window "Dovy Previews", action
+   Dovy.ShowPreviews in Tools and the editor menu, light project service
+   running `dovy test --previews` in a Task.Backgroundable, redraw on
+   save); unit test DovyPreviewsTest. NOT compiled here: Gradle could
+   not resolve plugins (Maven Central answered 429, then the proxy
+   refused JetBrains' host). Build it on the Mac before the next plugin
+   release.
+   Web device facts (21 Dec): host.js reads env(safe-area-inset-*)
+   through a hidden padded probe and the keyboard from visualViewport
+   (touch only) and sends st/sr/sb/sl/kb with `resize`; web.dovy
+   `deviceOf` builds the Device (unit test in web_test). Responsive row
+   96%: only macOS and mobile left.
+   Wayland input methods (21 Dec, shell-linux/src/wltext.dovy):
+   zwp_text_input_v3 enabled from `pump` (syncTextInput) while entered
+   and the focused element is editable, cursor rectangle = field box;
+   preedit -> Compose, commit_string -> TextInput at `done`.
+   delete_surrounding_text and set_surrounding_text not done. Weston
+   has only text-input v1: test under sway (`apt-get install sway`,
+   `WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+   sway -c conf`, socket wayland-1); the test is its own input method
+   via input-method-v2 on a second connection. Sway tiles, so the
+   "maps and shows" test compares with the configured size.
+   Skipped, needs a Mac: the macOS shell (AppKit, NSAccessibility,
+   Metal).
+   IDE inspector tree (21 Dec): ui/core inspector.dovy keepForInspector
+   (end of every frame, every 250 ms real time): writes inspectJson to
+   $DOVY_UI_INSPECT when it changed, reads `<file>.select` (a handle
+   key "index_gen") and highlights it. VS Code: src/inspector.ts +
+   inspecttree.ts (pure, tested by scripts/test-inspector.mjs in npm
+   test), view `dovy.inspector` in the Explorer, env set for terminals
+   (environmentVariableCollection) and for `dovy run` tasks and debug.
+   IntelliJ: inspector/DovyInspector.kt tool window polling the file,
+   env added to RUN configurations; NOT compiled (Gradle blocked here).
+   Waiting instead of polling (21 Dec): FramePacer.idleWait (next slot
+   while moving, else idleStep 50 ms); shell-linux waitForInput polls
+   the X/Wayland fd + AT-SPI bus fd (XPending first); Windows
+   MsgWaitForMultipleObjects (built, not run: Wine aborts here).
+   AppWindow.wakes counts loop wakes. reload_test's two tests that
+   change the global `version` are @Serial now (they raced).
+   Vulkan rasterizer (21 Dec, ui/vulkan, package uivulkan): needs
+   `apt-get install mesa-vulkan-drivers libvulkan-dev glslang-tools`.
+   Handles are u64, structs built with `Raw` at offsets printed from
+   the headers (scratch C program with offsetof; sizes in comments of
+   gpu.dovy calls). Step 1 done: Gpu.open, Target (RGBA8 image +
+   readback buffer), clear/read. Step 2 done: Renderer (one pipeline,
+   shaders/ui.vert+ui.frag, `shaders/build.sh` makes the committed
+   .spv). Boxes: quads on edge()-rounded pixels, exact. Shapes: the CPU's
+   own flattened lines (`Image.shapeLines`, new pub in ui/core) in a
+   storage buffer; ui.frag computes per pixel the same signed-area sum
+   in closed form (mean of clamp(edge - x)); f32 vs f64 gives <=1 level
+   off on some pixels (shadows, icons). Clips = scissor batches
+   (tested in step 3). Step 3 done: text = `textQuads` (new pub free
+   fn in ui/core atlas.dovy) into Renderer.atlas (R8 1024^2, uploaded
+   when generation/count change), kind 4; pictures shelf-packed each
+   frame into a 2048^2 RGBA texture, kind 5, integer bilerp in the
+   shader (exact). lavapipe's blend of translucent over colour is +-1
+   level (fixed point), so those tests allow 1; on white it is exact.
+   Not handled: atlas reset mid-frame. Step 4 done: ui/shell-linux has
+   `uivulkan` as an optional dependency; `--features uivulkan` +
+   DOVY_UI_RENDERER=vulkan makes AppWindow.gpu (src/gpu.dovy, @When
+   both ways) draw whole frames on the GPU and read them back into the
+   XImage / wl_shm buffer (`frameImage`, no damage rows); failures fall
+   back to the CPU. `AppWindow.renderer` says which. Test: "with the GPU
+   renderer..." (skips without the feature); the Wayland "maps and
+   shows" test allows the GPU rounding when renderer == vulkan.
+   Extension members of another package must be imported by name
+   (`import ui.{displayList}`).
+   Swapchain (done): Gpu enables VK_KHR_surface/xlib/wayland when the
+   loader has them (`gpu.surfaces`) and VK_KHR_swapchain (`gpu.swapchains`).
+   ui/vulkan/src/swapchain.dovy: Swapchain.xlib/.wayland, B8G8R8A8 or
+   R8G8B8A8 UNORM, mailbox > immediate > FIFO, acquire with a fence,
+   vkCmdBlitImage target -> image (same size, so a channel swap), present;
+   OUT_OF_DATE/SUBOPTIMAL rebuild. Shell: GpuFrames.presentX11 /
+   presentWayland (swapchain made at the first frame, tried once; any
+   failure falls back to readback); DOVY_UI_PRESENT=readback or
+   `g.direct = false` forces readback. On Wayland the swapchain owns
+   attach/commit (the shell still sets buffer scale first); screenshot()
+   returns the target's pixels when the last frame went direct. Tests:
+   X11 direct + readback; Wayland test reads sway's screen with `grim`
+   (apt-get install grim) at the window rect from `swaymsg -s
+   $XDG_RUNTIME_DIR/sway-ipc.* -t get_tree`, asserts exact GPU pixels.
+   GPU PLAN (peer order of 21 Dec; goals: UI speed + stability; keep a
+   step only if it measurably wins in ui/bench):
+   0 measure (done: ui/bench, package uibench, `FRAMES=20 dovy run
+     --release`; Gpu.submissions/bytesUp/bytesDown counters; baseline
+     in bench/PERF.md). 1 (done) one renderer interface: ui/core
+     gpuframe.dovy GpuFrame (front: build(ops,w,h,scale) -> verts,
+     lines, batches w/ GpuClip, pictures/pictureAt, atlas +
+     atlasChanged/atlasUploaded), trait GpuBackend {beginFrame, upload,
+     drawBatches, present}, drawFrame(); uivulkan Renderer implements it
+     (Renderer.draw sets `current` target then drawFrame). Bench: no
+     change (within 3%). Validation: apt-get install
+     vulkan-validationlayers; ui/vulkan/validate.sh runs uivulkan +
+     shell (--features uivulkan) with sync validation, fails on any
+     message (found and fixed a RAW hazard: transition lacked
+     COLOR_ATTACHMENT_READ). 2 (done) no CPU waits: Renderer.slots
+     (FRAMES_IN_FLIGHT=2 FrameSlot: cmd, fence, acquire semaphore, set,
+     vertices/lines/staging); beginFrame waits the slot's fence
+     (Gpu.waitFence counts real blocks in gpu.waits), submitFrame resets
+     the fence just before vkQueueSubmit (a failed frame leaves it
+     signalled). Renderer.show(t, swapchain, ops, scale): acquireFor on
+     the slot semaphore, recordCopy in the same command buffer,
+     submitFrame(wait acquired, signal done[image], fence), queuePresent
+     waits done[image]. Gpu.begin/submit (one-off + vkQueueWaitIdle) only
+     for setup and Target.read/clear. Bench has "gpu at 60 Hz" + CPU
+     waits; PERF.md entry. 3 (done) damage: GpuFrame.build(ops, w, h,
+     scale, window) compares with the last display list
+     (Window.damageBetween, extracted from drawnFrame; text sizes cached
+     per window in damageTextSizes, which made the comparison ~0.3 ms
+     instead of 2.5 ms), sets `damage` (pixel GpuClip, +-1 margin) or
+     `kept`; skips ops outside except clips; more than half the frame ->
+     whole; after 3 such frames in a row, 8 frames are not compared
+     (`untracked`). Renderer clears only when damage == null, invalidates
+     the frame when the target changes; drawFrame returns early when kept
+     (nothing submitted or presented). Swapchain.queuePresent passes the
+     box with VkPresentRegionsKHR when Gpu.incrementalPresent. Wayland
+     CPU frames send wl_surface.damage_buffer (surface v>=4) with
+     FrameWork.Partial; GPU frames full damage on the wl side (the WSI
+     does its own). Bench passes the window. 4 (done) instances + shapes:
+     GpuFrame.instances (GPU_INSTANCE_FLOATS=16: box x0 y0 x1 y1,
+     colour, rect, params; Metal's layout), batches count instances;
+     Vulkan binding input rate 1, vkCmdDraw(6, count, 0, first), ui.vert
+     makes corners from gl_VertexIndex. Kind 6 = Round/RoundStroke (rect
+     px, params radius, 6, outline width), kind 7 = Shadow (params radius,
+     7, blur px, steps; colour alpha = each layer's). ui.frag roundCover:
+     box overlap away from corners, the reference's own quad chords (n as
+     Path.quadTo counts) only for pixels touching a corner square; pure
+     SDF was off by up to 58 levels (reference flattens to 1/5 px). An
+     outline wider than half the box still goes through lines (kind 3).
+     Tolerance: shapes <= 1 level, shadows <= 2. GPU DEFAULT (done):
+     vk.dovy entry points are `lazy let pX: FnX? = vulkanSymbol(...)`
+     (dlopen libvulkan.so.1, no c-dependency), vulkanPresent(); Gpu.open
+     checks it and driverDenied(name, vendor, device, driver) (built-in
+     deniedDrivers() empty, DOVY_UI_GPU_DENY names/`vvvv:dddd`).
+     shell-linux [features] default = ["uivulkan"]; gpuAsked() unless
+     DOVY_UI_RENDERER=cpu. Suite checked: default (GPU), =cpu,
+     --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
+     hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
+     one note a window). Tests of the CPU path call onCpu(app).
+     Step 6 DONE (21 Dec, merged): pictures kept in the texture between
+     frames (Renderer.held, HeldPicture; Image.fingerprint pub), bulk
+     memcpy copies (copyInto, __bufferHold), a VkPipelineCache on disk
+     (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR; lavapipe saves only the
+     32-byte header, kept for real drivers). Dashboard: 4214 -> 13.8 KiB
+     up a frame, thread 3.7 -> 0.4 ms (bench/PERF.md).
+     Step 5 DONE (21 Dec, merged): scrolling as a layer. Window.scrollRuns
+     (render.dovy paint: Clip..Unclip of K_SCROLL/K_LAZY), ui/core
+     layer.dovy (moveOf votes the move from ops' anchors; scrollDamage:
+     exposed strip + unmatched content + rest-of-frame ops reaching the
+     container, where they are and moved, unless `even`), GpuFrame.canShift
+     (set by the Vulkan renderer; DOVY_UI_GPU_LAYERS=0 off), .shift,
+     .boxes (up to two boxes drawn apart), .shifted; renderer moveLayer
+     (vkCmdCopyImage twice through `scratch`). Whole pixels only. List
+     scroll: 161 -> 3.5 KiB up, 4K GPU work 36.7 -> 8.8 ms. No layer for
+     animations: no translate/opacity modifier exists; add one with a
+     moving layer if a modifier comes. Metal (Mac lane) does not use
+     GpuFrame, so it is untouched. GPU PLAN complete except WebGPU (D3D12 done 22 Dec).
+     Self-host (21 Dec): fixed the shell-linux signatures (dovyc's
+     layoutOf now sets the root package's features), Ptr.prefetch inline
+     in dovyc's codegen (selfhost_llvm IR order and ml_loader object),
+     rtparts regenerated, selfhost_test's bench bytes/run updated to what
+     both compilers count (3856 / 26728); quote_methods was already fixed
+     on main (2aa2a65a). Fixed on main 22 Dec (13f3ac68): selfhost_unit
+     bill of materials (the test's util function and app helper are
+     @NoInline, so a release build keeps them and both compilers report
+     `package util` / `program app`); conformance fused_kernels (MLIR's
+     kernel uses libm tanh, Dovy's f32 lanes its own: within 2 ulp, so
+     the test prints those f32 results rounded to 4 decimals, 80 ulp of
+     margin). main's CI had failed at cargo fmt: formatted (ba739ecf).
+     D3D12 DONE (22 Dec, ui/d3d12 package uid3d12): GpuBackend on
+     Direct3D 12. d3d.dovy: LoadLibraryA/GetProcAddress (address written
+     to a calloc'ed slot, read back as the @Convention(C) type, as
+     vulkanSymbol does), COM calls `unsafe { let m =
+     method(obj, SLOT).cast<FnX>().read()\n m(obj, ...) }` (a C fn value
+     is callable only from a local; a generic reader is refused), slots
+     and struct offsets printed by a mingw C program against the SDK
+     headers. Methods returning a struct (GetCPU/GPUDescriptorHandle-
+     ForHeapStart) take a hidden out pointer first. shaders/ui.hlsl is
+     written by shaders/port.py from ui/vulkan/shaders/ui.frag +
+     head.hlsl.in: rerun it after changing ui.frag. Wine's vkd3d HLSL
+     compiler reads no StructuredBuffer/Buffer and asserts on const int
+     arrays, so lines are an R32G32B32A32 texture 4096 wide and the
+     corners come from SV_VertexID tests. One submission in flight (begin
+     waits the fence); Target = default-heap RT texture + RTV heap +
+     readback buffer (rows 256-aligned); swapchain FLIP_DISCARD RGBA8,
+     the target copied into the back buffer. canShift via a scratch
+     texture. d3d12_test.dovy = vulkan_test minus deny-list and
+     pipeline cache: 9/9 under Wine, same bounds. Not done: two frames
+     in flight, a pipeline library on disk, incremental present
+     (Present1 dirty rects). Shell: ui/shell-windows/src/gpu.dovy
+     (feature uid3d12 default, DOVY_UI_RENDERER=cpu|d3d12,
+     DOVY_UI_PRESENT=readback), AppWindow.gpu/renderer, screenshot gives
+     presentedPixels() after a swapchain frame; shell tests 10, all pass
+     but test 9 (UI Automation walk: "no button in the tree" under Wine
+     9, never run before; Wine's UIA client side may not support it,
+     not investigated). WINE WORKS HERE: Wine 9 from apt aborts at
+     start ("free(): invalid pointer") whenever TMPDIR is set, to any
+     value. Run `env -u TMPDIR DISPLAY=:99 WINEPREFIX=<scratch>/wpfx
+     WINEDEBUG=-all /usr/lib/wine/wine64 x.exe` (wine64 directly; the
+     `wine` wrapper looks for wine32). The test runner's exit code is 0
+     even when a test fails: grep its output for `fail N`. Windows
+     dovy: DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu
+     CARGO_TARGET_DIR=/tmp/tx cargo build --release -p dovy_cli. Every
+     Windows test noted elsewhere as "built, never run (Wine aborts)"
+     can be run now.
+     WEBGPU DONE (22 Dec, ui/shell-web gpu.dovy + gpu.wgsl + host.js):
+     the page says `gpu: true` in its resize message when navigator.gpu
+     gives a device; Tab.gpu = WebGpu (a GpuBackend whose present() writes
+     the kind-2 message, header documented in host.js gpuFrame) and
+     Tab.present sends it, then the DOM diff. host.js keeps `target`
+     (rgba8unorm), draws batches with scissors, copies to the canvas.
+     gpu.wgsl is a hand port of ui.vert/ui.frag (flat interpolation):
+     change it with ui.frag. Headless Chromium here: WebGPU on SwiftShader
+     with --enable-unsafe-webgpu on an http://localhost page (not
+     about:blank), but the device is destroyed at the first frame shown
+     on a webgpu canvas (configure alone is fine), so the test uses
+     ?present=readback (target read back, putImageData) and checks the
+     fallback: device lost -> new canvas, {t:"gpu"} to the program, pixel
+     frames. WebStats.gpuReferences keeps the reference frames of the
+     last 16 GPU frames (hashFrames only); the scroll move on the page is
+     browser-tested (WebStats.gpuMoves). The atlas goes as rows: header
+     slot 8 = rows sent, slot 17 = first row; WebGpu keeps the page's
+     atlas generation and the shelf top last sent (a few rows per new
+     glyph instead of 1 MB).
+     SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
+     .filledTo getters (read-only, nothing else uses them yet).
+     LIVE RELOAD OF FUNCTIONS (22 Dec): crates/dovy_cli/src/hot.rs +
+     watchrun.rs; dovy_codegen::Hot {Off, Exports, Patch{n, imports}}
+     (Cranelift only; mixed @Optimize builds are off while hot); the
+     program side is ui/core/src/hotpatch.dovy (Window.takePatches,
+     hotWatched; shell-linux pump calls it, waits at most 200 ms). Only
+     for units with package `ui` (dovyc's watch has no hot mode, and the
+     selfhost_unit watch comparison needs plain programs unchanged).
+     Linux x86-64 only: 14-byte `jmp [rip]` fits as functions are
+     16-aligned. Next: aarch64 (16-byte ldr x16/br x16, check alignment),
+     macOS/Windows shells calling takePatches. DOVY_HOT=0 turns it off.
+     PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
+     (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
+     13/15 met. Linux shell: first frame on the CPU, GPU opens at the next
+     pump (AppWindow.gpuLater); no /dev/dri/renderD* and no /dev/nvidiactl
+     -> CPU renderer unless DOVY_UI_RENDERER=vulkan (DOVY_UI_GPU_NODES for
+     tests). NOT MET, owners outside this lane: the runtime's pool refill
+     takes and touches a 4 MB chunk at the first allocation (performance
+     lane, crates/dovy_runtime pool.rs: a smaller first chunk would cut
+     4 MB from every program); 1.9 MB of .data.rel.ro relocated at start
+     (compiler/linker: a non-PIE link would leave it clean). Inspector:
+     InspectNode.runs/states/redraws (Scope.runs, Scope.bornAt; no arena
+     column, the record stays 56 B). TextProps is a value now; GlyphAtlas
+     pixels empty until the first glyph (back ends copy only after count
+     or generation changed, Metal included).
+     D3D12 TWO FRAMES IN FLIGHT (22 Dec): Gpu.allocators[2] + slotFence,
+     Gpu.slot flips in begin() (waits for slotFence[slot] only); idle()
+     still waits for everything (read, close). Renderer.uploads[2]
+     (Uploads: vertices + 3 staging buffers), `up` = the slot's set. Any
+     new CPU-written buffer must go in Uploads too.
+     WINDOWS SHELL UNDER WINE: 10/10 now (22 Dec): the UIA test's nameOf
+     called slot 4 (GetPatternProvider) instead of 5 (GetPropertyValue);
+     the shell's own table was right.
+     WEBGL 2 DONE (22 Dec, gl.vert + gl.frag): openGpu() tries WebGPU,
+     then WebGL 2 (`?renderer=webgl` forces it). gl.frag is GENERATED from
+     ui/vulkan/shaders/ui.frag by ui/shell-web/shaders/port_gl.py: rerun
+     it after changing ui.frag (gpu.wgsl is still a hand port). Vulkan
+     clip space in gl.vert, so target row 0 = top; canvas gets a flipped
+     blit. Headless Chromium shows WebGL canvases fine (unlike WebGPU):
+     the tests compare a screenshot of the canvas with readGpu().
+     A pixel frame arriving while a GPU holds the canvas calls lostGpu.
+     SHARED CHANGE (22 Dec, ui/core input.dovy): a Wheel over a list or a
+     scroll view now does `repaints += 1` after buildNow(), so paintCount
+     moves and shells that wait for it (the web Tab) draw the scroll;
+     before, a wheel scrolled the tree but no frame went out until the
+     next event. Test: lazy_test.dovy "a wheel over a list scrolls it...".
+     SHARED RENDERER CHANGES (22 Dec): an Android lane is starting
+     (ui/shell-android, the Gradle plugin, touch, safe areas) and owns the
+     mobile row's Android part. Changes to ui/core gpuframe.dovy,
+     GpuBackend or the instance layout (GPU_INSTANCE_FLOATS=16) are kept
+     small and announced here first; the D3D12 back end changed none of
+     them.
+     WEB TARGET (asked 22 Dec, not started; D3D12 done first): blocked on
+     Phase 7's WebAssembly step. dovyc has no wasm codegen (only target
+     names in targets.rs), the runtime layouts are fixed 64-bit
+     (LIST_LEN=16, LIST_ELEMS=32: wasm32 needs pointer-size-aware
+     layouts; wasm64/memory64 runs in Chromium but not Safari, and Rust
+     has no std for wasm64), and ui/core needs 95 dovy_rt_* functions
+     (alloc, strings, fibers, monitors, once, timeouts, cycles) plus
+     ceil/expf/floor/pow/round/memmove from a wasm runtime, which is the
+     performance lane's crates/dovy_runtime. Order: wasm32 layouts in
+     dovyc, a wasm runtime, then the program in the page (the canvas
+     back end on WebGPU and the semantic DOM layer exist already, over
+     the WebSocket, on WebGPU or WebGL 2), within the 1.5 MB budget. Was: one renderer interface (front: batching,
+     damage, layers, atlas, caches; back end: begin frame, upload, draw
+     batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
+     swapchain (done) + one submission per frame, 2 frames in flight on
+     fences, no vkQueueWaitIdle. 3 damage: redraw only damaged rects,
+     wl_surface.damage_buffer, VK_KHR_incremental_present. 4 shapes by
+     distance formulas as instanced quads (tolerance 1-2 levels, edge
+     loop only for paths). 5 layers for scroll/animated subtrees. 6
+     persistent mapped buffers + VkPipelineCache on disk.
+   Rules: any Vulkan error/lost device -> CPU for that window, one note,
+   no crash; tests with validation layers on lavapipe, fail on any
+   message; a driver deny-list hook; GPU opt-in until step 4 passes the
+   bench and the shell suite on all 4 display setups, then default.
+   (`import ui.{displayList}`). Next for Vulkan: a swapchain
+   (VK_KHR_wayland_surface / xlib_surface) instead of readback.
+   Metal rasterizer + macOS shell (21 Dec, ui/metal package uimetal,
+   ui/shell-macos package uishellmac, ui/examples/hello-mac): Metal,
+   AppKit, QuartzCore, CoreGraphics and libobjc are dlopen'ed; every
+   message is objc_msgSend cast to a @Convention(C) type (objc.dovy;
+   structs <= 4 doubles pass as f64 args/@Layout(C) returns, bigger ones
+   by pointer: arm64 only, Intel Macs get CPU). No offline Metal compiler
+   here (`xcodebuild -downloadComponent MetalToolchain` not run), so
+   shaders/ui.metal compiles at start and the pipeline goes into an
+   MTLBinaryArchive in ~/Library/Caches/dovy-ui. frame.dovy is the API-free
+   half (instances, lines, batches, pictures) to move behind the shared
+   renderer interface when that lands. 2 frames in flight on an
+   MTLSharedEvent, CPU waits only on frame n-2. Tests: `cd ui/metal &&
+   MTL_DEBUG_LAYER=1 dovy test` (7 pass; text/pictures/clips exact, shapes
+   <=1 level). Tests run off the main thread (sometimes on it), so the
+   window is checked by `ui/shell-macos/check.sh` (opens hello-mac with
+   Metal + validation, compares its frame). Not done: input methods,
+   menus, clipboard, a11y on macOS; real-input test; Retina run (only
+   checked on a 1x display); SDF shapes (kept the reference's lines to
+   match it).
+   iOS readiness (21 Dec): ui/metal uses only APIs macOS and iOS share:
+   shared storage (managed path removed), private/memoryless for
+   transients (`Renderer.transientTexture`, memoryless on every Apple GPU,
+   store action DontCare; no MSAA or layer intermediates exist yet),
+   `Gpu.maxTextureSide` (8192, 16384 from Apple3) clamps targets and
+   drawables, `Surface.fromLayer` takes a UIView's own CAMetalLayer
+   (`attach` is the NSView path), `Renderer.suspend/resume` (nothing
+   committed in the background, in-flight frames finished) and `trim`
+   (memory warning: frame buffers and picture textures freed, atlas kept);
+   tests in metal_test.dovy, which also pass in the iOS Simulator
+   (`ui/metal/sim-test.sh`; the Simulator's Metal asserts on binary
+   archives, so `openArchive` skips them when SIMULATOR_UDID is set).
+
+   iOS (21 Dec). Targets `ios-arm64` (aarch64-apple-ios) and
+   `ios-arm64-sim` (aarch64-apple-ios-sim), `os == "ios"` in `@When`
+   (both compilers' lists). Linking uses Xcode's clang (`xcrun --sdk
+   iphoneos|iphonesimulator -f clang`, `-isysroot` the SDK, triple
+   `arm64-apple-ios16.0[-simulator]`), no lld. The runtimes for these
+   targets need Rust's iOS std, which Homebrew's rust (first on PATH, it
+   builds the CLI) lacks: build the CLI with
+   `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim,aarch64-apple-ios
+   DOVY_RUNTIME_CARGO=~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo
+   cargo build -p dovy_cli --bin dovy` (rustup has the iOS targets
+   installed; build.rs sets RUSTC next to that cargo). Test:
+   `crates/dovy_cli/tests/ios.rs` builds hello world for the Simulator,
+   checks the Mach-O platform and runs it with `xcrun simctl spawn` on a
+   booted simulator (boots one with DOVY_TEST_SIMULATOR=1).
+   The iOS shell (`ui/shell-ios`, package uishellios): `run(title, ready)
+   { content }` builds the window, then calls UIApplicationMain inside
+   `current.with(window)`: ContextKey is the one shared type that may hold
+   a non-shared object, and UIKit's calls (C functions registered as
+   methods of classes made at run time: DovyAppDelegate,
+   DovySceneDelegate, DovyView with +layerClass CAMetalLayer) run as the
+   fiber that called UIApplicationMain, so `current.get()` finds the
+   window. Do not pump the run loop yourself from inside a callback:
+   CADisplayLink does not fire there. Two traps found: the display link
+   must be added in CoreFoundation's own kCFRunLoopCommonModes (dlsym'd;
+   an NSString with the same text never fires, modes are compared by
+   address), and the screen's scale comes from UIScreen (the view says 1
+   before it is in a window). Frames on CADisplayLink (30-120 Hz,
+   CADisableMinimumFrameDurationOnPhone), Metal on the view's layer via
+   `Surface.fromLayer`, CPU rasterizer as layer contents on failure;
+   touches (single touch: down/move/up), safe area from safeAreaInsets
+   (core lays the root inside it), keyboard: becomeFirstResponder while
+   an editable element is focused, UIKeyInput insertText/deleteBackward,
+   the keyboard's height from UIKeyboardWillChangeFrameNotification into
+   `Device.keyboard`; scene background -> suspend (display link paused),
+   foreground -> resume, applicationDidReceiveMemoryWarning -> trim.
+   `DOVY_UI_TRACE=1` traces it. `bundle.sh [project] [target]` builds and
+   makes the .app (Info.plist with the scene manifest, ad-hoc codesign;
+   CODESIGN_IDENTITY for devices, no provisioning yet). `sim-check.sh`
+   runs `ui/examples/hello-ios` in the Simulator with DOVY_UI_TEST=1 and
+   the Metal validation layer: Metal's frame vs the reference (153 px
+   differ, at most 1 level, 1206x2622 at 3x), a tap reaching the button,
+   the keyboard up for the field and text typed through UIKit's
+   insertText: reaching it, then Settings launched and the app relaunched
+   (1 suspend, resumed). The tap goes through `AppWindow.tap`, the path
+   touchesBegan: takes after reading the UITouch: a script cannot make a
+   real UITouch. Not tested: memory warnings (no simctl command; the
+   Simulator's menu item works by hand), a real device.
+   Text input (21 Dec, `textinput.dovy`): DovyView adopts UITextInput.
+   UIKit sees the focused field as a document of UTF-16 units, the
+   field's text with the composition (marked text) at the caret;
+   `TextModel` converts to the field's character indices (a character
+   beyond the BMP is two units). setMarkedText:selectedRange: sends
+   `InputEvent.Compose`, unmarkText and replaceRange:withText: send
+   `TextInput`; positions and ranges are DovyTextPosition/DovyTextRange
+   (UITextPosition/UITextRange subclasses made at run time, offsets in
+   class_addIvar ivars, autoreleased); caretRectForPosition: and
+   firstRectForRange: use the new core `Handle.caretRect(index)`; the
+   tokenizer is UITextInputStringTokenizer; a change UIKit did not make
+   (a tap moving the caret) is told to its inputDelegate each beat.
+   VoiceOver (21 Dec, `accessibility.dovy`): the view is an accessibility
+   container (isAccessibilityElement NO, accessibilityElements) whose
+   elements are DovyAccessibilityElement objects, one per handle key, made
+   from the same Handle tree, roles, labels, text, checked state, values
+   and bounds the AT-SPI bridge reads (`readable` and `spokenWith`, unit
+   tested on macOS); accessibilityActivate clicks (or focuses a field),
+   increment/decrement press the arrows on a slider; the array is rebuilt
+   only when `paintCount` moved, and a change of its shape posts
+   UIAccessibilityLayoutChangedNotification. The macOS shell has no
+   NSAccessibility bridge yet; it can share `readable`/`spokenWith`.
+   Gestures (21 Dec): core has `InputEvent.Pinch/Pan/LongPress`,
+   `GesturePhase` and `Modifier.onPinch/onPan/onLongPress`
+   (`ui/core/src/gestures.dovy`, tests in `gestures_test.dovy`): a pinch
+   or pan goes to the element where it began until it ends; a long press
+   runs the element's own or opens the context menu, and the release
+   clicks nothing. The iOS shell puts UIKit's pinch, pan and long-press
+   recognisers on the view (recognising together, cancelsTouchesInView
+   NO), multipleTouchEnabled YES, and the pointer follows the first
+   finger only. sim-check also checks composition (marked text shown,
+   committed), a dictation-style replaceRange, the caret rectangle, the
+   elements VoiceOver reads and a double tap through them, and the three
+   recognisers with their actions called by a stand-in recogniser
+   (DovyFakeGesture: a script cannot put two fingers on the Simulator).
+   Left: device signing and provisioning, rotation checked by a test,
+   selectionRectsForRange (empty: no selection handles yet), the macOS
+   NSAccessibility bridge, trackpad pinch on macOS. The iOS runtimes
+   vanish from the CLI when it is rebuilt without DOVY_RUNTIME_TARGETS.
+   Next: layers, state/redraw counts
+   in the inspector; the web row's real gap is Phase 7's WebAssembly
+   targets.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -1184,20 +2122,77 @@ that compares their dumps.
    all test files but test_credentials.py (`ls tests/test_*.py`; the
    `tests` dir pulls test_multidb's conftest, which needs pybreaker), certs
    made with openssl in dockers/{standalone,cluster}/tls (CA with
-   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 976
+   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 979
    pass on three nodes, 983 on one (958 and 956 before). Keyspace notifications (notify.dovy),
    MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
    redis-py tests pass. SCRIPT KILL too (ScriptWatch atomics read
    without the store lock; Interp.step sleeps 0 ms every 65536 steps so
    other fibers run, since the runtime does not preempt), SLOWLOG,
    COMMAND key specs (src/key_specs.dovy, generated from Redis 7.4's
-   src/commands/*.json), GETKEYSANDFLAGS, ROLE. Left, in order:
-   `cache.invalidate(f)` (needs a registry from a @Cached function to
-   its cache, in std/cache and both compilers), another client's suite
-   (ioredis cloned in /tmp/ior; auto mode blocked running it, asked
-   Nassim),
-   a sync-once-a-second mode for `--dir`, faster writes (runtime
-   wake-ups dominate; the Stream lane works on fiber switching).
+   src/commands/*.json), GETKEYSANDFLAGS, ROLE.
+   17 Dec (thread "Finish Dovy-Cache", 5.2 at 99%): `cache.invalidate(f)`
+   (std/cache: `KeptCaches` by qualified name, `storeKey` puts the
+   function's generation from the store in every key, `invalidate` writes a
+   new generation into every registered store; new prelude parameter
+   annotation `@FunctionName`, filled in check.rs `fill_function_name` and
+   checker.dovy `fillFunctionNames`; dovyc's `target.qualifiedName` now has
+   the package as Rust's; tests run/ and errors/cache_invalidate). ioredis
+   5.11.1 (clone tag v5.11.1 to /tmp/ior, `npm install`, a dovy-cache on
+   6379, `TS_NODE_TRANSPILE_ONLY=true NODE_ENV=test npx mocha
+   --no-experimental-strip-types "test/helpers/*.ts" "test/unit/**/*.ts"
+   "test/functional/**/*.ts"`): 620 pass, 0 fail; cluster suite
+   (`test/cluster/**/*.ts`, three nodes on 3000-3002, cluster ports
+   4000-4002): 14 of 17, the rest expect replica-only nodes 3003-3005.
+   Fixed on the way: `waitFor` keeps reading a blocked client so a hangup
+   after pipelined commands frees it without an answer; MONITOR shows
+   commands that fail when run (`refusedBeforeRunning` in resp.dovy);
+   PUBLISH crosses nodes (`PublishRelay`, a queue and fiber per peer, mesh
+   entry `cache.publish`); SSUBSCRIBE/SPUBLISH route by slot; PUBLISH in
+   MULTI on a cluster; `CLUSTER SETSLOT` (NODE moves the slot via
+   MOVESLOTS and waits). Production: `--metrics-port` (prometheus.dovy,
+   read at scrape time via `Store.infoQuietly`), `--appendfsync
+   always|everysec|no` (std `RaftService.start(syncEvery)` + `SyncAll`,
+   logs synced on stop), SIGTERM -> `CacheServer.shutdown()` ->
+   `CacheLink.handOff` (leaders, metadata included, moved before close),
+   `cache/tests/rolling_restart.py` (three processes, redis-py writer; give
+   each node the OTHER nodes as `--seeds`: a node whose only seed is itself
+   does not find the cluster again), cache/docs/operations.md.
+   17 Dec, later: replica-only nodes (`--replica-only`; Raft learners:
+   `MetaCommand.Readers` appended LAST to the enum so old nodes decode
+   the others, `LearnersRequest` on mesh entry `cache.learners`,
+   `placeReaders` in reconcile; `changeHere` now keeps the learners when
+   it changes voters; label `dovy-cache-role=replica`, RaftPeer.learner).
+   Readers keep no logs and join like `--join`. `--sentinel-master NAME`
+   (CacheLink.sentinel/single: one group, no group per joining node,
+   CROSSSLOT skipped, `SENTINEL` commands, `+switch-master` fiber, ROLE on
+   cluster nodes). MIGRATE, WATCH answers MOVED, PUBSUB NUMSUB flat array,
+   DEBUG ERROR, stream lag trusted only from the first entry on.
+   `rolling_restart.py --old-bin`: v0.2.0's dovy-cache is built from tag
+   v0.2.0 with the v0.2.0 `dovy` release binary (gh api asset download).
+   "SCAN across nodes" in redis-py only needed replicas. Test runs:
+   redis-py (six nodes: 3 + 3 `--replica-only` on 16379-16384, plus a
+   single node on 6379 for ioredis's global hooks): 989 pass, 6 fail;
+   Sentinel suite `--sentinels=localhost:26379,... --master-service
+   redis-py-test` 53 pass. PSYNC (single node only): empty RDB, then
+   the keyspace as commands (`Store.startFeed`), then each write
+   (`feedWrite`: verbatim when `sameOnReplica`, else the key's state as
+   MULTI/DEL/rebuild/PEXPIREAT/EXEC; evictions and expiry as DEL; HLL in
+   Redis dense format via `redisDenseHll`). Acks subtract each replica's
+   snapshot bytes (`feedSnapshots`). Trial: redis-server 7.0 with
+   `--replicaof`, script kept as the server_test "a Redis replica
+   attaches with PSYNC...". 5.2 is 100%. Left (not on the roadmap):
+   partial resync, CLUSTER ADDSLOTS/DELSLOTS, faster writes (runtime
+   wake-ups dominate).
+   17 Dec, night (speed lane, user's priority): the Redis comparison is
+   kept OFF dovy.cc and the cache docs at the user's request (raw numbers
+   in bench/results/2026-12-17-cache-vs-redis-linux-x64.json and
+   bench/cache/raw-2026-12-17; Redis 8.12.2 binaries come from the
+   docker image redis:8.12.2, `docker cp` of /usr/local/bin). Done: idle
+   carriers poll epoll before sleeping (fiber.rs spin, `deliver_to`),
+   clock fast path without context frames (prelude), cheaper command
+   path. Limits found: one store lock caps one node near 600k cmd/s;
+   cluster writes cost ~150 us CPU each over 3 nodes (refcounting,
+   allocation, Raft messages). perf: apt linux-tools-6.8.0-1003-gke.
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
@@ -1239,10 +2234,1319 @@ that compares their dumps.
    slivers go straight to `microRows`), and attention uses
    `scaledSoftmax`/`softmaxBackward`. The shared VM's speed swings up to
    2x during a session: compare an old and a new build side by side
-   (alternating runs), never against numbers from earlier. Left, in order: fewer
-   allocations per step (every op allocates its result), the typed
-   `python.sklearn` binding, MLIR and fusion, the `gpu` package with
-   CUDA and Metal, genta.
+   (alternating runs), never against numbers from earlier.
+   17 Dec (thread "Advance Dovy-AI"): the `ml` training step in place
+   (`Parameter.accumulate`/`zeroGrad` in the gradient buffers, Adam fused
+   into `Tensor.adamApply` on Simd lanes, `scaledAddSquares`,
+   `sumOfSquares`, `fill`); `List.__addUnset` (prelude `appendUnset`,
+   lowered as reserve + len += n) so buffers written whole are not
+   zero-filled; `Simd.sqrt` in both compilers (integer lanes too); MIR
+   no longer pins inout lists around `+ N` (`SizeParam` is not a write),
+   which removed atomic retain/release from `microRows`. A/B (alternate
+   runs, /tmp/ab.sh style): LM step -14%, MLP -27%, CNN -5% (CNN is the
+   skinny `gemm`, compute-bound). Autodiff in both modes: `if`
+   statements assigning `var`s (`Part`, `branches`, `bodyRest` in
+   diff.rs / diff.dovy), `let`s in branch arms, `break`/`continue` guards
+   anywhere at the top level of a loop body (a stop flag carried through
+   the loop); tests run/autodiff_statements, errors/autodiff_statements.
+   perf works in the container (`apt-get install linux-tools-generic`,
+   binary under /usr/lib/linux-tools/*/perf). Then: `dotProducts`
+   (tensor.dovy) for long-k products whose rows of `a` and columns of
+   `b` run along k (weight gradients `g @ x.t`, Linear forward), k in
+   fixed groups of 4096 summed in order so results do not depend on the
+   worker count; `gemmColumns` splits a packed product with fewer row
+   slivers than workers by columns (each task packs its own panels):
+   CNN step -31%, LM unchanged (splitting by columns whenever n >= m
+   made LM 4% slower: not kept). Multi-node training:
+   `ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy, module
+   `ml.cluster`, listed in stdlib.rs and driver/stdlib.dovy), trait
+   `ml.Optimizer` (stateTensors/restoreState on SGD and Adam),
+   `ml.checkedState`/`applyState`/`stateTensorsOf`; test
+   run/ml_data_parallel (crash, restart, checkpoint, resume; same output
+   from dovyc). A remote block cannot capture function values, and the
+   types it captures or returns must be imported in its file (generated
+   task text names them unqualified). 19 Dec (cloud lane "distributed
+   ML"): both items done. All-reduce between workers: each worker keeps a
+   `Replica` of the run (parameters, buffers, optimizer state at step v)
+   in a per-node `RunStore` (std/ml/cluster/trainer.dovy); a share's
+   gradients and buffers, weighted by rows, stay on its node; the caller
+   then drives a reduce-scatter (`reduceSpan`: each node that ran a share
+   sums one span of every share's vector in row order, fetching only the
+   span node to node) and an all-gather (`applyStep`: each fetches every
+   span and steps its replica to v+1 with an optimizer rebuilt from the
+   new `Optimizer.recipe()` / `ml.OptimizerRecipe`, kinds sgd and adam;
+   the caller's current rate is used, so schedules work). Remote blocks
+   written inside std/ml/cluster work (no new task in `cluster`). New
+   nodes fetch the replica from a holder (`Job.peers`), or from `Job.seed`
+   on the first step and after `resume`; a node lost in the compute,
+   reduce or apply phase makes the step run again without it (versions
+   keep the previous replica until the next apply). `trainer.pull()`
+   brings the caller's model/optimizer up to date (`save` pulls),
+   `release()` drops the replicas, `holders`, `lastGathered` (0 with
+   all-reduce), `allReduce = false` or an optimizer without a recipe keep
+   the old gather on the caller. Buffers: `WorkerResult.buffers`,
+   `shipBuffers`, `workerStep(buffers =)`; `gather` and the all-reduce
+   average them by rows (running mean exact, running variance the shares'
+   mean). Tests run/ml_data_parallel (extended), run/ml_data_parallel_buffers
+   (BatchNorm, SGD momentum, rate change, all-reduce = gather path, buffers
+   = one model's after a step), same in run, run --release, interpret and
+   dovyc. The interpreter now answers `dovy_rt_worker_count` (1), so the
+   ml/tensor programs no longer skip as "C functions". 19 Dec, second
+   part: `ml.cluster.SyncBatchNorm2d` (std/ml/cluster/syncbn.dovy, listed
+   in stdlib.rs and driver/stdlib.dovy; same names as BatchNorm2d): the
+   shares of a step meet through a `SyncPoint` in the `syncKey` context
+   that `runJob` sets, exchanging partial sums (count+sum, centered
+   squares, then the backward sums scaled by the share's weight) node to
+   node, keyed by step, attempt and exchange number. Shares with
+   all-reduce now run in one round and any lost node reruns the whole
+   step (`computeIndexed(once = true)`, `Job.nodes`, `Job.attempt`).
+   `stepLoaded(batch, rows)` + `Rows` + `runJob(data = load)`: workers
+   load their own rows. `onPhase` hook ("reduce"/"apply") lets tests crash
+   nodes between phases. Test run/ml_data_parallel_sync (matches one
+   model with BatchNorm2d per step and in parameters/running stats with
+   SGD; with Adam a conv bias before BN drifts on float noise, its true
+   gradient being zero; crashes before reduce and before apply). Third
+   part (19 Dec): tensor and pipeline parallelism in
+   std/ml/cluster/model_parallel.dovy (listed in both stdlib lists).
+   `ColumnLinear`/`RowLinear` (Megatron; sliced from `Linear(seed)`'s
+   init; sums through the same `exchange` with
+   `SyncPoint(tensorParallel = true)`; each registers its parameters'
+   split axis so `TensorParallel.state()` joins them), `runShard`.
+   `PipelineParallel` + `runStage` (GPipe: one stage copy per
+   micro-batch, activations/gradients as parcels node to node, gradients
+   summed over micro-batches weighted by rows). Shared `Parts` runner:
+   parts placed on live nodes, each stepped where it is with
+   `OptimizerRecipe` (`ml.cluster.sgd`/`adam`), copied to the next node
+   (`keepPart`); a failed part marks the attempt failed on every node
+   (`markFailed`, `RunStore.whenParcel/whenPutOr` wake on it); the step
+   reruns with lost parts on their backups. Tests run/ml_tensor_parallel,
+   run/ml_pipeline_parallel (match a single model per step and in
+   parameters; a node crash before a step makes the first attempt fail
+   and the part move). Fourth part (20 Dec): `save`/`resume` on both
+   (every part's values, optimizer state, split axes, step count;
+   `Parts.seeds` give the state to the first step after resume, on any
+   node count or replicas; test run/ml_model_parallel_checkpoint).
+   `ShardedAttention` (heads split; Q/K/V rows, output columns; test
+   run/ml_tensor_parallel_attention with SGD: the key bias has zero
+   gradient and Adam amplifies its noise). `Schedule.OneFOneB` (default)
+   and `GPipe`: stage i keeps min(n - i, micro) copies, micro-batch m on
+   copy m % copies (`StageRun`). 2D/3D: `replicas` on both trainers
+   (slot = group * parts + part; each part all-reduces its weighted
+   gradients with the same part of the other groups through `exchange`
+   with space "d{part}."; TP spaces "g{group}." / "g{group}s{stage}."),
+   `PipelineParallel(shards =)` for tensor-parallel stages (part = stage
+   * shards + shard; parcels keyed by receiving part). Tests
+   run/ml_model_parallel_2d (2x2 TP and PP with lost nodes; 1F1B copies
+   [3, 2, 1] vs GPipe [4, 4, 4]), run/ml_model_parallel_3d (2 pipelines x
+   2 stages x 2 shards, a lost node). Fifth part (20 Dec): ZeRO in
+   std/ml/cluster/zero.dovy (in both stdlib lists): `DataParallel(zero =
+   1..3)`, pieces = reduce-scatter spans (`PieceAt(from, to, owner,
+   backup)`, `trainer.layout`), owner steps its piece as one flat
+   Parameter (elementwise SGD/Adam, so bitwise equal to stage 0; state
+   names `K.0` per kind, globals `rate`/`steps`), copies it to the next
+   reducer; phases shares -> reduce -> apply -> settle (settle drops old
+   steps, below stage 3 joins the full vector as `full` for the next
+   share; stage >= 2 drops shares/sums in apply). A lost node before
+   every piece stepped reruns the step; after, the copy serves.
+   `trainer.kept()` = elements per node (stage 0 now drops its old
+   replica after stepping). Test run/ml_data_parallel_zero (4 nodes,
+   Adam, SyncBatchNorm2d so a rerun on fewer nodes matches; kept per node
+   1037/917/613/370; crash in apply and in settle; checkpoint of stage 3
+   resumed at stage 2 bitwise). Sequence parallelism: `SequenceSplit`,
+   `SequenceGather`, `SequenceShared(layer)`, `sequence = true` on
+   ColumnLinear/RowLinear/ShardedAttention; `exchange` refactored into
+   `collect` + `gatherAll` (all-gather) + `scatterSum` (reduce-scatter,
+   only the slice crosses: `syncSlice`); the split shape is kept in
+   `SyncPoint.sequence`. Test run/ml_sequence_parallel (MLP with LayerNorm
+   Adam on 2/3 shards, attention block SGD on 3 and on 2 with a lost
+   node). Interleaved 1F1B: `PipelineParallel(chunks = v)` (devices =
+   stages / v, node d holds stages d, d + devices, ...), `chunkWork` runs
+   `pipelineOrder` (Megatron order; needs micro % devices == 0), copies
+   per chunk = most in flight, parcels kinds `act.c{chunk}` /
+   `grad.c{chunk}`, `Replica.chunks` gives each parameter's chunk (saved
+   as `part.k.chunks`); `pipelineTicks`/`timeline()` simulate the
+   schedule (2 nodes, 4 micro: 1F1B idle 2 stages, interleaved idle 2
+   half-stages). Test run/ml_pipeline_interleaved (vs whole model, lost
+   node, checkpoint, 2 pipelines). Interleaving with `shards` is refused.
+   Roadmap percentages unchanged: the Dovy-AI `ml` row's 2% left is
+   autodiff (27.8, the ml-gaps lane), and the 29.10 row lists nothing
+   left for training. Left: data-parallel timing on a real multi-machine
+   cluster and GPU collectives (hardware); ZeRO pieces gathered layer by
+   layer rather than whole (stage 3 fetches the whole model per share);
+   ring/context parallelism for attention over very long sequences;
+   interleaving combined with tensor-parallel stages. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
+   (`inference` in torch/common.py and jax/common.py, a function in each
+   .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
+   optax install from PyPI into /opt/torchenv. Dovy wins memory (3-28x
+   less than PyTorch) and first step vs JAX; loses training speed (PyTorch
+   3-4x faster) and batch inference (4-8x). Evening: unsafe
+   `getUnchecked`/`Simd.loadUnchecked` (both compilers) in microRows,
+   micro and dot kernels (packed kernel 51 -> 82 GMAC/s), `Simd.bits`
+   (exp without table/convert), `matmulAdd` (bias in the product),
+   `Layer.backwardParameters`, gathers for transposed packB, TASK_WORK
+   (4M MACs per task): steps 5.0->3.4, 16.7->14.5, 48->36 ms; PyTorch 4
+   threads now 0.29-0.49x. Then (17 Dec night) why four cores were no
+   faster than one: a new task waited 200 µs on its creator's carrier
+   before another could steal it, and sleeping carriers took longer to
+   wake than a product's work. fiber.rs now lets an idle carrier take a
+   fresh task at once (`ready` wakes one, `steal` checks
+   `has_new_task`) and keeps carriers spinning for `BURST_NANOS` (1 ms)
+   after a task starts (`NEW_TASKS`, `BURST_UNTIL`; spec 11.1). Batched
+   products are shared out by whole products (`stacksShared`,
+   `stackProducts`), exp/tanh/gelu/gelu' of large tensors in parts
+   (`lanesShared`), and parts are joined with the new
+   `List.__setRun(at, from, start, n)` (one memcpy; intrinsic
+   `copyRunRaw` in list.rs and lists.dovy; run/list_set_run). A/B: LM
+   35 -> 27.6 ms, MLP 3.35 -> 2.59, CNN 14.1 -> 12.8, same losses.
+   GOTCHA: passing `Tensor<T>` into a new generic helper widened the
+   effect checker's type-parameter sets so that `ContextKey.get` "may
+   park" through a lambda (9 autodiff programs failed to build with a
+   lock error): pass the lists, starts and steps instead. Fused Q/K/V
+   projections gave nothing measurable (dropped). Next for speed: writes
+   in place from tasks (they still build parts), single-thread kernel
+   efficiency (PyTorch on one thread is still ~1.6x faster on LM),
+   LayerNorm/softmax in parts. Benchmark rerun 17 Dec 23:00Z
+   (bench/results/2026-12-17-ai-cpu-linux-x64.*, overwritten): Dovy step
+   2.52/12.16/27.14 ms vs PyTorch 4 threads 1.76/5.05/9.93 and JAX
+   2.12/7.99/13.53 (MLP/CNN/LM); assets/bench/ai-*.svg redrawn; bench/README.md AI text and the
+   PNGs in project files ai-benchmark/ still show the earlier numbers.
+   PAUSED 17 Dec 22:55Z at the user's request (all lanes but the
+   Cartocrypt video). Next when resumed: refresh bench/README + charts,
+   then the all-reduce of gradients between DataParallel workers
+   (done 19 Dec, see above). Then: LayerNorm backward temporaries, loops/`var`s inside
+   branches of @Differentiable code, MLIR and fusion, the `gpu` package
+   with CUDA and Metal, genta.
+
+12. **ORM, spec 24.6** (cloud threads, 16-17 Dec; `std/sql`, `crates/dovy_hir/src/repo.rs` and
+   `mapper.rs` with their mirrors `compiler/src/hir/repos.dovy` and `mappers.dovy`, which change
+   together). Done: see the 24.6 status in spec/24-conveniences.md (`@Version`, audit stamps,
+   `@SoftDelete`, `@TenantId`, hooks, bulk writes, aggregates and `groupBy`, `scroll`, `@Filter`,
+   converters, `@Encrypted`, `@History`, `@CachedRows`, read replicas, `@Mapper`, `@NaturalId`).
+   17 Dec: events published inside a transaction wait for its commit, dropped on rollback
+   (`events.Held`, `holding`, `deliverHeld`, `dropHeld`; `sql.Database.transaction` holds them;
+   `publishNow` opts out; `run/transactional_events.dovy`). Composite keys (`@Id @Embedded`,
+   `run/orm_composite_key.dovy`; the in-memory driver reads `primary key (a, b)`) and
+   `@Retry(on = ["Conflict"])` through the new `Error.kindName` (`run/retry_on.dovy`,
+   `run/transactional_retry.dovy`), both compilers. Test fakes (spec 19.7): the prelude's
+   `test` (`TestKit`, per test through the `__testFakes` context key that both runners set
+   with `__withTestFakes`): `test.clock`, `test.realClock()`, `test.env` (`TestEnv`, read by
+   `__envVar` in os/config/term/zone and `__childEnv` in os.run/start), `test.random(seed)`
+   (seeds `math.Random()` and UUIDs; `crypto.random` only with `crypto = true`); `sql` adds
+   `test.database()` and `test.conflict(db)` (`build.rs` `dovy_test_gives_each_test_its_fakes`).
+   New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
+   Then `test.network` (only loopback by default), `test.http` (rules answered in
+   `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Relations to and from composite-key rows (`by` names an `@Embedded` field;
+   `run/orm_composite_relations.dovy`; owned/@ManyToMany still refused). `@Filter` conditions checked against the migrations; `@On(phase = Phase.X)`
+   (`run/events_phases.dovy`). Mappers are components of `wire` (`run/mappers_wire.dovy`). Left for the ORM: `groupBy` keys typed as `K`
+   (tried 17 Dec: blocked on `fromValue<K>` inside a generic type's method, "expanded for each
+   type", and on inferring K from a typed-query lambda: the lambda gets no hint while K is
+   unknown).
+
+13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
+   compilers: `import go "path"` for Go's standard library and for
+   modules of `[go-dependencies]`, `dovy add --go` / `remove --go`,
+   `[go] version`, `dovy-go.sum`, and Go calling Dovy through `[lib] go`
+   (a Go package beside a C library). The bridge generator is one Go
+   program, `compiler/src/driver/gobridge.go`, embedded by both
+   compilers (`crates/dovy_cli/src/gobridge.rs`, `include_str!`;
+   `compiler/src/driver/gobridge.dovy`, `embed()`); a change to it must
+   bump `generatorVersion`, which invalidates the stamp in
+   `target/<profile>/go/stamp`. It reads APIs with `go list -export` and
+   the gc importer, and writes `bind_N.go`, `dovyrt.go` and one
+   `__go_<path>.dovy` per package; the std side is `std/golang`. Calling
+   convention: bridge functions return 0 ok, 1 Go error (slots: message,
+   type, error handle), 2 panic (text, stack); results in 8-byte slots.
+   Dovy's SIGSEGV/SIGBUS handler (`dovy_runtime/src/sys.rs`) now chains
+   to the previous handler for faults that are not stack overflows, so
+   Go turns nil dereferences into panics. Tests: `selfhost_go` (skips
+   without `go`; the cloud container has Go 1.24.7) and the tutorial
+   `tutorials/15-calling-go.md` (skipped by `tutorials.rs` without Go or
+   on MSVC). 19 Dec (generator `dovy-gobridge 2`): Dovy lambdas as Go
+   `func` parameters (`shared (A) -> R`, `Result<R, golang.GoError>` for a
+   trailing `error`): `std/golang` keeps them in a `Callbacks` registry
+   under a number; Go calls `dispatch` through a C function pointer set
+   by `dovygo_set_dispatch` (C side in the generated `dovycb.go`), a
+   Dovy failure comes back as a Go panic `Dovy failure: ...`, and a Go
+   finalizer lists the number as dead for the next `register` to forget.
+   Directional channels are `Channel<T>` (elements: scalars, String,
+   Bytes, `struct{}` as Unit): goroutines in `dovyrt.go` (`dovyPumpIn`,
+   `dovyPumpOut`) move values through registered channel ends (op 0
+   send/receive, op 2 the goroutine ended); the runtime counts them
+   (`dovy_rt_external`, fiber.rs `EXTERNAL`) so a fiber waiting on such
+   a channel is not reported as a deadlock. `Channel` got `pub let
+   capacity` (prelude) for the Go channel's buffer. `[]byte` parameters
+   are `inout Bytes` (Go works on a copy, copied back after the call,
+   also on error). `--offline` sets `GOPROXY=off` (both compilers;
+   `BuildUnit.offline` in dovyc). Tests: `selfhost_go`
+   `both_compilers_pass_closures_channels_and_buffers`,
+   `both_compilers_build_go_offline`; tutorial section "Functions,
+   channels and buffers". Caveat found: the main fiber cannot be stolen
+   (it runs on its thread's own stack), so while `main` is inside a Go
+   call that waits on a Dovy channel, a producer fiber that `main` made
+   ready on the same carrier waits; spec 15.11 says to feed the channel
+   from an `async` and call Go from `main`. Checksums are `[[foreign]]`
+   kind `go` entries in `dovy.lock` (`sha256` = module h1, `gomod` = go.mod
+   h1; a legacy `dovy-go.sum` is read once and removed), and `dovy vendor`
+   runs `go mod vendor -o vendor/go` in the bridge; a build with
+   `vendor/go/modules.txt` copies it into the bridge and uses
+   `-mod=vendor` (test `both_compilers_vendor_go_modules`, skipped when
+   proxy.golang.org is unreachable). 20 Dec (generator `dovy-gobridge 3`):
+   func parameters are nullable (`null` is `nil`); Go funcs returned are
+   `shared` Dovy closures over a `GoValue` calling a generated
+   `goInvokeN(handle, args)` (one per func type, `fn.field == "invoke"`);
+   `GoValue` and the binding classes are `shared class`es without `var`
+   (no lock; `dovygo_release` ignores a second release), so handles cross
+   fibers and channels; channels of handles are `Channel<Cls>` (elements
+   never null); a source analysis (section "uses" of gobridge.go: parses
+   the Go files of the package and of every package it calls, chaotic
+   iteration to a least fixpoint, names matched as written, unknown uses
+   count as all) decides whether a `[]byte` parameter may be written
+   (else plain `Bytes`: `bytes.NewReader(data)`, `bytes.Equal`) and
+   whether a bidirectional `chan T` parameter or returned local is only
+   sent on or only received from (else it stays a handle); `[go]
+   instantiate = ["slices.Max[[]int]", "path.F[T] as Name"]` in the root
+   manifest binds instances of generic functions and types (`-inst` args
+   to the generator; type arguments resolved by `typeOf`, missing ones
+   inferred by `infer` from constraint core types; instance classes
+   registered in `instClass` so other signatures use them). Tests:
+   `selfhost_go` 9 tests (`both_compilers_bind_go_generics` new; the
+   callbacks test covers nil funcs, returned funcs, handle channels,
+   bidirectional channels, read-only bytes). 20 Dec (`dovy-gobridge 4`):
+   func types with lists, maps and a variadic parameter (Dovy results
+   written by `dovyPut`/`elemPutAt`, taken by `dovyTakeList`,
+   `dovyTakeStrings`, `dovyTakeMap`); cross builds tested by `cross.rs`
+   `go_programs_build_for_other_targets` (needs a dovy built with
+   `DOVY_RUNTIME_TARGETS`, as CI does; here: `apt install qemu-user
+   libc6-dev-arm64-cross mingw-w64 musl-tools`, `rustup target add` the
+   three triples, build into a separate `CARGO_TARGET_DIR`): linux-arm64
+   runs under qemu, windows-x64-gnu builds and links (Wine crashes in the
+   cloud container, so it is not run there). musl targets refuse `import
+   go`: Go's c-archive initializer reads argc/argv, which musl does not
+   pass to `.init_array` functions (crash in `runtime.sysargs`). MSVC
+   stays refused; spec 15.11 says why and the way through (a Go
+   `c-shared` DLL built with MinGW plus an import library), not done
+   because nothing here can build or test it. Left: MSVC, musl, func
+   types taking or returning funcs, generics without `[go] instantiate`,
+   macOS targets (need Apple's SDK, untested); dependency projects' Go
+   modules are found by walking up to the nearest `dovy.toml`. Full
+   conformance on main 28c4f81 (20 Dec, cloud container, 4 cores): dev
+   (`programs_run_as_specified`, 493 programs, each also on one carrier)
+   passed in 4 shards of ~32 min each (`DOVY_CONFORMANCE_SHARD=i/4`, in a
+   `git worktree` with its own `CARGO_TARGET_DIR` so rebuilding `dovy`
+   elsewhere does not swap the binary under it); errors and sections
+   passed. Release and mixed were stopped: a release build takes 2-16 min
+   per program here, so each mode would need 10+ hours even sharded; they
+   are left to main's CI.
+14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
+   the owner of a table decides who gets a copy, each consumer where it
+   goes). Done, in both compilers: `@Published(..., to = ["billing"])`,
+   each name listed in the owner's `config/app.toml` as
+   `[subscribers.billing]` (checked at build time, also for dependency
+   types whose `<type>Publication()` the project calls), SQL `create or
+   replace publication ... to ...`, `grant/revoke ... [version n]`,
+   grants per version served only to an authenticated role (a server
+   without users serves only `public`), re-checked before each batch and
+   once a second idle, so a revoked database is cut off (42501) and its
+   slot dropped. `dovy doc --data [--with PATH]...` writes a zoomable
+   HTML map (template `std/doc/datamap.html`, model from
+   `data_model` in replicated.rs and `dataModel` in replicated.dovy,
+   byte-identical). Guide: `db/docs/sharing-tables-between-services.md`;
+   runnable: `db/examples/microservices/run.sh` (3 processes). Tests:
+   `db/replicate` (`dovy test` there; `pubsub_test` has the grant,
+   refusal, revocation and no-auth cases), conformance
+   `replicated_types` (run and errors), `doc_openapi.rs`. Left: a view of
+   refused and active subscribers per role on the owner (today: logs and
+   `pg_replication_slots`), dropping a revoked role's slot when it never
+   reconnects (today: retention limits), slot commands open to any
+   client on a server without users, TLS client certificates as identity.
+15. **Finish 5.1 Dovy-DB and 5.3 Dovy-Stream** (cloud thread, 17-18 Dec,
+   branch `claude/project-thread-e2os9q`). DONE: both at 100% on main
+   (roadmap, README, dovy.cc). 17 Dec: live top-n and live queries over a
+   cluster, fencing in `sql`/`events` (55F01), chunked Raft snapshots,
+   measured clock drift, replicated state (follower reads, moving
+   replicas, effects, behaviour versions), rolling upgrade 0.2.0 -> main
+   -> 0.2.0 (`db/stress/rolling_upgrade.py`). 18 Dec: the memory growth
+   under chaos was mostly the runtime's small-block pool: a worker that
+   freed more than it allocated kept the blocks while other workers took
+   new pages. `pool::spill` (crates/dovy_runtime/src/pool.rs) now keeps
+   256 KiB per class and pushes the rest to the shared lists, when idle and
+   every 4,096 frees or switches, at most every 2 ms (19 Dec: backing off
+   to 256 ms while it moves nothing; each look walks 256 KiB per class and
+   cost a Dovy-Stream node 40% of its CPU, see lane 8); spec 10.4 status,
+   run/memory_freed_elsewhere; binary-trees +0.2% instructions. Soak:
+   `chaos --rounds 1500 --seed 11` PASS in 74 min, 147,151 transactions,
+   728 MB small-block pages at the end, levelling off after the first hour
+   (results in db/docs/testing.md). Weekly CI `.github/workflows/db-sweeps.yml`
+   (chaos seeds + `DOVYDB_SIM_SEEDS`). Stream's producer throughput vs
+   Kafka moved to Phase 7's performance row; the charts come back to
+   dovy.cc only once Dovy is faster. Ideas left: the cluster still holds
+   ~700 MB of pages for six in-process nodes after an hour (transaction
+   records kept an hour, memtables, block caches); measuring live bytes
+   per node would say which to shrink. Listing live blocks mid-run: make
+   `pool::stats` call `leaks::report()` temporarily, run with
+   `DOVY_CHECK_LEAKS=list`.
+
+16. **Scripting and shared hosting** (cloud thread "Build Dovy scripting and
+   shared hosting", 18 Dec, branch `claude/project-thread-t8946t`). Done and
+   on main: `std/script` (stage 1 of spec 31.10: a tree-walking interpreter
+   written in Dovy, embeddable in any program: `ScriptHost`, `ScriptApi`,
+   checks at load, sandbox, limits, `watch`/`refresh`), tests
+   `run/script_language` and `run/script_host`; `hosting/serve`
+   (`dovy-serve`, 31.11: `.dovy` pages over HTTP, FastCGI, CGI; `dovy test`
+   in hosting/serve), `dovy serve` in both compilers, `dovy-serve` in the
+   musl release archives; docs/26, tutorial 16; Phase 7 rows "Scripts" 35%
+   and "Shared hosting" 85%. Tested under a real Apache (CGI with the
+   `.htaccess` of tutorial 16, about 7 ms a request) and nginx (FastCGI).
+   Stage 2, first part (19 Dec, branch `claude/adoring-goldberg-txspws`):
+   DONE and on main: the full engine. `std/script/full.dovy` (`Engine.Full`,
+   `Engine.Auto` the default, `Engine.Compact`; `ScriptHost(engine, dovy)`,
+   `script.engine`) talks JSON lines to `dovy script-worker`
+   (crates/dovy_cli/src/script_worker.rs), which checks the script with the
+   Rust front end (whole language, `dovy check` messages, the script's own
+   line numbers: API imports are blanked and the generated API, host-call
+   stubs and `__dovyCall` dispatcher are appended) and runs it in the
+   reference MIR interpreter (crates/dovy_interp: `Options.script` =
+   `ScriptRun` with the host-call marker, deadline, depth, output and a
+   named entry). Auto goes to the full engine only when stage 1 refuses
+   ("not available in scripts"/"expected") and every API field and param
+   is typed, so stage-1 outputs are unchanged. Test
+   `tests/conformance/run/script_full` (passes dev, release, mixed; the
+   conformance and tutorials runners set `DOVY_SCRIPT_WORKER`); docs/26
+   section "The whole language", tutorial 16 section "Rules that use the
+   whole language"; speed harness committed as `bench/script` (README has
+   the 19 Dec table: stage 1 1.9x/3.1x/11.5x/3.0x/3.7x CPython 3.13 on
+   loop/while/calls/lists/maps, the full engine 4.5x/3.9x/23x/10.6x/144x,
+   load 140 ms). Roadmap: Scripts 40% -> 52%, Phase 7 20% -> 21%, overall
+   83.2 -> 83.3 units; site/index.html not touched: on the next deploy the
+   Phase 7 figure on dovy.cc can go to 21% and 7.1's step "The whole
+   language in scripts through the compiler's front end" can say "Partly
+   (worker)". `dovyc` has no `script-worker` (as it has no `interpret`):
+   the worker is the Rust `dovy`.
+   Stage 2, second part (19-20 Dec, same branch): DONE and on main.
+   `@ScriptApi` traits: both compilers write `<name>ScriptApi<T: Trait>(impl)`
+   (crates/dovy_hir/src/scriptapi.rs, compiler/src/hir/scriptapi.dovy,
+   hooked into `with_generated`/`withGeneratedFor`; annotation declared in
+   prelude.dovy; text checked identical between the two by dumping it);
+   host functions use `script.argument<T>` and `ScriptApi.encode` (JSON
+   through std json). The implementation must be a `shared class` (`any
+   Trait` is not shareable). Network grants: std/script/net.dovy,
+   `Allow(connect)` + `ScriptHost(fetcher = Fetcher(f))` serve a built-in
+   `http` API (get/post/send) in both engines; refusals stop the script.
+   Memory and task limits in the full engine: dovy_interp counts heap bytes
+   (`ScriptRun.memory`, +4 MB for the wrapper) and live fibers
+   (`ScriptRun.tasks`). Enums with fields and tuples: std json now writes
+   `{"Variant":{fields}}` and tuples as arrays and reads both (`T.construct`
+   on tuples allowed in both checkers); `enumType` takes `"Circle(r: f64)"`;
+   tuples reach the host as lists. Also fixed: script_host.dovy's 200 ms
+   limit under the reference interpreter (a patient host for the memory and
+   counts checks). Tests: run/script_api, run/script_net, run/json_variants,
+   script_full (memory/tasks cases). Roadmap: Scripts 52% -> 60% (Phase 7
+   stays 21%); site/index.html not touched: on the next deploy 7.1's
+   scripting figure can move up and its `@ScriptApi` / network steps say done.
+   Stage 2, third part (20 Dec, same branch): DONE and on main.
+   `Script.function<F>(name)` (std/script/typed.dovy: `TypedFunction` with
+   call0..call4, signature from `F.name`); `@PluginInterface` traits: both
+   compilers write `@ScriptAdapter class <Trait>FromScript(source)` (same
+   scriptapi files, `script_generated`/`scriptGenerated`, text checked
+   identical), `host.loadAs<I>`/`compileAs<I>` (`load<I>` can't be a
+   type-overload). `.dovyi`: `ScriptApi.declarations()` is valid Dovy,
+   `host.writeDovyi(dir, allow)` writes it plus script.toml; `dovy check
+   DIR` with a script.toml checks every script through a quiet worker child
+   (script_worker.rs `check_folder`; test crates/dovy_cli/tests/script_check.rs).
+   Confinement: crates/dovy_cli/src/confine.rs (seccomp + Landlock ABI 1
+   on Linux, `sandbox_init` profile on macOS, untested there; libc dep);
+   diagnostics read from a stderr file instead of spawning `dovy check`;
+   `DOVY_SCRIPT_UNCONFINED` for debugging; op `confinement` for the test.
+   Disk cache: dovy_mir types derive serde, `Program::to_bytes/from_bytes`
+   (postcard); `ScriptHost(diskCache = dir)` -> `dovy script-worker --cache
+   DIR` (Landlock write grant); key = FNV-1a of build identity (version +
+   exe size + mtime), name, source, api, apis, allow; 150 ms -> 5 ms.
+   In-process interpreter (first piece of the real stage 2):
+   crates/dovy_cli/src/script_fast.rs turns host-callable functions whose
+   MIR is only Int/Bool locals, Bin/Neg on 64-bit signed ints (And/Or/Xor/
+   comparisons on I8 too), Goto/Branch/Return/Trap and Func calls into a
+   register code sent as `"fast"` in the compile reply; std/script/fast.dovy
+   runs it in the host (flat code/meta lists, one `inout` register list for
+   all frames; a struct copy or a local `let code = p.code` per call cost
+   20-40% on calls, measured). `ScriptHost(inProcess = true)` default,
+   `script.runsInProcess(name)`. Bench (bench/script, `fast` column):
+   loop 1.0x, while 0.7x, calls 1.5x CPython 3.13. Tests run/script_typed,
+   script_plugin, script_cache, script_fast (each call both ways). Traits as
+   handles: blocked on the language (`any Trait` is not shareable; `shared
+   trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
+   -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not
+   touched.
+   Left, in order: the in-process interpreter for the rest of the MIR
+   (f64 first, then strings/lists/maps/records as runtime values, then host
+   calls), so lists/maps stop going to the worker; then the Dovy-written
+   front end in the host (load under 20 ms with no worker; the compiler in
+   `compiler/` would have to be linkable as a package); traits as handles
+   once `shared trait` exists, `@Adapts`, editor support for script
+   folders, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   tasks, network grants, `Isolation.Process`, disk cache, editor support)
+   and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
+   `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
+   3.13: for-range loop 1x, while 1.5x, calls 12x, list building 3x, maps 6x;
+   bench harness: a tiny project importing script.{ScriptHost}, rebuild
+   `dovy` with cargo first since std is embedded in the binary). Pilot live on dovy.cc's OVH hosting:
+   `hosting/serve/demo` is uploaded to www/demo by
+   `.github/workflows/pilot-serve.yml` (push to main touching hosting/serve or std/script), with the
+   static dovy-serve as CGI (`Options -MultiViews` needed on OVH; on OVH
+   a request costs PHP ~96 ms vs Dovy ~134 ms TTFB; a one-line shell CGI probe at demo/probe/cgi/sh.cgi costs the same ~127 ms, so the gap is OVH starting CGI processes; OVH has no mod_fcgid for uploaded programs, probed 18 Dec). Logs (`[log]`, `--access-log`), the
+   playground (`[playground]`, dovy.cc/playground.html) and Run buttons on the
+   site's Dovy blocks (common.js reads `site/run-snippets.json`; regenerate
+   it with `dovy-serve --runnable site > site/run-snippets.json` after the
+   site's pages or the interpreter change). Only the blocks the script
+   subset runs get a button (few today: classes, traits, tuples, chars,
+   annotations and generics in scripts would add most). OVH letter drafted,
+   not sent: the owner sends it only once the demo is ready.
+   PHP migration (owner, 18 Dec: "dovy script must support all php
+   scripting features like session"): pages have file imports, uploads,
+   typed sessions, flash, CSRF, password hashes, mail ([mail]), MySQL
+   ([database] + `import db`, hosting/serve/src/database.dovy over
+   db-drivers/mysql), and `text`/`time` got sprintf-style format, number
+   format, patterns, hashes, date format/parse in zones
+   (run/script_php_helpers). `dovy-serve --from-php PATH` (src/php.dovy)
+   converts PHP pages; `.php` URLs run `.dovy`, PHP sources never served;
+   guide docs/27-moving-from-php.md. To test the database part locally:
+   `apt-get install mariadb-server`, start `mariadbd --user=root
+   --datadir=/tmp/mdb/data --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid`
+   after `mariadb-install-db`, then `DOVY_SERVE_MYSQL_URL=mysql://...
+   dovy test` in hosting/serve. Template pages (owner, 18 Dec: "why not
+   ... a specific extension like dhtml"): `.dhtml` = HTML with `{{ }}`
+   escaped, `{{{ }}}` raw, `{% if/for/end %}`, `{% include "_part.dhtml" %}`
+   (src/template.dovy, turned into a page script, lines mapped back,
+   kept in `.cache/templates/` for CGI); `--from-php` now writes
+   `x.dhtml` pages and `_x.dhtml` parts for included HTML (`dovyToTemplate`
+   over the converted script). The demo (hosting/serve/demo) is templates
+   with dovy.cc's header and footer (`_header.dhtml`, `_footer.dhtml`;
+   keep them in step with the site's nav). Left: classes/objects in pages
+   and in the converter, an HTTP client behind a grant, sharing
+   PHP sessions during a migration, a MySQL database on the OVH demo
+   (the free plan has none; the owner must create one).
+
+17. **Database schema versioning, spec 24.6** (cloud thread, 20 Dec;
+   `db-drivers/migrate`, `crates/dovy_cli/src/db.rs`,
+   `compiler/src/dbcmd.dovy`, `crates/dovy_hir/src/schema.rs`,
+   `compiler/src/hir/schema.dovy`). Owner's decision (spec/decisions.md,
+   2026-12-20): Flyway as the base, Hibernate-style generation only into
+   reviewed files, Liquibase's rollback/preconditions/contexts without
+   XML; the engine is the `migrate` package in `db-drivers`, not std;
+   `dovy db` and `dovyc db` call it. Roadmap: Phase 7 row "Database schema
+   versioning (24.6)", 7%. The full list (keep it marked as items land, in
+   the roadmap row and spec 24.6's checklist too):
+   1. history table with checksums (version, description, checksum,
+      installed_on, execution_time, success; edits refused; gaps refused
+      unless `outOfOrder`);
+   2. lock against concurrent startup (PostgreSQL advisory lock, MySQL
+      `GET_LOCK`, lock row for SQLite, Dovy-DB and others);
+   3. CLI on real databases: migrate, status, validate, baseline, repair,
+      undo with `--url` or the `config/` datasource; ledger by default;
+   4. startup modes Validate, Migrate, Create, CreateDrop, None, with
+      defaults per profile (dev Migrate, test CreateDrop, prod Validate);
+   5. baseline and repair;
+   6. rollback with `-- down` sections (`dovy db undo [n]`, written by diff);
+   7. repeatable migrations `R_name.sql`;
+   8. code migrations in Dovy (`fun up(db: Database): Result<Unit>`);
+   9. dialect overrides and relation-key indexes;
+   10. the `migrate` package with locks and dialects per driver, and
+       `std/sql` forwarders (`db.apply`, `db.migrate`) for one release;
+   11. every data model: SQL row and column tables, documents, key-value,
+       vectors, geo, graphs, time series; each with diff from its annotated
+       types, migration steps and startup validation.
+   Order: SQL first (1 to 10), then the models in the order of 11.
+   State (20 Dec): items 1 to 10 done (7.2 at 82%), item 11 not started.
+   What is where: `db-drivers/migrate/src/` (files.dovy: step files,
+   sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
+   trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
+   schema.dovy: `db.schema(mode)`, `Tables`, `SchemaConfig`;
+   command.dovy: what `dovy db --url` runs). `dovy db ... --url` writes
+   and builds `target/db/runner` (crates/dovy_cli/src/dbrunner.rs; the
+   same text in compiler/src/dbcmd.dovy, `runnerFiles`). Drivers report
+   `Driver.dialect()`. Tests: `DOVY_DRIVERS=migrate cargo test -p dovy_cli
+   --test db_drivers` (checks/migrate_memory, migrate_sqlite; the
+   `// with: sqlite` line adds a driver), `cargo test -p dovy_cli --test
+   db_url` (SQLite always; `DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` for
+   servers), `--test db`, and selfhost_unit
+   `dovyc_manages_migrations_as_dovy_does`. PostgreSQL in a container:
+   `apt` has postgresql-16; MariaDB: `apt-get update && apt-get install
+   mariadb-server`, `mariadb-install-db --user=root --datadir=/tmp/mdb/data`,
+   then `mariadbd --user=root --datadir=/tmp/mdb/data
+   --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid --port=3306`. Not run
+   yet: a `dovydb://` URL against a Dovy-DB server. `db.apply` and
+   `db.migrate` in std are deprecated but not forwarders (std cannot
+   depend on a package); remove them after one release. Next: item 11,
+   documents first.
+18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
+   branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
+   Python ML code base, each landed on its own in both compilers with
+   conformance programs in run, run --release, interpret and dovyc.
+   Done: `erf` and exact GELU; differentiable `abs`, `select`, `min`/`max`/
+   `clamp` and Huber loss; three `@Differentiable` frictions; Unicode `Char`
+   properties and `\p{L}` classes; regex look-around and a `Regex` shared
+   between fibers (decision: a shared regex is a `lazy let`, not a `const`,
+   since compiling it is not a compile-time evaluation); collection
+   conveniences; recursive enums; `ml` pullbacks (`layer.apply`) and `Tape`;
+   `ml` layers (GRU, LSTM, masked/cross attention, Transformer encoder and
+   decoder layers, Conv1d, ConvTranspose2d, PixelShuffle, GroupNorm, SiLU,
+   initializers; `run/ml_layers_more`); `@Differentiable` functions of value
+   types (flattened into leaf parameters before differentiation by
+   `crates/dovy_hir/src/diff/values.rs` and `compiler/src/hir/diffvalues.dovy`,
+   gradients packed back into the value; `run/autodiff_values`,
+   `errors/autodiff_values`); the `image`, `audio` and `video` packages
+   (spec 17.14; `run/image_codecs`, `run/audio_codecs`, `run/video_ffmpeg`;
+   checked by hand against PIL, NumPy and ffmpeg 6, including real videos,
+   which the suite cannot assume).
+   Left (recommended order): `List<Tensor>` parameters of `@Differentiable`
+   functions (deferred: it needs list pullbacks in both transforms);
+   forward mode, `jacobian` and `valueAndStep` of functions of value types,
+   and value types as results; progressive JPEG (refused with a message
+   today) and JPEG writing. Decision: no `@Register("name")` annotation, since
+   injection already gives a registry by name (`@Component @Named("relu")`
+   classes, received as `Map<String, any Activation>` from `wire`; checked
+   in both compilers); essentials points ports to it.
+   Later the same day, from the port's list: `compress.zip` (G16; spec
+   17.13 "Zip archives", `run/zip_archives`); the HTTP client follows
+   `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` (G17; std/http/proxy.dovy,
+   `run/http_proxy` with a proxy written in the test; checked through
+   this container's own proxy). Left: `https://` and SOCKS proxies, Zip64
+   and Zstandard when writing zips.
+   G18, release builds of ML projects (a generated 40-module project
+   importing `ml`, 446k MIR statements, 4 cores): `dovy build --release
+   --timings` puts 99.4% in codegen. Per part (4 parts of ~23 MB IR,
+   direct mode past 8 MB): O3 ~20 s, then the optimized IR compiled to an
+   object twice, ~35 s and ~38 s, the first only to read DWARF back for
+   the trace table. Fixed in both compilers: the table is assembled
+   alone and joined to the first object with `cc -nostdlib -r` when every
+   function it names is a global symbol of that object (ELF, native
+   builds; otherwise the old path; `DOVY_TABLE_JOIN=0` turns it off):
+   102 s -> 67 s with `dovy`, 108 s -> 66 s with `dovyc`, traces
+   byte-identical. What is left, in order of gain: (1) the Rust driver
+   has no object cache for release parts (dovyc keys each part by its
+   IR), so every release build compiles all of std's `ml`/`tensor` code
+   again; (2) each part carries ~23 MB of IR for a small program: the
+   std code reached through `ml` is most of it, so a cached prebuilt
+   release object of std (or parts split by package, so std parts hit
+   the cache) would take most of the rest; (3) parts are capped at
+   min(cores, 8), and O3 time grows faster than part size. Noted, not
+   from this lane: `selfhost_lower` reports a location difference for
+   `view_handle_type` that was there before this work.
+   20 Dec, Dovy-AI roadmap (5.4) only, at the peer's request: the
+   automatic-differentiation row is at 100%: `List<Tensor>` parameters
+   (`run/autodiff_lists`); forward mode, `jacobian` and `valueAndStep`
+   over value types (`run/autodiff_values_forward`); loops, `var`s, jumps
+   (`break`/`continue` in nested `if`s) and mesh operations inside
+   branches (a branch holding a loop or making held values runs as a loop
+   of one turn or none; mesh temporaries start as a seed of their kind
+   named in the `if`; `run/autodiff_branch_loops`,
+   `run/autodiff_mesh_branches`, `errors/autodiff_statements`).
+   `DOVY_DUMP_DIFF=1` makes the Rust compiler print the transformed text.
+   Next: tensor `sin`/`cos`/`asinh`/`log1p` (G28), then the MLIR backend
+   row in parts (mlir-18-tools from apt matches clang 18), then the
+   PyTorch benchmark row. Release object cache and progressive JPEG are
+   dropped for now.
+   G28 done (`run/autodiff_trig`). MLIR row, part 1 (30%): `@Fused`
+   functions (tensors of one shape and scalars, element by element) are
+   read as a graph by `crates/dovy_hir/src/fused.rs` =
+   `compiler/src/hir/fused.dovy`, which writes the `dovy.tensor` text and
+   one `linalg.generic` per function and rewrites the body to call
+   `@Foreign("dovy_fused_<name>_<fnv32>_kernel")` when `..._ready()` is 1,
+   else a loop in Dovy (same bytes; the interpreter answers 0 to
+   `_ready`). Bodies are replaced by `= __fK(...)` padded to their length
+   so diagnostics keep their offsets. `crates/dovy_cli/src/fused.rs` =
+   `compiler/src/driver/fused.dovy` runs mlir-opt, mlir-translate and
+   clang (found through `DOVY_MLIR`, the toolchain or beside clang; a C
+   stub answering 0 otherwise, when cross-compiling or with
+   `DOVY_NO_MLIR`). LLVM 18's math-to-libm refuses the whole math
+   dialect, so kernels call libm by `func.call` and use `llvm.intr.fabs`
+   and `sqrt`. Measured: axpy-like bodies 4.4x faster than plain tensor
+   ops, but `tanh` 6x slower (libm per element against Dovy's vector
+   polynomials). Next parts: vector math in kernels, fusion without the
+   annotation, the `dovy.kernel` dialect, linear algebra through MLIR.
+   PyTorch benchmark: torch installs from PyPI into a venv
+   (download.pytorch.org is refused by the proxy). With PyTorch's default
+   initialization in the Dovy programs, the MLP and CNN reach PyTorch's
+   accuracy; the transformer loaded with PyTorch's own initial weights
+   gives PyTorch's losses to 6 digits for 20 steps and its final 0.873,
+   and over seeds both span about 0.80 to 0.87 (PyTorch's seed 1 is a
+   lucky draw).
+   20-21 Dec, the port's priority gaps (peer order: G31, G20, G21, then the
+   14.10 layer families, then the portable parts of 27.7). G31 done:
+   autodiff of batched and broadcast `@` (`matmulAdjointLeft/Right` in
+   `std/tensor`, `run/autodiff_batched_matmul`); exact GELU on vector lanes.
+   G20 done (training-memory row 97%): `Conv2d` keeps its input, not the
+   unfolded columns, and unfolds parts of the batch on every core within
+   `unfoldLimit` (`run/ml_conv_chunks`); `bench/ai/memory` measures peak
+   memory against PyTorch (conv net 889 MB vs 935; two transformer blocks
+   392 MB vs 1058). G21 (matrix products on every core), first part done:
+   NC blocking in `gemmRows` (KC 256, MC 96, NCP 32 panels), and tasks
+   write their parts into the result through `__bufferHold` + `memcpy`
+   (`owned`, `writeRun`, `startProduct`; decision of 21 Dec;
+   `run/tensor_shared_parts`): 2048x512x2048 at 200 GMAC/s on 4 cores vs
+   130 (PyTorch 238). Left for G21: one thread runs at ~50 GMAC/s against
+   PyTorch's 86. The 6x32 kernel alone reaches ~80 on data in cache (C
+   with the same loop: 90), so the loss is in feeding it. Second part
+   done: `List.__prefetch(i)` in both compilers (`llvm.prefetch`;
+   `run/list_prefetch`), and `gemmRows` fetches the next `c` tile: one
+   thread 45 -> 56 GMAC/s. Still left: a power-of-two row stride of `c`,
+   packing and edges (the C copy of the loop reaches 70). Also serial: `Tensor.accumulate`, LayerNorm and
+   the copies in `Conv2d`'s parts (`writeRun` is private to `std/tensor`).
+   Measure on a quiet machine only: the suites double every time.
+   Tools: `bench/ai/memory/run.py`; one product: a scratch program timing
+   `x @ w.t`, `g.t @ x`, `g @ w` at 2048x512x2048.
+   14.10 families (Layer library row): 1 activations done
+   (`std/ml/activations.dovy`, `run/ml_activations`: 27 layers against
+   PyTorch outputs and gradients, PReLU's checkpoint name), 2 losses done
+   (`std/ml/losses.dovy`, `run/ml_losses`: 34 cases; `Reduction`,
+   `MultiLoss` for several inputs; `crossEntropy` gained `weight`,
+   `ignoreIndex`, `labelSmoothing`). Each new std file is listed in
+   `crates/dovy_cli/src/stdlib.rs` and `compiler/src/driver/stdlib.dovy`.
+   Private top-level names clash across the files of a package: check
+   `grep "fun NAME" std/ml` first. Expected values come from a scratch
+   Python script over `/opt/torchenv` that writes the whole test file.
+   3 optimizers and schedules done (`std/ml/optim.dovy`, `run/ml_optim`:
+   AdamW to LBFGS, Lion, LAMB, each resuming from `stateTensors`; the
+   `Schedule`s over a `Rated` optimizer, CyclicLR, OneCycleLR without
+   momentum cycling, ReduceLROnPlateau). Left in the spec rows: LBFGS
+   line search, parameter groups, fused update, 8-bit state, chained
+   schedules (they need a shared starting rate, PyTorch's `initial_lr`).
+   Updates loop over `f64` lists, copying each tensor once a step.
+   Also fixed on the way: autodiff found `@Derivative` targets by bare
+   name across all files (a program's `softplus` took `ml.softplus`'s).
+   4 normalization done (`std/ml/norms.dovy`, `run/ml_norms`; weight and
+   spectral normalization left). 5 convolution options done
+   (`std/ml/convnd.dovy`: a general N-d loop in `f64`, used by `Conv3d`,
+   the transposed ones and by `Conv1d/2d` only when an option is set;
+   `run/ml_conv_options`). Left: per-dimension kernel tuples, and a fast
+   path for groups and dilation.
+   6 pooling and resizing done (`std/ml/pooling.dovy`: per-dimension
+   window lists in `f64`; `MaxPool2d`/`AvgPool2d` keep their fast path and
+   go to it only for the new options; `run/ml_pooling`). Left: fractional
+   max pooling, `area`/`nearest-exact`, `antialias`.
+   7 attention as one call done (`std/ml/sdpa.dovy`:
+   `scaledDotProductAttention` on batched products, GQA, rotary, ALiBi,
+   sliding windows, `KVCache`, `GroupedQueryAttention`;
+   `run/ml_attention_fused`). Left: the fused kernel itself, block-sparse
+   masks, `Transformer`/`TransformerEncoder`/`TransformerDecoder`, MoE.
+   8 recurrent done (`std/ml/rnn.dovy`: one engine for every layer and
+   direction of `RNN`, `GRU`, `LSTM`; a finished row keeps its state, so
+   packed sequences need no sorting; `run/ml_recurrent`). Left: dropout
+   between layers, `proj_size`.
+   9 embeddings done (`std/ml/embeddings.dovy`: `EmbeddingBag`,
+   `oneHot`, `RowGradient`, `SparseAdam`; `Embedding` gained `maxNorm`,
+   `scaleGradByFreq`, `sparse`; `run/ml_embeddings`). Left: sparse
+   gradients for SGD and Adagrad.
+   10 model tools done (`std/ml/tools.dovy`; `Parameter.requiresGrad`;
+   `run/ml_model_tools`). Left: `model.to(device)`, hooks that replace.
+   11 quantization done (`std/ml/quant.dovy`; `run/ml_quantization`).
+   Left: FP8 on FP8 units, reading GPTQ/AWQ files directly.
+   12 ml.functional done (`std/ml/functions.dovy`; `run/ml_functional_more`).
+   Left: weight-taking layer functions, 3-D grids, bicubic.
+   27.7 portable parts done: `dev.has`, `dev.cuda`, `Device.planned`,
+   `gpu.Op` dispatch (`std/gpu/ops.dovy`; `run/gpu_devices`). Then, in both
+   compilers (`crates/dovy_hir/src/kernel.rs` = `compiler/src/hir/kernels.dovy`,
+   check in `kernel::check_backends` = `backendOnly` of
+   `compiler/src/check/finish.dovy`): `@Kernel(variantOf = "k", on = "Cuda",
+   minCapability = "sm_90")` (no launcher; the base's launcher picks the
+   most specific variant with `on.reaches(major, minor)`;
+   `run/gpu_kernel_variants`), `@Op` + `@OpImpl(of, on, minCapability)` +
+   `@OpGrad(of)` declaring `nameOn(..., on)` and `nameOp()`
+   (`run/gpu_ops`), `@BackendOnly(on)` with its call error
+   (`errors/gpu_kernel_variants`, `errors/gpu_ops`). Arguments are
+   strings; decision of 22 Dec. Roadmap row 35%. A planned device's
+   refusal names the kernel it got. Next: the per-backend packages with
+   their intrinsics marked `@BackendOnly`, vendor modules,
+   `dovy test --device`; then the MLIR backend and `gpu` package rows.
+   22 Dec merges: main's faster GRU/LSTM (input gates as one product) is
+   `fastApply`, used when a layer is one-directional and has no lengths;
+   the general engine (`runRecurrence`) does the rest. Main's
+   `recurrent.rowsOf` made `losses.rowsOf` `rowCountOf`.
+   The Avro branch was redone on 22 Dec: `claude/avro-record-encryption`
+   with main merged and its files (avro, avro.typed, avro.registry,
+   crypto.records) added to `compiler/src/driver/stdlib.dovy` (51bc4a0),
+   merged into this branch (cab9b29), so it reaches main from here.
+   Known failures on main itself, not this lane's: `selfhost_unit`
+   `dovyc_lays_out_the_units_of_dovy` (`ui/shell-linux` `GpuFrames.draw`
+   against `frame`, the UI lane's) and
+   `dovyc_writes_the_bill_of_materials_as_dovy_does` (`--size-report`
+   puts the program's own functions under "C library and startup").
+   Release conformance takes over two hours on this machine: only dev
+   conformance, errors and selfhost were run for the 22 Dec merges.
+   Kernel math (22 Dec, `d1976b1`): `f32`/`f64` math methods inside
+   `@Kernel`. CUDA: `crates/dovy_codegen_gpu/math/math.c` (fdlibm in plain
+   arithmetic), compiled to `math.ll` by `math/generate.py` (rerun it after
+   editing math.c; needs clang with NVPTX), included in a kernel's IR only
+   for the functions it calls (`ptx::math_ir`, since `llc` keeps every
+   function). Metal: `precise::` plus `dovy_expm1/log1p/cbrt/erf/erfc` in
+   the MSL prelude. A C call is `FfiCall(thunk, pack)` in MIR: `flatten`
+   inlines a math thunk and turns its `Callee::Foreign` into `FStmt::Math`.
+   `f32.abs` now calls `fabsf` (it went through `f64`, which cost Metal).
+   `tests/gpu.rs` runs `tests/gpu/math_harness.c` against `run/gpu_math`
+   (4e-7 relative for f32, 1e-13 for f64). The interpreter refuses C calls,
+   so gpu_* programs fail `dovy interpret` (as on main). gpu row 36%,
+   5.4 at 80%.
+   Shared memory and `sync` (22 Dec): `thread.shared<T>(n)` and
+   `thread.sync()` (methods of `gpu.Thread`, which got a `cpuState`
+   field). CPU: the launcher (both compilers, `kernel::block_calls` /
+   `blockCallsOf`) sees `thread.sync()` / `thread.shared<` in the kernel's
+   text and calls `Device.runBlocks(name, threads, block, syncs, kernel)`,
+   which runs a block's threads as fibers meeting at `CpuBlock`'s barrier
+   when it syncs; `sync` reached through a helper fails on the CPU with a
+   message. GPU: `flatten` intercepts `Thread.sync`/`Thread.shared<T>` by
+   name (count must be a constant), skips `Poll` (calling something that
+   parks adds preemption points); PTX `addrspace(3)` globals and
+   `llvm.nvvm.barrier0`; MSL `threadgroup` arrays with
+   `msl::shared_arrays` tracking which pointer locals point into them.
+   `tests/gpu/shared_harness.c` runs blocks with POSIX threads and a real
+   barrier (`run/gpu_shared`). gpu row 44%, Phase 5 92%, overall 97.0.
+   Own kernels (22 Dec): `std/gpu/kernels.dovy` (`gpu.matmul`,
+   `softmaxRows`, `layerNormRows`; kernels declared in the gpu package
+   itself name its types without `__gpu.`, `gpu_prefix`/`gpuPrefixOf`),
+   `tests/gpu/own_harness.c` + `block_threads.h`. gpu row 50%, 5.4 81%,
+   overall 97.1.
+   Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
+   (attention next), vendor bindings;
+   then the MLIR backend row.
+19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
+   branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
+   Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
+   artifact, release >= 22; `dovy_pkg::manifest::JavaConfig`,
+   `Manifest.javaGroup`/`javaArtifact`/`javaRelease`). Design: no per-type C
+   code. `crates/dovy_cli/src/java.rs` = `compiler/src/driver/java.dovy`
+   reads the `@Export` functions and values and generates (1) a Dovy glue
+   file `<java>/<lib>.dovy` with a reader/writer per value and composite type
+   and, per function, `__javaBody<n>` plus the C wrapper
+   `@Export("dovy_java_<lib>_<n>") fun __java<n>(input: Ptr<u8>?, length: Int): Ptr<u8>?`
+   and `dovy_java_<lib>_free`; (2) the Java sources: `<Class>` (static
+   methods), a record per value, `<Class>Exception` (checked, `Err`),
+   `<Class>Failure` (unchecked), `<Class>Native` (loads the library, one
+   downcall handle per function, the wire reader `In`/writer `Out`, helpers
+   per composite type). The wire format and `__call` (copy in, run under
+   `catchFailure`, answer = length, status 0/1/2, payload, `malloc`ed) are
+   `std/javalib/javalib.dovy` (`Reader.getX`/`Writer.putX`; named `javalib`
+   so spec 15.5's future `import java` keeps its name). In a Java library
+   `@Export` goes to Java and only `__java*` functions to C:
+   `ProjectScope.java_module` (the layout's scope column is 2), checked in
+   `foreign.rs`/`foreign.dovy`. Build: `clib::build`, then `java::build_jar`
+   (`javac --release N`, the native library under
+   `META-INF/native/<target>/`, the pom in `META-INF/maven/`), at
+   `target/<profile>/java/<artifact>-<version>.jar` with the `.pom` beside
+   it. JDK: `DOVY_JAVA_HOME`, `JAVA_HOME`, else `javac` on the PATH, must
+   be 22+. The container's preinstalled JDK is 21; `openjdk-25-jdk-headless`
+   was installed with apt (`/usr/lib/jvm/java-25-openjdk-amd64`), and the
+   tests probe `/usr/lib/jvm` for a 22+ JDK and skip without one. Tests:
+   `tests/java.rs` (the shared library/program in `tests/javacommon/`),
+   `tests/selfhost_java.rs` (same unit files and layout, same Java sources
+   and pom, the Java program passes on dovyc's jar, dev and release),
+   `run/javalib_wire.dovy` (the exact bytes). The Java NATIVE template is
+   one text in both compilers (`%NAME%` placeholders; in Dovy a raw string
+   right after `r"""`, since the raw string keeps its line breaks).
+   Exported enums without payloads are Java enums (the ordinal as an `i32`
+   on the wire). On 20 Dec the coordinator moved this lane to Dovy-UI
+   (5.5) before the rest; this work is committed and merged as it stands.
+   22 Dec (the Android lane's session, `claude/compassionate-goldberg-6n6pn1`), in both
+   compilers: (a) JNI glue: `release` 17 to 21, or an Android target, makes `<Class>Native`
+   the `NATIVE_JNI` template (loading `lib<name>` then `lib<name>_jni`, from
+   `dovy.library.<artifact>`'s directory, the jar's cache directory, or `System.loadLibrary`
+   on Dalvik) plus the shared wire classes (`WIRE_START` splits the FFM template); the C
+   glue (`jni_glue`/`jniGlueOf`, one native `callNative(index, byte[], size)`) is built by
+   `jni_library`/`jniLibraryOf` with the target's C compiler beside the library
+   (`-l<name>`, rpath `$ORIGIN`/`@loader_path`) and put in the jar; Dovy code never sees a
+   JNIEnv (a Dovy export runs on a fiber of a pool thread). `tests/java.rs` runs it on the
+   oldest JDK (`jdk_from(17)`, JDK 21 here). (b) Exported `shared class`es (`Ty::Class`,
+   `Kind::{Constructor, Method, StaticOf, Drop}`): a `shared class __JavaHandles<C>` per
+   class in the glue, the Java class `AutoCloseable` with a `Cleaner` (`<Class>Native.Cleaning`),
+   drop functions after all others. Non-shared classes are refused (a shared table cannot
+   hold them), as are methods named close/handle/read/write. (c) Lists of `Int`, `i64`,
+   `i32`, `i16`, `f64`, `f32` have an array form (`java_methods`/`javaMethodsOf`), the same
+   wire, bulk copies in `In`/`Out`. (d) `dovy publish --maven` (`maven.rs` =
+   `driver/maven.dovy`; `--repository`, `--sign`, `--no-build`; `[lib.java] repository`;
+   `dovy_pkg::http` for GET/PUT; MD5 through `aws_lc_sys::MD5`, `crypto.legacy` in Dovy);
+   tests publish to a directory (gpg-signed too), to a local HTTP server in the test
+   (`javacommon::maven_server`), and compare both compilers' layouts. (e) A Kotlin caller:
+   `editors/gradle-android` `kotlinCallsADovyJavaLibrary` (release 17, JNI, JDK 21).
+   (f) `[lib.java] targets`: the build cross-builds each other target with itself and
+   `DOVY_JAVA_NATIVE_ONLY=1` (stops after the C library and JNI glue), `build_jar`/
+   `buildJavaJar` take `(target, files)` pairs; dovyc reads the target's runtime from
+   `<runtime>/<target>` (where `dovy build --target` extracts it, `.dovy-build/<t>/`).
+   Tested with linux-arm64 only where the dovy carries its runtime: build it with
+   `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and apt `gcc-aarch64-linux-gnu
+   libc6-dev-arm64-cross qemu-user` (the test runs the Arm library under qemu).
+   Row 30% -> 80%.
+   (g) Phase 8 "mobile library targets" row, 0% -> 20% (Phase 8 8% -> 11%, overall
+   97.2 of 126.2): an Android target in `[lib.java] targets` makes the classes JNI
+   everywhere and writes `<artifact>-<version>.aar` (`build_aar` / `buildJavaAar`:
+   classes.jar without META-INF/native, `jni/<abi>/`, AndroidManifest.xml minSdk 26,
+   R.txt, proguard.txt keep rule); the desktop natives stay in the jar. Every Java
+   library writes `java/kotlin/<pkg>/<Class>.kt` (`kotlin_interface` /
+   `kotlinInterfaceOf`): top-level functions with Kotlin types, `kotlin.Result`
+   for a `Result`, array forms. Tests: java.rs `..._writes_an_aar` and selfhost_java
+   (dovyc's AAR equal to dovy's) use `stand_in_ndk` in tests/javacommon (the system
+   clang against /usr/aarch64-linux-gnu, JDK's jni.h; links shared libraries only,
+   so nothing runs on Android) and need a dovy built with
+   `DOVY_RUNTIME_TARGETS=aarch64-linux-android,...`; the Gradle plugin's
+   KotlinInterfaceTest compiles the generated .kt and calls through it.
+   Owner-only / needs other hardware: the AAR on a real device or emulator (needs
+   dl.google.com for the NDK and SDK, still blocked here); the iOS .xcframework and
+   its Swift interface need a Mac (no Swift toolchain here: download.swift.org is
+   blocked too); C++ bindings are not started.
+   (h) Callbacks and ByteBuffer (row 80% -> 90%): a function-type parameter is
+   `Ty::Fn`/`J_FN` with interface `<Fun><Param>`; Java registers it per call in
+   `<Native>.Callbacks` (id table, `dispatch(long, byte[])`, rethrow of what it
+   threw); Dovy's closure calls `javalib.__callback(id, w)` through one C function
+   installed once by `dovy_java_<lib>_dispatch`: an FFM upcall stub (answer copied
+   to malloc) or the JNI glue's `dispatch_c` (AttachCurrentThreadAsDaemon). Needed
+   a checker fix in both compilers: a shared class field may hold a
+   `@Convention(C)` pointer (cfn looked up before check_shared; dovyc's
+   Collector.shareable). `Bytes` params get a `ByteBuffer` overload: direct ->
+   wire length -1 + address + length, Dovy reads via `pointerAt` (an address read
+   back from memory as a Ptr<u8>, no int->ptr intrinsic exists); JNI's address via
+   the glue's `bufferAddress`; `reachabilityFence` after the call.
+   The iOS .xcframework and its Swift interface are left for a Mac lane (no
+   Swift toolchain or Xcode here).
+   Left (recommended order): C++ bindings (Phase 8 row, `import cpp`, 15.6);
+   a callback calling its library again (untested: the carrier is inside a C
+   call); Maven Central's portal upload (a bundle POST, not PUTs); macOS/Windows
+   runs.
+
+18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
+   `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
+   the generator `compiler/src/driver/rustbridge_gen.rs` both compilers
+   embed and build with `rustc` into `target/<profile>/rust/gen`,
+   `std/rustbridge/rustbridge.dovy`, test `crates/dovy_cli/tests/selfhost_rust.rs`).
+   Roadmap: Phase 7 row 15.4 at 10% (its weight 13% also covers JavaScript
+   interop for `wasm32-web`). Done, the same in both compilers:
+   `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
+   `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
+   the installed release, or rustup's for now: see the decision of
+   2026-12-20); `dovy add --rust` / `rust:<crate>` (`cargo add` in a
+   scratch crate finds the version, the entry is written in a fixed key
+   order, the toolchain pinned, the graph resolved) and `dovy remove
+   --rust`; `Cargo.lock` kept as `rust` entries of `dovy.lock`; the
+   bridge crate in `target/<profile>/rust/bridge`, documented by rustdoc's
+   JSON (`RUSTC_BOOTSTRAP=1 cargo rustdoc -- -Z unstable-options
+   --output-format json`, format 57 with Rust 1.97), built with `cargo
+   rustc --release --locked -- --print native-static-libs`, then prelinked
+   to `rust/dovyrs.o` with only `dovyrs_*` global (`ld -r`, `objcopy`:
+   the bridge's std would clash with the runtime's `rust_eh_personality`);
+   plain functions over numbers to 64 bits, `isize`/`usize`, `bool`,
+   `char`, `&str`, `&String`, `String`, `()`, `Option`, `Result` (as
+   `Result<T, RustError>` with `Display` text and type); panics caught and
+   failing the fiber with message and place; a stamp so nothing reruns.
+   ABI: `dovyrs_<package>_<n>(params, ret: *mut i64) -> i32`, results in
+   8-byte slots, status 0/1 (Err: text at slots 0-1, type at 2-3)/2
+   (panic: message 0-1, place 2-3). Next, in order: structs and enums as
+   handles (a `RustValue`-like class with drop on release, `Copy` structs
+   as values) and methods; slices and `Vec`; maps; generic `RustError<E>`;
+   128-bit numbers; generics instantiated at their uses (needs the
+   checker's uses, 21.3); traits; closures; iterators as `Seq`; `async fn`;
+   bridging only the items used; the toolchain downloaded into `dovy`'s
+   cache (static.rust-lang.org components: rustc, cargo, rust-std per
+   target); build scripts in the 12.11 sandbox; macOS (`ld -r` with
+   `-exported_symbols_list`), Windows, WebAssembly and cross targets
+   (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
+   rust`. The older `import rust "serde"` line of the errors test
+   `c_import` became an `import java` line, as Rust is now imported.
+   State: paused on 20 Dec at this first slice, which is complete and
+   tested (selfhost_rust, the errors suite, the conformance programs that
+   use foreign imports). The lane moved to Dovy-AI (5.4) at the
+   coordinator's request; whoever takes 15.4 up again starts from "Next"
+   above.
+
+19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
+   the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the
+   coordinator's order: the Jupyter, XGBoost/LightGBM and Hugging
+   Face/ONNX rows of 5.4's bindings group to 100%, then the `gpu` row).
+   Stays out of the ml-gaps lane's files (MLIR backend, autodiff).
+   Done: `packages/xgboost` and `packages/lightgbm` (C APIs, typed
+   `Params` as in `python.*`, early stopping that keeps the trees up to
+   the best round, importances, save/load, the library's message on every
+   error) and `packages/onnxruntime` (the `OrtApi` table called through
+   fixed places of API version 17, no header; sessions from file or
+   bytes, ports, `f32`/`i64` feeds; `export.dovy` writes `ml` layers as
+   ONNX protobuf by hand: dense, activations, Conv2d, pools, BatchNorm2d,
+   LayerNorm, self-attention), workspace group `ml-native`; tests:
+   `build.rs` `the_native_data_science_packages_pass_their_tests` (5, 4
+   and 7 package tests, each skipped without its library) and
+   `models_trained_in_python_run_in_a_dovy_binary` (Python-trained models
+   served, same predictions). Jupyter: `dovy jupyter compose` (both
+   compilers) and completion/inspection through `dovy lsp` in the
+   kernel; `python.rs` `a_jupyter_client_runs_completes_and_inspects`
+   drives the installed kernel with jupyter_client. `std/ml` layers got
+   `pub` on a few constructor settings (kernel, stride, padding, epsilon,
+   heads, causal, exact) for the exporter.
+   Container setup these tests need (not in the image): the libraries
+   from the PyPI wheels copied to /usr/local/lib (`libxgboost.so` with
+   its bundled `libgomp-e985bcbb.so.1.0.0`, `lib_lightgbm.so`,
+   `libonnxruntime.so` symlinked from the onnxruntime Python package),
+   `ldconfig`; `pip install --break-system-packages scipy narwhals
+   ipykernel jupyter_client` and the xgboost/lightgbm wheels with
+   `--no-deps` for the Python-side tests.
+   Left: the Jupyter kernel's one running process between cells (needs
+   the JIT of `dovy repl`, 18.7: code loaded into a live process, in both
+   compilers); Hugging Face pipelines tested against a model with PyTorch
+   (download.pytorch.org and the Hub are not reachable from this
+   container).
+   `gpu` row, first slice (30%): `@Kernel` in both compilers
+   (`crates/dovy_hir/src/kernel.rs`, `compiler/src/hir/kernels.dovy`,
+   which write the same launcher text byte for byte: change both
+   together); the first parameter is `gpu.Thread`, and next to the
+   kernel come `launchName(..., on, threads, block = 0)` and the stubs
+   `__kernelPtx_name`/`__kernelMsl_name`, whose `@@dovy-kernel:...@@`
+   text `crates/dovy_cli/src/kernels.rs` replaces after lowering with
+   what the new crate `crates/dovy_codegen_gpu` writes (MIR flattened,
+   PTX through LLVM's NVPTX via `llc`/`clang`, Metal source directly;
+   `DOVY_EMIT_KERNELS=dir` dumps them). A kernel's file sees `gpu` as
+   `__gpu` (an implicit import, never reported unused). `std/gpu/gpu.dovy`:
+   devices, buffers, `GpuSlice`, `Args`, the CUDA driver through dlopen.
+   Prelude: `CLayout` (generic `Ptr<T>` access) and `annotation Kernel`.
+   Tests: `gpu_kernels` in the run and errors suites, in
+   `selfhost_lower`'s `WITH_IMPORTS`, and `crates/dovy_cli/tests/gpu.rs`
+   (ptxas, Metal as C++ against `tests/gpu/metal/metal_stdlib`, the GPU
+   form run on the CPU by `tests/gpu/harness.c` against the fallback, a
+   refused kernel; each check skipped without its tool). `ptxas` here
+   came from the pip wheel `nvidia-cuda-nvcc-cu12`
+   (`site-packages/nvidia/cuda_nvcc/bin/ptxas` copied to
+   /usr/local/bin). Decision row of 2026-12-20 in spec/decisions.md: PTX
+   through LLVM, not MLIR, since MLIR is the ml-gaps lane's.
+   Left in the row: the PTX/Metal code generation in dovyc (dovyc only
+   declares the launchers; its builds keep the placeholders), the Metal
+   launch (`Device.run` says it is not bound), several dimensions,
+   shared memory, `gpu.sync()`, atomics and `math` in kernels, Dovy's own
+   matrix-product, attention and normalization kernels, then cuBLAS,
+   cuDNN and Metal Performance Shaders bindings; moving the kernels onto
+   the MLIR path once the ml-gaps lane's backend can take them.
+   7.3 (the coordinator's order after the bindings: items 2, 3, 11, then
+   `assertThat`, spec 13.9, Aspects 13.6, items 5-10, then the rest of
+   `gpu`). Item 2 at 80% (21 Dec): `crates/dovy_runtime/src/counters.rs`
+   (per-worker `Worker::counters`, written with a load and a store by
+   their own thread only; `SHARED` atomics for other threads; text through
+   `__fs` op 80, `RUNTIME_STATS`, parsed by `std/runtime/runtime.dovy`).
+   The pool keeps `allocs[17]`/`frees[17]` at words 51 and 68, which the
+   inline alloc/free of both compilers' LLVM backends bump (mirror any
+   change in `compiler/src/codegen/llvm.dovy`: `selfhost_llvm` compares
+   the text). `sys::process_stats()` for Linux, macOS and Windows. Cost,
+   cachegrind instructions with `DOVY_THREADS=1` against the build before
+   it: binary_trees +2.0%, words +0.5%, append +0.3%, pipeline 0%,
+   channels -3% (the monitor's waiting path moved out of line). Left:
+   memory returned to the system, live arenas, foreign-call time, Atomic
+   retries, waits by kind, build profile and backend; the interpreter
+   answers op 80 with the build info only.
+   Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
+   and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
+   under the registry's lock) and `runtimePoints`/`renderPoints` in
+   `std/metrics`; `Server(metrics = true)` passes the flag to `Listening`,
+   whose `serve` adds `GET /metrics` (`metricsRoute`). Names follow
+   spec 20.10 (`dovy_cycle_collector_*`, `dovy_fibers{state}`,
+   `dovy_scheduler_run_queue{carrier}`, `dovy_lock_*`). Dashboard and
+   alert rules in `tools/monitoring/` (not loaded into a real Grafana or
+   Prometheus yet). Test `run/runtime_metrics`.
+   Item 11 at 40%: `bench` blocks compile like tests (`TestDecl.bench`,
+   `__test_K`) in both compilers; `dovy bench`/`dovyc bench` reuse the
+   test pipeline with `bench` set (release, jobs 1), the runner imports
+   `perf` and calls `perf.reportTo(true)`, prints `\x01bench K`, and each
+   `measure` prints a `\x01measure` line read back into a table
+   (`bench_table` in test.rs, `benchTable` in test.dovy). `std/perf`:
+   `measure`, `costOf`, `consume`, `assertNoAllocation`,
+   `assertMaxAllocations`, `memoryDelta`, over runtime op 81 (`COSTS`,
+   fixed-width counts so reading costs the same every time; "collect"
+   runs the cycle collector first; the interpreter answers zeros).
+   Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
+   test. Left: see the roadmap row.
+   Fluent assertions (Phase 7 row, 55%): `crates/dovy_hir/src/assertions.dovy`,
+   a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
+   `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
+   of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
+   cannot run in methods of generic types, so `assertThat` (a free
+   function) builds the field-by-field comparer (`__recurse`) as a
+   closure the subject carries; subjects made by checks compare by text.
+   `softly` uses a `ContextKey`. Test `run/assert_that`.
+   Your own annotations (13.9, Phase 7 row, 40% on 21 Dec), both compilers:
+   the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
+   `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
+   Method, Param}` in `check/reflect.rs`, dovyc `META_TRAIT/METHOD/PARAM`
+   in `check/reflect.dovy`). `apply(target: TypeDecl)` is `Act::Check` in
+   `wrap.rs` (`isCheck` in `wrap.dovy`): the block becomes a reflective
+   template `__dovy_check{n}<target>`, expanded per type by a generated
+   `__dovy_checked{n}_{adt}`; inside it `if`/`for` go comptime
+   (`in_check`), parameters read the use's argument thunks (`check_args`),
+   and `error`/`warning` report at the declaration (`decl_diagnostic`).
+   `quote { }` is the syntax kind QUOTE_EXPR (tokens kept verbatim); the
+   template engine is `crates/dovy_hir/src/quote.rs` /
+   `compiler/src/hir/quote.dovy`, run from `generate` before each check:
+   it evaluates the block's `let`s and `target.addMethod/addStaticMethod`
+   calls syntactically from the declaration as written, splices, parses
+   the result and calls `add_member`/`addMember`; those statements are
+   blanked out of the check template (`without_generation`). Generated
+   members are recorded in `hir.quoted`/`program.quoted` for
+   `dovy expand FILE` (`expansion` in lib.rs / quote.dovy; compared in
+   `selfhost_test`). Tests: `run/reflect_members`, `run/annotation_checks`,
+   `run/quote_methods`, `errors/reflection_members`,
+   `errors/annotation_checks`, `errors/quote_errors`.
+   `assertCompiles`/`assertCompileError`/`assertCompileWarning` (40% now)
+   are checker builtins (`check/compiles.rs`, `check/compiles.dovy`): the
+   snippet plus every top-level declaration of the test's package (no
+   tests, imports or `main`; files found through `cx.sources` and the
+   applies) is checked as one program with `check_view` / `collected` +
+   `Checker`, and the call becomes the prelude's
+   `__compileAssertion(ok, message)`. Tested by the `compiles` project of
+   `selfhost_test` (both compilers, same report).
+   Aspects (13.6, Phase 7 row at 35%): a use of a wrapping annotation
+   (declared `on Function`, with a Wrap apply) on a class or value is
+   allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
+   off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
+   "adt:ann" in dovyc); `@Unwrapped(A)` is read like `@Derive` into
+   `cx.unwrapped`. `generate` adds the type's uses to each chosen method
+   (`chosen_methods`) before the method's own, so they wrap outside.
+   `hir.wrappers`/`program.wrappers` feed `dovy explain wrappers FILE`.
+   Tests `run/type_wraps`, `errors/type_wraps`, `explain` in
+   `selfhost_test`. Next: objects and `extend` blocks, composed
+   annotations (`annotation Service = [A, B]` needs grammar), and
+   `call.receiver`/`call.proceedWith`/`target.declaringType`.
+   Note: `cargo test -p dovy_syntax` fails `spec_examples` on 11 examples
+   other lanes wrote for syntax not parsed yet (composed annotations,
+   object expressions, validation forms); not this lane's change.
+   Next in the row: `addNestedType` (a type must exist at declaration
+   time, as `builder_decl` does, so it needs an early syntactic pass),
+   `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),
+   `emitResource`, `finish`/`after`, `assertExpands`, generated code in
+   the language servers, `@Builder` on the API.
+
+20. **Performance lane** (cloud thread, 21 Dec; owner's ask: Dovy-AI was
+   slower than PyTorch, the goal is to be faster, then the rest of the
+   stack). Everything measured is in [bench/PERF.md](bench/PERF.md), one
+   entry per change with before/after figures and the tests run; read
+   its last entries first. Tools: `bench/ai/run.py` (whole suite, rewrites
+   `assets/bench/ai-*.svg`: `git checkout assets/bench` unless the charts
+   are wanted), `bench/ai/matmul/run.sh` (products by shape),
+   `bench/ai/memory/run.py`, PyTorch in `/opt/torchenv`, data in
+   `target/ai-data`, `DOVY_THREADS=1` for one thread; the machine is a
+   noisy 4-core VM, so old and new binaries are run alternately.
+   On main: LayerNorm and crossEntropy in one pass; `dovy_rt_parallel`
+   (spec 11.1), a loop whose indices idle carriers take with no task
+   (body: a top-level `@Convention(C)` function that must not park or
+   allocate; fixed-size groups so results do not depend on the carrier
+   count; the pattern is `layerNormRows` in `std/ml/ml.dovy` and
+   `gemmPart`/`elementPart` in `std/tensor/tensor.dovy`);
+   `Simd.loadPtr`/`storePtr`/`Ptr.prefetch` (spec 10.8, both compilers);
+   16-lane kernels; matrix products on pointers with packed operands,
+   level with MKL per core; products, GELU, softmax and the element-wise
+   helpers on the parallel loop; direct convolution (from the paused
+   convolution session, whose branch is fully merged); freed blocks of
+   64 KiB to 2 MiB kept by the allocator (`pool.rs`, 8 MiB at most:
+   larger budgets raise peak memory); `json.decode` straight into the
+   type with conformance `json_typed` comparing it with the tree reader;
+   `ConcurrentMap` on flat bins. Result on 21 Dec, 4 threads, ms, Dovy
+   against PyTorch: perceptron step 1.30 / 1.41, classifier step 2.9 /
+   4.6, transformer step 8.6 / 9.1 (the baseline was 2.44, 8.39, 26.2);
+   peak memory 60 / 157 / 43 MB against 785 / 789 / 798 (5 to 18 times
+   less, 12 on average; "28x" came from one run that does not
+   reproduce, see PERF.md).
+   Later the same day: library packages lowered on demand (builds of
+   ML programs twice as fast); `Simd` members always inlined; inference
+   kernels; fills, sums and `accumulate` on the parallel loop; the
+   allocator's kept blocks follow the program's peak (`kept_most` in
+   `pool.rs`); loop pullbacks start adjoints at their first
+   contribution and keep shapes instead of values, list gradients start
+   as `zerosView()` (both compilers, `diff.rs` and
+   `compiler/src/hir/diff.dovy`). Now: transformer step 7.5 / 9.1,
+   perceptron step 1.05 / 1.41, classifier step 2.4 / 4.6.
+   `bench/ai/large` is the public larger transformer through autodiff
+   (width 512, 4 blocks, 256 tokens, batch 8; its release build takes
+   1 min 40 s, 13 minutes before the loop pullbacks): Dovy 0.52-0.59 s
+   a step and 887 MB, against PyTorch 0.52-0.55 s and 1.5 GB (1.15 s
+   in the morning). Broadcast `x op y`, `x op scalar`, Adam's loops,
+   axis sums and copies of views are on the parallel loop
+   (`spreadInto`, `runsInto`, `gatherPart` in `tensor.dovy`); adjoints
+   first written in a branch start as `zerosView()`; `softmax(-1)` goes
+   back through `softmaxBackward`; the worker count is read once
+   (`threads_wanted`), which made one example as fast on four threads
+   as on one. Evening figures, Dovy / PyTorch, ms: perceptron step 0.9
+   / 1.41, batch 2.4 / 2.87, one 0.0204 / 0.023; classifier step 2.5 /
+   4.64; transformer step 7.5 / 9.14, one 0.39 / 0.455.
+   Full suite on main that evening: 543 of 544 conformance programs
+   (`tls.dovy` is a timing race under load, not from this lane),
+   self-host all passing once the `quote_methods` listing was fixed.
+   Left, by size of the measured gap: batch inference of the small
+   transformer (3.3-4.4 against 2.8 ms: per-core GELU and softmax, and
+   the head split/merge copies below the 64 Ki threshold); on the large
+   benchmark products are 61% (packing 9%) and equal-shape `x op y` of
+   the generated adjoints 8.6% (a LayerNorm written from operations has
+   no fused adjoint); callee pullbacks compute gradients `wrt` excludes
+   (design in PERF.md, last entries: variants written on demand in both
+   compilers; stake 1 to 2% and 68 MB on the large benchmark);
+   `Set` (1.96x its C reference) and
+   `List` (1.20x); then compiler speed, Dovy-UI, Dovy-Stream, HTTP,
+   none measured by this lane yet; the charts and
+   `bench/results` of the AI suite, the README and roadmap figures still
+   show 20 December. JSON does not read a `u64`. Old branches
+   `claude/peaceful-lovelace-nbwtw0-layernorm`, `-json`, `-cmap` on
+   origin are merged in substance and can be deleted.
+
+   **State 21 Dec 23:45 UTC (resumed after a pause).** On main: the
+   `tls.dovy` race fixed; `GroupNorm`/`SiLU` in one pass; called functions
+   skip the gradients `wrt` excludes (same-file callees; imports need the
+   import mapping to know `__vjp_<n>` names); GELU/erf lane loops inlined;
+   GRU and LSTM with one input product per sequence; `subtractedFrom`,
+   `dividing`, `concatenated` in vectors; the roadmap's PyTorch figures.
+   Full dev conformance on main at 3d3007a5: 546 programs, all passed.
+   New benchmarks: `bench/ai/image` (conv encoder/decoder), `bench/ai/seq`
+   (`seq`, and `seq_train` from the lane porting a multi-task model). That
+   lane's "4 to 5 times slower" was an old compiler without `--cpu native`;
+   measured again on main its updates take 6.33 s against PyTorch's 7.63 s
+   and 14.76 s against 14.60 s, half the memory. What is still behind
+   PyTorch: the small decoder at four threads (1.3 to 1.6 times: carriers
+   parking between many short parallel loops, passes around the products;
+   the product kernel itself is at parity on one thread), convolution
+   models (`image`: 1.4 times on one thread; strided and transposed
+   convolutions go through unfold/fold), batch inference of the small
+   transformer. In progress in the cloud container (local branches, lost
+   with it unless merged): `perf-inf` in `/home/user/dovy-ops` (bias inside
+   the product, attention heads without the copy, fewer parallel loops)
+   and `perf-conv` in `/home/user/dovy-merge` (strided and transposed
+   convolutions on the direct path). Not done: the self-host tests and the
+   release conformance suite in full after today's changes; the published
+   tables and charts (`bench/results`, README) still show 20 December.
+
+   **State 22 Dec 05:00 UTC.** `perf-inf` and `perf-conv` are merged. Since
+   then on main: the allocator returns large blocks without page faults
+   (`sys::tune_allocator`), the last panel of a product in narrower
+   registers, carriers that stay awake between parallel loops, softmax by
+   rows, stride-1 weight gradients in bands; then an `if` decided when an
+   instance is lowered (release builds of ML programs: 38 s to 23 s, half
+   the binary), and the allocator settings redone after they cost general
+   programs memory: mappings from 1 MiB, freed ones kept by size within
+   the peak, growing ones lengthened by `mremap` (`pool.rs`, `HUGE_FROM`;
+   check `bench/manifest.toml` programs' peak against a run with
+   `GLIBC_TUNABLES` set before changing it again). Quiet-machine tables are the dated files in
+   `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
+   child cloud session), which is now on the compiler's SIMD lowering
+   (`Simd.shuffle` with constant indices, `Mask.select`). The port's model:
+   5.45 s and 10.54 s an update against PyTorch's 7.63 s and 14.60 s, half
+   the memory. Still behind PyTorch: the larger transformer (1.12 times;
+   products with `k` of 2048, packing a transposed `a`, batches of small
+   products) and the small decoder on one thread (about 1.1 times). Every
+   entry, kept or not, is in `bench/PERF.md`. Not rerun since: the release
+   conformance suite in full; README tables. The self-host test takes 28
+   minutes here; `selfhost_lower` one.
+
+21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
+   `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
+   Done: targets `android-arm64`/`android-x64` in both compilers
+   (crates/dovy_cli targets.rs + toolchain.rs, compiler/src/driver
+   toolchain.dovy; NDK found via DOVY_ANDROID_NDK, ANDROID_NDK_HOME,
+   ANDROID_NDK_ROOT, the SDK's ndk/; API 26, `-z max-page-size=16384`,
+   `-ldl -lm -llog`); `os == "android"` in @When (both compilers, the
+   conditional_compilation .err lists it); the runtime builds for Bionic
+   (`__errno`, Linux constants under `any(linux, android)`; valgrind,
+   the fault handler and the TLS pool slot stay linux-only, and the LLVM
+   pool slot is off for Android in both codegens). A dovy that carries the
+   runtimes: `DOVY_RUNTIME_TARGETS=aarch64-linux-android,x86_64-linux-android`
+   (rustup targets of those names). Release builds carry them (22 Dec:
+   release.yml's Build step sets that variable and adds the rustup
+   targets on every runner, and the smoke test fails if `dovy targets`
+   says an Android runtime is not carried; +11 MB uncompressed).
+   SHELL DESIGN: a Dovy function C calls runs on a Dovy pool thread while
+   the caller waits, so a JNIEnv must never be used from Dovy (it crashed
+   HotSpot in GetDirectBufferAddress). `jni/dovyjni.c` holds the
+   Java_cc_dovy_ui_DovyNative_* natives, makes every JNI call on the Java
+   thread (direct buffer, ANativeWindow_fromSurface), dlopens the app's
+   library and calls `dovy_shell_*` (src/jni.dovy) with plain numbers and
+   pointers; it is built by the same NDK clang into libdovyjni.so (apk.sh,
+   the Gradle plugin; host-check.sh with cc). Java: DovyActivity
+   (meta-data cc.dovy.ui.lib, intent extra `dovy.env`), DovyView
+   (SurfaceView, Choreographer beats, insets, InputConnection,
+   AccessibilityNodeProvider). Notes go to the Dovy loop through the
+   `inbox` channel; Java reads published state from the `Mirror` shared
+   class (beat flags). The app exports `dovy_android_main`, run on a Java
+   thread "dovy-main". exitNow closes fds 1/2 and waits 300 ms so the log
+   pipe drains.
+   SHARED RENDERER CHANGE: ui/vulkan only: `vkCreateAndroidSurfaceKHR`,
+   VK_KHR_android_surface in the instance extensions, and
+   `Swapchain.android(...)` with `upright` (identity preTransform when
+   supported). Nothing in ui/core gpuframe, GpuBackend or the instance
+   layout changed.
+   TESTS (all pass in the container): `dovy test` in ui/shell-android (14);
+   `ui/shell-android/host-check.sh [dovy]` (JVM + glue + stand-in
+   libandroid: tap, IME compose/commit/delete, TalkBack nodes and click,
+   keys, surface lost and given, CPU fallback note, then the example's own
+   DOVY_UI_TEST=1 check to "passed"); `gradle test` in
+   editors/gradle-android (TestKit, offline, Gradle 8.14 in /opt);
+   `cargo test -p dovy_cli --test android` (NDK builds skip with a reason).
+   LEFT: a link with a real NDK and a run on an emulator or phone. The
+   NDK and SDK come from dl.google.com, which the Default cloud
+   environment's proxy refuses (maven.google.com, Maven Central work);
+   moving to the "dovy" environment and adding dl.google.com was asked and
+   left unanswered: left for the owner. No /dev/kvm here, so an emulator
+   needs another machine. With an SDK: `ui/shell-android/apk.sh` then
+   `emulator-check.sh`; the Gradle sample is
+   ui/examples/hello-android/android (AGP 8.13, untried). KOTLIN
+   INTERFACE (done 22 Dec): editors/gradle-android KotlinInterface.java
+   parses dovy's C header (target/<t>/<profile>/include/<name>.h), task
+   dovyKotlin writes build/dovy/kotlin/<pkg>/<Object>.kt, and each
+   dovyBuild<Abi> compiles the JNI glue into lib<name>_kt.so linked with
+   -l<name>. KotlinInterfaceTest compiles the Kotlin with
+   kotlin-compiler-embeddable and calls a host-built Dovy library when
+   DOVY names a dovy (`DOVY=$PWD/target/release/dovy gradle test`).
+   AAB AND PLAY SIGNING (done 22 Dec): the plugin builds per build type
+   (dovyBuild<Type><Abi>, build/dovy/<type>/jniLibs into
+   sourceSets.<type>, hooked on pre<Type>Build; debug dev, others
+   --release; `release = true` forces it); AGP's bundleRelease and its
+   signingConfig do the rest (sample: -PdovyUploadStore=...). apk.sh -b
+   (BUNDLETOOL jar) -k keystore (DOVY_ANDROID_KEY_ALIAS,
+   DOVY_ANDROID_STORE_PASS, DOVY_ANDROID_KEY_PASS); aab-check.py checks
+   layout, ELF machine, 16 KiB p_align, APK zip alignment, signature
+   (hostcheck/test_aab_check.py, 6 tests). bundletool and aapt2 come from
+   dl.google.com too (maven.google.com redirects there), so apk.sh -b is
+   untried here.
+   Also left: the iOS toolchain in the Dovy compiler (it never got one
+   either), the macOS shell's safe-area/keyboard facts.
+   FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
+   incremental` fails on main too (`DOVY_INCR_PROGRAM=inject_profiles`,
+   seed 7): after an edit renames `Failure` to `xFailure` in a return
+   type, the incremental check keeps `Report`/`Job` typed and misses the
+   two "`?` needs a value that may be null or a `Result`" errors the
+   check from scratch reports. Owner of the incremental checker: fix there.
+
+22. **Dovy-3D, a 3D library** (cloud thread, 22 Dec, branch
+   `claude/pensive-gates-xgo5zm`; `3d/`, roadmap row 7.6, 1 new unit in
+   Phase 7). Its own dependency, not std: `3d` is the package `dovy3d`
+   (no dependencies), `3d/ui` is `dovy3dui` (`Viewport3D`, depends on
+   `dovy3d` and `ui`, dev-dependency `uivulkan`), `3d/examples/viewer` a
+   model viewer (`dovy run -p viewer -- FILE`). Workspace group `3d`;
+   module `3d` may depend on `ui` (MODULE_DEPENDENCIES in build.rs, docs/03);
+   `cargo test -p dovy_cli --test build the_3d_packages` runs both suites.
+   Done: Mesh (colours, normals, uvs, materials, faceMaterials), Vec/Quat/
+   Mat4 (column-major)/Transform, Box3, Ritter sphere, centred/normalised,
+   normals, welded, simplify (vertex clustering, bisection on the grid);
+   PLY ascii/LE/BE read any layout, written in trimesh's layout; OBJ+MTL;
+   glTF/GLB (nodes, strips, fans, all accessor types, shared attributes
+   reused across primitives); STL; `load`/`save` by extension; CPU
+   rasterizer (`render`: near clipping, canonical-order edge functions so
+   shared edges have no cracks, depth buffer, Lambert and GGX PBR in linear
+   light, wireframe, points, supersampling); `project` (per-face shaded
+   triangles far to near, for vector/GPU renderers); `expectGolden`.
+   Dovy-UI gained, for the viewport and for anyone: `Modifier.onPointer`
+   (captured until release, local coordinates), `onWheel`, `onKey` (before
+   shortcuts), the `Canvas` component (`CanvasArea(bounds, scale, gpu)`),
+   and `Window.gpuDrawn`, set by `drawFrame` (Vulkan, D3D12) and the Metal
+   renderer's `present`; changing it forces a repaint. Tests: `3d` 39,
+   `3d/ui` 10 (goldens viewport-cpu/gpu, Vulkan on lavapipe vs the
+   reference rasterizer), ui/core 210. Files written by trimesh 5.2.6 are
+   in `3d/testdata`; Dovy's files were read back by trimesh (checked by
+   hand from a scratch venv, not in the suite). Viewer run under Xvfb with
+   `DOVY_UI_RENDERER=vulkan` (GPU path) and without (CPU); needs
+   libx11/libxi/libxtst/libxkbcommon/libwayland/libdbus dev packages to link.
+   Left: textures (MTL `map_Kd`, glTF images), a depth-buffered mesh pipeline
+   in the GPU back ends (now painter-sorted polygons, which mis-order
+   intersecting faces), the viewport on a Mac (Metal) and Windows.
+   REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
+   `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
+   was outside this session's GitHub scope, so it is not published yet.
+   `dovy3dui` cannot be published while it has `path` dependencies (as
+   ui/vulkan and the other ui sub-packages).
 
 ## Deploying dovy.cc
 
@@ -1258,10 +3562,59 @@ that compares their dumps.
   work that isn't committed (`site/newsletter.php`, `site/videos/`, pages that
   embed the video). A deploy from main deletes those from dovy.cc, so after
   one, re-upload them add-only until they are committed.
+- Sections with a page of their own (owner, 17 Dec: readable addresses for
+  SEO and sharing, no `page.html#section` links): `dovy-db.html`,
+  `dovy-cache.html`, `dovy-stream.html`, `dovy-ai.html`, `dovy-ui.html` (from
+  the sections of `ecosystem.html`, plus each product's guide list) and
+  `cross-platform.html`, `language.html`, `benchmarks.html`, `roadmap.html`, `get-started.html`, `why-dovy.html`,
+  `newsletter.html` (from the sections of `index.html`). They are generated
+  (`SECTION_PAGES` in `crates/dovy_cli/tests/tutorials.rs`): edit the section
+  in `index.html` or `ecosystem.html`, then bless. Old anchors redirect by a
+  small script in those two pages; the test
+  `no_page_links_to_a_section_that_has_its_own_page` rejects new links to them.
+- No Redis or Kafka comparison charts on dovy.cc (owner, 17 Dec: Dovy loses
+  those). The Dovy-Stream vs Kafka 4.4.0 chart was taken off `ecosystem.html`
+  and `dovy-stream.html`; its numbers stay in `bench/` and the docs' status
+  page. Don't put either back until Dovy is faster (owner, 17 Dec 21:22Z):
+  once a run shows Dovy-Stream beating Kafka (or Dovy-Cache beating Redis),
+  its chart returns on its own product page (`dovy-stream.html`,
+  `dovy-cache.html`) with only that product's benchmark, and the benchmark
+  page (`benchmarks.html`) shows every benchmark, these included.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 
 ## Releases and packages
+
+State on 2026-12-20 19:30 UTC: **the package registry is live.** Index
+`github.com/nassimus26/dovy-index` (public, from `registry/index-template`;
+its `check` and `pages` workflows pass; search page
+https://nassimus26.github.io/dovy-index/). It is the compiled-in default from
+main 56dd6c51 on (`DEFAULT_INDEX` in crates/dovy_pkg/src/registry.rs and
+compiler/src/driver/registry.dovy); a `dovy-lang` organization can take it
+over later by transfer (GitHub redirects). First entries, all 0.1.0, tagged
+`<dir>/v0.1.0` on 56dd6c51 of this repo: ui, postgres, mysql, sqlite, mongo,
+migrate, kafka, xgboost, lightgbm, onnxruntime, keystore_java (`dovycache`
+waits: path dependency on dovylua). To publish a new version of one: bump its
+`dovy.toml`, merge, tag `<dir>/vX.Y.Z`, push the tag, then from its folder
+`dovy publish --index <clone of dovy-index>`, `python3 tools/index.py check`,
+commit and push the index. Checked from an empty project: `dovy search`,
+`dovy add migrate` and `dovy add postgres` resolve and lock; building needs a
+toolchain from main (std/sql members added after 0.3.0). **Version 0.4.0 is
+bumped on main (96c700ac); `gh release create v0.4.0` was refused by the
+Mac's auto mode and is left to the owner**; notes as in the release flow
+below. After it: dispatch bump.yml and publish.yml as for 0.3.0.
+
+State on 2026-12-18 15:00 UTC: **v0.3.0** created (target 16dd099a, from the
+Mac). Its first release.yml run failed in both `musl` jobs: the smoke test ran
+`dovy-stream --help`, which v0.3.0's dovy-stream refuses ("unknown option").
+Fixed on main (40f44285: `--help` in dovy-stream, and the test accepts a
+refusal too), then release.yml was dispatched from main with `tag=v0.3.0`
+(run 50313431759): every job passed, the images are on ghcr.io (amd64 and
+arm64) and all four GHCR packages are public. Quay.io and Docker Hub are
+skipped until their secrets exist. `bump.yml` and `publish.yml` were
+dispatched for v0.3.0. **dovy-intellij.zip is not attached**: the Mac's
+auto-mode classifier refused `editors/release-intellij.sh`; run it from a
+worktree of the tag, then regenerate SHA256SUMS over all assets.
 
 State on 2026-12-16 21:00 UTC: **v0.2.0** created (target 67037b7c, from the
 Mac through Remote Control; notes in project file dovy/release/v0.2.0-notes.md).
@@ -1297,8 +3650,25 @@ has no shell function for that reason. Check it with `brew style` before pushing
 | Scoop (Windows) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` | `bucket/dovy.json` in dovy-packages |
 | winget (Windows) | `winget install NassimMoualek.Dovy` | manifests in dovy-packages `winget/`; **not yet submitted** to microsoft/winget-pkgs (needs a PR from the owner's account, then the optional `WINGET_TOKEN` secret automates updates with komac) |
 | Nix (macOS, Linux) | `nix profile install github:nassimus26/dovy-packages` | `flake.nix` + `nix/sources.json` in dovy-packages |
-| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` | release.yml `docker` job, `tools/packaging/Dockerfile` |
+| Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run`; also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-stream` | release.yml `musl` + `images` jobs, `tools/packaging/{Dockerfile,Dockerfile.alpine,server.Dockerfile,build-musl.sh}` |
 | By hand | archives on the release page | `.github/workflows/release.yml` |
+
+Container images (from 0.3.0; added 12-17): the `musl` job builds on
+rust:alpine (x64 and arm64 runners) a static `dovy` for musl
+(`dovy-linux-*-musl.tar.gz`) and the servers `dovy-db` (db/node, new on
+12-17), `dovy-cache`, `dovy-stream` as static programs
+(`*-linux-{x64,arm64}.tar.gz`, attached to the release); the `images` job
+packs them, without compiling, into `dovy` (Debian), `dovy:alpine` and the
+three servers on `scratch`, multi-arch, pushed to ghcr.io always, and to
+quay.io / docker.io when the secrets QUAY_USERNAME+QUAY_TOKEN /
+DOCKERHUB_USERNAME+DOCKERHUB_TOKEN exist (namespace variables
+QUAY_NAMESPACE / DOCKERHUB_NAMESPACE, default nassimus26). New GHCR
+packages start private: make each public in its package settings. The list
+of images is on dovy.cc Get started (#images) and in
+docs/24-tools-and-plugins.md "Container images". Locally, Alpine's apk
+mirrors are blocked in the cloud container: run build-musl.sh with
+DOVY_NO_APK=1 (rust:alpine already has gcc and musl-dev) and pass the
+proxy and its CA (CARGO_HTTP_CAINFO).
 
 All docs that list these: README Quick start, `docs/01-getting-started.md`
 section 1, `docs/24-tools-and-plugins.md` "Install the dovy command",
@@ -1376,3 +3746,12 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   than guess. Wine does not reproduce scheduler or socket timing.
 - Dovy gotchas found by lanes are collected in `docs/ai/dovy-essentials.md`.
   Add new ones there.
+- dovyc's version is ONE constant, `TOOLCHAIN_VERSION` in
+  `compiler/src/driver/bill.dovy` (`dovyc lsp`'s `serverInfo` and cbuild's
+  `BUILDER` cache key read it). Bump it with the workspace `version` in
+  Cargo.toml; `dovyc_version_is_the_workspace_version` (selfhost_unit)
+  fails otherwise. Fixed 19 Dec with the stale 0.2.0, the missing
+  `crypto.bcrypt` in `driver/stdlib.dovy`, and selfhost.rs's
+  `whole_projects`, which copies a project with a `../dovy/...` path
+  dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
+  as tutorials.rs does (no link in the repo).

@@ -1,0 +1,8 @@
+true
+early: ok true, measured 0
+node 0: ok true, problem '', peers measured 2, far 1
+node 1: ok true, problem '', peers measured 2, far 1
+node 2: ok false, problem 'clock-drift', peers measured 2, far 2
+true
+the drifting node holds the lease: false
+a node in range holds it: true

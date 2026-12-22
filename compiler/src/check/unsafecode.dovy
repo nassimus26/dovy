@@ -197,6 +197,14 @@ extend BodyCk {
         if t.kind == TypeKind.Error or self.crosses(t) {
             return
         }
+        // `T: CLayout`: each type `T` stands for crosses.
+        if t.kind == TypeKind.Param {
+            for b in program.params[t.id].bounds {
+                if b.id == self.preludeTrait("CLayout") {
+                    return
+                }
+            }
+        }
         let shown = self.show(t)
         self.error(at, "a `Ptr<$shown>` cannot be read or written: ${articled(shown)} has no C layout", help = "point to numbers, `Bool`, `Char`, other pointers or `@Layout(C)` values")
     }

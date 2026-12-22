@@ -1420,6 +1420,40 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
                 }
             }
         }
+        // The ambient values a function needs from its callers, as the
+        // compiler infers them (30.11), after its header.
+        var g = 0
+        while g < program.funcs.count {
+            let needs = ck.ambientRequires[g]
+            let at = g
+            g += 1
+            if needs == null or funcFile[at] != file or funcStart[at] < s or funcEnd[at] > e or funcEnd[at] > end {
+                continue
+            }
+            let decl = ancestorOf(tree, nodeAt(tree, funcStart[at], funcEnd[at]), [Kind.FUN_DECL])
+            if decl < 0 {
+                continue
+            }
+            var head = -1
+            for c in tree.nodes(decl) {
+                if tree.kinds[c] == Kind.PARAM_LIST or tree.kinds[c] == Kind.RET_TYPE {
+                    head = c
+                }
+            }
+            if head < 0 {
+                continue
+            }
+            var names = StringBuilder()
+            var k = 0
+            while k < needs.count {
+                if k > 0 {
+                    names.append(", ")
+                }
+                names.append("ambient<${needs[k].0}>")
+                k += 1
+            }
+            out.add((tree.ends[head], " needs ${names.build()}", true))
+        }
         let sorted = out.sortedWith { x, y -> if x.0 < y.0 then -1 else if x.0 > y.0 then 1 else 0 }
         var uniq: List<(Int, String, Bool)> = []
         for h in sorted {

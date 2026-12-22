@@ -12,10 +12,9 @@
 
 import net.{TcpListener, TcpStream, NetError}
 import net.tls.{TlsStream, TlsWriter, TlsServerConfig}
-import net.tls
-import crypto.{SigningKey, SignatureAlgorithm}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
+import encoding.binary
 
 // What a server is started with.
 pub value CacheOptions(
@@ -35,6 +34,16 @@ pub value CacheOptions(
     pub logs: String? = null,
     // In a cluster: this node joins one already running, as a new node.
     pub join: Bool = false,
+    // In a cluster: this node only keeps copies of groups, for reads after
+    // READONLY, as a Redis replica does; it never leads a group or votes,
+    // joins like `join`, and keeps no logs (it gets them from the leaders).
+    pub replicaOnly: Bool = false,
+    // In a cluster: the name Sentinel clients know it by. The cluster then
+    // keeps all its slots in one group (its leader is the primary, the
+    // other nodes its replicas), every node answers the SENTINEL commands
+    // and publishes `+switch-master` when the leader changes, and
+    // commands on keys of several slots run as on one server.
+    pub sentinelMaster: String? = null,
     // In a cluster: how long a node may be missing before its replicas
     // move to the live nodes.
     pub lostAfter: Duration = 10s,
@@ -48,7 +57,17 @@ pub value CacheOptions(
     // (0 picks a free one); null serves no TLS.
     pub tls: TlsServerConfig? = null,
     pub tlsPort: Int = 0,
+    // With `logs`: when a write reaches the disk, as Redis's `appendfsync`.
+    // "always": every write is synced on a majority of its replicas before
+    // it is answered. "everysec": written at once, synced every second, so
+    // a power cut of every replica at once loses at most the last second
+    // (a crash of the process or of a minority loses nothing: the other
+    // replicas hold it). "no": synced when the system flushes.
+    pub fsync: String = "always",
 )
+
+// Whether `v` names an fsync policy (`CacheOptions.fsync`).
+pub fun fsyncPolicy(v: String): Bool = v == "always" or v == "everysec" or v == "no"
 
 // Where the cluster's state is, once the node has joined it.
 internal shared class LinkCell() {
@@ -129,8 +148,8 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         _ = store.configure("maxmemory-policy", options.policy)
         store.addScripts(options.scripts)
         let server = CacheServer(listener, store, Hub(), options.host, options.password, tlsListener, options.tls)
-        let groups = if options.groups > 0 { options.groups } else { peers.count }
-        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery) {
+        let groups = if options.sentinelMaster != null { 1 } else if options.groups > 0 { options.groups } else { peers.filter { not it.learner }.count }
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, if options.replicaOnly { null } else { options.logs }, options.join or options.replicaOnly, options.lostAfter, options.snapshotEvery, options.fsync, options.sentinelMaster) {
             Ok(l) -> l
             Err(e) -> {
                 listener?.close()
@@ -151,6 +170,32 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         let h = server.hub
         s.every(100ms) {
             publishNotices(st, h)
+        }
+        // Sentinel clients follow a new primary by `+switch-master`.
+        let named = options.sentinelMaster
+        if named != null {
+            s.spawn {
+                var last = 0
+                while true {
+                    sleep(100ms)
+                    let g = link.slots.groups().first ?? continue
+                    let now = link.leaderOf(g)
+                    if now != 0 and now != last {
+                        if last != 0 {
+                            let (oh, op) = link.slots.addressOf(last) ?? ("?", 0)
+                            let (nh, np) = link.slots.addressOf(now) ?? ("?", 0)
+                            _ = publish(h, "+switch-master".bytes(), "$named $oh $op $nh $np".bytes(), false)
+                        }
+                        last = now
+                    }
+                }
+            }
+        }
+        // Messages PUBLISHed on other nodes, for this node's subscribers.
+        on.handle("cache.publish") { r ->
+            let n = binary.decode<PublishNotice>(r.payload).ok() ?? return Err("not a publish notice")
+            _ = publish(h, n.channel, n.message, false)
+            return Ok(Bytes.empty())
         }
         // Tell the cluster where clients reach this node.
         s.spawn {
@@ -243,6 +288,17 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
     }
 
     // Stops accepting, closes the connections, and waits for their fibers.
+    // Stops the node in order, for an upgrade or a reboot: in a cluster it
+    // first hands the groups it leads to other nodes (`CacheLink.handOff`),
+    // so clients move on at once instead of waiting for an election.
+    pub fun shutdown(limit: Duration = 5s) {
+        let l = link
+        if l != null {
+            _ = l.handOff(limit)
+        }
+        close()
+    }
+
     pub fun close() {
         if not open.close() {
             return
@@ -632,6 +688,8 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     var watched: List<Watched> = []
     var quitting = false
     var replyMode = 0
+    // The port a replica said it listens on (REPLCONF LISTENING-PORT).
+    var replicaPort = 0
     // Bytes the client sent while a blocking command waited.
     var early = Bytes.empty()
     let out = ByteBuffer()
@@ -682,7 +740,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                                     if more.count == 0 {
                                         break
                                     }
-                                    let spec = batchable(more) ?? break
+                                    let spec = batchSpec(more) ?? break
                                     batch.add(more)
                                     specs.add(spec)
                                     at = after
@@ -803,11 +861,37 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // The spec of a command that may run in a batch, or null.
     fun batchable(a: List<Bytes>): CommandSpec? {
-        if link != null or inMulti or subscriptions > 0 or not authenticated or tracker != null or not aclFree() or store.monitorFeed.active.load() > 0 {
+        if not batchOpen() {
             return null
         }
-        let spec = lookupCommand(a[0]) ?? return null
-        if isConnectionCommand(spec.name) or not arityOk(spec, a.count) or spec.blocking {
+        return batchSpec(a)
+    }
+
+    // The last command looked up: a pipeline mostly repeats one.
+    var lastWord = Bytes.empty()
+    var lastSpec: CommandSpec? = null
+
+    fun specOf(word: Bytes): CommandSpec? {
+        let known = lastSpec
+        if known != null and word == lastWord {
+            return known
+        }
+        let spec = lookupCommand(word)
+        if spec != null {
+            lastWord = word
+            lastSpec = spec
+        }
+        return spec
+    }
+
+    // Whether this connection's state lets plain commands run in a batch:
+    // read once per batch, not per command.
+    fun batchOpen(): Bool = link == null and not inMulti and subscriptions == 0 and authenticated and tracker == null and aclFree() and store.monitorFeed.active.load() == 0
+
+    // The spec of a plain command that may join a batch, once `batchOpen`.
+    fun batchSpec(a: List<Bytes>): CommandSpec? {
+        let spec = specOf(a[0]) ?? return null
+        if spec.connection or spec.blocking or not arityOk(spec, a.count) {
             return null
         }
         return spec
@@ -855,11 +939,22 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         return ClientInfo(id, address, name, db, lastCommand, libName, libVersion, userName, known?.laddr ?? "?", known?.born ?? nowMillis(), subscriptions > 0)
     }
 
+    // PUBLISH from this connection: to this node's subscribers, and in a
+    // cluster passed on to every other node's (SPUBLISH stays with its
+    // slot's node). The count is this node's receivers, as in Redis Cluster.
+    fun publishHere(channel: Bytes, message: Bytes, shard: Bool): Int {
+        let l = link
+        if l != null and not shard {
+            l.relayPublish(channel, message)
+        }
+        return publish(hub, channel, message, shard)
+    }
+
     internal fun handle(a: List<Bytes>): Reply {
         let cmd = text(a[0]).lower()
         let feed = store.monitorFeed
         let r = handleCommand(a, cmd)
-        if feed.active.load() > 0 and cmd != "monitor" and cmd != "auth" and not isError(r) {
+        if feed.active.load() > 0 and cmd != "monitor" and cmd != "auth" and not refusedBeforeRunning(r) {
             let spec = commandSpec(cmd)
             if spec != null and not spec.has("admin") {
                 feed.add(monitorLine(db, address, a))
@@ -880,6 +975,10 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     fun handleCommand(a: List<Bytes>, cmd: String): Reply {
         if not authenticated and cmd != "auth" and cmd != "hello" and cmd != "quit" and cmd != "reset" {
             return Reply.Error("NOAUTH Authentication required.")
+        }
+        let cl = link
+        if cmd == "info" and cl != null {
+            store.setCounted(cl.slots.groups().filter { cl.leads(it) }.map { cl.spaces.dbOf(it) })
         }
         let w = store.scriptWatch
         let since = w.started.load()
@@ -1016,8 +1115,45 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 if a.count < 2 {
                     return wrongArity("watch")
                 }
+                // In a cluster the keys must be served here, as for any
+                // command on them: else MOVED or CROSSSLOT.
+                let l = link
+                if l != null {
+                    match route(l, a.drop(1)) {
+                        Err(e) -> return e
+                        Ok(_) -> {}
+                    }
+                }
                 watched.addAll(store.watch(watchDb(a[1]), a.drop(1)))
                 OK
+            }
+            "migrate" -> migrate(a)
+            "psync" | "sync" -> feedReplica(cmd == "psync")
+            "replconf" -> {
+                if a.count >= 2 and word(a[1]) == "LISTENING-PORT" and a.count >= 3 {
+                    replicaPort = parseInt(a[2]) ?? 0
+                }
+                // A replica's ACK gets no answer.
+                if a.count >= 2 and word(a[1]) == "ACK" {
+                    replyMode = 2
+                }
+                OK
+            }
+            "wait" -> {
+                if link != null or a.count != 3 {
+                    return run(a, cmd)
+                }
+                let n = parseInt(a[1]) ?? return notInteger()
+                let ms = parseInt(a[2]) ?? return notInteger()
+                waitReplicas(n, ms)
+            }
+            "sentinel" -> sentinel(a)
+            "role" -> {
+                let l = link
+                if l == null {
+                    return run(a, cmd)
+                }
+                roleOf(l)
             }
             "unwatch" -> {
                 store.unwatch(watched)
@@ -1026,7 +1162,18 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
             "subscribe" -> subscribeAll(a, 0)
             "psubscribe" -> subscribeAll(a, 1)
-            "ssubscribe" -> subscribeAll(a, 2)
+            "ssubscribe" -> {
+                // A shard channel lives with its slot: its group's leader
+                // serves it, and the channels of one SSUBSCRIBE share a slot.
+                let l = link
+                if l != null and a.count > 1 {
+                    match route(l, a.drop(1)) {
+                        Err(e) -> return e
+                        Ok(_) -> {}
+                    }
+                }
+                subscribeAll(a, 2)
+            }
             "unsubscribe" -> unsubscribeAll(a, 0)
             "punsubscribe" -> unsubscribeAll(a, 1)
             "sunsubscribe" -> unsubscribeAll(a, 2)
@@ -1034,7 +1181,14 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 if a.count != 3 {
                     return wrongArity(cmd)
                 }
-                Reply.Integer(publish(hub, a[1], a[2], cmd == "spublish"))
+                let l = link
+                if l != null and cmd == "spublish" {
+                    match route(l, [a[1]]) {
+                        Err(e) -> return e
+                        Ok(_) -> {}
+                    }
+                }
+                Reply.Integer(publishHere(a[1], a[2], cmd == "spublish"))
             }
             "pubsub" -> pubsub(a)
             else -> run(a, cmd)
@@ -1073,18 +1227,26 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
         }
         let l = link
+        var results: List<Reply> = []
         if l != null {
             let r = clusterExec(l, forStore)
             endMulti()
-            return r
+            if publishes.isEmpty {
+                return r
+            }
+            results = match r {
+                Array(items) -> items
+                else -> return r
+            }
+        } else {
+            let (r, newDb) = store.exec(db, forStore, proto, watched, id, lua)
+            endMulti()
+            results = match r {
+                Array(items) -> items
+                else -> return r
+            }
+            db = newDb
         }
-        let (r, newDb) = store.exec(db, forStore, proto, watched, id, lua)
-        endMulti()
-        let results = match r {
-            Array(items) -> items
-            else -> return r
-        }
-        db = newDb
         var out: List<Reply> = []
         var p = 0
         for i in 0..<commands.count {
@@ -1093,7 +1255,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             } else {
                 let c = publishes[p]
                 p += 1
-                out.add(Reply.Integer(publish(hub, c[1], c[2], text(c[0]).lower() == "spublish")))
+                out.add(Reply.Integer(publishHere(c[1], c[2], text(c[0]).lower() == "spublish")))
             }
         }
         return Reply.Array(out)
@@ -1118,6 +1280,408 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         stopTracking()
         authenticated = defaultOpen()
         return Reply.Simple("RESET")
+    }
+
+    // MIGRATE host port key|"" db timeout [COPY] [REPLACE] [AUTH pass |
+    // AUTH2 user pass] [KEYS key...]: the keys are dumped here, restored
+    // on the other server, then deleted here unless COPY.
+    fun migrate(a: List<Bytes>): Reply {
+        if a.count < 6 {
+            return wrongArity("migrate")
+        }
+        let host = text(a[1])
+        let port = parseInt(a[2]) ?? return notInteger()
+        let destDb = parseInt(a[4]) ?? return notInteger()
+        _ = parseInt(a[5]) ?? return notInteger()
+        var copy = false
+        var replace = false
+        var auth: List<Bytes> = []
+        var keys: List<Bytes> = []
+        var i = 6
+        while i < a.count {
+            let w = word(a[i])
+            if w == "COPY" {
+                copy = true
+            } else if w == "REPLACE" {
+                replace = true
+            } else if w == "AUTH" and i + 1 < a.count {
+                auth = ["AUTH".bytes(), a[i + 1]]
+                i += 1
+            } else if w == "AUTH2" and i + 2 < a.count {
+                auth = ["AUTH".bytes(), a[i + 1], a[i + 2]]
+                i += 2
+            } else if w == "KEYS" {
+                if a[3].count != 0 {
+                    return err("When using MIGRATE KEYS option, the key argument must be set to the empty string")
+                }
+                keys = a.drop(i + 1)
+                break
+            } else {
+                return syntaxError()
+            }
+            i += 1
+        }
+        if keys.isEmpty {
+            if a[3].count == 0 {
+                return syntaxError()
+            }
+            keys = [a[3]]
+        }
+        let l = link
+        if l != null {
+            match route(l, keys) {
+                Err(e) -> return e
+                Ok(_) -> {}
+            }
+        }
+        // What to send: each key that exists, its TTL and its dump.
+        var found: List<(Bytes, Int, Bytes)> = []
+        for k in keys {
+            let dumped = run(["DUMP".bytes(), k], "dump")
+            match dumped {
+                Bulk(payload) -> {
+                    let ttl = match run(["PTTL".bytes(), k], "pttl") {
+                        Integer(n) -> if n > 0 { n } else { 0 }
+                        else -> 0
+                    }
+                    found.add((k, ttl, payload))
+                }
+                Error(_) -> return dumped
+                else -> {}
+            }
+        }
+        if found.isEmpty {
+            return Reply.Simple("NOKEY")
+        }
+        let c = TcpStream.connect(host, port).ok() ?? return Reply.Error("IOERR error or timeout connecting to the client")
+        var requests: List<List<Bytes>> = []
+        if not auth.isEmpty {
+            requests.add(auth)
+        }
+        requests.add(["SELECT".bytes(), "$destDb".bytes()])
+        for (k, ttl, payload) in found {
+            var r = ["RESTORE".bytes(), k, "$ttl".bytes(), payload]
+            if replace {
+                r.add("REPLACE".bytes())
+            }
+            requests.add(r)
+        }
+        var moved: List<Bytes> = []
+        for r in requests {
+            // A cluster node takes no SELECT: its one database is 0.
+            if word(r[0]) == "SELECT" and destDb == 0 {
+                continue
+            }
+            let got = exchange(c, requestBytes(r)) ?? {
+                c.close()
+                return Reply.Error("IOERR error or timeout reading to target instance")
+            }
+            match got {
+                Error(m) -> {
+                    c.close()
+                    if not copy and not moved.isEmpty {
+                        var del = ["DEL".bytes()]
+                        del.addAll(moved)
+                        _ = run(del, "del")
+                    }
+                    return Reply.Error("ERR Target instance replied with error: $m")
+                }
+                else -> {}
+            }
+            if word(r[0]) == "RESTORE" {
+                moved.add(r[1])
+            }
+        }
+        c.close()
+        if not copy {
+            var del = ["DEL".bytes()]
+            del.addAll(moved)
+            _ = run(del, "del")
+        }
+        return OK
+    }
+
+    // ROLE on a cluster node: a primary when it leads a group, listing the
+    // nodes that keep copies of its groups; else a replica of the leader of
+    // the first group it keeps.
+    fun roleOf(l: CacheLink): Reply {
+        var replicas: List<Reply> = []
+        var leads = false
+        for g in l.slots.groups() {
+            if l.leaderOf(g) != l.id {
+                continue
+            }
+            leads = true
+            var others = l.slots.replicasOf(g)
+            others.addAll(l.slots.readersOf(g))
+            for n in others {
+                if n == l.id {
+                    continue
+                }
+                let (h, p) = l.slots.addressOf(n) ?? continue
+                replicas.add(Reply.Array([bulkText(h), bulkText("$p"), bulkText("0")]))
+            }
+        }
+        if leads {
+            return Reply.Array([bulkText("master"), Reply.Integer(0), Reply.Array(replicas)])
+        }
+        for g in l.slots.groups() {
+            let leader = l.leaderOf(g)
+            if l.slots.keeps(g, l.id) and leader != 0 {
+                let (h, p) = l.slots.addressOf(leader) ?? continue
+                return Reply.Array([bulkText("slave"), bulkText(h), Reply.Integer(p), bulkText("connected"), Reply.Integer(0)])
+            }
+        }
+        return Reply.Array([bulkText("master"), Reply.Integer(0), Reply.Array([])])
+    }
+
+    // What Sentinel says of node `n`, as SENTINEL MASTER and REPLICAS list it.
+    fun sentinelState(l: CacheLink, n: Int, name: String, master: Bool, leader: Int): Reply {
+        let (h, p) = l.slots.addressOf(n) ?? ("?", 0)
+        var pairs = [
+            ("name", if master { name } else { "$h:$p" }),
+            ("ip", h),
+            ("port", "$p"),
+            ("runid", nodeName(n)),
+            ("flags", if master { "master" } else { "slave" }),
+            ("link-pending-commands", "0"),
+            ("link-refcount", "1"),
+            ("last-ping-sent", "0"),
+            ("last-ok-ping-reply", "0"),
+            ("last-ping-reply", "0"),
+            ("down-after-milliseconds", "${l.graceMs()}"),
+            ("info-refresh", "0"),
+            ("role-reported", if master { "master" } else { "slave" }),
+            ("role-reported-time", "0"),
+        ]
+        if master {
+            let voters = l.slots.replicasOf(l.slots.groups().first ?? 0)
+            pairs.addAll([
+                ("config-epoch", "0"),
+                ("num-slaves", "${sentinelReplicas(l, leader).count}"),
+                ("num-other-sentinels", "${max(0, l.slots.nodes().count - 1)}"),
+                ("quorum", "${voters.count / 2 + 1}"),
+                ("failover-timeout", "${l.graceMs()}"),
+                ("parallel-syncs", "1"),
+            ])
+        } else {
+            let (mh, mp) = l.slots.addressOf(leader) ?? ("?", 0)
+            pairs.addAll([
+                ("master-link-down-time", "0"),
+                ("master-link-status", "ok"),
+                ("master-host", mh),
+                ("master-port", "$mp"),
+                ("slave-priority", "100"),
+                ("slave-repl-offset", "0"),
+                ("replica-announced", "1"),
+            ])
+        }
+        return Reply.MapReply(pairs.map { (bulkText(it.0), bulkText(it.1)) })
+    }
+
+    // The nodes a Sentinel names as the primary's replicas.
+    fun sentinelReplicas(l: CacheLink, leader: Int): List<Int> {
+        let g = l.slots.groups().first ?? return []
+        var out: List<Int> = []
+        for n in l.slots.replicasOf(g) {
+            if n != leader {
+                out.add(n)
+            }
+        }
+        for n in l.slots.readersOf(g) {
+            if not out.contains(n) {
+                out.add(n)
+            }
+        }
+        return out
+    }
+
+    // The SENTINEL commands clients use to find the primary, answered by
+    // every node of a cluster started with a Sentinel name: the primary is
+    // the leader of its one group, which Raft replaces when it is lost.
+    fun sentinel(a: List<Bytes>): Reply {
+        if a.count < 2 {
+            return wrongArity("sentinel")
+        }
+        let sub = word(a[1])
+        if sub == "HELP" {
+            return bulks(["SENTINEL <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CKQUORUM <master-name>", "CONFIG GET <param>", "FAILOVER <master-name>", "FLUSHCONFIG", "GET-MASTER-ADDR-BY-NAME <master-name>", "INFO-CACHE <master-name>", "IS-MASTER-DOWN-BY-ADDR <ip> <port> <current-epoch> <runid>", "MASTER <master-name>", "MASTERS", "MYID", "REPLICAS <master-name>", "RESET <pattern>", "SENTINELS <master-name>", "SLAVES <master-name>", "HELP"].map { it.bytes() })
+        }
+        let l = link ?? return err("This node is not a Sentinel: start a cluster with --sentinel-master NAME")
+        let name = l.sentinel ?? return err("This node is not a Sentinel: start a cluster with --sentinel-master NAME")
+        let g = l.slots.groups().first ?? return Reply.Error("TRYAGAIN the cluster has no layout yet")
+        let leader = l.leaderOf(g)
+        // The subcommands on one master check its name.
+        let named = ["CKQUORUM", "FAILOVER", "GET-MASTER-ADDR-BY-NAME", "INFO-CACHE", "MASTER", "REPLICAS", "SLAVES", "SENTINELS"].contains(sub)
+        if named {
+            if a.count != 3 {
+                return wrongArity("sentinel|${sub.lower()}")
+            }
+            if text(a[2]) != name {
+                return if sub == "GET-MASTER-ADDR-BY-NAME" { Reply.NilArray } else { err("No such master with that name") }
+            }
+        }
+        match sub {
+            "GET-MASTER-ADDR-BY-NAME" -> {
+                let (h, p) = l.slots.addressOf(leader) ?? return Reply.NilArray
+                return Reply.Array([bulkText(h), bulkText("$p")])
+            }
+            "MASTERS" -> return Reply.Array([sentinelState(l, leader, name, true, leader)])
+            "MASTER" -> return sentinelState(l, leader, name, true, leader)
+            "REPLICAS" | "SLAVES" -> return Reply.Array(sentinelReplicas(l, leader).map { sentinelState(l, it, name, false, leader) })
+            "SENTINELS" -> {
+                var out: List<Reply> = []
+                for n in l.slots.nodes() {
+                    if n == l.id {
+                        continue
+                    }
+                    let (h, p) = l.slots.addressOf(n) ?? continue
+                    out.add(Reply.MapReply([
+                        (bulkText("name"), bulkText(nodeName(n))),
+                        (bulkText("ip"), bulkText(h)),
+                        (bulkText("port"), bulkText("$p")),
+                        (bulkText("runid"), bulkText(nodeName(n))),
+                        (bulkText("flags"), bulkText("sentinel")),
+                    ]))
+                }
+                return Reply.Array(out)
+            }
+            "CKQUORUM" -> {
+                let voters = l.slots.replicasOf(g)
+                let up = voters.filter { l.slots.addressOf(it) != null }.count
+                if leader == 0 {
+                    return Reply.Error("NOQUORUM the primary's group has no leader now")
+                }
+                return Reply.Simple("OK $up usable Sentinels. Quorum and failover authorization can be reached")
+            }
+            // A manual failover: the leadership goes to another voter.
+            "FAILOVER" -> {
+                for n in l.slots.replicasOf(g) {
+                    if n != leader {
+                        l.transferLeader(g, n)
+                        return OK
+                    }
+                }
+                return Reply.Error("NOGOODSLAVE No suitable replica to promote")
+            }
+            "MYID" -> return bulkText(nodeName(l.id))
+            "IS-MASTER-DOWN-BY-ADDR" -> {
+                if a.count != 6 {
+                    return wrongArity("sentinel|is-master-down-by-addr")
+                }
+                return Reply.Array([Reply.Integer(if leader == 0 { 1 } else { 0 }), bulkText("*"), Reply.Integer(0)])
+            }
+            "INFO-CACHE" -> return Reply.Array([])
+            "RESET" -> return Reply.Integer(if a.count == 3 and globMatch(a[2], name.bytes(), false) { 1 } else { 0 })
+            "FLUSHCONFIG" -> return OK
+            "CONFIG" -> {
+                if a.count >= 3 and word(a[2]) == "GET" {
+                    return Reply.MapReply([])
+                }
+                return OK
+            }
+            // The cluster is its own Sentinel: it watches no other primary.
+            "MONITOR" | "REMOVE" | "SET" -> return err("Dovy-Cache's Sentinel names its own cluster only, as '$name'; its settings are the cluster's")
+            "SIMULATE-FAILURE" | "DEBUG" -> return OK
+            "PENDING-SCRIPTS" -> return Reply.Array([])
+            else -> return err("unknown subcommand '${text(a[1])}'. Try SENTINEL HELP.")
+        }
+    }
+
+    // A stock Redis replica asks for the data (PSYNC, or SYNC from old
+    // ones): it gets an empty RDB file, then every key as commands that
+    // make it again, then the effect of every write, until it leaves. It
+    // acknowledges with REPLCONF ACK, which WAIT counts.
+    fun feedReplica(psync: Bool): Reply {
+        if link != null {
+            return err("PSYNC is served by a single Dovy-Cache server: a cluster's replicas are its nodes, or --replica-only nodes")
+        }
+        if inMulti {
+            return err("Replica can't interact with the keyspace")
+        }
+        _ = flush()
+        let host = address.split(":").first ?? "127.0.0.1"
+        let (snapshot, offset) = store.startFeed(id, "$host:$replicaPort")
+        let rdb = emptyRdb()
+        let head = ByteBuffer()
+        if psync {
+            head.addText("+FULLRESYNC ${store.replId} $offset\r\n")
+        }
+        head.addText("\$${rdb.count}\r\n")
+        head.addBytes(rdb)
+        head.addBytes(snapshot)
+        var alive = wire.write(head.toBytes())
+        let arrived = Channel<Bytes>(capacity = 1024)
+        let stream = tcp
+        let reader = async {
+            while true {
+                let got = stream.read(65536).ok() ?? Bytes.empty()
+                if not arrived.trySend(got) or got.count == 0 {
+                    break
+                }
+            }
+        }
+        var buf = Bytes.empty()
+        var lastPing = nowMillis()
+        while alive {
+            let more = store.takeFeed(id) ?? break
+            if more.count > 0 {
+                alive = wire.write(more)
+            }
+            while true {
+                let got = arrived.tryReceive() ?? break
+                if got.count == 0 {
+                    alive = false
+                    break
+                }
+                buf = buf + got
+            }
+            // REPLCONF ACK <offset> from the replica.
+            var at = 0
+            while true {
+                match parseRequest(buf, at) {
+                    Command(args, next) -> {
+                        at = next
+                        if args.count >= 3 and word(args[0]) == "REPLCONF" and word(args[1]) == "ACK" {
+                            store.ackFeed(id, parseInt(args[2]) ?? 0)
+                        }
+                    }
+                    else -> break
+                }
+            }
+            buf = buf.drop(at)
+            // As a Redis primary, a PING every 10 s keeps the link seen.
+            if nowMillis() - lastPing >= 10000 {
+                store.pingFeed()
+                lastPing = nowMillis()
+            }
+            if more.count == 0 {
+                sleep(2ms)
+            }
+        }
+        reader.cancel()
+        store.stopFeed(id)
+        quitting = true
+        replyMode = 2
+        return OK
+    }
+
+    // WAIT numreplicas timeout: how many replicas acknowledged every write
+    // made before it, waiting up to `ms` (0: for ever) for `n` of them.
+    fun waitReplicas(n: Int, ms: Int): Reply {
+        let target = store.replOffset
+        if store.ackedAt(target) >= n or store.replicaStates().0.isEmpty {
+            return Reply.Integer(store.ackedAt(target))
+        }
+        store.askAcks()
+        let deadline = if ms > 0 { nowMillis() + ms } else { nowMillis() + 365 * 86400000 }
+        while nowMillis() < deadline {
+            if store.ackedAt(target) >= n {
+                break
+            }
+            sleep(5ms)
+        }
+        return Reply.Integer(store.ackedAt(target))
     }
 
     fun subscribeAll(a: List<Bytes>, kind: Int): Reply {
@@ -1163,11 +1727,13 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "NUMPAT" -> return Reply.Integer(hub.patternCount)
             "NUMSUB" | "SHARDNUMSUB" -> {
                 let kind = if word(a[1]) == "NUMSUB" { 0 } else { 2 }
-                var pairs: List<(Reply, Reply)> = []
+                // A flat array in RESP3 too, as Redis answers.
+                var out: List<Reply> = []
                 for ch in a.drop(2) {
-                    pairs.add((Reply.Bulk(ch), Reply.Integer(hub.listeners(kind, ch))))
+                    out.add(Reply.Bulk(ch))
+                    out.add(Reply.Integer(hub.listeners(kind, ch)))
                 }
-                return Reply.MapReply(pairs)
+                return Reply.Array(out)
             }
             "HELP" -> return bulks(["PUBSUB <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CHANNELS [<pattern>]", "NUMPAT", "NUMSUB [<channel> ...]", "SHARDCHANNELS [<pattern>]", "SHARDNUMSUB [<shardchannel> ...]", "HELP"].map { it.bytes() })
             else -> return err("unknown subcommand '${text(a[1])}'. Try PUBSUB HELP.")
@@ -1906,7 +2472,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         }
         let slot = keySlot(keys[0])
         for k in keys {
-            if keySlot(k) != slot {
+            if keySlot(k) != slot and not l.single {
                 return Err(Reply.Error("CROSSSLOT Keys in request don't hash to the same slot"))
             }
         }
@@ -1989,7 +2555,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     fun keyless(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
         var dbs: List<Int> = []
         for g in l.slots.groups().sorted() {
-            if l.leads(g) or (readOnly and l.local.runs(g)) {
+            if l.leads(g) or ((readOnly or l.slots.isReader(l.id)) and l.local.runs(g)) {
                 dbs.add(l.spaces.dbOf(g))
             }
         }
@@ -2264,6 +2830,27 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Array(out)
             }
+            // The links to every other node: one each way, as Redis lists
+            // its cluster bus connections.
+            "LINKS" -> {
+                var out: List<Reply> = []
+                for n in l.slots.nodes() {
+                    if n == l.id {
+                        continue
+                    }
+                    for dir in ["to", "from"] {
+                        out.add(Reply.MapReply([
+                            (bulkText("direction"), bulkText(dir)),
+                            (bulkText("node"), bulkText(nodeName(n))),
+                            (bulkText("create-time"), Reply.Integer(0)),
+                            (bulkText("events"), bulkText(if dir == "to" { "rw" } else { "r" })),
+                            (bulkText("send-buffer-allocated"), Reply.Integer(0)),
+                            (bulkText("send-buffer-used"), Reply.Integer(0)),
+                        ]))
+                    }
+                }
+                return Reply.Array(out)
+            }
             "NODES" -> {
                 let text = StringBuilder()
                 for n in l.slots.nodes() {
@@ -2275,9 +2862,69 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                         }
                     }
                     let me = if n == l.id { "myself," } else { "" }
-                    text.append("${nodeName(n)} $host:$port@0 ${me}master - 0 0 1 connected ${ranges.join(" ")}".trim() + "\n")
+                    // A node that leads nothing is a replica of the first
+                    // group it keeps.
+                    var role = "master -"
+                    if ranges.isEmpty {
+                        for g in l.slots.groups() {
+                            let leader = l.leaderOf(g)
+                            if l.slots.keeps(g, n) and leader != 0 and leader != n {
+                                role = "slave ${nodeName(leader)}"
+                                break
+                            }
+                        }
+                    }
+                    text.append("${nodeName(n)} $host:$port@0 ${me}$role 0 0 1 connected ${ranges.join(" ")}".trim() + "\n")
                 }
                 return Reply.Verbatim("txt", text.build())
+            }
+            // Redis's manual resharding, as redis-cli --cluster and client
+            // tests drive it. A slot moves with its keys through the groups'
+            // logs (MOVESLOTS), so IMPORTING, MIGRATING and STABLE have
+            // nothing to prepare and only check their arguments; NODE moves
+            // the slot to a group the node leads, and is done when it
+            // returns (again with the same node: nothing to do).
+            "SETSLOT" -> {
+                if a.count < 4 {
+                    return wrongArity("cluster|setslot")
+                }
+                let slot = parseInt(a[2]) ?? return err("Invalid or out of range slot")
+                if slot < 0 or slot >= SLOTS {
+                    return err("Invalid or out of range slot")
+                }
+                let how = text(a[3]).upper()
+                if how == "STABLE" {
+                    return if a.count == 4 { OK } else { err("syntax error") }
+                }
+                if a.count != 5 or (how != "IMPORTING" and how != "MIGRATING" and how != "NODE") {
+                    return err("Invalid CLUSTER SETSLOT action or number of arguments. Try CLUSTER HELP")
+                }
+                let n = nodeArg(l, a[4]) ?? return err("I don't know about node ${text(a[4])}")
+                if how != "NODE" {
+                    return OK
+                }
+                if l.leaderOf(l.slots.groupOf(slot)) == n {
+                    return OK
+                }
+                for g in l.slots.groups() {
+                    if l.leaderOf(g) == n {
+                        let r = moveSlots(l, [slot], g)
+                        if isError(r) {
+                            return r
+                        }
+                        // Answer once the layout gives the slot to the group,
+                        // so the next command meets MOVED, as after Redis's.
+                        let deadline = nowMillis() + 30000
+                        while l.slots.groupOf(slot) != g {
+                            if nowMillis() > deadline {
+                                return Reply.Error("TRYAGAIN the slot is still moving")
+                            }
+                            sleep(10ms)
+                        }
+                        return OK
+                    }
+                }
+                return err("Node ${text(a[4])} leads no group to take the slot; try CLUSTER MOVESLOTS")
             }
             // Dovy-Cache's own: move slots to a group while clients keep
             // using them.
@@ -2333,7 +2980,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Array(out)
             }
-            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "GROUPS", "INFO", "KEYSLOT <key>", "MOVESLOTS <group> <slot> [<slot> ...]", "MOVESLOTSRANGE <group> <start> <end> [<start> <end> ...]", "MYID", "NODES", "REBALANCE", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
+            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "GROUPS", "INFO", "KEYSLOT <key>", "MOVESLOTS <group> <slot> [<slot> ...]", "MOVESLOTSRANGE <group> <start> <end> [<start> <end> ...]", "MYID", "NODES", "REBALANCE", "SETSLOT <slot> (IMPORTING <node-id>|MIGRATING <node-id>|STABLE|NODE <node-id>)", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
             else -> return err("unknown subcommand '${text(a[1])}'. Try CLUSTER HELP.")
         }
     }
@@ -2345,12 +2992,23 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         store.blockedAs(id, signal)
         // The socket is watched while the command waits: a client that
         // leaves ends the wait, and what it sends meanwhile is kept.
-        let arrived = Channel<Bytes>(capacity = 1)
+        // It keeps reading after the first bytes, as Redis keeps filling a
+        // blocked client's query buffer, so a client that pipelines more
+        // commands and then hangs up is still seen to leave. Nothing parks
+        // between a read and its `trySend`, so cancelling it loses nothing;
+        // it stops reading when the queue is full (the client is then
+        // left to wait).
+        let arrived = Channel<Bytes>(capacity = 1024)
         let stream = tcp
         let watcher = async {
-            let got = stream.read(65536).ok() ?? Bytes.empty()
-            _ = arrived.trySend(got)
-            _ = signal.trySend(true)
+            while true {
+                let got = stream.read(65536).ok() ?? Bytes.empty()
+                let kept = arrived.trySend(got)
+                _ = signal.trySend(true)
+                if got.count == 0 or not kept {
+                    break
+                }
+            }
         }
         var watching = true
         var result = empty
@@ -2360,17 +3018,22 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 result = r
                 break
             }
-            if watching {
-                let got = arrived.tryReceive()
-                if got != null {
+            var gone = false
+            while watching {
+                let got = arrived.tryReceive() ?? break
+                if got.count == 0 {
                     watching = false
-                    if got.count == 0 {
-                        store.removeWaiter(signal)
-                        quitting = true
-                        break
-                    }
-                    early = early + got
+                    gone = true
+                    break
                 }
+                early = early + got
+            }
+            if gone {
+                // As Redis frees a blocked client that hangs up: no answer.
+                store.removeWaiter(signal)
+                quitting = true
+                replyMode = 2
+                break
             }
             let how = store.unblockedHow(id)
             if how != 0 {
@@ -2390,8 +3053,12 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         store.blockedAs(id, null)
         if watching {
             watcher.cancel()
-            let got = arrived.tryReceive()
-            if got != null {
+            while true {
+                let got = arrived.tryReceive() ?? break
+                if got.count == 0 {
+                    quitting = true
+                    break
+                }
                 early = early + got
             }
         }
@@ -2400,8 +3067,8 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 }
 
 // The commands a connection answers itself rather than the store.
-fun isConnectionCommand(cmd: String): Bool = match cmd {
-    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
+internal fun isConnectionCommand(cmd: String): Bool = match cmd {
+    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "migrate" | "sentinel" | "role" | "psync" | "sync" | "replconf" | "wait" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
     "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
     else -> false
 }
@@ -2438,6 +3105,20 @@ fun nodeName(id: Int): String {
     }
     out.addAll(digits)
     return Bytes(out).decodeUtf8() ?? ""
+}
+
+// A node named as `nodeName` gives it, if the cluster has it.
+fun nodeArg(l: CacheLink, b: Bytes): Int? {
+    let t = text(b)
+    if t.byteCount != 40 {
+        return null
+    }
+    var v = 0
+    for c in t.lower().bytes() {
+        let d = if c >= 0x30 and c <= 0x39 { Int(c) - 0x30 } else if c >= 0x61 and c <= 0x66 { Int(c) - 0x61 + 10 } else { return null }
+        v = v * 16 + d
+    }
+    return if l.slots.nodes().contains(v) { v } else { null }
 }
 
 // A group named by its number or by its shard name (as `nodeName`).
@@ -2505,32 +3186,26 @@ fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
             out.add(n)
         }
     }
+    for n in l.slots.readersOf(g) {
+        if not out.contains(n) {
+            out.add(n)
+        }
+    }
     return out
 }
 
 // A TLS configuration from PEM text: the certificate chain, leaf first,
 // and its PKCS#8 private key (EC P-256 or P-384, RSA or Ed25519).
-pub fun tlsConfigFromPem(certificates: String, privateKey: String): Result<TlsServerConfig, String> {
-    let chain = tls.pemBlocks(certificates, "CERTIFICATE")
-    if chain.isEmpty {
-        return Err("no CERTIFICATE block in the certificate file")
+pub fun tlsConfigFromPem(certificates: String, privateKey: String): Result<TlsServerConfig, String> = TlsServerConfig.fromPem(certificates, privateKey)
+
+// An RDB file with no keys: the replica then gets the keys as commands.
+// Version 9 (Redis 5 and later read it); a zero checksum is not checked.
+fun emptyRdb(): Bytes {
+    let out = ByteBuffer()
+    out.addText("REDIS0009")
+    out.add(u8(255))
+    for _ in 0..<8 {
+        out.add(u8(0))
     }
-    let keys = tls.pemBlocks(privateKey, "PRIVATE KEY")
-    if keys.isEmpty {
-        return Err("no PRIVATE KEY block (PKCS#8) in the key file")
-    }
-    let der = keys[0]
-    let hex = der.hex()
-    let algorithm = match {
-        hex.contains("2a8648ce3d0201") and hex.contains("2b81040022") -> SignatureAlgorithm.EcdsaSha384
-        hex.contains("2a8648ce3d0201") -> SignatureAlgorithm.EcdsaSha256
-        hex.contains("2a864886f70d010101") or hex.contains("2a864886f70d01010a") -> SignatureAlgorithm.RsaPssSha256
-        hex.contains("06032b6570") -> SignatureAlgorithm.Ed25519
-        else -> return Err("the key is not EC, RSA or Ed25519")
-    }
-    let key = match SigningKey.fromDer(algorithm, der) {
-        Ok(k) -> k
-        Err(e) -> return Err(e.message)
-    }
-    return Ok(TlsServerConfig(chain, key))
+    return out.toBytes()
 }

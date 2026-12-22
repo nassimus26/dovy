@@ -252,6 +252,9 @@ pub(crate) struct Cx {
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
+    /// Checking code an annotation generated, or a declaration made for
+    /// it: style lints such as large tuples are not the program's.
+    pub in_generated_code: bool,
     /// The length of each file as written: what lies after it was
     /// generated, and draws no style lints.
     pub written: Vec<usize>,
@@ -278,6 +281,14 @@ pub(crate) struct Cx {
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
     /// The columns declared for each `@Soa` type, as `builders`.
     pub soas: Vec<(AdtId, AdtId, TextRange)>,
+    /// The handle type each `@View` function `F` declares, also named `F`
+    /// (chapter 30.2): by package and name until the function is declared,
+    /// then by the function, which holds the name in value positions.
+    pub view_types: HashMap<(usize, String), AdtId>,
+    /// Where the `@View` function that asked for a handle type writes its
+    /// name, by the handle type: its members take that place.
+    pub view_ats: HashMap<AdtId, TextRange>,
+    pub func_views: HashMap<FuncId, AdtId>,
     /// Functions of generated declarations, with the position their code
     /// takes.
     pub synthetic: HashMap<FuncId, TextRange>,
@@ -302,6 +313,18 @@ pub(crate) struct Cx {
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
     pub applies: Vec<crate::wrap::Apply>,
+    /// Each wrapping annotation written on a type, with the methods it
+    /// chooses (13.6).
+    pub type_wraps: HashMap<(AdtId, crate::AnnId), crate::wrap::Choice>,
+    /// The annotations `@Unwrapped` leaves out of each method.
+    pub unwrapped: HashMap<FuncId, Vec<crate::AnnId>>,
+    /// The functions made from the block of an `apply` that checks a type
+    /// (13.9): in their expansions, `if` and `for` on what reflection
+    /// gives are taken at compile time.
+    pub check_templates: std::collections::HashSet<FuncId>,
+    /// For each check and the type it checks, the annotation's parameters
+    /// and the functions computing the use's arguments.
+    pub check_args: HashMap<(FuncId, AdtId), Vec<(String, FuncId)>>,
     /// `comptime let` registries (13.6).
     pub registries: Vec<crate::wrap::RegistryDecl>,
 }
@@ -562,7 +585,7 @@ impl Cx {
             return None;
         }
         let generated = self.written.get(file).is_some_and(|&end| usize::from(range.start()) >= end);
-        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude && !generated {
+        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude && !generated && !self.in_generated_code {
             self.hir.warnings.push(crate::Diagnostic {
                 file,
                 range,
@@ -615,7 +638,13 @@ impl Cx {
             ),
             None => {
                 let why = self.pkgs.foreign.get(&pkg).and_then(|f| f.unbound.get(name));
-                let help = why.map(|w| format!("the header declares it, but it is not bound yet: {w} (chapter 15.2)"));
+                let help = why.map(|w| {
+                    if shown.starts_with("the Rust module") {
+                        format!("the crate declares it, but it is not bound yet: {w} (chapter 15.4)")
+                    } else {
+                        format!("the header declares it, but it is not bound yet: {w} (chapter 15.2)")
+                    }
+                });
                 self.error(file, range, format!("{shown} has no `{name}`"), help)
             }
         }
@@ -929,6 +958,11 @@ impl Cx {
                         }
                         let subst: Vec<(ParamId, Ty)> = generics.into_iter().zip(args).collect();
                         self.hir.subst(t, &subst)
+                    }
+                    // The handle type of a `@View` function (30.2).
+                    Some(Item::Func(f)) if self.func_views.contains_key(f) => {
+                        let id = self.func_views[f];
+                        self.hir.app(id, Vec::new())
                     }
                     Some(_) => {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
@@ -1626,6 +1660,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         }
         None => files,
     };
+    // `@Fused` functions call their kernel (chapter 27.6).
+    let fused = crate::fused::with_kernels(files);
+    let files: &[Parse] = match &fused {
+        Some((out, errors)) => {
+            generated_errors.extend(errors.iter().map(|(f, (r, m))| (*f, *r, m.clone())));
+            out
+        }
+        None => files,
+    };
     let mut cx = Cx {
         hir: Hir { tys, ..Hir::default() },
         incr: Default::default(),
@@ -1654,6 +1697,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
+        in_generated_code: false,
         written,
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
@@ -1664,6 +1708,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         adt_spans: HashMap::new(),
         builders: Vec::new(),
         soas: Vec::new(),
+        view_types: HashMap::new(),
+        view_ats: HashMap::new(),
+        func_views: HashMap::new(),
         synthetic: HashMap::new(),
         reflect: Default::default(),
         trait_extends: Vec::new(),
@@ -1681,6 +1728,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_outer: HashMap::new(),
         inherited,
         applies: Vec::new(),
+        type_wraps: HashMap::new(),
+        unwrapped: HashMap::new(),
+        check_templates: Default::default(),
+        check_args: HashMap::new(),
         registries: Vec::new(),
     };
     for (file, range, message) in generated_errors {
@@ -1737,6 +1788,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 VALUE_DECL => AdtKind::Value,
                 CLASS_DECL => AdtKind::Class,
                 ENUM_DECL => AdtKind::Enum,
+                FUN_DECL => {
+                    declare_view_type(&mut cx, file, &decl, &mut adts);
+                    continue;
+                }
                 _ => continue,
             };
             let Some(id) = declare_adt(&mut cx, file, &decl, kind) else { continue };
@@ -1830,12 +1885,30 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         }
                         continue;
                     }
-                    if !declare(&mut cx, file, &name, range) {
+                    let view = cx.view_types.get(&(cx.pkgs.pkg_of(file), name.clone())).copied();
+                    if view.is_none() && !declare(&mut cx, file, &name, range) {
                         continue;
                     }
                     if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None, false) {
                         annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Function);
                         cx.insert_item(file, name.clone(), Item::Func(id));
+                        if crate::kernel::is_kernel(&decl) {
+                            crate::kernel::expand(&mut cx, file, &decl, id);
+                        }
+                        crate::kernel::check_backend_only(&mut cx, file, &decl);
+                        if crate::kernel::is_op_part(&decl) {
+                            if decl
+                                .children()
+                                .filter(|n| n.kind() == ANNOTATION)
+                                .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Op"))
+                            {
+                                crate::kernel::expand_op(&mut cx, file, &decl, id);
+                            }
+                            crate::kernel::check_op_part(&mut cx, file, &decl);
+                        }
+                        if let Some(adt) = view {
+                            cx.func_views.insert(id, adt);
+                        }
                         let runner = cx.tests.as_ref().and_then(|t| t.runner);
                         let entry = match runner {
                             Some(r) => file == r && name == "__main",
@@ -1915,7 +1988,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 IMPORT => {}
                 // Test code is compiled only by `dovy test` (chapter 19.1).
                 TEST_DECL | BENCH_DECL if cx.tests.is_none() => {}
-                TEST_DECL => {
+                TEST_DECL | BENCH_DECL => {
                     test_decl(&mut cx, file, &decl, next_test);
                     next_test += 1;
                 }
@@ -1939,7 +2012,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         adt_members(&mut cx, adt);
         // The members of a generated type take the place of what asked
         // for it.
-        if let Some(&(_, _, at)) = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id) {
+        let asked = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id).map(|b| b.2);
+        if let Some(at) = asked.or_else(|| cx.view_ats.get(&adt.id).copied()) {
             for f in first..cx.hir.funcs.len() {
                 cx.synthetic.insert(FuncId(f as u32), at);
                 cx.hir.funcs[f].span.range = at;
@@ -1966,6 +2040,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             *slots.into_iter().nth(slot).unwrap() = Some(id);
         }
     }
+    if let Some(Item::Trait(id)) = cx.prelude_item("CLayout") {
+        cx.hir.c_layout_trait = Some(id);
+    }
     // `Ord.compare` has a body for primitives only: a type writes its own.
     if let Some(ord) = cx.hir.ord_trait
         && let Some(m) = cx.hir.traits[ord.0 as usize].members.first_mut()
@@ -1978,6 +2055,14 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     cx.hir.prelude_file = files.len().saturating_sub(1);
     if let Some(Item::Adt(id)) = &cx.prelude_item("Provider") {
         cx.hir.provider = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = &cx.prelude_item("__Indirect") {
+        cx.hir.indirect = Some(*id);
+    }
+    // A C function pointer is safe to share (chapter 15.3), which the
+    // check of shared classes needs to know before `foreign::collect`.
+    if let Some(Item::Adt(a)) = cx.prelude_item("CFunction") {
+        cx.hir.cfn = Some(a);
     }
     check_shared(&mut cx, &adts);
     cx.check_dyn();
@@ -2258,6 +2343,7 @@ fn builtin_result(cx: &mut Cx) {
         generics,
         impls: Vec::new(),
         shared: false,
+        trusted: false,
         open: false,
         parent: None,
         inherited: 0,
@@ -2428,6 +2514,217 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
     Some(id)
 }
 
+/// A `@View` function `F` declares a handle type `F` too (chapter 30.2),
+/// and so does a built-in component marked `@Component`:
+/// a class without fields, named in type positions (`byType<F>()`,
+/// `ref<F>()`) while `F` in a value position stays the function. It is
+/// declared with the types, so a signature may name it before the
+/// function is declared.
+fn declare_view_type(cx: &mut Cx, file: usize, decl: &SyntaxNode, adts: &mut Vec<AdtSyntax>) {
+    let view = decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
+        a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "View" || p.text() == "Component")
+    });
+    if !view || child(decl, RECEIVER).is_some() {
+        return;
+    }
+    let Some((name, range)) = name_of(decl) else { return };
+    if !declare(cx, file, &name, range) {
+        return;
+    }
+    let exposed = match exposed_of(decl) {
+        Some(e) => match e.members {
+            Ok(m) => m,
+            Err((range, message)) => {
+                cx.error(file, range, message, None);
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    let text = view_type_text(&name, &exposed);
+    let parse = dovy_syntax::parse(&text);
+    let Some(node) = parse.tree().decls().find(|d| d.kind() == CLASS_DECL) else { return };
+    let id = push_adt(cx, file, &node, AdtKind::Class, name.clone());
+    let pkg = cx.pkgs.pkg_of(file);
+    cx.pkgs.vis[pkg].entry(name.clone()).or_insert((vis_of(decl), file));
+    cx.insert_item(file, name.clone(), Item::Adt(id));
+    // The name the code of an `expose { }` block makes the handle by.
+    cx.insert_item(file, format!("__dovy_view_{name}"), Item::Adt(id));
+    cx.view_types.insert((pkg, name), id);
+    cx.view_ats.insert(id, range);
+    adts.push(AdtSyntax { id, file, node });
+}
+
+/// A member an `expose { }` block publishes (30.2): a function, with its
+/// parameters and result, or a value with its type.
+#[derive(Clone, Debug)]
+pub(crate) struct ExposedMember {
+    pub fun: bool,
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub ty: String,
+}
+
+/// The `expose { }` block of a component's body: the call, the block, and
+/// what it declares, or the first thing it may not hold.
+pub(crate) struct ExposeBlock {
+    pub call: SyntaxNode,
+    pub lambda: SyntaxNode,
+    pub members: Result<Vec<ExposedMember>, (TextRange, String)>,
+}
+
+/// The `expose { }` statement at the top of the body of `decl`, if any.
+pub(crate) fn exposed_of(decl: &SyntaxNode) -> Option<ExposeBlock> {
+    let block = child(&child(decl, FUN_BODY)?, BLOCK)?;
+    for stmt in block.children().filter(|n| n.kind() == EXPR_STMT) {
+        let Some(call) = child(&stmt, CALL_EXPR) else { continue };
+        let callee = child(&call, PATH_EXPR);
+        if callee.is_none_or(|c| c.text() != "expose") || child(&call, ARG_LIST).is_some() {
+            continue;
+        }
+        let Some(lambda) = child(&call, LAMBDA) else { continue };
+        let mut members = Vec::new();
+        let mut problem = None;
+        for m in lambda.children() {
+            match m.kind() {
+                FUN_DECL => {
+                    let Some((name, _)) = name_of(&m) else { continue };
+                    let mut params = Vec::new();
+                    for p in child(&m, PARAM_LIST)
+                        .map(|l| l.children().filter(|p| p.kind() == PARAM).collect::<Vec<_>>())
+                        .unwrap_or_default()
+                    {
+                        match (name_of(&p), written_type(&p)) {
+                            (Some((n, _)), Some(t)) => params.push((n, t.text().to_string())),
+                            _ => {
+                                problem = problem.or(Some((
+                                    p.text_range(),
+                                    "a parameter of an exposed function spells out its type".to_string(),
+                                )))
+                            }
+                        }
+                    }
+                    let ty = child(&m, RET_TYPE)
+                        .and_then(|r| r.children().find(|n| is_type_node(n.kind())))
+                        .map_or("Unit".to_string(), |t| t.text().to_string());
+                    members.push(ExposedMember { fun: true, name, params, ty });
+                }
+                LOCAL_DECL if token(&m, LET_KW).is_some() => {
+                    let name = child(&m, BIND_PAT).and_then(|b| name_of(&b)).map(|(n, _)| n);
+                    match (name, written_type(&m)) {
+                        (Some(n), Some(t)) => members.push(ExposedMember {
+                            fun: false,
+                            name: n,
+                            params: Vec::new(),
+                            ty: t.text().to_string(),
+                        }),
+                        _ => {
+                            problem = problem.or(Some((
+                                m.text_range(),
+                                "an exposed value is a `let` with a name and a written type: `let month: Int = ...`"
+                                    .to_string(),
+                            )))
+                        }
+                    }
+                }
+                _ => {
+                    problem = problem.or(Some((
+                        m.text_range(),
+                        "an `expose` block holds only functions and `let` values (30.2)".to_string(),
+                    )))
+                }
+            }
+        }
+        let members = match problem {
+            Some(p) => Err(p),
+            None => Ok(members),
+        };
+        return Some(ExposeBlock { call, lambda, members });
+    }
+    None
+}
+
+/// The text of the handle type of the component `name`: a class with a
+/// field for each exposed member and a method for each exposed function.
+pub(crate) fn view_type_text(name: &str, members: &[ExposedMember]) -> String {
+    let mut fields = Vec::new();
+    let mut methods = String::new();
+    for m in members {
+        if m.fun {
+            let types: Vec<&str> = m.params.iter().map(|(_, t)| t.as_str()).collect();
+            fields.push(format!("internal let __exposed_{}: ({}) -> {}", m.name, types.join(", "), m.ty));
+            let header: Vec<String> = m.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+            let names: Vec<&str> = m.params.iter().map(|(n, _)| n.as_str()).collect();
+            methods.push_str(&format!(
+                "    pub fun {}({}): {} = __exposed_{}({})\n",
+                m.name,
+                header.join(", "),
+                m.ty,
+                m.name,
+                names.join(", ")
+            ));
+        } else {
+            fields.push(format!("pub let {}: {}", m.name, m.ty));
+        }
+    }
+    let ctor = if fields.is_empty() { String::new() } else { format!("({})", fields.join(", ")) };
+    format!(
+        "class {name}{ctor} : ViewHandle, ViewType {{\n{methods}    static fun fromHandle(h: any ViewHandle): {name}? = h as? {name}\n}}\n"
+    )
+}
+
+/// The body of a component with an `expose { }` block, as the function
+/// `$body` checks it: the block's braces and keyword taken away, so what it
+/// declares is in the body's scope, and the handle made at the body's
+/// end. Everything keeps its place in the file.
+/// With a problem in the block, the block is left out whole, so that only
+/// the problem is reported.
+pub(crate) fn exposed_body(decl: &SyntaxNode, name: &str, e: &ExposeBlock) -> Option<String> {
+    let start = usize::from(decl.text_range().start());
+    let mut text: Vec<u8> = decl.text().to_string().into_bytes();
+    let mut blank = |r: TextRange| {
+        for b in &mut text[usize::from(r.start()) - start..usize::from(r.end()) - start] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    };
+    for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
+        blank(a.text_range());
+    }
+    let Ok(members) = &e.members else {
+        blank(e.call.text_range());
+        let mut out = " ".repeat(start);
+        out.push_str(std::str::from_utf8(&text).ok()?);
+        return Some(out);
+    };
+    blank(child(&e.call, PATH_EXPR)?.text_range());
+    blank(token(&e.lambda, L_BRACE)?.text_range());
+    blank(token(&e.lambda, R_BRACE)?.text_range());
+    let block = child(&child(decl, FUN_BODY)?, BLOCK)?;
+    let close = usize::from(token(&block, R_BRACE)?.text_range().start()) - start;
+    let args: Vec<String> = members
+        .iter()
+        .map(|m| {
+            if !m.fun {
+                return m.name.clone();
+            }
+            let names: Vec<&str> = m.params.iter().map(|(n, _)| n.as_str()).collect();
+            if names.is_empty() {
+                format!("{{ {}() }}", m.name)
+            } else {
+                format!("{{ {} -> {}({}) }}", names.join(", "), m.name, names.join(", "))
+            }
+        })
+        .collect();
+    let made = format!("__expose(__dovy_view_{name}({}))\n", args.join(", "));
+    let mut out = " ".repeat(start);
+    out.push_str(std::str::from_utf8(&text[..close]).ok()?);
+    out.push_str(&made);
+    out.push_str(std::str::from_utf8(&text[close..]).ok()?);
+    Some(out)
+}
+
 /// The types declared in the body of `decl`, the type `outer` (chapter
 /// 4.6), and theirs: each is named `Outer.Name`, and seen by its short
 /// name inside `outer`.
@@ -2516,6 +2813,7 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
         generics,
         impls: Vec::new(),
         shared: shared && kind == AdtKind::Class,
+        trusted: shared && kind == AdtKind::Class && cx.pkgs.pkg_of(file) == cx.pkgs.prelude,
         open: false,
         parent: None,
         inherited: 0,
@@ -4959,26 +5257,36 @@ fn is_taken(
     false
 }
 
-/// A value is stored inline, so it cannot contain itself.
+/// A value is stored inline, so it cannot contain itself. An enum can:
+/// a field of a variant whose type reaches the enum again, through values
+/// and enums stored inline (and nullable ones), is stored in a box
+/// (chapter 2.6), which breaks the cycle. So only a cycle of values,
+/// with no enum on the way, is an error.
 fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
-    fn visit(cx: &Cx, id: AdtId, target: AdtId, seen: &mut Vec<AdtId>) -> bool {
+    /// The value or enum a field's type stores inline, if any.
+    fn inline_adt(cx: &Cx, ty: Ty) -> Option<AdtId> {
+        let mut ty = ty;
+        while let Some(i) = cx.hir.inner(ty) {
+            ty = i;
+        }
+        let (inner, _) = cx.hir.adt_of(ty)?;
+        cx.hir.adts[inner.0 as usize].kind.is_value().then_some(inner)
+    }
+    /// Whether `id` reaches `target` through fields stored inline;
+    /// `through_enums` lets the walk go into enums' variants.
+    fn visit(cx: &Cx, id: AdtId, target: AdtId, through_enums: bool, seen: &mut Vec<AdtId>) -> bool {
         let def = &cx.hir.adts[id.0 as usize];
+        if def.kind == AdtKind::Enum && !through_enums && id != target {
+            return false;
+        }
         for f in def.fields.iter().chain(def.variants.iter().flat_map(|v| &v.fields)) {
-            // A nullable value is stored inline too.
-            let mut ty = f.ty;
-            while let Some(i) = cx.hir.inner(ty) {
-                ty = i;
-            }
-            if let Ty::Adt(inner) = ty {
-                if !cx.hir.adts[inner.0 as usize].kind.is_value() {
-                    continue;
-                }
+            if let Some(inner) = inline_adt(cx, f.ty) {
                 if inner == target {
                     return true;
                 }
                 if !seen.contains(&inner) {
                     seen.push(inner);
-                    if visit(cx, inner, target, seen) {
+                    if visit(cx, inner, target, through_enums, seen) {
                         return true;
                     }
                 }
@@ -4987,26 +5295,39 @@ fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
         false
     }
     for adt in adts {
-        let kind = cx.hir.adts[adt.id.0 as usize].kind;
-        if !kind.is_value() {
+        let def = &cx.hir.adts[adt.id.0 as usize];
+        if def.kind != AdtKind::Enum {
             continue;
         }
-        if visit(cx, adt.id, adt.id, &mut Vec::new()) {
+        let mut boxed = Vec::new();
+        for (vi, v) in def.variants.iter().enumerate() {
+            for (fi, f) in v.fields.iter().enumerate() {
+                if let Some(inner) = inline_adt(cx, f.ty)
+                    && (inner == adt.id || visit(cx, inner, adt.id, true, &mut vec![inner]))
+                {
+                    boxed.push((adt.id, vi, fi));
+                }
+            }
+        }
+        cx.hir.boxed_fields.extend(boxed);
+    }
+    for adt in adts {
+        let kind = cx.hir.adts[adt.id.0 as usize].kind;
+        if kind != AdtKind::Value {
+            continue;
+        }
+        if visit(cx, adt.id, adt.id, false, &mut Vec::new()) {
             let name = cx.hir.adts[adt.id.0 as usize].name.clone();
             let (_, range) = name_of(&adt.node).unwrap();
-            if kind == AdtKind::Enum {
-                cx.not_yet(adt.file, range, "a recursive enum");
-            } else {
-                cx.error(
-                    adt.file,
-                    range,
-                    format!("the value `{name}` contains itself, so it would have no size"),
-                    Some("a value is stored inline; hold the inner one in a class, a `Box` or a collection".into()),
-                );
-            }
+            cx.error(
+                adt.file,
+                range,
+                format!("the value `{name}` contains itself, so it would have no size"),
+                Some("a value is stored inline; hold the inner one in a class, a `Box` or a collection".into()),
+            );
             // Break the cycle so later passes terminate.
             let def = &mut cx.hir.adts[adt.id.0 as usize];
-            for f in def.fields.iter_mut().chain(def.variants.iter_mut().flat_map(|v| v.fields.iter_mut())) {
+            for f in def.fields.iter_mut() {
                 if matches!(f.ty, Ty::Adt(_) | Ty::Nullable(_)) {
                     f.ty = Ty::Error;
                 }

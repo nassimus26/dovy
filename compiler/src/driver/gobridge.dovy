@@ -1,0 +1,940 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import go "net/url"` (chapter 15.11), as crates/dovy_cli/src/gobridge.rs
+// does it: a Go package called through one C archive that the Go
+// toolchain builds for the whole program. The bridge is a Go module in
+// `target/<profile>/go/bridge` whose `go.mod` requires the modules of the
+// projects' `[go-dependencies]`; the bridge generator (`gobridge.go`, the
+// same file the Rust compiler builds, into `go/gen`) writes its
+// `//export` functions and a Dovy package of bindings per Go package, and
+// `go build -buildmode=c-archive` makes `libdovygo.a`, which is linked
+// into the program. Nothing runs again while `go/stamp` holds the same
+// inputs.
+
+import fs
+import os
+import toml
+import json.{JsonValue}
+
+const GO_GENERATOR: String = embed("gobridge.go")
+
+const GO_MACOS: Bool = Target.os() == "macos"
+
+// The Go release the bridge needs at least.
+const GO_MIN_MINOR: Int = 21
+
+// The modules' checksums, beside `dovy.toml`.
+internal const GO_SUM_FILE: String = "dovy-go.sum"
+
+// The `go.sum` text of the `go` entries of a lock file (`go_sum_of`).
+internal fun goSumOf(foreign: List<Foreign>): String {
+    var entries: List<Foreign> = []
+    for f in foreign {
+        if f.kind == "go" {
+            entries.add(f)
+        }
+    }
+    let sorted = entries.sortedWith { a, b ->
+        var c = compareBytes(a.name, b.name)
+        if c == 0 {
+            c = compareBytes(a.version ?? "", b.version ?? "")
+        }
+        c
+    }
+    var out = StringBuilder()
+    for f in sorted {
+        let v = f.version ?? ""
+        let h = f.sha256
+        if h != null {
+            out.append("${f.name} $v $h\n")
+        }
+        let m = f.gomod
+        if m != null {
+            out.append("${f.name} $v/go.mod $m\n")
+        }
+    }
+    return out.build()
+}
+
+// The `go` entries of a lock file for a `go.sum` text (`go_entries`).
+internal fun goEntries(sum: String): List<Foreign> {
+    var out: List<Foreign> = []
+    for line in sum.lines() {
+        let parts = line.split(" ").filter { it != "" }
+        if parts.count < 3 {
+            continue
+        }
+        let module = parts[0]
+        var version = parts[1]
+        let gomod = version.endsWith("/go.mod")
+        if gomod {
+            version = goStripEnd(version, "/go.mod")
+        }
+        var found: Foreign? = null
+        for f in out {
+            if f.name == module and f.version == version {
+                found = f
+            }
+        }
+        var entry = found
+        if entry == null {
+            let f = Foreign("go", module, "go")
+            f.version = version
+            out.add(f)
+            entry = f
+        }
+        let e = entry ?? continue
+        if gomod {
+            e.gomod = parts[2]
+        } else {
+            e.sha256 = parts[2]
+        }
+    }
+    return out
+}
+
+// The checksums of the project at `root`: the `go` entries of its lock
+// file, or an older `dovy-go.sum`.
+fun goSumsOf(root: String): String {
+    let lock = readLockOf(root) ?? ""
+    let sums = match parseForeign(lock) {
+        Ok(f) -> goSumOf(f)
+        Err(_) -> ""
+    }
+    return if sums == "" { fs.readText(joinPath(root, GO_SUM_FILE)).ok() ?? "" } else { sums }
+}
+
+// Keep the checksums Go recorded as the `go` entries of the lock file of
+// the project at `root`, the other entries as they are.
+fun goKeepSums(root: String, sum: String): Result<Unit, String> {
+    let old = readLockOf(root) ?? ""
+    var foreign: List<Foreign> = []
+    for f in parseForeign(old)? {
+        if f.kind != "go" {
+            foreign.add(f)
+        }
+    }
+    for f in goEntries(sum) {
+        foreign.add(f)
+    }
+    let new = writeLock(parseLock(old)?, writeForeign(foreign))
+    if new != old {
+        writeLockOf(root, new)?
+    }
+    let _ = fs.remove(joinPath(root, GO_SUM_FILE))
+    return Ok(Unit)
+}
+
+// `vendor/go` of the project at `root`, when `dovy vendor` wrote it.
+fun goVendored(root: String): String? {
+    if root == "" {
+        return null
+    }
+    let dir = joinPath(joinPath(root, "vendor"), "go")
+    return if isFile(joinPath(dir, "modules.txt")) { dir } else { null }
+}
+
+// Copy the tree `from` to `to`, which is emptied first.
+fun goCopyTree(from: String, to: String): Result<Unit, String> {
+    removeTree(to)
+    match fs.createDir(to, parents = true) {
+        Err(e) -> return Err("cannot create $to: ${e.message}")
+        else -> {}
+    }
+    let names = match fs.list(from) {
+        Ok(n) -> n
+        Err(e) -> return Err("cannot read $from: ${e.message}")
+    }
+    for name in names {
+        let src = joinPath(from, name)
+        let dst = joinPath(to, name)
+        if fs.isDirectory(src) {
+            goCopyTree(src, dst)?
+        } else {
+            let bytes = match fs.readBytes(src) {
+                Ok(b) -> b
+                Err(e) -> return Err("cannot read $src: ${e.message}")
+            }
+            match fs.writeBytes(dst, bytes) {
+                Err(e) -> return Err("cannot write $dst: ${e.message}")
+                else -> {}
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// Whether the project at `root` names Go modules to fetch: what `dovy
+// vendor` copies (`has_go_modules`).
+pub fun goHasModules(root: String): Result<Bool, String> {
+    let (_, deps) = goManifest(root)?
+    for (_, m) in deps {
+        if m.path == "" {
+            return Ok(true)
+        }
+    }
+    return Ok(false)
+}
+
+// `dovy vendor` for Go: the packages of the modules the bridge of the
+// unit's last build uses into `vendor/go` (`vendor`); what to say, or
+// null without Go.
+pub fun vendorGo(unit: BuildUnit): Result<String?, String> {
+    if unit.root == "" {
+        return Ok(null)
+    }
+    let bridge = joinPath(joinPath(unit.outDir, "go"), "bridge")
+    if not isFile(joinPath(bridge, "go.mod")) {
+        return Ok(null)
+    }
+    let go = goCommand()?
+    let out = joinPath(joinPath(unit.root, "vendor"), "go")
+    removeTree(out)
+    goRun(go, ["mod", "vendor", "-o", out], bridge, ["GOFLAGS": "-mod=mod", "GOTOOLCHAIN": "local"], "`go mod vendor`")?
+    let modules = fs.readText(joinPath(out, "modules.txt")).ok() ?? ""
+    var n = 0
+    for l in modules.lines() {
+        if l.startsWith("# ") {
+            n += 1
+        }
+    }
+    return Ok("Vendored $n Go module${if n == 1 then "" else "s"} into vendor/go")
+}
+
+// A module of `[go-dependencies]`: its version, or the directory of a
+// local module ("" for none).
+value GoModule(version: String, path: String)
+
+// `[go] instantiate` of the manifest in `dir`: the instances of generic Go
+// functions and types to bind, as `path.Name[T1, T2]`, maybe followed by
+// `as DovyName`.
+fun goInstantiations(dir: String): Result<List<String>, String> {
+    let path = joinPath(dir, "dovy.toml")
+    let text = fs.readText(path).ok() ?? return Ok([])
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok([])
+    let go = tableOf(memberOf(table, "go")) ?? return Ok([])
+    let list = memberOf(go, "instantiate") ?? return Ok([])
+    let bad = "$path: [go] instantiate must be a list of strings, like `[\"slices.Max[[]int]\"]`"
+    var out: List<String> = []
+    match list {
+        JsonValue.Array(items) -> {
+            for item in items {
+                out.add(stringOf(item) ?? return Err(bad))
+            }
+        }
+        else -> return Err(bad)
+    }
+    return Ok(out)
+}
+
+// `[go] version` of the manifest in `dir` ("" for none) and its
+// `[go-dependencies]` in key order.
+fun goManifest(dir: String): Result<(String, List<(String, GoModule)>), String> {
+    let path = joinPath(dir, "dovy.toml")
+    let text = fs.readText(path).ok() ?? return Ok(("", []))
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok(("", []))
+    var version = ""
+    let go = tableOf(memberOf(table, "go"))
+    if go != null {
+        version = stringOf(memberOf(go, "version")) ?? ""
+    }
+    var out: List<(String, GoModule)> = []
+    let deps = memberOf(table, "go-dependencies") ?? return Ok((version, out))
+    let t = tableOf(deps) ?? return Err("$path: [go-dependencies] must be a table, like `\"github.com/google/uuid\" = \"v1.6.0\"`")
+    for m in t {
+        let key = m.key
+        var module: GoModule? = null
+        match m.value {
+            JsonValue.Str(s) -> {
+                module = GoModule(s, "")
+            }
+            JsonValue.Object(members) -> {
+                let v = stringOf(memberOf(members, "version")) ?? ""
+                let p = stringOf(memberOf(members, "path"))
+                module = GoModule(v, if p == null then "" else joinPath(dir, p))
+            }
+            else -> return Err("$path: Go dependency `$key` must be a version (\"v1.6.0\") or a table with `version` or `path`")
+        }
+        let mo = module ?? return Err("$path: Go dependency `$key` needs a `version` or a `path`")
+        if mo.version == "" and mo.path == "" {
+            return Err("$path: Go dependency `$key` needs a `version` or a `path`")
+        }
+        out.add((key, mo))
+    }
+    out.sortBy { it.0 }
+    return Ok((version, out))
+}
+
+// The directory of the manifest nearest above `file`.
+fun goProjectOf(file: String): String? {
+    var dir = parentOf(file)
+    while dir != null {
+        let d = dir ?? ""
+        if isFile(joinPath(d, "dovy.toml")) {
+            return d
+        }
+        let up = parentOf(d)
+        if up == null or up == d {
+            return null
+        }
+        dir = up
+    }
+    return null
+}
+
+// Whether version `a` is above `b`, in Go's order of `vX.Y.Z[-pre]`.
+internal fun goNewer(a: String, b: String): Bool {
+    let ka = goVersionKey(a)
+    let kb = goVersionKey(b)
+    var i = 0
+    while i < ka.0.count or i < kb.0.count {
+        let x = if i < ka.0.count then ka.0[i] else 0
+        let y = if i < kb.0.count then kb.0[i] else 0
+        if x != y {
+            return x > y
+        }
+        i += 1
+    }
+    if ka.1 != kb.1 {
+        return ka.1
+    }
+    return ka.2 > kb.2
+}
+
+fun goVersionKey(v: String): (List<Int>, Bool, String) {
+    var s = v
+    if s.startsWith("v") {
+        s = s.drop(1)
+    }
+    let dash = s.__find("-", 0)
+    let core = if dash >= 0 then s.__slice(0, dash) else s
+    let pre = if dash >= 0 then s.__slice(dash + 1, s.byteCount) else ""
+    var nums: List<Int> = []
+    for n in core.split(".") {
+        nums.add(n.toInt() ?? 0)
+    }
+    return (nums, pre == "", pre)
+}
+
+// The `go` command: `DOVY_GO`, else `go` on the path or where its
+// installers put it.
+internal fun goCommand(): Result<String, String> {
+    let named = os.env("DOVY_GO")
+    if named != null and named != "" {
+        return Ok(named)
+    }
+    let exe = if WINDOWS then "go.exe" else "go"
+    let paths = os.env("PATH") ?? ""
+    for d in paths.split(if WINDOWS then ";" else ":") {
+        if d != "" and isFile(joinPath(d, exe)) {
+            return Ok(joinPath(d, exe))
+        }
+    }
+    var known = ["/usr/local/go/bin/go", "/opt/homebrew/bin/go", "/usr/lib/go/bin/go"]
+    let home = os.env("HOME")
+    if home != null {
+        known.add(joinPath(home, "go/bin/go"))
+        known.add(joinPath(home, "sdk/go/bin/go"))
+    }
+    if WINDOWS {
+        known.add("C:\\Program Files\\Go\\bin\\go.exe")
+    }
+    for k in known {
+        if isFile(k) {
+            return Ok(k)
+        }
+    }
+    let how = if GO_MACOS { "`brew install go`" } else if WINDOWS { "`winget install GoLang.Go`" } else { "`sudo apt install golang-go`, `sudo dnf install golang`, or the archive from https://go.dev/dl" }
+    return Err("`import go` needs the Go toolchain (1.$GO_MIN_MINOR or newer), which was not found; install it with $how, or name it with DOVY_GO")
+}
+
+// Go's names for the target's system and architecture.
+internal fun goTarget(triple: String): Result<(String, String), String> {
+    if triple.contains("musl") {
+        return Err("Go code cannot run in a program for `$triple`: Go's C archive starts by reading argc and argv, which musl does not pass to initializers (chapter 15.11); build for the glibc target instead")
+    }
+    var os = ""
+    if triple.contains("apple-darwin") {
+        os = "darwin"
+    } else if triple.contains("apple-ios") {
+        os = "ios"
+    } else if triple.contains("android") {
+        os = "android"
+    } else if triple.contains("linux") {
+        os = "linux"
+    } else if triple.contains("freebsd") {
+        os = "freebsd"
+    } else if triple.contains("windows") {
+        os = "windows"
+    } else {
+        return Err("Go does not build C archives for the target `$triple`")
+    }
+    let a = triple.split("-")[0]
+    let arch = match a {
+        "x86_64" -> "amd64"
+        "aarch64" -> "arm64"
+        "arm64" -> "arm64"
+        "riscv64" -> "riscv64"
+        "riscv64gc" -> "riscv64"
+        "i686" -> "386"
+        "i386" -> "386"
+        "powerpc64le" -> "ppc64le"
+        "s390x" -> "s390x"
+        else -> return Err("Go does not build C archives for the architecture `$a`")
+    }
+    return Ok((os, arch))
+}
+
+// What the program's Go code needs from the linker, after the archive.
+fun goSystemLibs(triple: String): List<String> {
+    if triple.contains("apple") {
+        return ["-framework", "CoreFoundation", "-framework", "Security", "-lresolv"]
+    }
+    if triple.contains("linux") or triple.contains("freebsd") {
+        return ["-lpthread", "-ldl", "-lm"]
+    }
+    return []
+}
+
+// FNV-1a of the text, for the stamp (the Rust compiler's `hash`).
+fun goHash(text: String): String {
+    var h: u64 = 0xcbf29ce484222325
+    var i = 0
+    while i < text.byteCount {
+        h = (h ^ u64(text.__byte(i))).wrappingMul(0x100000001b3)
+        i += 1
+    }
+    var out = StringBuilder()
+    var shift = 60
+    while shift >= 0 {
+        let d = Int((h >> u64(shift)) & 15)
+        out.append("0123456789abcdef".__slice(d, d + 1))
+        shift -= 4
+    }
+    return out.build()
+}
+
+// `s` without `prefix` at its start, when it is there.
+fun goStrip(s: String, prefix: String): String = if s.startsWith(prefix) then s.__slice(prefix.byteCount, s.byteCount) else s
+
+// `s` without `suffix` at its end, when it is there.
+fun goStripEnd(s: String, suffix: String): String = if s.endsWith(suffix) then s.__slice(0, s.byteCount - suffix.byteCount) else s
+
+// Each file under `dir` with its size and time, so that changing the Go
+// code of a local module builds the bridge again.
+fun goTreeState(dir: String, out: StringBuilder) {
+    let names = fs.list(dir).ok() ?? return
+    for name in names.sorted() {
+        if name.startsWith(".") {
+            continue
+        }
+        let p = joinPath(dir, name)
+        if fs.isDirectory(p) {
+            goTreeState(p, out)
+        } else {
+            let size = fs.size(p).ok() ?? 0
+            let time = fs.modified(p).ok() ?? 0
+            out.append("$p $size $time\n")
+        }
+    }
+}
+
+fun goRun(program: String, args: List<String>, dir: String, env: Map<String, String?>, what: String): Result<String, String> {
+    let out = match os.run(program, args, dir = dir, env = env) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $what: ${e.message}")
+    }
+    if not out.success {
+        let hint = if out.stderr.contains("requires go >=") { "\nhelp: pin a newer Go release with `[go] version = \"1.N.M\"` in dovy.toml (Go fetches it), or require an older version of the module" } else { "" }
+        return Err("$what failed:\n${out.stderr.trimEnd()}$hint")
+    }
+    return Ok(out.stdout)
+}
+
+fun goWriteIfChanged(path: String, text: String): Result<Unit, String> {
+    if (fs.readText(path).ok() ?? "\u{0}") == text {
+        return Ok(Unit)
+    }
+    return match fs.writeText(path, text) {
+        Ok(_) -> Ok(Unit)
+        Err(e) -> Err("cannot write $path: ${e.message}")
+    }
+}
+
+// A binding package for each Go package the unit's files import, and the
+// Go archive in the link (`add_bindings`).
+internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
+    var targets: List<String> = []
+    var scopes: List<Int> = []
+    var projects: List<String> = []
+    var first = -1
+    var i = 0
+    while i < unit.files.count {
+        let f = unit.files[i]
+        if f.generated or not f.text.contains("go") {
+            i += 1
+            continue
+        }
+        for imp in foreignImportsOf(scanText(unit, i), f.script) {
+            if imp.lang != "go" {
+                continue
+            }
+            if first < 0 {
+                first = i
+            }
+            if not targets.contains(imp.target) {
+                targets.add(imp.target)
+            }
+            let scope = if i < unit.fileScope.count then unit.fileScope[i] else -1
+            if not scopes.contains(scope) {
+                scopes.add(scope)
+            }
+            let project = goProjectOf(f.path) ?? (if unit.root != "" { unit.root } else { parentOf(f.path) ?? "." })
+            if not projects.contains(project) {
+                projects.add(project)
+            }
+        }
+        i += 1
+    }
+    if first < 0 {
+        return Ok(Unit)
+    }
+    let shown = shownOf(unit.files[first])
+    let triple = unit.target
+    if triple.contains("msvc") {
+        return Err("$shown: `import go`: Go code cannot be linked by link.exe yet: Go builds its C archive with MinGW's conventions (chapter 15.11)")
+    }
+    let (goos, goarch) = match goTarget(triple) {
+        Ok(t) -> t
+        Err(e) -> return Err("$shown: `import go`: $e")
+    }
+    let go = match goCommand() {
+        Ok(g) -> g
+        Err(e) -> return Err("$shown: `import go`: $e")
+    }
+
+    // The modules: the higher version when two projects require one; the
+    // root project's `[go] version` pins the toolchain.
+    var modules: Map<String, GoModule> = [:]
+    var pinned = ""
+    let root = if unit.root != "" { unit.root } else if projects.count > 0 { projects[0] } else { "" }
+    var ordered: List<String> = []
+    if root != "" {
+        ordered.add(root)
+    }
+    for p in projects {
+        if p != root {
+            ordered.add(p)
+        }
+    }
+    var n = 0
+    for dir in ordered {
+        let (version, deps) = match goManifest(dir) {
+            Ok(m) -> m
+            Err(e) -> return Err("$shown: `import go`: $e")
+        }
+        if n == 0 {
+            pinned = version
+        }
+        n += 1
+        for (key, m) in deps {
+            let old = modules[key]
+            if old == null {
+                modules[key] = m
+            } else if old.path != "" {
+                // A local module wins.
+            } else if m.path != "" or (m.version != "" and old.version != "" and goNewer(m.version, old.version)) {
+                modules[key] = m
+            }
+        }
+    }
+
+    let dir = joinPath(unit.outDir, "go")
+    let bridge = joinPath(dir, "bridge")
+    let genDir = joinPath(dir, "gen")
+    for d in [bridge] {
+        match fs.createDir(d, parents = true) {
+            Err(e) -> return Err("cannot create $d: ${e.message}")
+            else -> {}
+        }
+    }
+    // After `dovy vendor`, Go reads the modules from `vendor/go` only.
+    let vendor = goVendored(root)
+    var env: Map<String, String?> = ["CGO_ENABLED": "1", "GOFLAGS": if vendor != null { "-mod=vendor" } else { "-mod=mod" }]
+    if unit.offline {
+        // Only Go's module cache: a module not in it fails the build.
+        env["GOPROXY"] = "off"
+    }
+    env["GOTOOLCHAIN"] = if pinned == "" or pinned == "system" { "local" } else { "go${goStrip(pinned, "go")}" }
+    var targetEnv = env
+    targetEnv["GOOS"] = goos
+    targetEnv["GOARCH"] = goarch
+    let cross = triple != os.target()
+    if cross {
+        targetEnv["CC"] = "clang --target=$triple"
+    }
+    let version = match goRun(go, ["env", "GOVERSION"], bridge, env, "`go env GOVERSION`") {
+        Ok(v) -> v.trim()
+        Err(e) -> return Err("$shown: `import go`: $e")
+    }
+    let parts = goStrip(version, "go").split(".")
+    let minor = if parts.count > 1 then parts[1].toInt() ?? 0 else 0
+    if not version.startsWith("go1.") or minor < GO_MIN_MINOR {
+        return Err("$shown: `import go`: `import go` needs Go 1.$GO_MIN_MINOR or newer; $go is $version")
+    }
+
+    // The bridge module.
+    var gomod = StringBuilder()
+    gomod.append("module dovybridge\n\ngo 1.$GO_MIN_MINOR\n")
+    var local = StringBuilder()
+    var keys = modules.keys
+    keys.sort()
+    for key in keys {
+        let m = modules[key] ?? continue
+        if m.path != "" {
+            let p = canonical(m.path)
+            if not fs.isDirectory(p) {
+                return Err("$shown: `import go`: Go dependency `$key`: ${m.path}: No such file or directory (os error 2)")
+            }
+            var declared: String? = null
+            let modText = fs.readText(joinPath(p, "go.mod")).ok() ?? ""
+            for l in modText.split("\n") {
+                let t = l.trim()
+                if declared == null and t.startsWith("module ") {
+                    declared = goStripEnd(goStrip(t.drop(7).trim(), "\""), "\"")
+                }
+            }
+            let d = declared ?? return Err("$shown: `import go`: Go dependency `$key`: $p has no go.mod; create one with `go mod init $key` there")
+            if d != key {
+                return Err("$shown: `import go`: Go dependency `$key`: $p/go.mod declares the module `$d`")
+            }
+            gomod.append("require $key v0.0.0\nreplace $key => $p\n")
+            goTreeState(p, local)
+        } else {
+            gomod.append("require $key ${m.version}\n")
+        }
+    }
+    // A package outside Go's standard library comes from a module the
+    // manifest names, never from one Go would pick by itself.
+    for t in targets {
+        let firstElem = t.split("/")[0]
+        if firstElem.contains(".") {
+            var known = false
+            for k in keys {
+                if t == k or t.startsWith("$k/") {
+                    known = true
+                }
+            }
+            if not known {
+                return Err("$shown: `import go`: the Go package \"$t\" is not in a module of [go-dependencies]; add it with `dovy add --go $t`")
+            }
+        }
+    }
+    let gomodText = gomod.build()
+    let sums = if root != "" { goSumsOf(root) } else { "" }
+    var vendorState = "None"
+    if vendor != null {
+        let modulesText = fs.readText(joinPath(vendor, "modules.txt")).ok()
+        if modulesText != null {
+            vendorState = "Some(\"${goHash(modulesText)}\")"
+        }
+    }
+    var wanted: List<(String, String)> = []
+    for t in targets {
+        wanted.add((t, bindingPackage("go", t)))
+    }
+    wanted.sortBy { it.0 }
+    let archive = joinPath(dir, if goos == "windows" { "dovygo.lib" } else { "libdovygo.a" })
+    var shownWanted = StringBuilder()
+    shownWanted.append("[")
+    var k = 0
+    for (t, p) in wanted {
+        if k > 0 {
+            shownWanted.append(", ")
+        }
+        shownWanted.append("(\"$t\", \"$p\")")
+        k += 1
+    }
+    shownWanted.append("]")
+    let insts = if root == "" then [] else match goInstantiations(root) {
+        Ok(l) -> l
+        Err(e) -> return Err("$shown: `import go`: $e")
+    }
+    let stampText = "${goHash(GO_GENERATOR)}\n$version $goos $goarch $triple\n$gomodText\n${goHash(sums)}\n${local.build()}\n${shownWanted.build()}\n$vendorState\n$insts\n"
+    let stamp = joinPath(dir, "stamp")
+    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(archive)
+    for (_, p) in wanted {
+        if not isFile(joinPath(dir, "$p.dovy")) {
+            fresh = false
+        }
+    }
+    if not fresh {
+        let _ = fs.remove(stamp)
+        goWriteIfChanged(joinPath(bridge, "go.mod"), gomodText)?
+        goWriteIfChanged(joinPath(bridge, "go.sum"), sums)?
+        if vendor != null {
+            goCopyTree(vendor, joinPath(bridge, "vendor"))?
+        } else {
+            removeTree(joinPath(bridge, "vendor"))
+        }
+        // The generator, built for this machine.
+        let genExe = match goGenerator(go, genDir) {
+            Ok(g) -> g
+            Err(e) -> return Err("$shown: `import go`: $e")
+        }
+        var args = ["-out", dir]
+        for i in insts {
+            args.add("-inst")
+            args.add(i)
+        }
+        for (t, p) in wanted {
+            args.add("$t=$p")
+        }
+        var genRunEnv = targetEnv
+        let goDir = parentOf(go)
+        if goDir != null {
+            genRunEnv["PATH"] = "$goDir${if WINDOWS then ";" else ":"}${os.env("PATH") ?? ""}"
+        }
+        match goRun(genExe, args, bridge, genRunEnv, "the Go bridge generator") {
+            Err(e) -> return Err("$shown: `import go`: $e")
+            else -> {}
+        }
+        match goRun(go, ["build", "-buildmode=c-archive", "-trimpath", "-o", archive, "."], bridge, targetEnv, "`go build -buildmode=c-archive`") {
+            Err(e) -> return Err("$shown: `import go`: $e")
+            else -> {}
+        }
+        // The checksums Go recorded, kept in the lock file.
+        var sumsNow = sums
+        if root != "" {
+            let now = fs.readText(joinPath(bridge, "go.sum")).ok() ?? ""
+            if now != "" and (goSumOf(goEntries(now)) != sums or isFile(joinPath(root, GO_SUM_FILE))) {
+                match goKeepSums(root, now) {
+                    Err(e) -> return Err("$shown: `import go`: $e")
+                    else -> {}
+                }
+            }
+            sumsNow = goSumsOf(root)
+        }
+        let _ = fs.writeText(stamp, stampText.replace(goHash(sums), goHash(sumsNow)))
+    }
+
+    // Every scope that imports from Go sees every binding: a binding's
+    // signatures name the classes of the others.
+    for (t, package) in wanted {
+        let path = joinPath(dir, "$package.dovy")
+        let text = match fs.readText(path) {
+            Ok(x) -> x
+            Err(e) -> return Err("cannot read $path: ${e.message}")
+        }
+        for scope in scopes {
+            var full = package
+            if scope >= 0 and scope < unit.scopes.count and unit.scopes[scope].prefix != "" {
+                full = "${unit.scopes[scope].prefix}.$package"
+            }
+            let file = SourceFile(path, text, full)
+            file.generated = true
+            file.display = "<go \"$t\">"
+            unit.files.add(file)
+            if scope >= 0 {
+                unit.fileScope.add(scope)
+            }
+        }
+    }
+    unit.cLibs.link.add(archive)
+    for l in goSystemLibs(triple) {
+        unit.cLibs.link.add(l)
+    }
+    return Ok(Unit)
+}
+
+// ------------------------------------------------------------ dovyc add --go
+
+// `dovyc add --go` (`add_go` of deps.rs): the module of the package named,
+// at the version asked for or its newest, into `[go-dependencies]`.
+pub fun addGoDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    var key = ""
+    var value = ""
+    var shown = ""
+    let p = a.path
+    if p != null {
+        let modText = fs.readText(joinPath(joinPath(root, p), "go.mod")).ok() ?? return Err("$p has no go.mod; create one there with `go mod init <module path>`")
+        var module: String? = null
+        for l in modText.split("\n") {
+            let t = l.trim()
+            if module == null and t.startsWith("module ") {
+                module = goStripEnd(goStrip(t.drop(7).trim(), "\""), "\"")
+            }
+        }
+        key = module ?? return Err("$p/go.mod names no module")
+        value = "{ path = ${tomlString(p)} }"
+        shown = p
+    } else {
+        let spec = a.repo ?? return Err("name a Go package, such as `dovy add --go github.com/google/uuid`, or give --path")
+        let at = spec.__find("@", 0)
+        let path = if at >= 0 then spec.__slice(0, at) else spec
+        let asked: String? = if at >= 0 then spec.__slice(at + 1, spec.byteCount) else null
+        if not path.split("/")[0].contains(".") {
+            return Err("\"$path\" is in Go's standard library, which needs no dependency: `import go \"$path\"`")
+        }
+        if offline and asked == null {
+            return Err("finding the newest version needs the network; give one, like `@v1.6.0`")
+        }
+        let (m, v) = goModuleOf(path, asked ?? "latest")?
+        key = m
+        value = tomlString(v)
+        shown = v
+    }
+    if manifestHas(text, "go-dependencies", key)? {
+        return Err("`$key` is already a Go dependency; remove it first with `dovy remove --go $key`")
+    }
+    let edited = manifestWith(text, "go-dependencies", tomlString(key), value)?
+    match fs.writeText(tomlPath, edited) {
+        Err(e) -> return Err("cannot write dovy.toml: ${e.message}")
+        else -> {}
+    }
+    var use = key
+    let r = a.repo
+    if r != null {
+        let at = r.__find("@", 0)
+        use = if at >= 0 then r.__slice(0, at) else r
+    }
+    return Ok("Added go $key $shown\n  use  import go \"$use\"")
+}
+
+// The module that holds the Go package `path`, and its version for the
+// query `version`, as `go list -m` resolves them (`go_module_of`).
+fun goModuleOf(path: String, version: String): Result<(String, String), String> {
+    let go = goCommand()?
+    // An empty directory: `go list -m` reads no module there.
+    let tmp = joinPath(os.tempDir(), "dovyc-go-add")
+    let _ = fs.createDir(tmp, parents = true)
+    var candidate = path
+    var lastErr = ""
+    while true {
+        let out = match os.run(go, ["list", "-m", "-f", "{{.Path}} {{.Version}}", "$candidate@$version"], dir = tmp, env = ["GO111MODULE": "on", "GOFLAGS": "-mod=mod"]) {
+            Ok(o) -> o
+            Err(e) -> return Err("cannot run go: ${e.message}")
+        }
+        if out.success {
+            let parts = out.stdout.trim().split(" ")
+            if parts.count < 2 {
+                return Err("go list gave no version for $candidate")
+            }
+            return Ok((parts[0], parts[1]))
+        }
+        if lastErr == "" {
+            lastErr = out.stderr.trim()
+        }
+        var slash = -1
+        var i = 0
+        while i < candidate.byteCount {
+            if candidate.__byte(i) == 0x2F {
+                slash = i
+            }
+            i += 1
+        }
+        if slash < 0 or not candidate.__slice(0, slash).contains("/") {
+            break
+        }
+        candidate = candidate.__slice(0, slash)
+    }
+    return Err("no Go module holds \"$path\" at $version: $lastErr")
+}
+
+// `dovyc remove --go MODULE`.
+pub fun removeGoDependency(start: String, name: String): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let edited = manifestWithout(text, ["go-dependencies"], name)? ?? return Err("`$name` is not a Go dependency")
+    match fs.writeText(tomlPath, edited) {
+        Err(e) -> return Err("cannot write dovy.toml: ${e.message}")
+        else -> {}
+    }
+    return Ok("Removed go $name")
+}
+
+// ------------------------------------------------------------ Go calling Dovy
+
+// The bridge generator, built for this machine into `dir` when its
+// source changed (`generator`).
+fun goGenerator(go: String, dir: String): Result<String, String> {
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    let src = joinPath(dir, "main.go")
+    let exe = joinPath(dir, if WINDOWS { "dovy-gobridge.exe" } else { "dovy-gobridge" })
+    if (fs.readText(src).ok() ?? "") != GO_GENERATOR or not isFile(exe) {
+        goWriteIfChanged(joinPath(dir, "go.mod"), "module dovygobridge\n\ngo 1.$GO_MIN_MINOR\n")?
+        match fs.writeText(src, GO_GENERATOR) {
+            Err(e) -> return Err("cannot write $src: ${e.message}")
+            else -> {}
+        }
+        let env: Map<String, String?> = ["GOFLAGS": "", "GOTOOLCHAIN": "local", "CGO_ENABLED": "0"]
+        goRun(go, ["build", "-o", exe, "."], dir, env, "building the Go bridge generator")?
+    }
+    return Ok(exe)
+}
+
+// `[lib] go = "example.com/mathlib"` of a C library (`go_package`): the
+// Go package that calls it, in `OUT/go/NAME`, with the archive and the
+// header beside it, so that a Go module uses it through a `replace`.
+pub fun goPackageOfLibrary(root: String, name: String, written: List<String>, out: String, links: List<String>): Result<List<String>, String> {
+    if root == "" {
+        return Ok([])
+    }
+    let text = fs.readText(joinPath(root, "dovy.toml")).ok() ?? return Ok([])
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("dovy.toml: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok([])
+    let lib = tableOf(memberOf(table, "lib")) ?? return Ok([])
+    let m = memberOf(lib, "go") ?? return Ok([])
+    let module = stringOf(m) ?? return Err("[lib] go is the Go module path of the package to write, like \"example.com/mathlib\"")
+    for l in links {
+        if l.endsWith("libdovygo.a") or l.endsWith("dovygo.lib") {
+            return Err("a Dovy library for Go cannot import Go itself: a program has one Go runtime (chapter 15.11)")
+        }
+    }
+    let go = goCommand()?
+    let exe = goGenerator(go, joinPath(joinPath(out, "go"), "gen"))?
+    let dir = joinPath(joinPath(out, "go"), name)
+    let header = joinPath(joinPath(out, "include"), "$name.h")
+    goRun(exe, ["-header", header, "-lib", name, "-module", module, "-out", dir], ".", [:], "writing the Go package")?
+    match fs.createDir(joinPath(dir, "include"), parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    let archive = if written.count > 0 then written[0] else ""
+    for (from, to) in [(header, joinPath(joinPath(dir, "include"), "$name.h")), (archive, joinPath(dir, "lib$name.a"))] {
+        let bytes = match fs.readBytes(from) {
+            Ok(b) -> b
+            Err(e) -> return Err("cannot copy $from to $to: ${e.message}")
+        }
+        match fs.writeBytes(to, bytes) {
+            Err(e) -> return Err("cannot copy $from to $to: ${e.message}")
+            else -> {}
+        }
+    }
+    return Ok([joinPath(dir, "$name.go"), joinPath(dir, "go.mod")])
+}

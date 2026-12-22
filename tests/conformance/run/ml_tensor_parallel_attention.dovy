@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster.ShardedAttention` (29.10): causal multi-head attention with
+// its heads split between the shards of `TensorParallel` (four heads on
+// two shards, then on three, two and one and one), trained step by step
+// as `MultiHeadAttention` with the same seed is on one machine. A shard's
+// node is lost along the way; the shard moves to its copy's node.
+// (SGD: the key bias has no gradient, softmax ignoring what it adds to a
+// row, and Adam would scale its rounding noise up to full steps.)
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, MultiHeadAttention, SGD, mse}
+import ml.cluster.{TensorParallel, PartJob, PartResult, ShardedAttention, runShard, sgd}
+
+fun makeNet(): any Layer = ShardedAttention(8, 4, seed = 1)
+
+fun twinNet(): any Layer = MultiHeadAttention(8, 4, seed = 1)
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+// Trains on `shards` shards for 6 steps, losing node `lose` before the
+// fourth when it is above 0, against the twin.
+fun train(sim: Simulation, shards: Int, lose: Int): (Bool, Bool, Int) {
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([3, 5, 8], seed = 11)
+    let y = x.map({ v -> v * f32(0.5) })
+    let trainer = TensorParallel(main, shards, sgd(rate = f32(0.1), momentum = f32(0.9)))
+    let twin = twinNet()
+    let single = SGD(twin.parameters(), rate = f32(0.1), momentum = f32(0.9))
+    var same = true
+    var moved = 0
+    for step in 0..<6 {
+        if step == 3 and lose > 0 {
+            sim.crash(lose)
+        }
+        let loss = trainer.step(x, y) { node, job -> main.run(node) { runShard(job, makeNet, lossOf) } }.ok() ?? fail("step ${step}")
+        moved += trainer.lastMoved
+        let l = mse(twin.forward(x), y)
+        twin.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+    }
+    let whole = trainer.state().ok() ?? fail("state")
+    let theirs = twin.parameters()
+    var agree = whole.count == theirs.count
+    for i in 0..<whole.count {
+        agree = agree and whole[i].shape == theirs[i].value.shape and gap(whole[i], theirs[i].value) < f32(0.001)
+    }
+    return (same, agree, moved)
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let (same, agree, moved) = train(sim, 2, 1)
+    print("two shards, same as MultiHeadAttention: ${same}")
+    print("two shards, joined heads equal its parameters: ${agree}")
+    print("two shards, shards moved after the loss: ${moved}")
+    let (same3, agree3, _) = train(sim, 3, 0)
+    print("three shards (heads 2, 1, 1), same as MultiHeadAttention: ${same3}")
+    print("three shards, joined heads equal its parameters: ${agree3}")
+    sim.close()
+}

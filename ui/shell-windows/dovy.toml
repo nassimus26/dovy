@@ -1,0 +1,31 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's Windows shell (roadmap 5.5, chapter 30.6): a Win32 window
+# showing what `ui/core` draws, with the person's pointer, keys, text,
+# input method and clipboard handed to it. Frames are drawn by the GPU
+# with Direct3D 12 (ui/d3d12, feature `uid3d12`, on by default), else by
+# the reference rasterizer. Same API as the Linux shell
+# (package `uishell`), so an application builds for either by naming the
+# shell of its target. Checked under Wine.
+[package]
+name = "uishell"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+uid3d12 = { path = "../d3d12", optional = true }
+
+[features]
+default = ["uid3d12"]
+
+[c-dependencies]
+user32 = { system = "user32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+gdi32 = { system = "gdi32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+imm32 = { system = "imm32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+shell32 = { system = "shell32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+comdlg32 = { system = "comdlg32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+ole32 = { system = "ole32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+oleaut32 = { system = "oleaut32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+advapi32 = { system = "advapi32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }

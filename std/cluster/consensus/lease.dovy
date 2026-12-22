@@ -97,6 +97,11 @@ pub shared class Lease(
     // node does.
     pub fun acquire(): Result<Int?, RemoteError> {
         let me = on.node.id
+        // A node whose clock drifts from its peers' holds no lease.
+        if not clockWatch(on, driftPpm).ok() {
+            clock.drop()
+            return Ok(null)
+        }
         let s = state.read({ it })?
         if s.holder == me and s.token == clock.heldToken() {
             return settle(LeaseCommand.Renew(me, s.token))
@@ -114,7 +119,12 @@ pub shared class Lease(
 
     // The fencing token while this node holds the lease, else null. Pass
     // it to whatever the lease guards, which refuses smaller tokens.
-    pub fun token(): Int? = clock.held()
+    pub fun token(): Int? {
+        if not clockWatch(on, driftPpm).ok() {
+            return null
+        }
+        return clock.held()
+    }
 
     // The node that holds the lease by the agreed state, null for none.
     // It may have lost the lease since without knowing: use `token()`
@@ -175,6 +185,7 @@ pub shared class Lease(
 // Every node that uses it declares it the same way.
 pub fun lease(on: Cluster, name: String, ttl: Duration, replicas: Int = 3, config: RaftConfig = RaftConfig()): Result<Lease, RemoteError> {
     let state = replicated<LeaseState, LeaseCommand>(on, "lease:$name", LeaseState("", 0, 0), replicas = replicas, config = config) { s, c -> nextLease(s, c) }?
+    _ = clockWatch(on, config.maxDriftPpm)
     return Ok(Lease(on, name, ttl, state, LeaseClock(), config.maxDriftPpm, TaskScope()))
 }
 

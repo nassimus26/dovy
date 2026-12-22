@@ -1,0 +1,276 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// More layers of the `ml` package (14.9), with PyTorch's shapes and
+// names: `SiLU`, `GroupNorm`, `PixelShuffle`; and the initializers of
+// `torch.nn.init`, which fill a parameter in place from a seed.
+
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor}
+
+// `x * sigmoid(x)`, also called swish.
+pub class SiLU() : Layer {
+    internal var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return x.silu()
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.siluBackward(input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (x.silu(), { g -> g.siluBackward(x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// Normalization of `[batch, channels, ...]` over each of `groups` groups
+// of channels (with all the positions), to mean 0 and variance 1, then a
+// scale and a shift per channel. With one group it normalizes each sample
+// over everything; with `channels` groups it is instance normalization.
+pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Layer {
+    pub let weight: Parameter = Parameter(ones([channels]))
+    pub let bias: Parameter = Parameter(zeros([channels]))
+    var normal: Tensor<f32> = zeros([0])
+    var inverse: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = normalize(x, false).0
+
+    // `forward` then a SiLU, in one pass (`Sequential` fuses the pair):
+    // the SiLU's output, then its input (this layer's output).
+    internal fun forwardSilu(x: Tensor<f32>): (Tensor<f32>, Tensor<f32>) = normalize(x, true)
+
+    // The output, and with `silu` its SiLU first.
+    fun normalize(x: Tensor<f32>, silu: Bool): (Tensor<f32>, Tensor<f32>) {
+        if x.rank < 2 or x.shape[1] != channels or channels % groups != 0 {
+            fail("GroupNorm(${groups}, ${channels}) takes [batch, ${channels}, ...] with channels a multiple of groups, not ${x.shape}")
+        }
+        // Each row is one sample's group, [batch * groups, rest], and
+        // goes through `layerNormRows` in one pass: row `r` takes the
+        // weights of group `r % groups`, each channel's repeated over its
+        // positions.
+        let c = if x.isContiguous { x } else { x.contiguous() }
+        let rows = x.shape[0] * groups
+        let n = if rows == 0 { 0 } else { c.count / rows }
+        var normals: List<f32> = []
+        normals.__addUnset(c.count, f32(0))
+        var inverses: List<f32> = []
+        inverses.__addUnset(rows, f32(0))
+        var out: List<f32> = []
+        out.__addUnset(c.count, f32(0))
+        var act: List<f32> = []
+        if silu {
+            act.__addUnset(c.count, f32(0))
+        }
+        let w = overPositions(weight.value, n * groups / channels)
+        let b = overPositions(bias.value, n * groups / channels)
+        layerNormRows(c.storage, c.storageStart, rows, n, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, groups, &normals, &inverses, &out, silu, &act)
+        normal = tensor(normals, x.shape)
+        inverse = tensor(inverses, [rows])
+        let y = tensor(out, x.shape)
+        return if silu { (tensor(act, x.shape), y) } else { (y, y) }
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse, null)
+
+    // `backward` of the gradient of a SiLU after this layer, whose input
+    // was `pre`, read through the SiLU as each row is.
+    internal fun backwardSilu(grad: Tensor<f32>, pre: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse, pre)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (n, inv) = (normal, inverse)
+        return (y, { g -> backThrough(g, n, inv, null) })
+    }
+
+    // As `LayerNorm`'s, per row of a group, in one pass
+    // (`layerNormBackRows`): `(m d - sum(d) - xhat sum(d xhat)) * inverse
+    // / m`, with `d` the gradient of `xhat`. The sums for the weight and
+    // the bias come per sample and channel and are added over the samples.
+    fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>, pre: Tensor<f32>?): Tensor<f32> {
+        let g = if grad.isContiguous { grad } else { grad.contiguous() }
+        let rows = inverse.count
+        let n = if rows == 0 { 0 } else { g.count / rows }
+        let positions = n * groups / channels
+        var out: List<f32> = []
+        out.__addUnset(g.count, f32(0))
+        // One sum per sample and channel.
+        let batch = rows / groups
+        var gw: List<f32> = []
+        gw.__addCopies(f32(0), batch * channels)
+        var gb: List<f32> = []
+        gb.__addCopies(f32(0), batch * channels)
+        let w = overPositions(weight.value, positions)
+        let p = if pre != null { pre.contiguous() } else { g }
+        if pre != null and p.count != g.count {
+            fail("GroupNorm: the SiLU's input has ${p.count} elements, its gradient ${g.count}")
+        }
+        layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, n, w.storage, w.storageStart, groups, positions, &gw, &gb, &out, pre != null, p.storage, p.storageStart)
+        weight.accumulate(tensor(gw, [batch, channels]).sum(0))
+        bias.accumulate(tensor(gb, [batch, channels]).sum(0))
+        return tensor(out, grad.shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+
+    // `[channels]` with each value repeated `positions` times, in order.
+    fun overPositions(v: Tensor<f32>, positions: Int): Tensor<f32> {
+        let values = v.toList()
+        var out: List<f32> = []
+        out.reserve(channels * positions)
+        for c in 0..<channels {
+            out.__addCopies(values[c], positions)
+        }
+        return tensor(out, [channels, positions])
+    }
+}
+
+// `[batch, channels * r * r, height, width]` to `[batch, channels,
+// height * r, width * r]`: each group of `r * r` channels becomes an
+// `r x r` block of pixels, as PyTorch's `PixelShuffle(r)`.
+pub class PixelShuffle(factor: Int) : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let r = factor
+        if x.rank != 4 or x.shape[1] % (r * r) != 0 {
+            fail("PixelShuffle(${r}) takes [batch, channels * ${r * r}, height, width], not ${x.shape}")
+        }
+        shape = x.shape
+        let n = shape[0]
+        let c = shape[1] / (r * r)
+        let h = shape[2]
+        let w = shape[3]
+        // [n, c, r, r, h, w] to [n, c, h, r, w, r].
+        return x.contiguous().reshaped([n, c, r, r, h, w]).transposed(2, 4).transposed(3, 4).transposed(4, 5).contiguous().reshaped([n, c, h * r, w * r])
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = unshuffle(grad, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let was = shape
+        return (y, { g -> unshuffle(g, was) })
+    }
+
+    // The inverse rearrangement, back to `shape`.
+    fun unshuffle(grad: Tensor<f32>, shape: List<Int>): Tensor<f32> {
+        let r = factor
+        let c = shape[1] / (r * r)
+        return grad.contiguous().reshaped([shape[0], c, shape[2], r, shape[3], r]).transposed(4, 5).transposed(3, 4).transposed(2, 4).contiguous().reshaped(shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// --- Initializers, as `torch.nn.init`: each fills `p` in place. The fan
+// in of a weight `[out, in, ...]` is `in` times the size of the trailing
+// axes, its fan out `out` times that. ---
+
+// `(fanIn, fanOut)` of a weight's shape.
+pub fun fans(shape: List<Int>): (Int, Int) {
+    if shape.count < 2 {
+        fail("fans need a weight of at least two axes, not ${shape}")
+    }
+    var field = 1
+    for d in shape.drop(2) {
+        field *= d
+    }
+    return (shape[1] * field, shape[0] * field)
+}
+
+// Uniform in `[low, high)`.
+pub fun uniformInit(p: Parameter, low: f64, high: f64, seed: Int = 0) {
+    p.value = uniform(p.value.shape, low = low, high = high, seed = seed)
+}
+
+// Normal with mean `mean` and standard deviation `std`.
+pub fun normalInit(p: Parameter, mean: f64 = 0.0, std: f64 = 1.0, seed: Int = 0) {
+    let n: Tensor<f32> = randn(p.value.shape, seed = seed)
+    p.value = n * f32(std) + f32(mean)
+}
+
+// Every element `value`.
+pub fun constantInit(p: Parameter, value: f32) {
+    p.value = ones(p.value.shape) * value
+}
+
+// Glorot and Bengio's uniform: bound `gain * sqrt(6 / (fanIn + fanOut))`.
+pub fun xavierUniform(p: Parameter, gain: f64 = 1.0, seed: Int = 0) {
+    let (fin, fout) = fans(p.value.shape)
+    let bound = gain * (6.0 / f64(fin + fout)).sqrt()
+    uniformInit(p, -bound, bound, seed = seed)
+}
+
+// Glorot and Bengio's normal: `std = gain * sqrt(2 / (fanIn + fanOut))`.
+pub fun xavierNormal(p: Parameter, gain: f64 = 1.0, seed: Int = 0) {
+    let (fin, fout) = fans(p.value.shape)
+    normalInit(p, std = gain * (2.0 / f64(fin + fout)).sqrt(), seed = seed)
+}
+
+// He's uniform for ReLU networks: bound `sqrt(2) * sqrt(3 / fanIn)` (by
+// `fanOut` with `byFanOut`). `slope` is a leaky ReLU's negative slope.
+pub fun kaimingUniform(p: Parameter, slope: f64 = 0.0, byFanOut: Bool = false, seed: Int = 0) {
+    let (fin, fout) = fans(p.value.shape)
+    let fan = if byFanOut { fout } else { fin }
+    let bound = (2.0 / (1.0 + slope * slope)).sqrt() * (3.0 / f64(fan)).sqrt()
+    uniformInit(p, -bound, bound, seed = seed)
+}
+
+// He's normal: `std = sqrt(2 / (1 + slope^2)) / sqrt(fan)`.
+pub fun kaimingNormal(p: Parameter, slope: f64 = 0.0, byFanOut: Bool = false, seed: Int = 0) {
+    let (fin, fout) = fans(p.value.shape)
+    let fan = if byFanOut { fout } else { fin }
+    normalInit(p, std = (2.0 / (1.0 + slope * slope)).sqrt() / f64(fan).sqrt(), seed = seed)
+}
+
+// A (semi-)orthogonal matrix times `gain`, as Saxe et al. and PyTorch:
+// the weight seen as `[rows, rest]`, filled with the `Q` of a QR
+// decomposition of a normal matrix, its signs fixed by `R`'s diagonal, so
+// the rows (or the columns, when there are fewer) are orthonormal.
+pub fun orthogonal(p: Parameter, gain: f64 = 1.0, seed: Int = 0) {
+    let shape = p.value.shape
+    if shape.count < 2 {
+        fail("orthogonal needs a weight of at least two axes, not ${shape}")
+    }
+    let rows = shape[0]
+    let cols = p.value.count / rows
+    // Orthonormalize the columns of a tall matrix `[m, k]`, `m >= k`.
+    let tall = rows >= cols
+    let m = if tall { rows } else { cols }
+    let k = if tall { cols } else { rows }
+    let draw: Tensor<f32> = randn([m, k], seed = seed)
+    let a = draw.toList().map { f64(it) }
+    var q: List<f64> = List.generate(m * k) { 0.0 }
+    // Modified Gram-Schmidt, column by column; `r` is R's diagonal.
+    var columns: List<List<f64>> = List.generate(k) { j -> List.generate(m) { i -> a[i * k + j] } }
+    for j in 0..<k {
+        var v = columns[j]
+        for prev in 0..<j {
+            var dot = 0.0
+            for i in 0..<m {
+                dot += q[i * k + prev] * v[i]
+            }
+            for i in 0..<m {
+                v[i] = v[i] - dot * q[i * k + prev]
+            }
+        }
+        var norm = 0.0
+        for i in 0..<m {
+            norm += v[i] * v[i]
+        }
+        norm = norm.sqrt()
+        // R's diagonal is `norm`, positive, so no sign is flipped; a
+        // column that is all zero stays zero.
+        for i in 0..<m {
+            q[i * k + j] = if norm > 0.0 { v[i] / norm } else { 0.0 }
+        }
+    }
+    var out: List<f32> = []
+    out.reserve(rows * cols)
+    for r in 0..<rows {
+        for c in 0..<cols {
+            out.add(f32(gain * (if tall { q[r * k + c] } else { q[c * k + r] })))
+        }
+    }
+    p.value = tensor(out, shape)
+}

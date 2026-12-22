@@ -361,7 +361,7 @@ pub fun cmdSet(c: Cx, a: List<Bytes>): Reply {
             Err(e) -> return e
         }
     }
-    let exists = c.db.exists(k, c.now)
+    let exists = (nx or xx) and c.db.exists(k, c.now)
     if (nx and exists) or (xx and not exists) {
         return if get { old } else { Reply.Nil }
     }

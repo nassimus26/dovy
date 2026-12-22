@@ -9,7 +9,9 @@
 // A command: `arity` counts the name, negative for "at least"; the keys
 // are the arguments from `first` to `last` (negative from the end) by
 // `step`, or found by `keysOf` when the flags say `movablekeys`.
-pub value CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int, pub flagList: List<String> = [], pub writes: Bool = false, pub blocking: Bool = false, pub denyoom: Bool = false, pub movable: Bool = false) {
+// A class, not a value: the hot path passes one reference around instead
+// of retaining each of its fields on every copy.
+pub shared class CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int, pub flagList: List<String> = [], pub writes: Bool = false, pub blocking: Bool = false, pub denyoom: Bool = false, pub movable: Bool = false, pub skipSlowlog: Bool = false, pub connection: Bool = false, pub number: Int = -1, pub storesStrings: Bool = false, pub countsHits: Bool = false) {
     pub fun has(flag: String): Bool = if flagList.isEmpty { flags.split(",").contains(flag) } else { flagList.contains(flag) }
 
     pub get isWrite: Bool = if flagList.isEmpty { has("write") } else { writes }
@@ -24,6 +26,7 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("renamenx", 3, "write,fast", 1, 2, 1),
     CommandSpec("copy", -3, "write,denyoom", 1, 2, 1),
     CommandSpec("move", 3, "write,fast", 1, 1, 1),
+    CommandSpec("migrate", -6, "write,movablekeys", 3, 3, 1),
     CommandSpec("scan", -2, "readonly", 0, 0, 0),
     CommandSpec("keys", 2, "readonly", 0, 0, 0),
     CommandSpec("randomkey", 1, "readonly", 0, 0, 0),
@@ -249,6 +252,9 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("monitor", 1, "admin,noscript,loading,stale", 0, 0, 0),
     CommandSpec("latency", -2, "admin,noscript,loading,stale", 0, 0, 0),
     CommandSpec("wait", 3, "noscript", 0, 0, 0),
+    CommandSpec("psync", -3, "admin,noscript,no_async_loading,no_multi", 0, 0, 0),
+    CommandSpec("sync", 1, "admin,noscript,no_async_loading,no_multi", 0, 0, 0),
+    CommandSpec("replconf", -1, "admin,noscript,loading,stale,allow_busy", 0, 0, 0),
     CommandSpec("readonly", 1, "loading,stale,fast", 0, 0, 0),
     CommandSpec("readwrite", 1, "loading,stale,fast", 0, 0, 0),
     CommandSpec("asking", 1, "fast", 0, 0, 0),
@@ -260,9 +266,11 @@ lazy let commandIndex: Map<String, CommandSpec> = indexCommands()
 
 fun indexCommands(): Map<String, CommandSpec> {
     var m: Map<String, CommandSpec> = Map()
+    var n = 0
     for c in commandTable() {
         let list = c.flags.split(",")
-        m[c.name] = c.copy(flagList = list, writes = list.contains("write"), blocking = list.contains("blocking"), denyoom = list.contains("denyoom"), movable = list.contains("movablekeys"))
+        m[c.name] = CommandSpec(c.name, c.arity, c.flags, c.first, c.last, c.step, flagList = list, writes = list.contains("write"), blocking = list.contains("blocking"), denyoom = list.contains("denyoom"), movable = list.contains("movablekeys"), skipSlowlog = list.contains("skip_slowlog"), connection = isConnectionCommand(c.name), number = n, storesStrings = ["set", "setnx", "setex", "psetex", "getset", "mset", "msetnx"].contains(c.name), countsHits = ["get", "hget", "getex", "getdel"].contains(c.name))
+        n += 1
     }
     return m
 }
@@ -295,6 +303,10 @@ pub fun keysOf(spec: CommandSpec, args: List<Bytes>): List<Bytes> {
         return movableKeys(spec.name, args)
     }
     if spec.first == 0 {
+        // MEMORY USAGE and OBJECT name their key after the subcommand.
+        if (spec.name == "memory" or spec.name == "object") and n >= 3 and ["USAGE", "ENCODING", "FREQ", "IDLETIME", "REFCOUNT"].contains(word(args[1])) {
+            return [args[2]]
+        }
         return []
     }
     var out: List<Bytes> = []
@@ -324,6 +336,18 @@ fun counted(args: List<Bytes>, at: Int): List<Bytes> {
 
 fun movableKeys(name: String, args: List<Bytes>): List<Bytes> {
     match name {
+        // MIGRATE host port key db timeout, or "" for the key and KEYS k...
+        "migrate" -> {
+            if args.count > 3 and args[3].count > 0 {
+                return [args[3]]
+            }
+            for i in 6..<args.count {
+                if word(args[i]) == "KEYS" {
+                    return args.drop(i + 1)
+                }
+            }
+            return []
+        }
         "lmpop" | "sintercard" | "zmpop" | "zunion" | "zinter" | "zdiff" | "zintercard" | "fcall" | "fcall_ro" | "eval" | "evalsha" | "eval_ro" | "evalsha_ro" -> return counted(args, if name == "lmpop" or name == "sintercard" or name == "zmpop" or name == "zunion" or name == "zinter" or name == "zdiff" or name == "zintercard" { 1 } else { 2 })
         "blmpop" | "bzmpop" -> return counted(args, 2)
         "georadius" | "georadiusbymember" -> {

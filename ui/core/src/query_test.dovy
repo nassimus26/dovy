@@ -77,6 +77,52 @@ test "an override changes what a package's element does without its code" {
     expect(screen.find(byView("Vendor"))).toFindOne()
 }
 
+// A function that takes the handle type of a component (30.2).
+fun countOf<T>(screen: Screen): Int = screen.find(byType<T>()).all().count
+
+test "a component's name is also its handle type, which byType finds by" {
+    let screen = render {
+        Column {
+            Vendor()
+            Vendor()
+            Button("Mine") {}
+        }
+    }
+    expect(screen.find(byType<Vendor>())).toFind(2)
+    // `Vendor` in a value position is still the function.
+    assert(countOf<Vendor>(screen) == 2)
+    let handle: Vendor? = null
+    assert(handle == null)
+}
+
+@View
+fun RefForm(focusName: State<Bool>) {
+    let name = state("")
+    let field = ref<TextField>()
+    Column {
+        TextField(name, label = "Name", modifier = Modifier.ref(field))
+        Button("Edit name") {
+            field.handle?.focus()
+            focusName.value = field.attached
+        }
+    }
+}
+
+test "a ref reaches the element the component built, across reruns" {
+    var seen: State<Bool>? = null
+    let screen = render {
+        let s = state(false)
+        seen = s
+        RefForm(s)
+    }
+    screen.find(byLabel("Edit name")).click()
+    assert(seen?.value == true)
+    expect(screen.find(byLabel("Name"))).toBeFocused()
+    // Built-in components are types too.
+    expect(screen.find(byType<TextField>())).toFindOne()
+    expect(screen.find(byType<Button>())).toFindOne()
+}
+
 test "hide takes an element out of layout and the Tab order, and keeps it findable" {
     let screen = render {
         Row {
@@ -86,10 +132,12 @@ test "hide takes an element out of layout and the Tab order, and keeps it findab
     }
     screen.find(byLabel("A")).hide()
     expect(screen.find(byLabel("A"))).toBeHidden()
-    expect(screen.find(byLabel("B"))).toHaveBounds(0, 0, 39, 36)
+    let a = textWidth("A", 14, Weight.SemiBold).ceil() + 32
+    let b = textWidth("B", 14, Weight.SemiBold).ceil() + 32
+    expect(screen.find(byLabel("B"))).toHaveBounds(0, 0, b, 36)
     assert(screen.tabOrder().labels() == ["B"])
     screen.find(byLabel("A")).reveal()
-    expect(screen.find(byLabel("B"))).toHaveBounds(39, 0, 39, 36)
+    expect(screen.find(byLabel("B"))).toHaveBounds(a, 0, b, 36)
 }
 
 test "a handle follows its element's identity across a rebuild, and is null once it is gone" {
@@ -139,5 +187,38 @@ test "bounds are known after layout, in the window's coordinates" {
         }
     }
     let b = (screen.find(byId("t")).first() ?? fail("not found")).bounds
-    assert(b.x == 10 and b.y == 10 and b.w == 35)
+    assert(b.x == 10 and b.y == 10 and b.w == wide("hello"))
+}
+
+@View
+fun Stepper(start: Int) {
+    let n = state(start)
+    expose {
+        fun bump(by: Int) {
+            n.value += by
+        }
+        fun reset() {
+            n.value = start
+        }
+        let count: Int = n.value
+    }
+    Text("count ${n.value}")
+}
+
+test "a component publishes typed actions and values with expose" {
+    let screen = render(width = 200, height = 80) {
+        Column {
+            Stepper(3)
+        }
+    }
+    let s = screen.find(byType<Stepper>()).view<Stepper>() ?? fail("nothing exposed")
+    assert(s.count == 3)
+    s.bump(4)
+    expect(screen.find(byText("count 7"))).toFindOne()
+    let again = screen.find(byType<Stepper>()).view<Stepper>() ?? fail("nothing exposed")
+    assert(again.count == 7)
+    again.reset()
+    expect(screen.find(byText("count 3"))).toFindOne()
+    // A component that exposes nothing gives nothing.
+    assert(screen.find(byType<Stepper>()).view<Vendor>() == null)
 }

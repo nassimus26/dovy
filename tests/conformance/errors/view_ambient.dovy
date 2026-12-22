@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An ambient value is checked against its providers (30.11): a component
+// that reads `ambient<T>()` requires a `T`, and so does each caller, up to
+// a `provide` of a `T` around the call or the lambda that builds a window,
+// where a requirement left over does not compile. The `ui` package marks
+// its functions with these annotations; the compiler knows them by name.
+
+annotation AmbientRead on Function
+annotation AmbientProvide on Function
+annotation AmbientRoot on Parameter
+annotation AmbientDefault on Type
+
+value Session(user: String) {}
+value Locale(tag: String) {}
+@AmbientDefault
+value Theme(dark: Bool) {}
+
+// Expanded for each type, as `ui`'s is: the check sees the template.
+@AmbientRead
+fun ambient<T>(): T {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    fail("not provided")
+}
+
+@AmbientProvide
+fun provide<T>(value: T, content: () -> Unit) {
+    content()
+}
+
+fun render(@AmbientRoot content: () -> Unit) {
+    content()
+}
+
+fun Column(content: () -> Unit) {
+    content()
+}
+
+fun Profile() {
+    let s = ambient<Session>()
+    let t = ambient<Theme>()
+    print(s.user)
+}
+
+fun Page() {
+    Column {
+        Profile()
+    }
+}
+
+fun Safe() {
+    provide(Session("ann")) {
+        Page()
+    }
+}
+
+fun main() {
+    render { Safe() }
+    render { Page() }
+    render {
+        let l = ambient<Locale>()
+        Column { provide(Locale("fr")) { Page() } }
+    }
+    // Content given as a value is not checked here; `ambient` fails at
+    // run time instead.
+    let later: () -> Unit = { Page() }
+    render(later)
+}

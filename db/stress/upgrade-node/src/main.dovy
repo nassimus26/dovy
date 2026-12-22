@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// dovydb_upgrade_node ID DIR CLUSTER-PORT PG-PORT SEEDS NODES
+//
+// Node ID (1..NODES) of a cluster whose nodes listen for each other on
+// consecutive ports from CLUSTER-PORT - ID + 1; SEEDS is a comma list of
+// host:port to join through ("-" for none). The data goes in DIR, where
+// a restarted node finds its ranges, its Raft logs and the layout. Every
+// range is on every node (factor = NODES). It serves the PostgreSQL wire
+// protocol on PG-PORT until killed.
+
+import cluster
+import cluster.{ClusterConfig, Node}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
+import dovydb_server.{PgServer}
+import fs
+
+fun main(args: List<String>): Result<Unit> {
+    if args.count < 6 {
+        print("usage: dovydb_upgrade_node ID DIR CLUSTER-PORT PG-PORT SEEDS NODES")
+        return Ok(())
+    }
+    let id = args[0].toInt() ?? 1
+    let dir = args[1]
+    let port = args[2].toInt() ?? 0
+    let pgPort = args[3].toInt() ?? 0
+    let seeds = if args[4] == "-" { List<String>() } else { args[4].split(",") }
+    let count = args[5].toInt() ?? 3
+    _ = fs.createDir(dir, parents = true)
+    let on = cluster.join(ClusterConfig(name = "upgrade-$id", port = port, seeds = seeds, labels = databaseLabels(id))).ok() ?? fail("node $id cannot join")
+    // The others, by their database label; one not up yet stands at its
+    // address until it joins.
+    var tries = 0
+    while on.nodes().count < (if seeds.isEmpty { 1 } else { 2 }) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let base = port - id + 1
+    var peers = List<RaftPeer>()
+    var ids = List<Int>()
+    for i in 1..count {
+        ids.add(i)
+        var node = Node("upgrade-$i-placeholder", "127.0.0.1", base + i - 1)
+        for n in on.nodes() {
+            if n.labels.contains("dovydb-id:$i") {
+                node = n
+            }
+        }
+        if i == id {
+            node = on.node
+        }
+        peers.add(RaftPeer(i, node))
+    }
+    let layout = Layout.spread(["a".bytes(), "h".bytes(), "p".bytes()], ids, count)
+    let db = ClusterDatabase.start(dir, on, id, peers, layout, config = RaftConfig(seed = id)).ok() ?? fail("node $id: the database does not start")
+    let server = PgServer.start(db, port = pgPort).ok() ?? fail("node $id: the server does not start")
+    print("node $id serving on ${server.port}")
+    while true {
+        sleep(Duration(1000000000))
+    }
+    return Ok(())
+}

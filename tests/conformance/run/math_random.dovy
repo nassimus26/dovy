@@ -1,0 +1,45 @@
+// `math.Random`: xoshiro256** seeded by SplitMix64, the same numbers on
+// every machine for a seed (checked against the reference algorithm).
+import math.{Random}
+
+fun main() {
+    let r = Random(seed = 42)
+    print("start ${r.startSeed}")
+    print("next ${r.next()} ${r.next()}")
+    print("long ${r.long()}")
+    print("below ${r.below(10)} ${r.below(1)} between ${r.between(1, 7)} ${r.between(-5, -4)}")
+    print("double ${r.double()} ${r.doubleBetween(2.0, 3.0)}")
+    print("bool ${r.bool()} ${r.bool(chance = 0.0)} ${r.bool(chance = 1.0)}")
+    print("gaussian ${r.gaussian()} ${r.gaussian(mean = 10.0, deviation = 0.0)}")
+    print("shuffled ${r.shuffled([1, 2, 3, 4, 5])}")
+    print("pick ${r.pick(["a", "b", "c"])} ${r.pick(List<String>())}")
+    print("sample ${r.sample([1, 2, 3, 4], 2)} ${r.sample([1, 2], 5).count}")
+    print("bytes ${r.bytes(5).count}")
+
+    // The same seed gives the same sequence; another seed another one.
+    let a = Random(seed = 7)
+    let b = Random(seed = 7)
+    let c = Random(seed = -7)
+    var same = true
+    for _ in 0..<1000 {
+        if a.next() != b.next() {
+            same = false
+        }
+    }
+    print("same seed same numbers: $same, other seed: ${Random(seed = 7).long() != c.long()}")
+
+    // Every value of a small range comes out, about as often.
+    let d = Random(seed = 1)
+    var counts = [0, 0, 0, 0, 0, 0]
+    var sum = 0.0
+    for _ in 0..<60000 {
+        counts[d.below(6)] += 1
+        sum += d.double()
+    }
+    print("each near 10000: ${counts.all { it > 9500 and it < 10500 }}, mean near 0.5: ${(sum / 60000.0 - 0.5).abs() < 0.01}")
+
+    // Without a seed, one is drawn from the system and kept.
+    let any = Random()
+    let again = Random(seed = any.startSeed)
+    print("drawn seed replays: ${any.long() == again.long()}")
+}

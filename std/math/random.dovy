@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Random numbers for simulations, games, sampling and tests (chapter 17,
+// `math`): `Random`, a fast generator that is the same on every machine,
+// so a seed gives the same numbers everywhere. Secrets (keys, tokens,
+// passwords) come from `crypto.random`, never from here.
+//
+//     let dice = Random(seed = 7)
+//     let roll = dice.between(1, 7)       // 1 to 6, the same each run
+//     let any = Random()                  // seeded from the system
+
+/// A generator of pseudo-random numbers: xoshiro256** (Blackman and
+/// Vigna), its state filled from the seed by SplitMix64. Made with a
+/// `seed`, it gives the same sequence on every machine and in every
+/// build; made without one, its seed comes from the system's secure
+/// source, or in a test that took `test.random(seed)` from that test's
+/// sequence, so the test repeats.
+pub class Random(seed: Int? = null) {
+    /// The seed it started from: given, or drawn. Printing it when a run
+    /// goes wrong lets `Random(seed = it)` repeat the run.
+    pub let startSeed: Int = seed ?? __seedOfTest() ?? (__fs(56, "", "").toInt(10) ?? 0)
+
+    var s0: u64 = u64(0)
+    var s1: u64 = u64(0)
+    var s2: u64 = u64(0)
+    var s3: u64 = u64(0)
+    var filled = false
+
+    /// The next 64 bits.
+    pub fun next(): u64 {
+        if not filled {
+            fill()
+        }
+        let out = rotl(s1.wrappingMul(u64(5)), 7).wrappingMul(u64(9))
+        let t = s1 << u64(17)
+        s2 = s2 ^ s0
+        s3 = s3 ^ s1
+        s1 = s1 ^ s2
+        s0 = s0 ^ s3
+        s2 = s2 ^ t
+        s3 = rotl(s3, 45)
+        return out
+    }
+
+    /// Any `Int`, every value as likely.
+    pub fun long(): Int = __intBits(next())
+
+    /// A whole number in `0..<n`, every one as likely; `n` must be
+    /// positive.
+    pub fun below(n: Int): Int {
+        if n <= 0 {
+            fail("Random.below needs a positive bound, not $n")
+        }
+        let bound = u64(n)
+        // The largest multiple of `bound` that fits: numbers past it
+        // would favour the low results, so they are drawn again.
+        let all = u64(0).wrappingSub(u64(1))
+        let limit = all - (all % bound)
+        var x = next()
+        while x >= limit {
+            x = next()
+        }
+        return Int(x % bound)
+    }
+
+    /// A whole number from `from` up to, not including, `until`.
+    pub fun between(from: Int, until: Int): Int {
+        if until <= from {
+            fail("Random.between needs from < until, not $from and $until")
+        }
+        return from + below(until - from)
+    }
+
+    /// A number in [0, 1), from 53 random bits.
+    pub fun double(): f64 = f64(next() >> u64(11)) / 9007199254740992.0
+
+    /// A number from `from` up to, not including, `until`.
+    pub fun doubleBetween(from: f64, until: f64): f64 = from + double() * (until - from)
+
+    /// True with the chance `chance`, from 0 (never) to 1 (always).
+    pub fun bool(chance: f64 = 0.5): Bool = double() < chance
+
+    /// A number from the normal distribution of `mean` and `deviation`
+    /// (Box-Muller).
+    pub fun gaussian(mean: f64 = 0.0, deviation: f64 = 1.0): f64 {
+        var u = double()
+        while u == 0.0 {
+            u = double()
+        }
+        let v = double()
+        let z = (-2.0 * u.log()).sqrt() * (6.283185307179586 * v).cos()
+        return mean + deviation * z
+    }
+
+    /// `count` random bytes. Not for secrets: use `crypto.random`.
+    pub fun bytes(count: Int): Bytes {
+        var out: List<u8> = []
+        out.reserve(count)
+        var word = u64(0)
+        for i in 0..<count {
+            if i % 8 == 0 {
+                word = next()
+            }
+            out.add(u8(Int(word & u64(255))))
+            word = word >> u64(8)
+        }
+        return Bytes(out)
+    }
+
+    /// One of `items`, each as likely; null when there are none.
+    pub fun pick<T>(items: List<T>): T? = if items.count == 0 { null } else { items[below(items.count)] }
+
+    /// `items` in a random order, every order as likely (Fisher-Yates).
+    pub fun shuffled<T>(items: List<T>): List<T> {
+        var out: List<T> = []
+        out.addAll(items)
+        var i = out.count - 1
+        while i > 0 {
+            let j = below(i + 1)
+            let t = out[i]
+            out[i] = out[j]
+            out[j] = t
+            i -= 1
+        }
+        return out
+    }
+
+    /// `count` different items of `items`, in a random order; all of them
+    /// when there are fewer.
+    pub fun sample<T>(items: List<T>, count: Int): List<T> = shuffled(items).take(count)
+
+    fun fill() {
+        var state = __u64Bits(startSeed)
+        s0 = splitMix(state)
+        state = state.wrappingAdd(u64(0x9e3779b97f4a7c15))
+        s1 = splitMix(state)
+        state = state.wrappingAdd(u64(0x9e3779b97f4a7c15))
+        s2 = splitMix(state)
+        state = state.wrappingAdd(u64(0x9e3779b97f4a7c15))
+        s3 = splitMix(state)
+        filled = true
+    }
+}
+
+// The SplitMix64 output for the state after `state`.
+fun splitMix(state: u64): u64 {
+    var z = state.wrappingAdd(u64(0x9e3779b97f4a7c15))
+    z = (z ^ (z >> u64(30))).wrappingMul(u64(0xbf58476d1ce4e5b9))
+    z = (z ^ (z >> u64(27))).wrappingMul(u64(0x94d049bb133111eb))
+    return z ^ (z >> u64(31))
+}
+
+fun rotl(x: u64, k: Int): u64 = (x << u64(k)) | (x >> u64(64 - k))

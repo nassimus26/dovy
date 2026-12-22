@@ -141,7 +141,9 @@ class SubQuery(internal q: SelectStmt)
 // The row an `exists` is evaluated for, as its query's rows read it.
 class Outer(internal scope: Scope)
 
-value ColumnDef(internal name: String, internal type: String, internal primary: Bool, internal notNull: Bool, internal default: Expr?)
+// `keyPart`: one of the columns of a composite `primary key (a, b)`, unique
+// together, not each on its own.
+value ColumnDef(internal name: String, internal type: String, internal primary: Bool, internal notNull: Bool, internal default: Expr?, internal keyPart: Bool = false)
 
 value SelectItem(internal expr: Expr, internal name: String)
 
@@ -155,6 +157,13 @@ enum Stmt {
     Create(table: String, columns: List<ColumnDef>, ifNotExists: Bool)
     Drop(table: String, ifExists: Bool)
     AddColumn(table: String, column: ColumnDef)
+    DropColumn(table: String, column: String, ifExists: Bool)
+    RenameColumn(table: String, from: String, to: String)
+    RenameTable(table: String, to: String)
+    // `create index`, `drop index`, `create view`...: kept as nothing,
+    // since this driver scans every row.
+    Ignored
+    ShowTables
     Insert(table: String, columns: List<String>, rows: List<List<Expr>>)
     Select(query: SelectStmt)
     Update(table: String, sets: List<Assign>, filter: Expr?)
@@ -210,6 +219,12 @@ class SqlParser(tokens: List<Token>) {
         let s = if accept("create") {
             create()?
         } else if accept("drop") {
+            if accept("index") {
+                while i < tokens.count {
+                    i += 1
+                }
+                return Ok(Stmt.Ignored)
+            }
             expect("table")?
             var ifExists = false
             if accept("if") {
@@ -220,9 +235,31 @@ class SqlParser(tokens: List<Token>) {
         } else if accept("alter") {
             expect("table")?
             let t = name()?
-            expect("add")?
-            let _ = accept("column")
-            Stmt.AddColumn(t, column()?)
+            if accept("drop") {
+                let _ = accept("column")
+                var ifExists = false
+                if accept("if") {
+                    expect("exists")?
+                    ifExists = true
+                }
+                Stmt.DropColumn(t, name()?, ifExists)
+            } else if accept("rename") {
+                if accept("to") {
+                    Stmt.RenameTable(t, name()?)
+                } else {
+                    let _ = accept("column")
+                    let from = name()?
+                    expect("to")?
+                    Stmt.RenameColumn(t, from, name()?)
+                }
+            } else {
+                expect("add")?
+                let _ = accept("column")
+                Stmt.AddColumn(t, column()?)
+            }
+        } else if accept("show") {
+            expect("tables")?
+            Stmt.ShowTables
         } else if accept("insert") {
             insert()?
         } else if accept("select") {
@@ -265,6 +302,12 @@ class SqlParser(tokens: List<Token>) {
     }
 
     fun create(): Result<Stmt, DbError> {
+        if accept("index") or accept("unique") or accept("view") {
+            while i < tokens.count {
+                i += 1
+            }
+            return Ok(Stmt.Ignored)
+        }
         expect("table")?
         var ifNot = false
         if accept("if") {
@@ -281,6 +324,9 @@ class SqlParser(tokens: List<Token>) {
                 expect("key")?
                 expect("(")?
                 keys.add(name()?)
+                while accept(",") {
+                    keys.add(name()?)
+                }
                 expect(")")?
             } else {
                 cols.add(column()?)
@@ -290,7 +336,8 @@ class SqlParser(tokens: List<Token>) {
             }
         }
         expect(")")?
-        let all = cols.map { c -> if keys.contains(c.name) { ColumnDef(c.name, c.type, true, true, c.default) } else { c } }
+        let composite = keys.count > 1
+        let all = cols.map { c -> if keys.contains(c.name) { ColumnDef(c.name, c.type, not composite, true, c.default, composite) } else { c } }
         return Ok(Stmt.Create(t, all, ifNot))
     }
 
@@ -419,6 +466,16 @@ class SqlParser(tokens: List<Token>) {
         }
         let limit = if accept("limit") { expr()? } else { null }
         let offset = if accept("offset") { expr()? } else { null }
+        // Row locks change nothing here: a memory database is used by one
+        // fiber, so nothing writes between a read and its commit.
+        if accept("for") {
+            for w in ["update", "share", "no", "key", "update", "share"] {
+                _ = accept(w)
+            }
+            if accept("nowait") {} else if accept("skip") {
+                _ = accept("locked")
+            }
+        }
         return Ok(Stmt.Select(SelectStmt(t, star, items, f, order, limit, offset, groupBy)))
     }
 
@@ -1037,6 +1094,8 @@ fun isIntegerKey(c: ColumnDef): Bool = c.primary and (c.type == "integer" or c.t
 pub class MemoryDriver() : Driver {
     pub fun returnsKeys(): Bool = false
 
+    override fun dialect(): String = "memory"
+
     var tables: List<Table> = []
     // The tables as they were at `begin`, to go back to at `rollback`.
     var saved: List<List<Table>> = []
@@ -1119,6 +1178,49 @@ pub class MemoryDriver() : Driver {
                 replace(at, Table(t.name, cols, rows))
                 return Ok(Exec(0))
             }
+            Stmt.DropColumn(name, column, ifExists) -> {
+                let at = find(name)?
+                let t = tables[at]
+                let c = t.column(column) ?? {
+                    if ifExists {
+                        return Ok(Exec(0))
+                    }
+                    return Err(DbError(DbErrorKind.Schema, "`$name` has no column `$column`"))
+                }
+                var cols: List<ColumnDef> = []
+                for (k, d) in t.columns.indexed() {
+                    if k != c {
+                        cols.add(d)
+                    }
+                }
+                let rows = t.rows.map { r ->
+                    var copy: List<SqlValue> = []
+                    for (k, v) in r.indexed() {
+                        if k != c {
+                            copy.add(v)
+                        }
+                    }
+                    copy
+                }
+                replace(at, Table(t.name, cols, rows))
+                return Ok(Exec(0))
+            }
+            Stmt.RenameColumn(name, from, to) -> {
+                let at = find(name)?
+                let t = tables[at]
+                let c = t.column(from) ?? return Err(DbError(DbErrorKind.Schema, "`$name` has no column `$from`"))
+                let cols = t.columns.indexed().map { p -> if p.0 == c { ColumnDef(to, p.1.type, p.1.primary, p.1.notNull, p.1.default, p.1.keyPart) } else { p.1 } }
+                replace(at, Table(t.name, cols, t.rows))
+                return Ok(Exec(0))
+            }
+            Stmt.RenameTable(name, to) -> {
+                let at = find(name)?
+                let t = tables[at]
+                replace(at, Table(to, t.columns, t.rows))
+                return Ok(Exec(0))
+            }
+            Stmt.Ignored -> return Ok(Exec(0))
+            Stmt.ShowTables -> return Ok(Exec(0))
             Stmt.Insert(name, columns, rows) -> return insert(name, columns, rows, params)
             Stmt.Update(name, sets, filter) -> return update(name, sets, filter, params)
             Stmt.Delete(name, filter) -> {
@@ -1206,6 +1308,27 @@ pub class MemoryDriver() : Driver {
                 }
             }
             c += 1
+        }
+        // A composite key: no other row has the same value in every part.
+        var parts: List<Int> = []
+        var k = 0
+        while k < t.columns.count {
+            if t.columns[k].keyPart {
+                parts.add(k)
+            }
+            k += 1
+        }
+        if parts.count > 0 {
+            var r = 0
+            while r < t.rows.count {
+                let other = t.rows[r]
+                let same = parts.all { p -> (compareValues(other[p], row[p]) ?? 1) == 0 }
+                if r != skip and same {
+                    let shown = parts.map { p -> row[p].show() }.join(", ")
+                    return Err(DbError(DbErrorKind.Constraint, "`${t.name}` has a row with the key ($shown) already"))
+                }
+                r += 1
+            }
         }
         return Ok(())
     }
@@ -1317,6 +1440,7 @@ pub class MemoryDriver() : Driver {
     pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
         let q = match parseStatement(text)? {
             Stmt.Select(q) -> q
+            Stmt.ShowTables -> return Ok(Rows(["name"], tables.map { [SqlValue.Text(it.name)] }))
             else -> return Err(syntax("`query` runs a `select`"))
         }
         let name = q.table

@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Shared memory and `sync` in `@Kernel` functions (27.7): the threads of
+// a block share `thread.shared<T>(n)` and meet at `thread.sync()`. On
+// the CPU a kernel that syncs runs each block's threads together as
+// fibers; on a GPU the array is the block's own memory and `sync` its
+// barrier (crates/dovy_cli/tests/gpu.rs runs the GPU form).
+
+import gpu.{Device, GpuSlice, Thread}
+
+const BLOCK = 64
+
+// Each block sums its 64 elements by halving, in shared memory.
+@Kernel
+fun blockSums(thread: Thread, xs: GpuSlice<f32>, sums: GpuSlice<f32>) {
+    let tile = thread.shared<f32>(64)
+    let t = thread.local.x
+    let i = thread.global.x
+    tile[t] = if i < xs.count { xs[i] } else { 0.0 }
+    thread.sync()
+    var stride = BLOCK / 2
+    while stride > 0 {
+        if t < stride {
+            tile[t] = tile[t] + tile[t + stride]
+        }
+        thread.sync()
+        stride = stride / 2
+    }
+    if t == 0 {
+        sums[thread.block.x] = tile[0]
+    }
+}
+
+// Each block reverses its part, through two shared arrays.
+@Kernel
+fun reverseBlocks(thread: Thread, xs: GpuSlice<Int>, out: GpuSlice<Int>) {
+    let a = thread.shared<Int>(8)
+    let b = thread.shared<Int>(8)
+    let t = thread.local.x
+    a[t] = xs[thread.global.x]
+    thread.sync()
+    b[7 - t] = a[t] * 10
+    thread.sync()
+    out[thread.global.x] = b[t]
+}
+
+// Shared memory without `sync`: each thread uses its own slot.
+@Kernel
+fun ownSlots(thread: Thread, out: GpuSlice<Int>) {
+    let slots = thread.shared<Int>(4)
+    let t = thread.local.x
+    slots[t] = t * t
+    out[thread.global.x] = slots[t] + thread.block.x * 100
+}
+
+fun meet(thread: Thread) {
+    thread.sync()
+}
+
+// `sync` in a function the kernel calls: the CPU cannot run the block
+// together, so the launch fails and says why.
+@Kernel
+fun syncInHelper(thread: Thread, out: GpuSlice<Int>) {
+    meet(thread)
+    out[thread.global.x] = 1
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    var values: List<f32> = []
+    for i in 0..<200 {
+        values.add(f32(i % 7) * 0.5)
+    }
+    let blocks = (values.count + BLOCK - 1) / BLOCK
+    let xs = dev.upload(values)?
+    let sums = dev.allocate<f32>(blocks)?
+    launchBlockSums(xs.slice, sums.slice, on = dev, threads = blocks * BLOCK, block = BLOCK)?
+    var expected: List<f32> = []
+    for b in 0..<blocks {
+        var s: f32 = 0.0
+        for i in b * BLOCK..<min(values.count, (b + 1) * BLOCK) {
+            s += values[i]
+        }
+        expected.add(s)
+    }
+    let got = sums.download()?
+    print(got)
+    print("as a loop: ${got == expected}")
+
+    let ints: List<Int> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    let ys = dev.upload(ints)?
+    let rev = dev.allocate<Int>(16)?
+    launchReverseBlocks(ys.slice, rev.slice, on = dev, threads = 16, block = 8)?
+    print(rev.download()?)
+
+    let own = dev.allocate<Int>(8)?
+    launchOwnSlots(own.slice, on = dev, threads = 8, block = 4)?
+    print(own.download()?)
+
+    let none = dev.allocate<Int>(2)?
+    match launchSyncInHelper(none.slice, on = dev, threads = 2) {
+        Ok(_) -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+    return Ok(())
+}

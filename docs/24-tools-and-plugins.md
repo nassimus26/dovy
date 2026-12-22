@@ -33,10 +33,10 @@ Releases are pre-1.0 (0.x) and every channel below serves the same binaries, tho
 | Scoop | Windows 10+ (x64, Arm64) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
 | Nix | Linux (x86-64, Arm), macOS (Apple silicon, Intel) | `nix profile install github:nassimus26/dovy-packages` |
-| Docker | any system with Docker (linux/amd64, linux/arm64 images) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
+| Containers | Docker, Podman, Kubernetes (linux/amd64, linux/arm64) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run`; on Quay.io and Docker Hub too ([Container images](25-container-images.md)) |
 | By hand | every system | the archives in the [table above](#downloads) |
 
-The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build `dovy` from source ([Getting started](01-getting-started.md)).
+The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems take `dovy-linux-x64-musl.tar.gz` or `dovy-linux-arm64-musl.tar.gz` (from 0.3.0), a static `dovy` whose programs are static too, or the `dovy:alpine` image.
 
 ### Homebrew
 
@@ -52,7 +52,7 @@ The formula lives in the tap [nassimus26/homebrew-dovy](https://github.com/nassi
 ```sh
 curl -fsSL https://dovy.cc/install.sh | sh
 curl -fsSL https://dovy.cc/install.sh | sh -s -- --modify-path        # also add ~/.dovy/bin to the PATH in your shell profile
-curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.2.0     # a given release
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.3.0     # a given release
 ```
 
 The script downloads the archive for your system and processor, checks it against the release's `SHA256SUMS`, and puts `dovy` in `~/.dovy/bin` (`--dir` or `DOVY_INSTALL_DIR` to choose another folder). It writes nothing else unless `--modify-path` is given. Run it again to update. Read it first at [dovy.cc/install.sh](https://dovy.cc/install.sh) if you prefer.
@@ -73,7 +73,7 @@ curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo te
 sudo apt update && sudo apt install dovy
 ```
 
-`sudo apt upgrade` then picks up new releases. The repository is signed with the key `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5`, which apt trusts for this repository only (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.2.0_amd64.deb`.
+`sudo apt upgrade` then picks up new releases. The repository is signed with the key `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5`, which apt trusts for this repository only (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.3.0_amd64.deb`.
 
 ### Fedora and RHEL (dnf)
 
@@ -92,7 +92,7 @@ In PowerShell:
 irm https://dovy.cc/install.ps1 | iex
 ```
 
-The script downloads the archive for your processor (x64 or Arm64), checks it against the release's `SHA256SUMS`, puts `dovy.exe` in `%USERPROFILE%\.dovy\bin` and adds that folder to your user `Path`. Run it again to update. `DOVY_VERSION=v0.2.0` installs a given release, `DOVY_INSTALL_DIR` another folder, and `DOVY_NO_MODIFY_PATH=1` leaves the `Path` alone.
+The script downloads the archive for your processor (x64 or Arm64), checks it against the release's `SHA256SUMS`, puts `dovy.exe` in `%USERPROFILE%\.dovy\bin` and adds that folder to your user `Path`. Run it again to update. `DOVY_VERSION=v0.3.0` installs a given release, `DOVY_INSTALL_DIR` another folder, and `DOVY_NO_MODIFY_PATH=1` leaves the `Path` alone.
 
 With [Scoop](https://scoop.sh):
 
@@ -112,14 +112,13 @@ nix run github:nassimus26/dovy-packages -- --version     # without installing
 
 The flake in [nassimus26/dovy-packages](https://github.com/nassimus26/dovy-packages) installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. `nix profile upgrade` picks up new releases. It needs flakes enabled (`experimental-features = nix-command flakes`).
 
-### Docker
+### Container images
+
+**Every build of Dovy and of its products runs on the smallest Linux image**: `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are static on musl, so they run on Alpine or on an empty image. The images `dovy`, `dovy:alpine`, `dovy-db`, `dovy-cache` and `dovy-stream`, for amd64 and arm64 on ghcr.io, Quay.io and Docker Hub, have their own page: [Container images](25-container-images.md).
 
 ```sh
-docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
-cd hello && docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
+docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
 ```
-
-The image `ghcr.io/nassimus26/dovy` (tags `latest` and each version, such as `0.2.0`, for linux/amd64 and linux/arm64) is Debian with `dovy` and the C toolchain it links with; `dovy` is its entry point and `/work` its working directory. Use it in CI or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.2.0`).
 
 ### By hand
 

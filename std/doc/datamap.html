@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data map</title>
+<!-- Written by `dovy doc --data` (chapter 24.6): the services of a system,
+     their databases' tables, what each publishes and to whom, and what
+     each keeps a copy of and from where. One file, no network. -->
+<style>
+:root {
+  --bg: #eceae4; --panel: #ffffff; --ink: #1d1d1b; --muted: #4a4a45; --line: #8a8880; --border: #3d3c38;
+  --head: #e3e8f2; --row: #f6f5f1; --table: #2459c4; --pub: #157a4c; --rep: #a65300; --bad: #c62828; --shadow: 0 2px 6px rgba(0,0,0,.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1b1b1a; --panel: #2b2b29; --ink: #f0efea; --muted: #c4c3bc; --line: #6d6c66; --border: #b9b8b0;
+          --head: #34394a; --row: #323230; --table: #8db4ff; --pub: #5fd39b; --rep: #f5ad5c; --bad: #ff7b7b; --shadow: none; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+header { position: fixed; top: 0; left: 0; right: 0; height: 48px; display: flex; align-items: center; gap: 16px;
+  padding: 0 16px; background: var(--panel); border-bottom: 2px solid var(--border); z-index: 2; }
+header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+header .legend { display: flex; gap: 14px; color: var(--ink); font-weight: 600; }
+header .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+  margin-right: 5px; vertical-align: -1px; background: var(--c); }
+header .tools { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+header input { width: 180px; padding: 5px 8px; border: 2px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+header button { min-width: 30px; height: 28px; border: 2px solid var(--line); border-radius: 6px; background: var(--bg);
+  color: var(--ink); cursor: pointer; font: inherit; }
+header button:hover { border-color: var(--muted); }
+#zoom { width: 44px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+#stage { position: fixed; top: 48px; left: 0; right: 0; bottom: 0; overflow: hidden; cursor: grab; touch-action: none; }
+#stage.dragging { cursor: grabbing; }
+svg { width: 100%; height: 100%; display: block; }
+.service rect.box { fill: var(--panel); stroke: var(--border); stroke-width: 2.5; }
+.service rect.head { fill: var(--head); }
+.service line.rule { stroke: var(--line); stroke-width: 1.5; }
+.service text.title { font-weight: 700; font-size: 18px; fill: var(--ink); }
+.service text.sub { fill: var(--muted); font-size: 13px; }
+.section { fill: var(--ink); font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.row rect.cell { fill: var(--row); stroke: var(--line); stroke-width: 1.5; }
+.row:hover rect.cell, .row.on rect.cell { stroke: var(--border); stroke-width: 2.5; }
+.row text { fill: var(--ink); font-size: 15px; font-weight: 600; }
+.row text.meta { fill: var(--muted); font-size: 13px; font-weight: 400; }
+.row .dot { stroke: none; }
+.edge path { fill: none; stroke-width: 3; }
+.edge text { font-size: 13px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 5px; }
+.edge.bad path { stroke-dasharray: 6 4; }
+.dim { opacity: .18; }
+aside { position: fixed; right: 12px; top: 60px; width: 340px; max-height: calc(100% - 72px); overflow: auto;
+  background: var(--panel); border: 2px solid var(--border); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow);
+  display: none; z-index: 2; }
+aside.open { display: block; }
+aside h2 { font-size: 14px; margin: 0 0 4px; }
+aside .kind { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+aside table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+aside td { padding: 4px 6px; border: 1.5px solid var(--line); vertical-align: top; }
+aside td:last-child { color: var(--muted); }
+aside code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+aside .chip { display: inline-block; padding: 1px 8px; margin: 2px 4px 2px 0; border-radius: 9px; border: 2px solid var(--border); font-weight: 600; }
+aside .warn { color: var(--bad); margin-top: 8px; }
+aside .close { float: right; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
+.empty { position: fixed; top: 50%; left: 0; right: 0; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Data map</h1>
+  <div class="legend">
+    <span style="--c: var(--table)">Table</span>
+    <span style="--c: var(--pub)">Published</span>
+    <span style="--c: var(--rep)">Replica</span>
+  </div>
+  <div class="tools">
+    <input id="find" type="search" placeholder="Find a table or service" aria-label="Find">
+    <button id="out" title="Zoom out (-)">&minus;</button>
+    <span id="zoom">100%</span>
+    <button id="in" title="Zoom in (+)">+</button>
+    <button id="fit" title="Fit everything (0)">Fit</button>
+  </div>
+</header>
+<div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><g id="view"></g></svg></div>
+<aside id="info"></aside>
+<script type="application/json" id="model">/*DOVY_MODEL*/</script>
+<script>
+"use strict";
+const model = JSON.parse(document.getElementById("model").textContent);
+const NS = "http://www.w3.org/2000/svg";
+const view = document.getElementById("view");
+const svg = document.getElementById("svg");
+const stage = document.getElementById("stage");
+const info = document.getElementById("info");
+document.getElementById("title").textContent = model.title;
+document.title = model.title + " · data map";
+
+function el(name, attrs, parent) {
+  const e = document.createElementNS(NS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function text(parent, x, y, s, cls) {
+  const t = el("text", { x, y, class: cls || "" }, parent);
+  t.textContent = s;
+  return t;
+}
+const pubKey = (svc, name, version) => svc + "/" + name + "/v" + version;
+
+// Services named in `from` but not documented here are drawn as outside
+// sources, so every copy shows where it comes from.
+const services = model.services.map(s => Object.assign({ outside: false }, s));
+for (const s of model.services) for (const r of s.replicas)
+  if (!services.some(x => x.name === r.from))
+    services.push({ name: r.from, tables: [], publications: [], replicas: [], outside: true });
+
+// A table a publication reads that no `@Table` type declares is drawn
+// with the columns it publishes.
+for (const s of services) for (const p of s.publications)
+  if (p.table && !s.tables.some(t => t.name === p.table))
+    s.tables.push({ name: p.table, type: p.type, columns: p.columns, published: true });
+
+// Columns: a service goes right of every service it copies from.
+const rank = {};
+function rankOf(name, seen) {
+  if (rank[name] !== undefined) return rank[name];
+  if (seen.has(name)) return 0;
+  seen.add(name);
+  const s = services.find(x => x.name === name);
+  let r = 0;
+  for (const c of s.replicas) r = Math.max(r, rankOf(c.from, seen) + 1);
+  return rank[name] = r;
+}
+services.forEach(s => rankOf(s.name, new Set()));
+
+const W = 380, ROW = 34, HEAD = 64, SEC = 30, GAPX = 210, GAPY = 48;
+const rows = {};      // id -> {x, y, service, item, kind}
+const columns = {};
+for (const s of services) (columns[rank[s.name]] = columns[rank[s.name]] || []).push(s);
+const layer = { edges: el("g", {}, view), boxes: el("g", {}, view) };
+const boxes = {};
+
+function addRow(g, s, x, y, kind, label, meta, item, id) {
+  const row = el("g", { class: "row", "data-id": id }, g);
+  el("rect", { class: "cell", x: x + 12, y: y + 2, width: W - 24, height: ROW - 4, rx: 5 }, row);
+  const color = kind === "table" ? "var(--table)" : kind === "pub" ? "var(--pub)" : "var(--rep)";
+  el("rect", { x: x + 12, y: y + 2, width: 6, height: ROW - 4, rx: 2, class: "dot", style: "fill:" + color }, row);
+  text(row, x + 28, y + ROW / 2 + 5, label);
+  if (meta) { const m = text(row, x + W - 22, y + ROW / 2 + 5, meta, "meta"); m.setAttribute("text-anchor", "end"); }
+  rows[id] = { x, y: y + ROW / 2, service: s, item, kind, node: row };
+}
+
+Object.keys(columns).sort((a, b) => a - b).forEach(c => {
+  let y = 0;
+  const x = c * (W + GAPX);
+  for (const s of columns[c]) {
+    const g = el("g", { class: "service", "data-service": s.name }, layer.boxes);
+    const sections = [["Tables", s.tables, "table"], ["Published", s.publications, "pub"], ["Replicas", s.replicas, "rep"]]
+      .filter(p => p[1].length > 0);
+    const h = HEAD + sections.reduce((n, p) => n + SEC + p[1].length * ROW, 0) + 10;
+    el("rect", { class: "box", x, y, width: W, height: Math.max(h, HEAD + 10), rx: 10 }, g);
+    el("rect", { class: "head", x: x + 1.5, y: y + 1.5, width: W - 3, height: HEAD - 10, rx: 9 }, g);
+    el("line", { class: "rule", x1: x, x2: x + W, y1: y + HEAD - 8, y2: y + HEAD - 8 }, g);
+    text(g, x + 16, y + 26, s.name, "title");
+    const n = (k, one, many) => k + " " + (k === 1 ? one : many);
+    const counts = [n(s.tables.length, "table", "tables"), n(s.publications.length, "published", "published"), n(s.replicas.length, "replica", "replicas")];
+    text(g, x + 16, y + 45, s.outside ? "not in this map" : "database · " + counts.join(" · "), "sub");
+    let cy = y + HEAD;
+    for (const [label, items, kind] of sections) {
+      text(g, x + 16, cy + 20, label, "section");
+      cy += SEC;
+      for (const it of items) {
+        if (kind === "table") addRow(g, s, x, cy, kind, it.name, it.columns.length + " columns", it, "t:" + s.name + "/" + it.name);
+        if (kind === "pub") addRow(g, s, x, cy, kind, it.name + " v" + it.version,
+          it.to.length ? "to " + it.to.join(", ") : "granted in SQL", it, "p:" + pubKey(s.name, it.name, it.version));
+        if (kind === "rep") addRow(g, s, x, cy, kind, it.table, "from " + it.from + "." + it.publication + " v" + it.version, it,
+          "r:" + s.name + "/" + it.table);
+        cy += ROW;
+      }
+    }
+    boxes[s.name] = { x, y, w: W, h };
+    y += Math.max(h, HEAD + 10) + GAPY;
+  }
+});
+
+// Edges: each copy from its publication; dashed red when the owner does
+// not name the copying database in `to`, or the publication is missing.
+const edges = [];
+for (const s of services) for (const r of s.replicas) {
+  const to = rows["r:" + s.name + "/" + r.table];
+  const pid = "p:" + pubKey(r.from, r.publication, r.version);
+  let from = rows[pid];
+  let problem = null;
+  const owner = services.find(x => x.name === r.from);
+  if (!from) {
+    if (!owner.outside) problem = r.from + " publishes no " + r.publication + " version " + r.version;
+    const b = boxes[r.from];
+    from = { x: b.x, y: b.y + 24, kind: "pub" };
+  } else if (from.item.to.length && !from.item.to.includes(s.name)) {
+    problem = r.from + " does not publish " + r.publication + " v" + r.version + " to " + s.name;
+  }
+  r.problem = problem;
+  const x1 = from.x + W, y1 = from.y, x2 = to.x, y2 = to.y;
+  const g = el("g", { class: "edge" + (problem ? " bad" : ""), "data-from": pid, "data-to": "r:" + s.name + "/" + r.table }, layer.edges);
+  const dx = Math.max(60, (x2 - x1) / 2);
+  const back = x2 <= x1;
+  const d = back
+    ? `M${x1},${y1} C${x1 + 80},${y1} ${x2 - 80},${y2} ${x2},${y2}`
+    : `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+  el("path", { d, style: "stroke:" + (problem ? "var(--bad)" : "var(--rep)"), "marker-end": "url(#arrow)" }, g);
+  const label = text(g, (x1 + x2) / 2, (y1 + y2) / 2 - 14, r.publication + " v" + r.version + (r.maxLag ? " · ≤" + r.maxLag : ""));
+  label.setAttribute("text-anchor", "middle");
+  edges.push({ g, from: pid, to: "r:" + s.name + "/" + r.table });
+}
+const defs = el("defs", {}, svg);
+const marker = el("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 5, markerHeight: 5, orient: "auto-start-reverse" }, defs);
+el("path", { d: "M0,0 L10,5 L0,10 z", style: "fill: var(--rep)" }, marker);
+
+// Pan and zoom: the wheel or a pinch zooms around the pointer, a drag
+// pans, + and - and 0 on the keyboard zoom and fit.
+let tx = 0, ty = 0, k = 1;
+function apply() {
+  view.setAttribute("transform", `translate(${tx},${ty}) scale(${k})`);
+  document.getElementById("zoom").textContent = Math.round(k * 100) + "%";
+}
+function zoomAt(f, cx, cy) {
+  const nk = Math.min(4, Math.max(0.1, k * f));
+  tx = cx - (cx - tx) * nk / k; ty = cy - (cy - ty) * nk / k; k = nk; apply();
+}
+function fit() {
+  const b = view.getBBox();
+  if (!b.width) return;
+  const r = stage.getBoundingClientRect();
+  k = Math.min(1.6, Math.min((r.width - 60) / b.width, (r.height - 60) / b.height));
+  tx = (r.width - b.width * k) / 2 - b.x * k; ty = (r.height - b.height * k) / 2 - b.y * k; apply();
+}
+stage.addEventListener("wheel", ev => {
+  ev.preventDefault();
+  const r = stage.getBoundingClientRect();
+  zoomAt(Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.002)), ev.clientX - r.left, ev.clientY - r.top);
+}, { passive: false });
+// A press that does not move is a click: it selects the row under it,
+// or nothing.
+const pointers = new Map();
+let last = null, pinch = 0, down = null, moved = false;
+stage.addEventListener("pointerdown", ev => {
+  pointers.set(ev.pointerId, ev);
+  last = { x: ev.clientX, y: ev.clientY };
+  down = ev.target.closest ? ev.target.closest(".row") : null;
+  moved = false;
+});
+stage.addEventListener("pointermove", ev => {
+  if (!pointers.has(ev.pointerId)) return;
+  if (!moved && Math.hypot(ev.clientX - last.x, ev.clientY - last.y) < 4 && pointers.size < 2) return;
+  if (!moved) { moved = true; stage.setPointerCapture(ev.pointerId); stage.classList.add("dragging"); }
+  pointers.set(ev.pointerId, ev);
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const r = stage.getBoundingClientRect();
+    if (pinch) zoomAt(d / pinch, (a.clientX + b.clientX) / 2 - r.left, (a.clientY + b.clientY) / 2 - r.top);
+    pinch = d; return;
+  }
+  tx += ev.clientX - last.x; ty += ev.clientY - last.y; last = { x: ev.clientX, y: ev.clientY }; apply();
+});
+const up = ev => {
+  if (pointers.has(ev.pointerId) && !moved && ev.type === "pointerup") select(down ? down.getAttribute("data-id") : null);
+  pointers.delete(ev.pointerId); pinch = 0;
+  if (!pointers.size) stage.classList.remove("dragging");
+};
+stage.addEventListener("pointerup", up);
+stage.addEventListener("pointercancel", up);
+const center = () => { const r = stage.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
+document.getElementById("in").onclick = () => zoomAt(1.25, ...center());
+document.getElementById("out").onclick = () => zoomAt(0.8, ...center());
+document.getElementById("fit").onclick = fit;
+document.addEventListener("keydown", ev => {
+  if (ev.target.tagName === "INPUT") return;
+  if (ev.key === "+" || ev.key === "=") zoomAt(1.25, ...center());
+  if (ev.key === "-") zoomAt(0.8, ...center());
+  if (ev.key === "0") fit();
+  if (ev.key === "Escape") select(null);
+});
+
+// Selecting a row shows its columns and lights its lineage.
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function columnsTable(cols) {
+  return "<table>" + cols.map(c => `<tr><td><code>${esc(c.name)}</code>${c.key ? " 🔑" : ""}</td><td>${
+    c.computed ? "= <code>" + esc(c.computed) + "</code>" : esc(c.type)}</td></tr>`).join("") + "</table>";
+}
+function select(id) {
+  for (const r of Object.values(rows)) r.node.classList.remove("on");
+  document.querySelectorAll(".service, .edge").forEach(n => n.classList.remove("dim"));
+  if (!id) { info.classList.remove("open"); return; }
+  const r = rows[id];
+  r.node.classList.add("on");
+  const lit = new Set([id]);
+  for (const e of edges) if (e.from === id || e.to === id) { lit.add(e.from); lit.add(e.to); }
+  for (const e of edges) e.g.classList.toggle("dim", !(lit.has(e.from) && lit.has(e.to)));
+  const it = r.item;
+  let h = `<button class="close" onclick="select(null)" aria-label="Close">×</button>`;
+  if (r.kind === "table") {
+    h += `<div class="kind">Table of ${esc(r.service.name)}</div><h2>${esc(it.name)}</h2>`
+      + (it.published ? `<div>Its columns as <code>${esc(it.type)}</code> publishes them</div>` : `<div>Type <code>${esc(it.type)}</code></div>`)
+      + columnsTable(it.columns);
+  } else if (r.kind === "pub") {
+    const readers = services.filter(s => s.replicas.some(x => x.from === r.service.name && x.publication === it.name && x.version === it.version));
+    h += `<div class="kind">Published by ${esc(r.service.name)}</div><h2>${esc(it.name)} version ${it.version}</h2>`
+      + `<div>Type <code>${esc(it.type)}</code>, rows of ${it.query ? "<code>" + esc(it.query) + "</code>" : "table <code>" + esc(it.table) + "</code>"}</div>`
+      + `<div style="margin-top:8px">Published to: ${it.to.length ? it.to.map(t => `<span class="chip">${esc(t)}</span>`).join("") : "<i>roles granted in SQL</i>"}</div>`
+      + `<div>Copied by: ${readers.length ? readers.map(s => `<span class="chip">${esc(s.name)}</span>`).join("") : "<i>no service in this map</i>"}</div>`
+      + columnsTable(it.columns);
+  } else {
+    h += `<div class="kind">Replica kept by ${esc(r.service.name)}</div><h2>${esc(it.table)}</h2>`
+      + `<div>Copy of <code>${esc(it.from)}</code> · <code>${esc(it.publication)}</code> version ${it.version}</div>`
+      + (it.filter ? `<div>Rows where <code>${esc(it.filter)}</code></div>` : "")
+      + (it.maxLag ? `<div>At most ${esc(it.maxLag)} behind</div>` : "")
+      + `<div>Type <code>${esc(it.type)}</code>, read-only</div>`
+      + (it.problem ? `<div class="warn">⚠ ${esc(it.problem)}</div>` : "")
+      + columnsTable(it.columns);
+  }
+  info.innerHTML = h;
+  info.classList.add("open");
+}
+
+// Find: dims the services and rows that do not match.
+document.getElementById("find").addEventListener("input", ev => {
+  const q = ev.target.value.trim().toLowerCase();
+  document.querySelectorAll(".service").forEach(g => {
+    const hit = !q || g.textContent.toLowerCase().includes(q);
+    g.classList.toggle("dim", !hit);
+  });
+});
+
+if (!services.length) {
+  const p = document.createElement("p");
+  p.className = "empty";
+  p.textContent = "No @Table, @Published or @Replicated type in these projects.";
+  document.body.appendChild(p);
+}
+apply();
+requestAnimationFrame(fit);
+window.addEventListener("resize", fit);
+</script>
+</body>
+</html>

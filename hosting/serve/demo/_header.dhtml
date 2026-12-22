@@ -1,0 +1,44 @@
+{# The top of every demo page: dovy.cc's header. A page sets `title` first. #}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · Dovy pages demo</title>
+<link rel="icon" href="/img/dovy-favicon.svg" type="image/svg+xml">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="/style.css?v=20261218alp2">
+<link rel="stylesheet" href="/demo/css/site.css?v=20261218d6">
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="/index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="/img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="/img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="/docs/index.html">Documentation</a>
+      <a href="/tutorials/index.html">Tutorials</a>
+      <a href="/cross-platform.html">Cross-platform</a>
+      <a href="/language.html">Language</a>
+      <a href="/benchmarks.html">Benchmarks</a>
+      <a href="/ecosystem.html">Ecosystem</a>
+      <a href="/interop.html">Interop</a>
+      <a href="/faq.html">FAQ</a>
+      <a href="/roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="/get-started.html">Get started</a>
+      <a href="/docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+<main id="top" class="section-page">
+  <section class="band demo">
+    <div class="wrap narrow-doc">
+      <p class="demo-crumb"><a href="/dovy-vs-php.html">Dovy instead of PHP</a> › <a href="/demo/">Live demo</a></p>

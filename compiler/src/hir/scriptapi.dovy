@@ -1,0 +1,360 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@ScriptApi` (chapter 31.3): for each trait so marked, a function
+// `<name>ScriptApi(impl)` that gives the `script.ScriptApi` scripts see,
+// written as text at the end of the trait's file before the first pass.
+// Its records and enums are the value and enum types the trait's methods
+// name, with the types their fields name, declared in the same file; each
+// method becomes a host function that reads its arguments with
+// `script.argument` and gives its result with `ScriptApi.encode`. It
+// follows crates/dovy_hir/src/scriptapi.rs and writes the same text.
+
+import syntax.{Tree, Kind}
+
+// One method of the trait.
+value ApiMethod(name: String, params: List<String>, types: List<String>, ret: String)
+
+// The trimmed text of the `NAME` inside `node`, or "".
+internal fun apiNameOf(tree: Tree, node: Int): String {
+    let at = tree.child(node, Kind.NAME)
+    return if at >= 0 then tree.textOf(at).trim() else ""
+}
+
+// The type written in a parameter, field or result, or "".
+internal fun apiTypeOf(tree: Tree, node: Int): String {
+    for n in tree.nodes(node) {
+        let k = tree.kinds[n]
+        if k == Kind.PATH_TYPE or k == Kind.NULLABLE_TYPE or k == Kind.TUPLE_TYPE or k == Kind.FUN_TYPE or k == Kind.DYN_TYPE or k == Kind.ANY_TYPE or k == Kind.SOME_TYPE or k == Kind.SELF_TYPE {
+            return tree.textOf(n).trim()
+        }
+    }
+    return ""
+}
+
+// The words of a type's text that start with a capital.
+internal fun typeWords(text: String): List<String> {
+    var out: List<String> = []
+    var word = StringBuilder()
+    var i = 0
+    while i <= text.byteCount {
+        let b = if i < text.byteCount then text.__byte(i) else 0x20
+        let part = (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F
+        if part {
+            word.append(text.__slice(i, i + 1))
+        } else {
+            let w = word.build()
+            if w.byteCount > 0 and w.__byte(0) >= 0x41 and w.__byte(0) <= 0x5A {
+                out.add(w)
+            }
+            word = StringBuilder()
+        }
+        i += 1
+    }
+    return out
+}
+
+// `T` of `Result<T, E>` or `Result<T>`, or null for any other type.
+internal fun resultOkPart(text: String): String? {
+    let t = text.trim()
+    if not t.startsWith("Result<") or not t.endsWith(">") {
+        return null
+    }
+    let inner = t.__slice(7, t.byteCount - 1)
+    var depth = 0
+    var i = 0
+    while i < inner.byteCount {
+        let b = inner.__byte(i)
+        if b == 0x3C or b == 0x28 {
+            depth += 1
+        } else if b == 0x3E or b == 0x29 {
+            depth -= 1
+        } else if b == 0x2C and depth == 0 {
+            return inner.__slice(0, i).trim()
+        }
+        i += 1
+    }
+    return inner.trim()
+}
+
+// The text of the argument `key = value` of an annotation, or null.
+internal fun annotationArg(tree: Tree, a: Int, key: String): String? {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] != Kind.ARG or apiNameOf(tree, arg) != key {
+            continue
+        }
+        for v in tree.nodes(arg) {
+            if tree.kinds[v] != Kind.NAME {
+                return tree.textOf(v).trim()
+            }
+        }
+    }
+    return null
+}
+
+internal fun addNew(list: List<String>, words: List<String>): List<String> {
+    var out = list
+    for w in words {
+        if not out.contains(w) {
+            out.add(w)
+        }
+    }
+    return out
+}
+
+// The function of each `@ScriptApi` trait of a file, as text.
+internal fun scriptApiFunctions(tree: Tree): String {
+    let decls = tree.nodes(0)
+    var out = StringBuilder()
+    for decl in decls {
+        if tree.kinds[decl] != Kind.TRAIT_DECL {
+            continue
+        }
+        let ann = annotationNamed(tree, decl, "ScriptApi")
+        if ann < 0 {
+            continue
+        }
+        let traitName = apiNameOf(tree, decl)
+        let lower = if traitName.byteCount > 0 then traitName.__slice(0, 1).lower() + traitName.__slice(1, traitName.byteCount) else ""
+        let api = trimQuotes(annotationArg(tree, ann, "name") ?? "")
+        let apiName = if api == "" then lower else api
+        let version = annotationArg(tree, ann, "version") ?? "1"
+        let visAt = tree.child(decl, Kind.VISIBILITY)
+        let vis = if visAt >= 0 then "${tree.textOf(visAt).trim()} " else ""
+
+        var methods: List<ApiMethod> = []
+        let body = tree.child(decl, Kind.BODY)
+        let members = if body >= 0 then tree.nodes(body) else []
+        for member in members {
+            if tree.kinds[member] != Kind.FUN_DECL {
+                continue
+            }
+            let mods = tree.child(member, Kind.MODIFIERS)
+            if (mods >= 0 and tree.textOf(mods).contains("static")) or tree.child(member, Kind.RECEIVER) >= 0 or tree.child(member, Kind.TYPE_PARAMS) >= 0 {
+                continue
+            }
+            var params: List<String> = []
+            var types: List<String> = []
+            let list = tree.child(member, Kind.PARAM_LIST)
+            if list >= 0 {
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] == Kind.PARAM {
+                        params.add(apiNameOf(tree, p))
+                        types.add(apiTypeOf(tree, p))
+                    }
+                }
+            }
+            let retAt = tree.child(member, Kind.RET_TYPE)
+            let ret = if retAt >= 0 then apiTypeOf(tree, retAt) else "Unit"
+            methods.add(ApiMethod(apiNameOf(tree, member), params, types, if ret == "" then "Unit" else ret))
+        }
+
+        var needed: List<String> = []
+        for m in methods {
+            for t in m.types {
+                needed = addNew(needed, typeWords(t))
+            }
+            needed = addNew(needed, typeWords(m.ret))
+        }
+        while true {
+            let before = needed.count
+            var more: List<String> = []
+            for d in decls {
+                if not needed.contains(apiNameOf(tree, d)) {
+                    continue
+                }
+                if tree.kinds[d] == Kind.VALUE_DECL {
+                    let header = tree.child(d, Kind.HEADER)
+                    if header >= 0 {
+                        for f in tree.nodes(header) {
+                            if tree.kinds[f] == Kind.FIELD {
+                                more = addNew(more, typeWords(apiTypeOf(tree, f)))
+                            }
+                        }
+                    }
+                } else if tree.kinds[d] == Kind.ENUM_DECL {
+                    var at = d + 1
+                    while at < tree.afters[d] {
+                        if not tree.isToken(at) and tree.kinds[at] == Kind.VARIANT_FIELD {
+                            more = addNew(more, typeWords(apiTypeOf(tree, at)))
+                        }
+                        at += 1
+                    }
+                }
+            }
+            needed = addNew(needed, more)
+            if needed.count == before {
+                break
+            }
+        }
+
+        var lines: List<String> = ["    var api = script.ScriptApi(\"$apiName\", version = $version)"]
+        for d in decls {
+            let n = apiNameOf(tree, d)
+            if not needed.contains(n) {
+                continue
+            }
+            if tree.kinds[d] == Kind.VALUE_DECL {
+                var fields: List<String> = []
+                let header = tree.child(d, Kind.HEADER)
+                if header >= 0 {
+                    for f in tree.nodes(header) {
+                        if tree.kinds[f] == Kind.FIELD {
+                            fields.add("\"${apiNameOf(tree, f)}: ${apiTypeOf(tree, f)}\"")
+                        }
+                    }
+                }
+                lines.add("    api = api.record(\"$n\", [${fields.join(", ")}])")
+            } else if tree.kinds[d] == Kind.ENUM_DECL {
+                var cases: List<String> = []
+                var at = d + 1
+                while at < tree.afters[d] {
+                    if not tree.isToken(at) and tree.kinds[at] == Kind.VARIANT {
+                        var fields: List<String> = []
+                        for f in tree.nodes(at) {
+                            if tree.kinds[f] == Kind.VARIANT_FIELD {
+                                fields.add("${apiNameOf(tree, f)}: ${apiTypeOf(tree, f)}")
+                            }
+                        }
+                        if fields.isEmpty {
+                            cases.add("\"${apiNameOf(tree, at)}\"")
+                        } else {
+                            cases.add("\"${apiNameOf(tree, at)}(${fields.join(", ")})\"")
+                        }
+                    }
+                    at += 1
+                }
+                lines.add("    api = api.enumType(\"$n\", [${cases.join(", ")}])")
+            }
+        }
+        var anyResult = false
+        for m in methods {
+            anyResult = anyResult or m.ret != "Unit"
+        }
+        if anyResult {
+            lines.add("    let types = api")
+        }
+        for m in methods {
+            var list: List<String> = []
+            var args: List<String> = []
+            var i = 0
+            while i < m.params.count {
+                list.add("\"${m.params[i]}: ${m.types[i]}\"")
+                i += 1
+            }
+            let result = if m.ret == "Unit" then "" else ", result = \"${m.ret}\""
+            lines.add("    api = api.function(\"${m.name}\", [${list.join(", ")}]$result) { call ->")
+            i = 0
+            while i < m.params.count {
+                lines.add("        let a$i = script.argument<${m.types[i]}>(call, $i)?")
+                args.add("a$i")
+                i += 1
+            }
+            let call = "impl.${m.name}(${args.join(", ")})"
+            let ok = resultOkPart(m.ret)
+            if m.ret == "Unit" {
+                lines.add("        $call")
+                lines.add("        Ok(script.ScriptValue.Null)")
+            } else if ok != null {
+                let okv = if ok == "Unit" then "script.ScriptValue.Null" else "types.encode(v, \"$ok\")"
+                let bind = if ok == "Unit" then "_" else "v"
+                lines.add("        match $call {")
+                lines.add("            Ok($bind) -> Ok(script.ScriptValue.ok($okv))")
+                lines.add("            Err(e) -> Ok(script.ScriptValue.err(script.ScriptValue.text(\"\$e\")))")
+                lines.add("        }")
+            } else {
+                lines.add("        Ok(types.encode($call, \"${m.ret}\"))")
+            }
+            lines.add("    }")
+        }
+        lines.add("    return api")
+        out.append("\n// Generated from `@ScriptApi` on `$traitName` (chapter 31.3).\n${vis}fun ${apiName}ScriptApi<T: $traitName>(impl: T): script.ScriptApi {\n${lines.join("\n")}\n}\n")
+    }
+    return out.build()
+}
+
+// The class that lets a script implement each `@PluginInterface` trait of
+// a file (31.4), as text: `<Trait>FromScript(source)`, marked
+// `@ScriptAdapter` (`script_adapters`).
+internal fun scriptAdapters(tree: Tree): String {
+    var out = StringBuilder()
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.TRAIT_DECL or annotationNamed(tree, decl, "PluginInterface") < 0 {
+            continue
+        }
+        let traitName = apiNameOf(tree, decl)
+        let visAt = tree.child(decl, Kind.VISIBILITY)
+        let vis = if visAt >= 0 then "${tree.textOf(visAt).trim()} " else ""
+        var sigs: List<String> = []
+        var methods: List<String> = []
+        let body = tree.child(decl, Kind.BODY)
+        let members = if body >= 0 then tree.nodes(body) else []
+        for member in members {
+            if tree.kinds[member] != Kind.FUN_DECL {
+                continue
+            }
+            let mods = tree.child(member, Kind.MODIFIERS)
+            if (mods >= 0 and tree.textOf(mods).contains("static")) or tree.child(member, Kind.RECEIVER) >= 0 or tree.child(member, Kind.TYPE_PARAMS) >= 0 or tree.child(member, Kind.FUN_BODY) >= 0 {
+                continue
+            }
+            let name = apiNameOf(tree, member)
+            var names: List<String> = []
+            var types: List<String> = []
+            let list = tree.child(member, Kind.PARAM_LIST)
+            if list >= 0 {
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] == Kind.PARAM {
+                        names.add(apiNameOf(tree, p))
+                        types.add(apiTypeOf(tree, p))
+                    }
+                }
+            }
+            let retAt = tree.child(member, Kind.RET_TYPE)
+            let retText = if retAt >= 0 then apiTypeOf(tree, retAt) else ""
+            let ret = if retText == "" then "Unit" else retText
+            sigs.add("\"$name\", \"(${types.join(", ")}) -> $ret\"")
+            var params: List<String> = []
+            var args: List<String> = []
+            var i = 0
+            while i < names.count {
+                params.add("${names[i]}: ${types[i]}")
+                args.add("script.adapterArgument(source, ${names[i]}, \"${types[i]}\")")
+                i += 1
+            }
+            var lines: List<String> = []
+            lines.add(if ret == "Unit" then "    fun $name(${params.join(", ")}) {" else "    fun $name(${params.join(", ")}): $ret {")
+            lines.add("        let r: Result<$ret, script.ScriptFailure> = script.adapterResult(source.call(\"$name\", [${args.join(", ")}]), \"$name\")")
+            if ret == "Unit" {
+                lines.add("        match r {")
+                lines.add("            Ok(_) -> {}")
+            } else {
+                lines.add("        return match r {")
+                lines.add("            Ok(v) -> v")
+            }
+            lines.add("            Err(e) -> fail(\"the script `\${source.name}` failed in `$name`: \${e.text}\")")
+            lines.add("        }")
+            lines.add("    }")
+            methods.add(lines.join("\n"))
+        }
+        out.append("\n// Generated from `@PluginInterface` on `$traitName` (chapter 31.4): a script that implements it.\n@ScriptAdapter\n${vis}class ${traitName}FromScript(pub source: script.Script) : $traitName {\n    pub get problems: List<String> = script.adapterProblems(source, [${sigs.join(", ")}])\n${methods.join("\n")}\n}\n")
+    }
+    return out.build()
+}
+
+// What `@ScriptApi` and `@PluginInterface` add to a file, with
+// `import script` when the file does not import it (`script_generated`).
+internal fun scriptGenerated(tree: Tree): String {
+    var out = scriptApiFunctions(tree) + scriptAdapters(tree)
+    var imported = false
+    for line in tree.text.split("\n") {
+        imported = imported or line.trim() == "import script"
+    }
+    if out != "" and not imported {
+        out = out + "import script\n"
+    }
+    return out
+}

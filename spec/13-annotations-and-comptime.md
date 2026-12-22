@@ -36,6 +36,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Builder` | Types | Generate a builder; [chapter 4](04-type-members.md#builders-builder) |
 | `@Hidden` | Fields | Leave the field out of the generated `show()` |
 | `@CallSite` | Parameters | An `Int` parameter with a default that a call leaving it out fills with the call's site: a number telling this call apart from every other call in the calling function, the same at every build. A call inside a loop has one site; user interfaces (30.2) mix it with keys and counts to give each call its identity |
+| `@FunctionName` | Parameters | A `String` parameter with a default that a call leaving it out fills with the qualified name of the function its previous argument names, as a wrapping annotation sees it in `target.qualifiedName` (13.6). That argument must name a top-level function, not a lambda or a variable: `cache.invalidate(exchangeRate)` finds the cache `@Cached` made for `exchangeRate` (24.7) |
 | `@Key` | Fields | The only fields used by derived `Eq` and `Hash`; [chapter 4](04-type-members.md#equality-and-hashing-for-identity-classes) |
 | Validation, serialization, configuration, injection, HTTP, database, caching, scheduling, resilience, observability and event annotations | Various | [Chapter 24](24-conveniences.md) |
 | `@Deprecated("message")` | Any declaration | Warn at every use |
@@ -68,7 +69,7 @@ annotation Route(method: String, path: String) on Function
 ```
 
 - An annotation is declared like a value type, with the `annotation` keyword. Its parameters are its data.
-- `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`. Several targets are separated by commas. Without `on`, it may be used anywhere.
+- `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`, and `TypeArgument` for validation constraints written on a type argument or a result type (`List<@Email String>`, 24.1). Several targets are separated by commas. Without `on`, it may be used anywhere.
 - An annotation with nothing else is **metadata**: it does nothing by itself and can be read by compile-time code.
 - Annotations have visibility and are imported like any other declaration. Their names are their own, read only after `@`, so an annotation may share a name with a type, a function or a constant: the prelude has both `@Range` (24.2) and `Range<T>` (7.8). `import pkg.{Name}` imports both when the package has both.
 - Arguments are matched to parameters as in a call: positional first, then named. Each argument, and each default a use relies on, is computed by the compiler like a `const` ([13.4](#134-compile-time-evaluation)); one that cannot be computed is an error at the argument.
@@ -152,9 +153,10 @@ For `Customer`, this compiles to straight-line code that reads three fields. The
 - **Making a value.** `T.construct(args...)` calls the constructor with the arguments written. `T.construct { field -> value }` gives each parameter of the constructor the value of the block for its field: the block is unrolled like `comptime for`, so `?` and `return` in it leave the function, and each value is checked against its field's type. `field.hasDefault` tells whether the header gives the field a default, and `field.default` computes it.
 - **Naming the types reflection finds.** Inside an expansion, a type can be written `T.inner`, `f.type` for a field `f` of `comptime for`, or `a` for a type of `T.typeArgs`: `let inner: T.inner = decode(v)?`, `sample<f.type>()`.
 - **Annotations.** `x.annotation<A>()` is null when the declaration does not have `A`, so `!= null` asks whether it does; `x.annotation<A>()?.param` is the argument it was given, or its default, as a nullable. `T.fields.count` and `T.variants.count` are numbers known while compiling.
-- **Enums.** `T.variants` lists the variants, each with `name`, `hasFields`, `fields` (each with `name` and `type`) and, for a variant without fields, `value`. `x.isVariant(v)` tells whether the enum value `x` is the variant `v`; `x.get(field)` reads a field of that variant, and fails when `x` is another variant; `v.construct { field -> value }` builds the variant from a value per field, unrolled like `comptime for`. A recursive enum is not compiled yet; one that holds itself through a nullable is reported as such rather than crashing.
+- **Enums.** `T.variants` lists the variants, each with `name`, `hasFields`, `fields` (each with `name` and `type`) and, for a variant without fields, `value`. `x.isVariant(v)` tells whether the enum value `x` is the variant `v`; `x.get(field)` reads a field of that variant, and fails when `x` is another variant; `v.construct { field -> value }` builds the variant from a value per field, unrolled like `comptime for`. These work on recursive enums too (2.6).
 - `compileError("...")` in a branch `comptime if` takes is an error there, reported at the call of the expansion.
-- Status: `T.name`, `T.qualifiedName`, `T.kind`, `T.fields`, `T.variants`, `T.typeArgs`, `T.implementations`, `T.inner`, `T.implements<Trait>()`, `T.construct`, `annotation<A>()` on a type, field or variant, `field.name`, `field.type`, `field.isVar`, `field.hasDefault`, `field.default`, `x.get(field)`, the fields of a variant with `x.isVariant`, `x.get` and `v.construct`, and `compileError` are implemented in free functions. `T.constructor`, `T.methods`, `T.traits`, `T.supertype`, `x.set`, `x.call`, `break` inside `comptime for`, and reflection in methods are not compiled yet.
+- **Methods, constructors, traits and superclasses.** `T.methods` lists the methods and static functions written in the type's body, in order, that are visible at the call (not those the compiler generates, such as `show`); each gives `name`, `params`, `returnType`, `isMut`, `isStatic` and `annotation<A>()`. `T.constructor` (also written `T.constructor.params`) lists the header's parameters, and `method.params` a method's; each gives `name`, `type`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` and `annotation<A>()`. `T.traits` lists the traits the type implements, each with `name`; `T.hasSupertype` tells whether it extends a class, and `T.supertype` is that class, as a type to reflect on. `x.set(field, v)` assigns a field with the checks of `x.field = v`, and `x.call(method, args...)` calls a method with the checks of `x.method(args...)`, a `mut fun` only on what can be changed.
+- Status: everything above is implemented in both compilers, in free functions and in the methods and static functions of a type without type parameters of its own, which have their own: `T.name`, `T.qualifiedName`, `T.kind`, `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits`, `T.supertype`, `T.typeArgs`, `T.implementations`, `T.inner`, `T.implements<Trait>()`, `T.construct`, `annotation<A>()` on a type, field, variant, method, parameter or trait, `x.get` and `x.set`, `x.call`, the fields of a variant with `x.isVariant`, `x.get` and `v.construct`, and `compileError`. Reflection in an extension or in a method of a generic type (on the type's own parameters), `field.visibility`, `field.annotations` as a list, and `break` inside `comptime for` are not compiled yet.
 
 **Reflection respects visibility.** `T.fields`, `T.methods` and `x.get(field)` list and reach only the members visible where the generic function is instantiated, as ordinary code there would. The one exception is code the type's author attached: an annotation on the type, `@Derive`, `@Data` and `@Builder` see every member, private ones included ([6.2](06-visibility.md#62-rules)), because the author asked for them. So a type opts in to having its private fields serialized, and no generic function elsewhere can read or write a private field by reflection. Test code follows [19.2](19-testing.md#192-test-access-every-member-whatever-its-visibility): it sees every member of the project.
 
@@ -260,9 +262,69 @@ annotation Timed on Function {
 }
 ```
 
-An annotation cannot rewrite the body of a function that has one, add fields to a type, or change code it is not attached to. What a declaration does can always be found by reading it and its annotations.
+An annotation cannot rewrite the body of a function that has one, add fields to a type, or change code it is not attached to. It may add new members and declarations beside its target (13.9). What a declaration does can always be found by reading it and its annotations, and `dovy expand` shows what they generated.
 
-- Status: `apply` is compiled in two forms. `target.wrap { call -> ... }` wraps a free function or a method (`run/wrapping_methods.dovy`): the block is checked again for each function it wraps, with `target.argsType` (the arguments as one value: a tuple for several, `Unit` for none) and `target.returnType` bound to that function's types, so `comptime if target.returnType.name == "Result"` can choose; `call.proceed()` calls the function, `call.args` holds its arguments, `call.argument(name)` shows one (null for a `@Hidden` parameter), `call.site` is the call's site as `@CallSite` gives it (a block that reads it makes the compiler pass each call's site to the function, unseen: its parameters and trailing lambda stay as written; the site mixes the calling function, the function called and its count among such calls, and the only call in each arm of an `if` or `match` shares one site, as user interfaces need (30.2), `run/wrap_call_site.dovy`), and `target.name`, `target.qualifiedName` and `target.params` describe it. A `lazy let` with a written type at the start of the block is made once for each function wrapped, the state of `@Cached` or `@CircuitBreaker`. Several wrapping annotations nest in the order written, the first outermost. `registry.add(entry)` adds an entry to a `comptime let registry = Registry<Entry>()` of the annotation's package, where `target.reference` is the function as a value and `target.argsType` its parameter types, for entries such as `@On`'s that subscribe a function by its event type; `registry.all()` lists the entries in source order. Errors in a block point into it, and the use says for which types it failed (`run/wrapping.dovy`, `errors/wrapping.dovy`). A `mut fun` of a value is wrapped too: the block's `call.proceed()` changes a copy of `self`, written back to the caller's variable once the wrap returns, so every retry sees what the previous one changed. Not yet: static functions, methods of generic types, generic functions and functions with `inout`, `lazy` or variadic parameters, `quote`, `implement`, facts, and checks in `apply` outside the block.
+- Status: `apply` is compiled in two forms.
+  - `target.wrap { call -> ... }` wraps a free function or a method. The block is checked again for each function it wraps, with `target.argsType` and `target.returnType` bound to its types.
+  - Inside the block: `call.proceed()`, `call.args`, `call.argument(name)`, `call.site` (the call's site, as user interfaces need, 30.2), and `target.name`, `target.qualifiedName` and `target.params`.
+  - A `lazy let` at the start of the block is made once per wrapped function: the state of `@Cached` or `@CircuitBreaker`.
+  - Several wrapping annotations nest in the order written, the first outermost.
+  - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
+  - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
+  - Errors point into the block and say for which types it failed.
+  - Not yet: static functions, methods of generic types, generic functions, `inout`, `lazy` and variadic parameters, `quote`, `implement` and facts.
+
+### Aspects: wrapping a whole type, and composed annotations
+
+Spring AOP applies advice to methods chosen by a pointcut expression. Dovy keeps its rule that what a function does is visible from its declaration and its annotations. So instead of pointcuts, the same reach comes from three things: wrapping annotations written on a type, composed annotations, and an editor that shows every wrapper applied.
+
+**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, an object, an `extend` block or a trait implementation. It then wraps each method declared in that body:
+
+```kotlin dovy
+@Transactional
+@Timed(except = ["health"])
+class OrderService(repo: OrderRepository, payments: Payments) {
+    pub fun place(order: Order): Result<OrderId, OrderError> { ... }
+    pub fun cancel(id: OrderId): Result<Unit, OrderError> { ... }
+    @Unwrapped(Transactional) pub fun quote(cart: Cart): Money { ... }
+    pub fun health(): Bool = true
+}
+```
+
+- **Which methods:** the `pub` methods declared in the body; `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
+- **Choosing methods:** `only = ["find*", "save"]` and `except = [...]` take names or `*` patterns. `@Unwrapped(A, B)` on a method opts it out of those annotations.
+- **Precedence:** an annotation written on a method replaces the same annotation from its type, with the method's arguments. A type's annotations wrap outside the method's own, in the order written.
+- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on.
+
+**Composed annotations.** An annotation can stand for several others, the way Spring's `@Service` or `@RestController` carry other annotations:
+
+```kotlin dovy
+annotation Service = [Component, Transactional, Timed, Traced]
+
+@Service
+class OrderService(...) { ... }
+```
+
+- Writing `@Service` is the same as writing each annotation it lists, in that order, on the same declaration. Arguments can be forwarded: `annotation Repository(name: String) = [Component(name = name), Traced]`.
+- A team's conventions become one annotation: every class marked `@Service` gets its transactions, metrics and traces, as a pointcut over a service package would give them, while each class still says what it is.
+
+**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows them as an inlay hint above the function, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
+
+**The wrapper's API.** In AOP terms:
+
+| Spring AOP | Dovy |
+|---|---|
+| `@Around` with `ProceedingJoinPoint.proceed()` | `target.wrap { call -> ... call.proceed() ... }` |
+| `@Before`, `@After` | Code before or after `call.proceed()` |
+| `@AfterReturning`, `@AfterThrowing` | `match` on the result of `call.proceed()`: `Ok` or `Err`, since failures are values (chapter 9) |
+| `proceed(newArgs)` | `call.proceedWith(args)` |
+| `getArgs()`, `getTarget()`, `getSignature()` | `call.args` and `call.argument(name)`, `call.receiver`, `target.qualifiedName`, `target.params`, `target.returnType` |
+| Pointcut expressions (`execution(...)`, `within(...)`, `@annotation(...)`) | An annotation on the function or its type, with `only` and `except`; a composed annotation for a convention |
+| `@Order` | The order the annotations are written in |
+| `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
+| Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
+
+**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Wrapping from objects and `extend` blocks, composed annotations, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
 
 ## 13.7 `@Derive`
 
@@ -287,6 +349,8 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
 | Spring `@ConfigurationProperties`, `@Value` | `@Derive(Config)` |
 | Bean Validation `@NotNull`, `@Size`, `@Min`, `@Max`, `@Pattern`, `@Email` | A non-nullable type, `@Length`, `@Range`, `@Pattern`, `@Email` |
 | Spring `@Cacheable`, `@Scheduled`, `@Transactional`, `@EventListener` | `@Cached`, `@Every` or `@Cron`, `@Transactional`, `@On` |
+| Spring AOP and AspectJ: `@Aspect`, `@Around`, `@Before`, `@After`, pointcuts | Wrapping annotations (`target.wrap`), written on a function or a whole type; composed annotations for conventions; see *Aspects* in 13.6 |
+| Spring stereotype and meta-annotations: `@Service`, `@RestController`, an annotation carrying others | Composed annotations: `annotation Service = [Component, Transactional, Timed]` |
 | Spring Data repositories | `@Repository` with `@Query` and `Crud` |
 | FastAPI routes, Pydantic models and settings | `@Controller` routes, validated values, `@Derive(Config)` |
 | JPA and Jackson annotations | Metadata annotations read by generic code |
@@ -294,6 +358,169 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
 | Python metaclasses, `__getattr__` | `dyn` for migrated code; compile-time reflection for new code |
 | C preprocessor, Rust `cfg` | `@When` |
 | Rust `macro_rules!` and procedural macros | Not provided. Annotations and compile-time functions cover code generation without new syntax |
+
+## 13.9 Writing your own annotations
+
+Every annotation that acts in the standard library (`@Timed`, `@Transactional`, `@Repository`, `@Controller`, `@Derive(Json)`, `@Builder`) is written with the API of this section, and nothing in it is reserved: a package can define annotations of the same power, and its users import them like any other declaration. There is no processor to register and no build plugin. The annotation's `apply` is ordinary Dovy run by the compiler, so the same code serves `dovy build`, both compilers, the language server and the debugger.
+
+### The declarations an annotation sees
+
+`apply` receives the declaration it is written on, as a compile-time object. Every kind has the same core: `name`, `qualifiedName`, `visibility`, `annotations` (and `annotation<A>()`), `docs`, `location`, and `error`, `warning` and `note` for diagnostics at that declaration.
+
+| Object | What it adds |
+|---|---|
+| `TypeDecl` (class, value, object, enum, trait) | `kind`, `typeParams`, `fields`, `constructor`, `methods`, `staticMethods`, `nestedTypes`, `variants`, `traits`, `supertype`, `implementations` (for a trait), `isGeneric`, `asType` (the type itself, for compile-time reflection, 13.5) |
+| `FieldDecl` | `type`, `isVar`, `default`, `hasDefault`, `guards`, `declaringType` |
+| `FunctionDecl` | `params`, `returnType`, `typeParams`, `isMut`, `isStatic`, `isAsync`, `isComptime`, `declaringType`, `body` (read only, below), `reference` |
+| `ParamDecl` | `type`, `default`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` |
+| `VariantDecl` | `fields`, `value`, `enumType` |
+| `PackageDecl` | `path`, `types`, `functions`, `constants`, the package's manifest entries; reached from any declaration as `target.package` |
+
+Types in these objects are compile-time types with the operations of 13.5 (`implements`, `inner`, `typeArgs`, `isResult`, `isNullable`, `fields`), so an annotation checks and generates code from real types, not from names.
+
+### Visiting
+
+A declaration can be walked with a visitor, for annotations that need more than one level:
+
+```kotlin dovy
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.visit(object : DeclVisitor {
+            override fun field(f: FieldDecl) {
+                if f.type.isNullable && f.annotation<Id>() != null {
+                    f.error("an @Id field cannot be nullable")
+                }
+            }
+            override fun method(m: FunctionDecl) {
+                if m.name.startsWith("set") { m.warning("an entity is changed through copy, not setters") }
+            }
+        })
+    }
+}
+```
+
+- `DeclVisitor` has a method with a default empty body for each kind (`type`, `field`, `method`, `constructor`, `variant`, `nestedType`), so a visitor overrides only what it needs. `comptime for f in target.fields` works too, for the common case.
+- **Function bodies are readable, not writable.** `m.body.visit(SyntaxVisitor)` walks a function's statements and expressions with their resolved types and the declarations they call: enough for checks such as "no blocking call inside a `@NonBlocking` function" or "every query in a `@ReadOnly` method is a select". An annotation can report what it finds but cannot change the body; to change behaviour it wraps the function (13.6).
+- **Whole-package checks.** `target.package.visit(...)` walks every declaration of the package, for an annotation such as `@Layered` on a package's main type that checks which packages its code may call.
+
+### What an annotation may produce
+
+Besides the six actions of 13.6, `apply` may generate code beside its target, without ever changing the target itself:
+
+| Action | Example |
+|---|---|
+| Add methods, static functions and nested types to the annotated type, as a generated `extend` block | `@Builder` adding `builder()` and the nested `Builder`; `@Entity` adding `findById` |
+| Add top-level declarations to the target's package | A mapper class generated from a `@Mapper` trait; a typed client for an `@Api` |
+| Write a resource file into the build's output | An OpenAPI document from `@Controller`s, a SQL schema from `@Entity` types, a JSON schema |
+
+```kotlin dovy
+annotation Builder on Type {
+    comptime fun apply(target: TypeDecl) {
+        let fields = target.constructor.params
+        target.addNestedType(quote {
+            pub class Builder {
+                $(fields.map { p -> quote { var ${p.name}: ${p.type}? = null } })
+                pub fun build(): ${target.asType} =
+                    ${target.asType}($(fields.map { p -> quote { ${p.name} ?: fail("${p.name} is required") } }))
+            }
+        })
+        target.addStaticMethod(quote { pub fun builder(): Builder = Builder() })
+    }
+}
+```
+
+- **Generated code follows the rules of 13.6:** it is checked as written and where inserted, names are hygienic, and errors point at the quote with a note naming the annotation and its target.
+- **Never a hidden change:** an annotation cannot add fields, change a constructor or rewrite a body, so a type's layout and its constructor always read from its declaration. A hand-written member with the generated member's name replaces it ([4.8](04-type-members.md#48-generated-members)).
+- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs.
+
+### Seeing every use: `finish`
+
+Some annotations need all their uses at once: a router checking that no two routes clash, an injector checking that every dependency has one provider, a generator writing one index file. An annotation may define `finish`, which the compiler runs once per program after every `apply` of that annotation, with every use:
+
+```kotlin dovy
+annotation Route(method: String, path: String) on Function {
+    comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path, target.reference)) }
+    comptime fun finish(uses: List<Use<Route, FunctionDecl>>) {
+        for (a, b) in uses.pairs() where a.args.path == b.args.path && a.args.method == b.args.method {
+            b.target.error("this route clashes with ${a.target.qualifiedName}")
+        }
+    }
+}
+```
+
+- Order: an annotation runs after the annotations it names in `after = [Other]`, then in source order; `finish` runs after every `apply` of the program. A cycle in `after` is a compile error.
+- In a project built by modules (chapter 3), `finish` runs where the program is linked, and its result is cached by the uses it saw.
+
+### Testing an annotation
+
+Annotations are tested like any code, in test blocks:
+
+```kotlin dovy
+test "a nullable @Id is refused" {
+    assertCompileError("""
+        @Entity("users") class User(@Id id: Int?, name: String)
+    """, contains = "an @Id field cannot be nullable", at = "id")
+}
+
+test "Builder generates build()" {
+    assertExpands("@Builder value Point(x: Int, y: Int)", snapshot = "point_builder")
+    let p = Point.builder().also { it.x = 1; it.y = 2 }.build()
+    assert(p == Point(1, 2))
+}
+```
+
+- `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning` compile a snippet with the package's annotations in scope.
+- `assertExpands(source, snapshot)` compares the generated code with a stored snapshot (19.10).
+
+### Seeing generated code
+
+- `dovy expand <file>` prints a file as the compiler sees it after every annotation ran: generated members, `extend` blocks, wrappers and implemented methods, each marked with the annotation that produced it.
+- In the editor, generated members complete and can be navigated to, the generated code opens read only, and hovering an annotation shows what it produced on that declaration. The debugger steps into generated code (20.2).
+
+### Migration
+
+| Java or Kotlin | In Dovy |
+|---|---|
+| Annotation processors (`javax.annotation.processing`, `AbstractProcessor`, rounds, `Filer`) | `apply` and `finish` of the annotation itself, `addNestedType`, `addStaticMethod` and package declarations, `emitResource` |
+| Kotlin KSP and compiler plugins | The same API, with no plugin to register |
+| Lombok (`@Builder`, `@With`, `@Getter`) | Annotations written with this API; most need nothing (13.8) |
+| Element visitors (`ElementVisitor`), the Tree API for method bodies | `DeclVisitor`, and `SyntaxVisitor` over a body, read only |
+| Compile-testing (google/compile-testing) | `assertCompiles`, `assertCompileError`, `assertExpands` |
+
+**Checks on a type, as compiled today.** `comptime fun apply(target: TypeDecl)` on an annotation `on Type` runs for each class or value it is written on. `target` is the type itself as reflection sees it (13.5): `target.name`, `target.kind`, `target.fields`, `target.constructor`, `target.methods`, `target.traits`, `target.supertype`, and each field, parameter and method with its own members (`f.type.isNullable`, `f.annotation<Id>()`, `m.name`). Inside `apply`, `if` and `for` over what reflection gives are taken while compiling, as `comptime if` and `comptime for`, and the annotation's parameters hold the use's arguments. `error(message)` and `warning(message)`, called on the type, a field, a method or a parameter, report at that declaration's name, with text the compiler knows; an error stops the build, a warning does not.
+
+```kotlin
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        for f in target.fields {
+            if f.type.isNullable and f.annotation<Id>() != null {
+                f.error("the @Id field `${f.name}` of the table $table cannot be nullable")
+            }
+        }
+    }
+}
+```
+
+**Generated methods, as compiled today.** In the same `apply`, `target.addMethod(quote { ... })` and `target.addStaticMethod(quote { ... })` add a method to the type, seen by every body of the program like one written by hand; a method of the same name written in the type replaces the generated one (4.8). The quote is filled in from the declaration as written, before any body is checked: `$name` and `${expr}` put in a value (a name or a type as written, a string as a literal, code as it is), `$(list)` puts in each element, separated by commas inside brackets and by line breaks elsewhere, and inside a string of the quote `$name` and `${expr}` put in the text itself. The expressions are `target.name`, `target.asType`, `target.kind`, `target.fields`, `target.constructor.params`, `target.methods`, each field's or parameter's `name`, `type`, `hasDefault`, `default` and `isVar`, `map`, `filter`, `join`, `count` and `isEmpty` on lists, `==`, `!=`, `and`, `or`, `not`, a nested `quote { }`, `let` names written before the call and the annotation's parameters. A splice that cannot be filled in, or generated code that does not parse, is an error at the annotation's code.
+
+```kotlin
+annotation Describe(prefix: String = "a") on Type {
+    comptime fun apply(target: TypeDecl) {
+        let names = target.fields.map { f -> f.name }
+        target.addMethod(quote {
+            fun describe(): String = "$prefix ${target.name} with ${names.join(", ")}"
+        })
+        target.addStaticMethod(quote {
+            fun make($(target.constructor.params.map { p -> quote { ${p.name}: ${p.type} } })): ${target.name} =
+                ${target.name}($(target.constructor.params.map { p -> p.name }))
+        })
+    }
+}
+```
+
+**Testing and seeing it, as compiled today.** `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning(source, contains, at)` compile the snippet, a string the compiler knows, while the test is checked, with the declarations of the test's package in scope (its imports of other packages not yet). `dovy expand <file>` prints the file followed by the members its annotations generated with `quote`, one `extend` block per type and annotation, marked `// Generated by @Name`.
+
+**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods and static methods, `assertCompiles`, `assertCompileError`, `assertCompileWarning` and `dovy expand` are done in both compilers. Checks on generic and nested types, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), generated nested types and package declarations, `emitResource`, `finish` and `after`, `assertExpands`, wrappers and implemented methods in `dovy expand`, and generated code in the editor are planned: roadmap Phase 7, *Your own annotations*.
 
 ---
 

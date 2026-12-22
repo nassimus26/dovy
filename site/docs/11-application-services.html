@@ -15,7 +15,12 @@
 <meta property="og:description" content="Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches. In Dovy they are part of the standard library, generated at compile time from your types and annotations, with no reflection at run time a…">
 <meta property="og:url" content="https://dovy.cc/docs/11-application-services.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html" aria-current="page">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -464,10 +474,36 @@ order 7 from postgres://main / mail to ada from shop@example.org / replica / 3
 a counter
 a counter
 mail to bob from shop@example.org</div></div>
+<h2 id="aspects">Aspects</h2>
+<p>What Spring AOP does with <code>@Around</code> advice, Dovy does with an annotation whose <code>apply</code> wraps the function at compile time. <code>call.proceed()</code> runs the original, and code before and after it is the advice:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Audited on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -&gt;
+        log.info("enter ${target.qualifiedName}")
+        let result = call.proceed()
+        if result is Err(e) { log.warn("${target.name} failed: $e") }
+        result
+    }
+}</code></pre></div>
+<p><code>@Transactional</code>, <code>@Cached</code>, <code>@Retry</code>, <code>@Timed</code> and <code>@Traced</code> are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.</p>
+<p>Planned (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6, *Aspects*</a>): the same annotation written on a whole class wraps each of its public methods (<code>only</code>, <code>except</code>, and <code>@Unwrapped</code> to opt one out), and a composed annotation bundles several, as Spring's <code>@Service</code> does:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Service = [Component, Transactional, Timed, Traced]
+
+@Service
+class OrderService(repo: OrderRepository) { ... }</code></pre></div>
+<p>There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.</p>
 <h2 id="logs-metrics-and-traces">Logs, metrics and traces</h2>
 <ul>
 <li><strong>Logs</strong>: <code>log.info("…", [field("orderId", 42)])</code> writes structured records, as text or JSON lines. Levels are set per logger, as <code>DOVY_LOG=warn,orders=debug</code> sets them, and a message is only built when its level is on.</li>
 <li><strong>Metrics</strong>: <code>metrics.counter</code>, <code>gauge</code> and <code>histogram</code>, <code>metrics.timed { }</code>, and <code>@Timed</code> on a method; <code>metrics.render()</code> writes the Prometheus format.</li>
+<li><strong>Runtime metrics</strong>: <code>metrics.runtime()</code> publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU time and resident memory under Prometheus' standard <code>process_*</code> names, and under <code>dovy_*</code> names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, lock waits and bytes read and written. <code>Server(metrics = true)</code> includes them and serves <code>/metrics</code>; <code>tools/monitoring/</code> in the repository holds a Grafana dashboard and Prometheus alert rules for them. The time in foreign calls is not counted yet.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
+
+let router = Router().get("/hello") { _ -&gt; Response.text("hello") }
+let server = Server(port = 8080, metrics = true).bind()?
+server.serve(router)</code></pre></div>
+<ul>
+<li><strong>Watching a running program</strong> (planned, roadmap 7.3): <code>dovy monitor &lt;pid&gt;</code> shows memory, CPU, fibers and the scheduler live, takes heap snapshots and runs the profilers, as VisualVM does for Java, with no agent and no restart. <code>dovy profile</code> records CPU, memory, lock and task profiles to flame graphs and pprof (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a> and <a href="../spec/20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a>).</li>
 <li><strong>Traces</strong>: <code>trace.span("checkout") { s -&gt; s.span("charge") { … } }</code> nests spans into one trace, continues a trace from its <code>traceparent</code> header, and the <code>otel</code> package exports to OpenTelemetry.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import log
@@ -798,7 +834,7 @@ bulkhead full: 2 running
 [ok 0, ok 1, ok 9]
 0 0
 true</div></div>
-<p>Only errors whose <code>isTransient</code> is true are retried. Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with <code>withTimeout</code> around it.</p>
+<p>Only errors whose <code>isTransient</code> is true are retried, unless you name the kinds to retry: <code>@Retry(on = ["Conflict"])</code> retries an error whose <code>kindName</code> is listed, transient or not, and nothing else. The standard library's errors name the variant of their <code>kind</code> field (<code>DbErrorKind.Conflict</code> is <code>"Conflict"</code>); your own error type names its kinds by overriding <code>kindName</code>. Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with <code>withTimeout</code> around it.</p>
 <h2 id="scheduling">Scheduling</h2>
 <p><code>CronExpression.parse("30 9 * * MON-FRI")</code> reads cron expressions, including names, steps and <code>@hourly</code>, and gives their next times across time-zone changes. A <code>Scheduler</code> runs jobs on fibers at a fixed rate, once after a delay, or on a cron expression; failures are counted and logged, and overlapping runs are skipped.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import schedule.{Scheduler}
@@ -1249,7 +1285,7 @@ null
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="10-web-services.html"><small>Previous</small>Web services and HTTP</a><a class="next" href="12-data-and-repositories.html"><small>Next</small>Data: repositories, SQL and Dovy-DB</a></nav>
+<nav class="pager"><a class="prev" href="28-services.html"><small>Previous</small></a><a class="next" href="12-data-and-repositories.html"><small>Next</small>Data: repositories, SQL and Dovy-DB</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
@@ -1258,6 +1294,7 @@ null
 <li><a href="#validation">Validation</a></li>
 <li><a href="#configuration">Configuration</a></li>
 <li><a href="#dependency-injection">Dependency injection</a></li>
+<li><a href="#aspects">Aspects</a></li>
 <li><a href="#logs-metrics-and-traces">Logs, metrics and traces</a></li>
 <li><a href="#resilience">Resilience</a></li>
 <li><a href="#scheduling">Scheduling</a></li>
@@ -1273,12 +1310,12 @@ null
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

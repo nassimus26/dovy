@@ -23,6 +23,9 @@ pub struct Manifest {
     pub python_dependencies: Vec<PyDep>,
     /// `[lib] type` (chapter 12.5): `"c"` builds a C library.
     pub lib_type: Option<String>,
+    /// `[lib.java]` (chapter 15.5): the Maven coordinates of a Java
+    /// library, `[lib] type = "java"`.
+    pub lib_java: Option<JavaConfig>,
     /// `[package] dovy = "0.1"`: the versions of the toolchain the project
     /// builds with (chapter 12.3), a requirement as for a dependency; the
     /// editors download a release that satisfies it (chapter 18.5).
@@ -71,6 +74,22 @@ pub struct PythonConfig {
     /// `"3.13"`, or `None` for `"system"`, the installed one.
     pub version: Option<String>,
     pub allow_source: bool,
+}
+
+/// `[lib.java]`: the Maven group and artifact of a Java library, which
+/// name its jar and the Java package of its classes, and the Java release
+/// its classes are compiled for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JavaConfig {
+    pub group: Option<String>,
+    pub artifact: Option<String>,
+    pub release: u32,
+    /// `repository`: where `dovy publish --maven` deploys, a URL or a
+    /// directory; the local Maven repository when not given.
+    pub repository: Option<String>,
+    /// `targets`: the targets whose native libraries the jar carries, by
+    /// Dovy's names (`linux-arm64`); the machine's own when empty.
+    pub targets: Vec<String>,
 }
 
 /// A Python package: `numpy = ">=2.0"`, or
@@ -125,6 +144,16 @@ pub struct CDep {
     pub libs: Vec<String>,
     /// For vcpkg: the port's features to build.
     pub features: Vec<String>,
+    /// The targets that link it (`windows-x64`, `linux-arm64`...): every
+    /// target when empty. A build for another target leaves it out.
+    pub targets: Vec<String>,
+}
+
+impl CDep {
+    /// Whether a build for `target` (a name such as `linux-x64`) links it.
+    pub fn for_target(&self, target: &str) -> bool {
+        self.targets.is_empty() || self.targets.iter().any(|t| t == target)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -678,24 +707,90 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             t.iter().map(|(k, v)| parse_py_dep(k, v)).collect::<Result<_, _>>()?
         }
     };
+    let mut lib_java = None;
     let lib_type = match table.get("lib") {
         None => None,
         Some(t) => {
             let t = t.as_table().ok_or("[lib] must be a table, like `[lib]` then `type = \"c\"`")?;
-            if let Some(k) = t.keys().find(|k| *k != "type") {
-                return Err(format!("[lib]: unknown key `{k}`; [lib] takes `type`"));
+            if let Some(k) = t.keys().find(|k| *k != "type" && *k != "go" && *k != "java") {
+                return Err(format!("[lib]: unknown key `{k}`; [lib] takes `type`, `go` and `java`"));
             }
-            match t.get("type") {
-                None => return Err("[lib] needs a `type`: \"c\", \"python\", \"dynamic\" or \"plugin\"".into()),
-                Some(toml::Value::String(s)) if ["c", "python", "dynamic", "plugin"].contains(&s.as_str()) => {
-                    Some(s.clone())
+            // `go`: the Go module path of the package a C library writes
+            // for Go programs (chapter 15.11).
+            match t.get("go") {
+                None => {}
+                Some(toml::Value::String(_)) if t.get("type").and_then(|v| v.as_str()) == Some("c") => {}
+                Some(toml::Value::String(_)) => {
+                    return Err("[lib] go writes a Go package for a C library; it goes with type = \"c\"".into());
+                }
+                Some(_) => return Err("[lib] go is a Go module path, like \"example.com/mathlib\"".into()),
+            }
+            let kind = match t.get("type") {
+                None => {
+                    return Err("[lib] needs a `type`: \"c\", \"python\", \"java\", \"dynamic\" or \"plugin\"".into());
+                }
+                Some(toml::Value::String(s)) if ["c", "python", "java", "dynamic", "plugin"].contains(&s.as_str()) => {
+                    s.clone()
                 }
                 Some(v) => {
                     return Err(format!(
-                        "[lib] type = {v} is not a kind of library; write \"c\", \"python\", \"dynamic\" or \"plugin\""
+                        "[lib] type = {v} is not a kind of library; write \"c\", \"python\", \"java\", \"dynamic\" or \"plugin\""
                     ));
                 }
+            };
+            // `[lib.java]`: the Maven coordinates of a Java library
+            // (chapter 15.5).
+            match t.get("java") {
+                None if kind == "java" => {
+                    lib_java =
+                        Some(JavaConfig { group: None, artifact: None, release: 22, repository: None, targets: Vec::new() })
+                }
+                None => {}
+                Some(_) if kind != "java" => {
+                    return Err("[lib.java] describes a Java library; it goes with type = \"java\"".into());
+                }
+                Some(v) => {
+                    let j = v
+                        .as_table()
+                        .ok_or("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")?;
+                    if let Some(k) = j.keys().find(|k| !["group", "artifact", "release", "repository", "targets"].contains(&k.as_str())) {
+                        return Err(format!(
+                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact`, `release`, `repository` and `targets`"
+                        ));
+                    }
+                    let text = |key: &str, what: &str| -> Result<Option<String>, String> {
+                        match j.get(key) {
+                            None => Ok(None),
+                            Some(toml::Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+                            Some(_) => Err(format!("[lib.java] {key} is {what}")),
+                        }
+                    };
+                    let group = text("group", "a Maven group, like \"com.acme\"")?;
+                    let artifact = text("artifact", "a Maven artifact, like \"textkit\"")?;
+                    let release = match j.get("release") {
+                        None => 22,
+                        Some(toml::Value::Integer(n)) if *n >= 17 && *n < 1000 => *n as u32,
+                        Some(toml::Value::Integer(n)) if *n >= 8 && *n < 17 => {
+                            return Err(format!(
+                                "[lib.java] release = {n}: the classes use records, from Java 17 (below 22 they call through JNI)"
+                            ));
+                        }
+                        Some(_) => return Err("[lib.java] release is a Java release, like 22".into()),
+                    };
+                    let repository = text("repository", "a Maven repository, a URL or a directory")?;
+                    let targets = match j.get("targets") {
+                        None => Vec::new(),
+                        Some(toml::Value::Array(a)) => a
+                            .iter()
+                            .map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]")?,
+                        Some(_) => return Err("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]".into()),
+                    };
+                    lib_java = Some(JavaConfig { group, artifact, release, repository, targets });
+                }
             }
+            Some(kind)
         }
     };
     let mut runners = Vec::new();
@@ -790,6 +885,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         python,
         python_dependencies,
         lib_type,
+        lib_java,
         dovy,
         migrated,
         license,
@@ -1007,6 +1103,14 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(format!("{ctx}: `libs` must be a list like `[\"zstd\"]`")),
     };
+    let targets = match t.get("targets") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{ctx}: `targets` lists names as strings")))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{ctx}: `targets` must be a list like `[\"windows-x64\"]`")),
+    };
     let install = match t.get("install") {
         None => Vec::new(),
         Some(toml::Value::Table(i)) => i
@@ -1028,6 +1132,7 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
         options,
         libs,
         features,
+        targets,
     })
 }
 
@@ -1229,6 +1334,20 @@ mod tests {
         assert!(m("").is_ok_and(|m| !m.migrated));
         assert!(m("[lib]\ntype = \"elf\"").unwrap_err().contains("not a kind of library"));
         assert!(m("[lib]\nkind = \"c\"").unwrap_err().contains("unknown key"));
+        let java = m("[lib]\ntype = \"java\"\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"").unwrap();
+        assert_eq!(
+            java.lib_java,
+            Some(JavaConfig { group: Some("com.acme".into()), artifact: Some("textkit".into()), release: 22, repository: None, targets: Vec::new() })
+        );
+        assert_eq!(
+            m("[lib]\ntype = \"java\"\n[lib.java]\ntargets = [\"linux-x64\", \"linux-arm64\"]").unwrap().lib_java.unwrap().targets,
+            ["linux-x64", "linux-arm64"]
+        );
+        assert!(m("[lib]\ntype = \"java\"\n[lib.java]\ntargets = \"linux-x64\"").unwrap_err().contains("lists target names"));
+        assert_eq!(m("[lib]\ntype = \"java\"").unwrap().lib_java.map(|j| j.release), Some(22));
+        assert!(m("[lib]\ntype = \"c\"\n[lib.java]\ngroup = \"g\"").unwrap_err().contains("goes with type = \"java\""));
+        assert!(m("[lib]\ntype = \"java\"\n[lib.java]\nrelease = 11").unwrap_err().contains("below 22"));
+        assert!(m("[lib]\ntype = \"java\"\n[lib.java]\nname = \"x\"").unwrap_err().contains("unknown key"));
     }
 
     #[test]

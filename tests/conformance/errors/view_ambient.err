@@ -1,0 +1,22 @@
+error: `Profile` reads `ambient<Session>()`, and nothing above it here provides a `Session` (30.11)
+  --> view_ambient.dovy:62:5
+   |
+62 |     render { Page() }
+   |     ^^^^^^^^^^^^^^^^^
+   |
+help: wrap what reads it in `provide(...) { }` with a `Session`, or read it with `ambientOr(...)` and a default
+error: this reads `ambient<Locale>()`, and nothing above it provides a `Locale` (30.11)
+  --> view_ambient.dovy:63:5
+   |
+63 |     render {
+   |     ^^^^^^^^
+   |
+help: wrap what reads it in `provide(...) { }` with a `Locale`, or read it with `ambientOr(...)` and a default
+error: `Profile` reads `ambient<Session>()`, and nothing above it here provides a `Session` (30.11)
+  --> view_ambient.dovy:63:5
+   |
+63 |     render {
+   |     ^^^^^^^^
+   |
+help: wrap what reads it in `provide(...) { }` with a `Session`, or read it with `ambientOr(...)` and a default
+error: could not compile `view_ambient`: 3 errors

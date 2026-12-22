@@ -1,0 +1,47 @@
+-- format
+Ada has 3 items at 2.50 each
+[   42] [42   ] [-0042] [+7]
+[   3.142] [ff] [FF] [10] [101] [%]
+[abc] [     right] [1.234568e+04] [A]
+1,234,567.89
+1 234 567,89
+-1
+1,000.00
+-- format errors
+failed: `text.format`: the pattern needs more than 1 value
+  at <top level> (format errors.dovy:2)
+-- markup
+Hello world!
+one<br>
+two
+hello-world-2026
+-- patterns
+true
+[#42 for Ada, 42, Ada]
+null
+[[a1, a, 1], [b22, b, 22], [c333, c, 333]]
+18/12/2026
+[a, b, c, d]
+-- bad pattern
+failed: invalid regular expression `(unclosed`: a group that is not closed at byte 9
+  at <top level> (bad pattern.dovy:2)
+-- hashes
+5d41402abc4b2a76b9719d911017c592
+aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d
+2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+9307b3b915efb5171ff14d8cb55fbcc798c6c0ef1456d66ded1a6aa723a58b7b
+RG92eSDinJM=
+Dovy ✓
+null
+32
+-- dates
+1766053800000
+2025-12-18 10:30
+Thursday 18 December 2025, 11:30 CET
+1766050200000
+1766016000000
+null
+1970
+-- bad zone
+failed: `Mars/Olympus` is not a time zone (write one such as `Europe/Paris` or `UTC`)
+  at <top level> (bad zone.dovy:2)

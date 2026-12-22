@@ -222,8 +222,9 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Item>, breaks: &mut usize, spaced: &mut
 fn walk_children(node: &SyntaxNode, out: &mut Vec<Item>, breaks: &mut usize, spaced: &mut usize, arm: Option<u32>) {
     for e in node.children_with_tokens() {
         match e {
-            NodeOrToken::Node(n) if n.kind() == STRING_LIT => {
-                // A string is kept exactly, interpolations included.
+            NodeOrToken::Node(n) if n.kind() == STRING_LIT || n.kind() == QUOTE_EXPR => {
+                // A string is kept exactly, interpolations included, and so
+                // is a quote, a template of code (13.9).
                 push(out, STRING_LIT, n.text().to_string(), &n, breaks, spaced);
             }
             NodeOrToken::Node(n) => walk(&n, out, breaks, spaced, arm),

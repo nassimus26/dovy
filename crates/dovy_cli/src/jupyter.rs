@@ -54,6 +54,17 @@ pub enum JupyterAction {
         #[arg(long)]
         state: PathBuf,
     },
+    /// The script an editor sees while a cell (from standard input) is
+    /// being written, for completion and inspection through `dovy lsp`:
+    /// the first line is the place of `--cursor` in it, in characters,
+    /// and the rest is the script. The cell may not parse yet.
+    Compose {
+        #[arg(long)]
+        state: PathBuf,
+        /// The cursor in the cell, in characters (Unicode code points).
+        #[arg(long)]
+        cursor: usize,
+    },
 }
 
 pub fn run(action: &JupyterAction) -> Result<ExitCode, String> {
@@ -65,6 +76,13 @@ pub fn run(action: &JupyterAction) -> Result<ExitCode, String> {
             let cells = kept(state)?;
             let script = compose(&cells, &new)?;
             print!("{script}");
+            Ok(ExitCode::SUCCESS)
+        }
+        JupyterAction::Compose { state, cursor } => {
+            let new = stdin()?;
+            let cells = kept(state)?;
+            let (text, at) = editor_view(&cells, &new, *cursor)?;
+            print!("{at}\n{text}");
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -254,6 +272,41 @@ fn compose(cells: &[String], new: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The kept cells as they run, and the cell being written placed as typed
+/// in the block of the last one, its `import` lines moved to the top; with
+/// the place of `cursor` (characters into `new`) in that text, in
+/// characters.
+fn editor_view(cells: &[String], new: &str, cursor: usize) -> Result<(String, usize), String> {
+    let base = compose(cells, "")?;
+    let marker = format!("print(\"{}\")\n", MARKER.replace('\u{1e}', "\\u{1e}"));
+    let base = base.replacen(&marker, "", 1);
+    let closing = "}\n".repeat(cells.len());
+    let prefix = base.strip_suffix(&closing).unwrap_or(&base);
+    let at = new.char_indices().nth(cursor).map_or(new.len(), |(i, _)| i);
+    let mut hoisted = String::new();
+    let mut body = String::new();
+    // Where the cursor lands: in the moved lines or in the body, and where.
+    let mut place: Option<(bool, usize)> = None;
+    let mut start = 0;
+    for line in new.split_inclusive('\n') {
+        let end = start + line.len();
+        let import = line.trim_start().starts_with("import ");
+        let target = if import { &mut hoisted } else { &mut body };
+        if place.is_none() && at >= start && (at < end || (at == end && !line.ends_with('\n'))) {
+            place = Some((import, target.len() + at - start));
+        }
+        target.push_str(line);
+        if import && !line.ends_with('\n') {
+            hoisted.push('\n');
+        }
+        start = end;
+    }
+    let (in_imports, within) = place.unwrap_or((false, body.len()));
+    let text = format!("{hoisted}{prefix}{body}\n{closing}");
+    let byte = if in_imports { within } else { hoisted.len() + prefix.len() + within };
+    Ok((text.clone(), text[..byte].chars().count()))
+}
+
 /// Writes the kernel spec where Jupyter finds it.
 fn install(prefix: Option<&Path>) -> Result<(), String> {
     let python =
@@ -318,5 +371,19 @@ mod tests {
         assert!(s.contains("jupyter.show(\nx + f()\n)"));
         assert_eq!(s.matches("if true {").count(), 2);
         assert!(split("let = \n", 1).is_err());
+    }
+
+    #[test]
+    fn the_editor_sees_the_cell_being_written_after_the_kept_ones() {
+        let cells = vec!["let xs = [1, 2]\n".to_string()];
+        let (text, at) = editor_view(&cells, "import math\nxs.", 15).unwrap();
+        assert!(text.starts_with("import math\nimport jupyter\n"), "{text}");
+        assert!(text.contains("let xs = [1, 2]\nif true {\nxs.\n}\n"), "{text}");
+        assert!(!text.contains("dovy-cell"), "{text}");
+        assert_eq!(&text[..at], text.split("xs.\n").next().unwrap().to_string() + "xs.");
+        let (text, at) = editor_view(&[], "import ma", 9).unwrap();
+        assert_eq!(&text[..at], "import ma");
+        let (text, at) = editor_view(&[], "é.l", 3).unwrap();
+        assert_eq!(text.chars().take(at).collect::<String>().chars().last(), Some('l'));
     }
 }

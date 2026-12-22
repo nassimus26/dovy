@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Blocks made by one fiber and freed by another, which may run on another
+// worker thread, are reused (chapter 10.4): a worker that frees more than
+// it allocates hands its surplus back when it has nothing to run, so the
+// pages taken stay bounded however long the work goes on (10.4).
+
+import memory
+
+fun main() {
+    let batches = Channel<List<String>>(capacity = 4)
+    let producer = async {
+        for round in 0..<400 {
+            var batch = List<String>()
+            for i in 0..<10000 {
+                batch.add("item $round/$i of the batch")
+            }
+            batches.send(batch)
+        }
+        batches.close()
+    }
+    let consumer = async {
+        var n = 0
+        while true {
+            let batch = batches.receive() ?? break
+            n += batch.count
+        }
+        n
+    }
+    await producer
+    let received = await consumer
+    print("received $received strings")
+    let mb = memory.stats().chunkBytes / 1048576
+    // Four million strings of about 48 bytes went through: 190 MB.
+    print(if mb <= 64 { "small-block pages stayed bounded" } else { "small-block pages grew to $mb MB" })
+}

@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy programs do many things at once with fibers: light tasks that cost a few kilobytes, so a program can run hundreds of thousands of them. Fibers run on a pool of operating-system threads, one per core by default, so concurrent code is also parallel code. Blocking calls (reading a file, waiting…">
 <meta property="og:url" content="https://dovy.cc/docs/09-concurrency.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -182,7 +192,7 @@ background done</div></div>
 <li>A failure inside a task reaches whoever awaits it, as if the call had failed there, and cancels the other tasks of the same call. A task that fails and is never awaited fails its block, so failures are never lost (<a href="#every-way-a-task-can-end">every way a task can end</a>).</li>
 </ul>
 <h2 id="every-way-a-task-can-end">Every way a task can end</h2>
-<p>Structured concurrency is only as good as its edge cases. Java's <code>StructuredTaskScope</code>, Python's <code>TaskGroup</code> and Dart's <code>Future.wait</code> each answer them differently; Dovy answers every one in the language, with no scope object to forget (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#113-structured-concurrency">spec 11.3</a>). Each example below is compiled and run by the documentation's tests.</p>
+<p>Structured concurrency is only as good as its edge cases. Java's <code>StructuredTaskScope</code>, Python's <code>TaskGroup</code> and Dart's <code>Future.wait</code> each answer them differently; Dovy answers every one in the language, with no scope object to forget (<a href="../spec/11-concurrency.html#113-structured-concurrency">spec 11.3</a>). Each example below is compiled and run by the documentation's tests.</p>
 <h3 id="await-in-a-loop-and-running-iterations-at-once"><code>await</code> in a loop, and running iterations at once</h3>
 <p><code>await</code> inside a loop waits for each task before the next turn starts, exactly as a plain call does, and the code after the loop runs once every turn has finished. To run the turns at once, start every task first and await them afterwards:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fetch(page: Int, ms: Int): String {
@@ -342,7 +352,7 @@ fun main() {
 dashboard failed: orders service returned garbage
 also attached: true</div></div>
 <h3 id="expected-errors-are-values">Expected errors are values</h3>
-<p>A task that returns a <code>Result</code> succeeded, whatever the <code>Result</code> holds: an <code>Err</code> cancels nothing, and <code>?</code> after <code>await</code> passes it on. <code>tryParMap</code> is the loop that stops the others on the first <code>Err</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#errors-from-work-run-at-once">Errors from work run at once</a>).</p>
+<p>A task that returns a <code>Result</code> succeeded, whatever the <code>Result</code> holds: an <code>Err</code> cancels nothing, and <code>?</code> after <code>await</code> passes it on. <code>tryParMap</code> is the loop that stops the others on the first <code>Err</code> (<a href="../spec/11-concurrency.html#errors-from-work-run-at-once">Errors from work run at once</a>).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun parse(text: String): Result&lt;Int, String&gt; {
     if text.byteCount &gt; 3 {
         return Err("too long: $text")
@@ -1052,12 +1062,12 @@ true
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

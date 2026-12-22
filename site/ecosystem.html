@@ -11,16 +11,30 @@
 <meta property="og:site_name" content="Dovy">
 <meta property="og:url" content="https://dovy.cc/ecosystem.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <link rel="canonical" href="https://dovy.cc/ecosystem.html">
+<!-- old section links -->
+<script>
+  // Each product has a page of its own: an old link to its section goes there.
+  (function () {
+    var page = {db: "dovy-db.html", cache: "dovy-cache.html", stream: "dovy-stream.html", ai: "dovy-ai.html", ui: "dovy-ui.html", interop: "interop.html"}[location.hash.slice(1)];
+    if (page) location.replace(page);
+  })();
+</script>
+<!-- /old section links -->
 <link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
 <link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
 <script>
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261215ix">
-<link rel="stylesheet" href="ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -36,15 +50,15 @@
       <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
     </a>
     <div class="links">
-      <a href="#db" class="p-db p-name">DB</a>
-      <a href="#cache" class="p-cache p-name">Cache</a>
-      <a href="#stream" class="p-stream p-name">Stream</a>
-      <a href="#ai" class="p-ai p-name">AI</a>
-      <a href="#ui" class="p-ui p-name">UI</a>
+      <a href="dovy-db.html" class="p-db p-name">DB</a>
+      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
+      <a href="dovy-stream.html" class="p-stream p-name">Stream</a>
+      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
+      <a href="dovy-ui.html" class="p-ui p-name">UI</a>
       <a href="docs/index.html">Documentation</a>
       <a href="interop.html">Interop</a>
       <a href="faq.html">FAQ</a>
-      <a href="index.html#benchmarks">Benchmarks</a>
+      <a href="benchmarks.html">Benchmarks</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
     </div>
@@ -56,15 +70,15 @@
     <div class="wrap">
       <p class="eyebrow">Ecosystem · Phase 5 of the roadmap</p>
       <h1>Five serious products.<br><span class="grad">All written in Dovy.</span></h1>
-      <p class="lead">A language earns trust by what is built with it. Dovy is proving itself on the hardest workloads there are: a distributed database, a cache, a message broker, a deep-learning stack and a user-interface toolkit. Each is a full product, each speaks the protocols you already use, and each is benchmarked against the leader of its field, with the cases Dovy loses published too.</p>
+      <p class="lead">A language earns trust by what is built with it. Dovy is proving itself on the hardest workloads there are: a distributed database, a cache, a message broker, a deep-learning stack and a user-interface toolkit. Each is a full product, each speaks the protocols you already use, and each is measured against the leader of its field.</p>
       <p class="poc-chips">
-        <a class="poc-chip p-db" href="#db">Dovy-DB</a>
-        <a class="poc-chip p-cache" href="#cache">Dovy-Cache</a>
-        <a class="poc-chip p-stream" href="#stream">Dovy-Stream</a>
-        <a class="poc-chip p-ai" href="#ai">Dovy-AI</a>
-        <a class="poc-chip p-ui" href="#ui">Dovy-UI</a>
+        <a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a>
+        <a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a>
+        <a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a>
+        <a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a>
+        <a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a>
       </p>
-      <div class="poc-overall"><span>Phase 5 overall</span><span class="track"><i style="width:69%"></i></span><b>About 69%</b></div>
+      <div class="poc-overall"><span>Phase 5 overall</span><span class="track"><i style="width:92%"></i></span><b>About 92%</b></div>
     </div>
   </section>
 
@@ -109,7 +123,7 @@
           <p class="pitch">A transactional database that is relational, document, key-value, vector, geospatial, graph and time series at once, on one node, embedded in your program, or across a self-balancing cluster. Existing PostgreSQL drivers and tools connect to it as they are.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:98%"></i></span>About 98%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
           <div><dt>Competes with</dt><dd>PostgreSQL, CockroachDB, MongoDB, SQLite</dd></div>
           <div><dt>Speaks</dt><dd>PostgreSQL wire protocol, SQL, JSON documents</dd></div>
         </dl>
@@ -127,6 +141,7 @@
         <p><strong>SQLite's durable commit rate with 16 concurrent writers</strong>, thanks to group commit (first benchmark, same machine and same driver program). Point reads, bulk loads and scans are still slower today; the block cache and streaming scans that close the gap are next, and the figures are in <a href="dovy-db/storage-format.html">the storage guide</a>.</p>
       </div>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-db.html">More on Dovy-DB</a>
         <a class="btn" href="dovy-db/index.html">Documentation</a>
         <a class="btn" href="dovy-db/overview.html">Overview</a>
         <a class="btn" href="dovy-db/getting-started.html">Getting started</a>
@@ -147,7 +162,7 @@
           <p class="pitch">An in-memory data store that speaks Redis's protocol, shards itself across a cluster, moves slots online when a node joins or fails, and can persist to the database's log. Redis's Lua scripts run unchanged, and scripts can also be typed Dovy functions.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:95%"></i></span>About 95%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
           <div><dt>Competes with</dt><dd>Redis, Valkey</dd></div>
           <div><dt>Speaks</dt><dd>RESP2 and RESP3</dd></div>
         </dl>
@@ -164,13 +179,10 @@
       </ul>
       <div class="bench-callout">
         <div class="big">vs Redis</div>
-        <p><strong>Redis 7.4's own test suite runs against it</strong>, and redis-py's own suite passes 976 tests against three nodes, Lua scripts, ACLs, client-side caching and TLS included. The first benchmark against Redis 8.12.2 is below, with every case Dovy loses.</p>
+        <p><strong>Redis 7.4's own test suite runs against it</strong>, and redis-py's own suite passes 979 tests against three nodes, Lua scripts, ACLs, client-side caching and TLS included.</p>
       </div>
-      <figure class="bench-chart">
-        <svg class="cache-chart" viewBox="0 0 1020 520" role="img" aria-label="Dovy-Cache throughput as a share of Redis 8.12.2, per command"><text x="0" y="16" class="cc-title">One node</text><text x="84" y="44" class="cc-label" text-anchor="end">SET</text><g class="cc-bar"><title>SET: Dovy 83k/s, Redis 102k/s (82%)</title><rect x="92" y="30" width="360" height="22" fill="transparent"/><rect x="92" y="34" width="244.6" height="14" rx="4" class="cc-fill"/></g><text x="341.6" y="45" class="cc-value">82%</text><text x="84" y="66" class="cc-label" text-anchor="end">GET</text><g class="cc-bar"><title>GET: Dovy 82k/s, Redis 108k/s (76%)</title><rect x="92" y="52" width="360" height="22" fill="transparent"/><rect x="92" y="56" width="227.8" height="14" rx="4" class="cc-fill"/></g><text x="324.8" y="67" class="cc-value">76%</text><text x="84" y="88" class="cc-label" text-anchor="end">INCR</text><g class="cc-bar"><title>INCR: Dovy 89k/s, Redis 98k/s (91%)</title><rect x="92" y="74" width="360" height="22" fill="transparent"/><rect x="92" y="78" width="272.3" height="14" rx="4" class="cc-fill"/></g><text x="369.3" y="89" class="cc-value">91%</text><text x="84" y="110" class="cc-label" text-anchor="end">LPUSH</text><g class="cc-bar"><title>LPUSH: Dovy 86k/s, Redis 107k/s (81%)</title><rect x="92" y="96" width="360" height="22" fill="transparent"/><rect x="92" y="100" width="241.9" height="14" rx="4" class="cc-fill"/></g><text x="338.9" y="111" class="cc-value">81%</text><text x="84" y="132" class="cc-label" text-anchor="end">RPOP</text><g class="cc-bar"><title>RPOP: Dovy 83k/s, Redis 92k/s (90%)</title><rect x="92" y="118" width="360" height="22" fill="transparent"/><rect x="92" y="122" width="269.4" height="14" rx="4" class="cc-fill"/></g><text x="366.4" y="133" class="cc-value">90%</text><text x="84" y="154" class="cc-label" text-anchor="end">SADD</text><g class="cc-bar"><title>SADD: Dovy 82k/s, Redis 114k/s (71%)</title><rect x="92" y="140" width="360" height="22" fill="transparent"/><rect x="92" y="144" width="214.5" height="14" rx="4" class="cc-fill"/></g><text x="311.5" y="155" class="cc-value">71%</text><text x="84" y="176" class="cc-label" text-anchor="end">HSET</text><g class="cc-bar"><title>HSET: Dovy 81k/s, Redis 109k/s (75%)</title><rect x="92" y="162" width="360" height="22" fill="transparent"/><rect x="92" y="166" width="223.6" height="14" rx="4" class="cc-fill"/></g><text x="320.6" y="177" class="cc-value">75%</text><text x="84" y="198" class="cc-label" text-anchor="end">ZADD</text><g class="cc-bar"><title>ZADD: Dovy 74k/s, Redis 107k/s (69%)</title><rect x="92" y="184" width="360" height="22" fill="transparent"/><rect x="92" y="188" width="208.2" height="14" rx="4" class="cc-fill"/></g><text x="305.2" y="199" class="cc-value">69%</text><text x="84" y="220" class="cc-label" text-anchor="end">LRANGE 100</text><g class="cc-bar"><title>LRANGE 100: Dovy 40k/s, Redis 52k/s (77%)</title><rect x="92" y="206" width="360" height="22" fill="transparent"/><rect x="92" y="210" width="230.9" height="14" rx="4" class="cc-fill"/></g><text x="327.9" y="221" class="cc-value">77%</text><text x="84" y="242" class="cc-label" text-anchor="end">MSET</text><g class="cc-bar"><title>MSET: Dovy 71k/s, Redis 96k/s (74%)</title><rect x="92" y="228" width="360" height="22" fill="transparent"/><rect x="92" y="232" width="222.3" height="14" rx="4" class="cc-fill"/></g><text x="319.3" y="243" class="cc-value">74%</text><line x1="392.0" y1="26" x2="392.0" y2="252" class="cc-redis"/><text x="392.0" y="266" class="cc-label" text-anchor="middle">Redis = 100%</text><text x="510" y="16" class="cc-title">One node, 16 commands pipelined</text><text x="594" y="44" class="cc-label" text-anchor="end">SET</text><g class="cc-bar"><title>SET: Dovy 334k/s, Redis 709k/s (47%)</title><rect x="602" y="30" width="360" height="22" fill="transparent"/><rect x="602" y="34" width="141.5" height="14" rx="4" class="cc-fill"/></g><text x="748.5" y="45" class="cc-value">47%</text><text x="594" y="66" class="cc-label" text-anchor="end">GET</text><g class="cc-bar"><title>GET: Dovy 422k/s, Redis 909k/s (46%)</title><rect x="602" y="52" width="360" height="22" fill="transparent"/><rect x="602" y="56" width="139.2" height="14" rx="4" class="cc-fill"/></g><text x="746.2" y="67" class="cc-value">46%</text><text x="594" y="88" class="cc-label" text-anchor="end">INCR</text><g class="cc-bar"><title>INCR: Dovy 295k/s, Redis 948k/s (31%)</title><rect x="602" y="74" width="360" height="22" fill="transparent"/><rect x="602" y="78" width="93.4" height="14" rx="4" class="cc-fill"/></g><text x="700.4" y="89" class="cc-value">31%</text><text x="594" y="110" class="cc-label" text-anchor="end">LPUSH</text><g class="cc-bar"><title>LPUSH: Dovy 292k/s, Redis 920k/s (32%)</title><rect x="602" y="96" width="360" height="22" fill="transparent"/><rect x="602" y="100" width="95.2" height="14" rx="4" class="cc-fill"/></g><text x="702.2" y="111" class="cc-value">32%</text><text x="594" y="132" class="cc-label" text-anchor="end">RPOP</text><g class="cc-bar"><title>RPOP: Dovy 276k/s, Redis 803k/s (34%)</title><rect x="602" y="118" width="360" height="22" fill="transparent"/><rect x="602" y="122" width="103.2" height="14" rx="4" class="cc-fill"/></g><text x="710.2" y="133" class="cc-value">34%</text><text x="594" y="154" class="cc-label" text-anchor="end">SADD</text><g class="cc-bar"><title>SADD: Dovy 285k/s, Redis 966k/s (30%)</title><rect x="602" y="140" width="360" height="22" fill="transparent"/><rect x="602" y="144" width="88.6" height="14" rx="4" class="cc-fill"/></g><text x="695.6" y="155" class="cc-value">30%</text><text x="594" y="176" class="cc-label" text-anchor="end">HSET</text><g class="cc-bar"><title>HSET: Dovy 294k/s, Redis 806k/s (36%)</title><rect x="602" y="162" width="360" height="22" fill="transparent"/><rect x="602" y="166" width="109.4" height="14" rx="4" class="cc-fill"/></g><text x="716.4" y="177" class="cc-value">36%</text><text x="594" y="198" class="cc-label" text-anchor="end">ZADD</text><g class="cc-bar"><title>ZADD: Dovy 253k/s, Redis 694k/s (36%)</title><rect x="602" y="184" width="360" height="22" fill="transparent"/><rect x="602" y="188" width="109.1" height="14" rx="4" class="cc-fill"/></g><text x="716.1" y="199" class="cc-value">36%</text><text x="594" y="220" class="cc-label" text-anchor="end">LRANGE 100</text><g class="cc-bar"><title>LRANGE 100: Dovy 61k/s, Redis 136k/s (44%)</title><rect x="602" y="206" width="360" height="22" fill="transparent"/><rect x="602" y="210" width="133.5" height="14" rx="4" class="cc-fill"/></g><text x="740.5" y="221" class="cc-value">44%</text><text x="594" y="242" class="cc-label" text-anchor="end">MSET</text><g class="cc-bar"><title>MSET: Dovy 115k/s, Redis 306k/s (38%)</title><rect x="602" y="228" width="360" height="22" fill="transparent"/><rect x="602" y="232" width="112.6" height="14" rx="4" class="cc-fill"/></g><text x="719.6" y="243" class="cc-value">38%</text><line x1="902.0" y1="26" x2="902.0" y2="252" class="cc-redis"/><text x="902.0" y="266" class="cc-label" text-anchor="middle">Redis = 100%</text><text x="0" y="310" class="cc-title">Three nodes, one command at a time</text><text x="84" y="338" class="cc-label" text-anchor="end">SET</text><g class="cc-bar"><title>SET: Dovy 15k/s, Redis 200k/s (8%)</title><rect x="92" y="324" width="360" height="22" fill="transparent"/><rect x="92" y="328" width="22.6" height="14" rx="4" class="cc-fill"/></g><text x="119.6" y="339" class="cc-value">8%</text><text x="84" y="360" class="cc-label" text-anchor="end">GET</text><g class="cc-bar"><title>GET: Dovy 89k/s, Redis 200k/s (44%)</title><rect x="92" y="346" width="360" height="22" fill="transparent"/><rect x="92" y="350" width="133.2" height="14" rx="4" class="cc-fill"/></g><text x="230.2" y="361" class="cc-value">44%</text><text x="84" y="382" class="cc-label" text-anchor="end">INCR</text><g class="cc-bar"><title>INCR: Dovy 15k/s, Redis 200k/s (8%)</title><rect x="92" y="368" width="360" height="22" fill="transparent"/><rect x="92" y="372" width="23.0" height="14" rx="4" class="cc-fill"/></g><text x="120.0" y="383" class="cc-value">8%</text><text x="84" y="404" class="cc-label" text-anchor="end">LPUSH</text><g class="cc-bar"><title>LPUSH: Dovy 15k/s, Redis 200k/s (8%)</title><rect x="92" y="390" width="360" height="22" fill="transparent"/><rect x="92" y="394" width="23.0" height="14" rx="4" class="cc-fill"/></g><text x="120.0" y="405" class="cc-value">8%</text><text x="84" y="426" class="cc-label" text-anchor="end">RPOP</text><g class="cc-bar"><title>RPOP: Dovy 15k/s, Redis 160k/s (9%)</title><rect x="92" y="412" width="360" height="22" fill="transparent"/><rect x="92" y="416" width="28.3" height="14" rx="4" class="cc-fill"/></g><text x="125.3" y="427" class="cc-value">9%</text><text x="84" y="448" class="cc-label" text-anchor="end">SADD</text><g class="cc-bar"><title>SADD: Dovy 14k/s, Redis 160k/s (9%)</title><rect x="92" y="434" width="360" height="22" fill="transparent"/><rect x="92" y="438" width="26.7" height="14" rx="4" class="cc-fill"/></g><text x="123.7" y="449" class="cc-value">9%</text><text x="84" y="470" class="cc-label" text-anchor="end">HSET</text><g class="cc-bar"><title>HSET: Dovy 15k/s, Redis 200k/s (8%)</title><rect x="92" y="456" width="360" height="22" fill="transparent"/><rect x="92" y="460" width="23.1" height="14" rx="4" class="cc-fill"/></g><text x="120.1" y="471" class="cc-value">8%</text><text x="84" y="492" class="cc-label" text-anchor="end">ZADD</text><g class="cc-bar"><title>ZADD: Dovy 15k/s, Redis 160k/s (9%)</title><rect x="92" y="478" width="360" height="22" fill="transparent"/><rect x="92" y="482" width="27.7" height="14" rx="4" class="cc-fill"/></g><text x="124.7" y="493" class="cc-value">9%</text><line x1="392.0" y1="320" x2="392.0" y2="502" class="cc-redis"/><text x="392.0" y="516" class="cc-label" text-anchor="middle">Redis = 100%</text><text x="510" y="310" class="cc-title">Three nodes, 16 commands pipelined</text><text x="594" y="338" class="cc-label" text-anchor="end">SET</text><g class="cc-bar"><title>SET: Dovy 114k/s, Redis 797k/s (14%)</title><rect x="602" y="324" width="360" height="22" fill="transparent"/><rect x="602" y="328" width="42.9" height="14" rx="4" class="cc-fill"/></g><text x="649.9" y="339" class="cc-value">14%</text><text x="594" y="360" class="cc-label" text-anchor="end">GET</text><g class="cc-bar"><title>GET: Dovy 398k/s, Redis 797k/s (50%)</title><rect x="602" y="346" width="360" height="22" fill="transparent"/><rect x="602" y="350" width="150.0" height="14" rx="4" class="cc-fill"/></g><text x="757.0" y="361" class="cc-value">50%</text><text x="594" y="382" class="cc-label" text-anchor="end">INCR</text><g class="cc-bar"><title>INCR: Dovy 114k/s, Redis 797k/s (14%)</title><rect x="602" y="368" width="360" height="22" fill="transparent"/><rect x="602" y="372" width="42.9" height="14" rx="4" class="cc-fill"/></g><text x="649.9" y="383" class="cc-value">14%</text><text x="594" y="404" class="cc-label" text-anchor="end">LPUSH</text><g class="cc-bar"><title>LPUSH: Dovy 114k/s, Redis 800k/s (14%)</title><rect x="602" y="390" width="360" height="22" fill="transparent"/><rect x="602" y="394" width="42.6" height="14" rx="4" class="cc-fill"/></g><text x="649.6" y="405" class="cc-value">14%</text><text x="594" y="426" class="cc-label" text-anchor="end">RPOP</text><g class="cc-bar"><title>RPOP: Dovy 114k/s, Redis 797k/s (14%)</title><rect x="602" y="412" width="360" height="22" fill="transparent"/><rect x="602" y="416" width="42.9" height="14" rx="4" class="cc-fill"/></g><text x="649.9" y="427" class="cc-value">14%</text><text x="594" y="448" class="cc-label" text-anchor="end">SADD</text><g class="cc-bar"><title>SADD: Dovy 100k/s, Redis 797k/s (12%)</title><rect x="602" y="434" width="360" height="22" fill="transparent"/><rect x="602" y="438" width="37.5" height="14" rx="4" class="cc-fill"/></g><text x="644.5" y="449" class="cc-value">12%</text><text x="594" y="470" class="cc-label" text-anchor="end">HSET</text><g class="cc-bar"><title>HSET: Dovy 100k/s, Redis 800k/s (12%)</title><rect x="602" y="456" width="360" height="22" fill="transparent"/><rect x="602" y="460" width="37.4" height="14" rx="4" class="cc-fill"/></g><text x="644.4" y="471" class="cc-value">12%</text><text x="594" y="492" class="cc-label" text-anchor="end">ZADD</text><g class="cc-bar"><title>ZADD: Dovy 100k/s, Redis 800k/s (12%)</title><rect x="602" y="478" width="360" height="22" fill="transparent"/><rect x="602" y="482" width="37.4" height="14" rx="4" class="cc-fill"/></g><text x="644.4" y="493" class="cc-value">12%</text><line x1="902.0" y1="320" x2="902.0" y2="502" class="cc-redis"/><text x="902.0" y="516" class="cc-label" text-anchor="middle">Redis = 100%</text></svg>
-        <p>Throughput as a share of Redis 8.12.2 (the latest release), measured with Redis's own <code>redis-benchmark</code>: 50 clients, 200,000 requests, median of three runs, dovy 0.1.1 (main, 16 December 2026), everything on one 4-core x86-64 cloud machine, client included. Dovy loses everywhere today. One node, one command at a time: 69 to 91% of Redis. With 16 commands pipelined: 30 to 47%, because its lightweight threads wake and sleep where Redis loops on one thread. In a cluster, Dovy commits each write to three replicas through Raft before it answers, while these Redis masters have no replicas and answer at once: writes reach 8 to 9% of Redis one at a time and 12 to 14% pipelined, reads 44 to 50%. Hover over a bar for the figures; the data and scripts are in <a href="https://github.com/nassimus26/dovy/tree/main/bench/cache">bench/cache</a>.</p>
-      </figure>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-cache.html">More on Dovy-Cache</a>
         <a class="btn" href="dovy-cache/index.html">Documentation</a>
         <a class="btn" href="dovy-cache/overview.html">Overview</a>
         <a class="btn" href="dovy-cache/getting-started.html">Getting started</a>
@@ -189,7 +201,7 @@
           <p class="pitch">An event-streaming broker that Kafka producers and consumers connect to unchanged. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:96%"></i></span>About 96%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
           <div><dt>Competes with</dt><dd>Apache Kafka, Redpanda</dd></div>
           <div><dt>Speaks</dt><dd>The Kafka wire protocol</dd></div>
         </dl>
@@ -204,13 +216,10 @@
       </ul>
       <div class="bench-callout">
         <div class="big">vs Kafka</div>
-        <p><strong>librdkafka's and franz-go's own test suites pass against it.</strong> The first benchmark against Apache Kafka 4.4.0 is below, with the cases Dovy loses.</p>
+        <p><strong>librdkafka's and franz-go's own test suites pass against it.</strong> It runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), exports Prometheus metrics and stops in order for rolling upgrades.</p>
       </div>
-      <figure class="bench-chart">
-        <svg class="cache-chart" viewBox="0 0 1020 160" role="img" aria-label="Dovy-Stream throughput and latency as a share of Apache Kafka 4.4.0, per case"><text x="0" y="16" class="cc-title">One node</text><text x="152" y="44" class="cc-label" text-anchor="end">Produce 100 B, acks=all</text><g class="cc-bar"><title>Produce 100 B, acks=all: Dovy 573k records/s, Kafka 649k records/s (88%)</title><rect x="160" y="30" width="300" height="22" fill="transparent"/><rect x="160" y="34" width="220.9" height="14" rx="4" class="cc-fill"/></g><text x="385.9" y="45" class="cc-value">88%</text><text x="152" y="66" class="cc-label" text-anchor="end">Produce 1 KiB, acks=all</text><g class="cc-bar"><title>Produce 1 KiB, acks=all: Dovy 64k records/s, Kafka 155k records/s (41%)</title><rect x="160" y="52" width="300" height="22" fill="transparent"/><rect x="160" y="56" width="103.5" height="14" rx="4" class="cc-fill"/></g><text x="268.5" y="67" class="cc-value">41%</text><text x="152" y="88" class="cc-label" text-anchor="end">Produce 100 B, acks=1</text><g class="cc-bar"><title>Produce 100 B, acks=1: Dovy 490k records/s, Kafka 679k records/s (72%)</title><rect x="160" y="74" width="300" height="22" fill="transparent"/><rect x="160" y="78" width="180.7" height="14" rx="4" class="cc-fill"/></g><text x="345.7" y="89" class="cc-value">72%</text><text x="152" y="110" class="cc-label" text-anchor="end">Consume 100 B</text><g class="cc-bar"><title>Consume 100 B: Dovy 1.19M records/s, Kafka 1.31M records/s (91%)</title><rect x="160" y="96" width="300" height="22" fill="transparent"/><rect x="160" y="100" width="226.6" height="14" rx="4" class="cc-fill"/></g><text x="391.6" y="111" class="cc-value">91%</text><text x="152" y="132" class="cc-label" text-anchor="end">Latency p99, 5k/s</text><g class="cc-bar"><title>Latency p99, 5k/s: Dovy p50 1 ms, p99 162 ms; Kafka p50 1 ms, p99 8 ms</title><rect x="160" y="118" width="300" height="22" fill="transparent"/><rect x="160" y="122" width="12.3" height="14" rx="4" class="cc-fill"/></g><text x="177.3" y="133" class="cc-value">5%</text><line x1="410" y1="26" x2="410" y2="142" class="cc-redis"/><text x="410" y="156" class="cc-label" text-anchor="middle">Kafka = 100%</text><text x="510" y="16" class="cc-title">Three nodes, three replicas</text><text x="662" y="44" class="cc-label" text-anchor="end">Produce 100 B, acks=all</text><g class="cc-bar"><title>Produce 100 B, acks=all: Dovy 257k records/s, Kafka 495k records/s (52%)</title><rect x="670" y="30" width="300" height="22" fill="transparent"/><rect x="670" y="34" width="130.1" height="14" rx="4" class="cc-fill"/></g><text x="805.1" y="45" class="cc-value">52%</text><text x="662" y="66" class="cc-label" text-anchor="end">Produce 1 KiB, acks=all</text><g class="cc-bar"><title>Produce 1 KiB, acks=all: Dovy 24k records/s, Kafka 100k records/s (24%)</title><rect x="670" y="52" width="300" height="22" fill="transparent"/><rect x="670" y="56" width="59.2" height="14" rx="4" class="cc-fill"/></g><text x="734.2" y="67" class="cc-value">24%</text><text x="662" y="88" class="cc-label" text-anchor="end">Produce 100 B, acks=1</text><g class="cc-bar"><title>Produce 100 B, acks=1: Dovy 196k records/s, Kafka 523k records/s (38%)</title><rect x="670" y="74" width="300" height="22" fill="transparent"/><rect x="670" y="78" width="93.9" height="14" rx="4" class="cc-fill"/></g><text x="768.9" y="89" class="cc-value">38%</text><text x="662" y="110" class="cc-label" text-anchor="end">Consume 100 B</text><g class="cc-bar"><title>Consume 100 B: Dovy 1.63M records/s, Kafka 1.19M records/s (137%)</title><rect x="670" y="96" width="300" height="22" fill="transparent"/><rect x="670" y="100" width="300.0" height="14" rx="4" class="cc-fill"/></g><text x="975.0" y="111" class="cc-value">137%</text><text x="662" y="132" class="cc-label" text-anchor="end">Latency p99, 5k/s</text><g class="cc-bar"><title>Latency p99, 5k/s: Dovy p50 3 ms, p99 310 ms; Kafka p50 1 ms, p99 17 ms</title><rect x="670" y="118" width="300" height="22" fill="transparent"/><rect x="670" y="122" width="13.7" height="14" rx="4" class="cc-fill"/></g><text x="688.7" y="133" class="cc-value">5%</text><line x1="920" y1="26" x2="920" y2="142" class="cc-redis"/><text x="920" y="156" class="cc-label" text-anchor="middle">Kafka = 100%</text></svg>
-        <p>Dovy-Stream as a share of Apache Kafka 4.4.0 (the latest release), measured with Kafka's own <code>kafka-producer-perf-test</code> and <code>kafka-consumer-perf-test</code>: topics of 8 partitions, median of three runs, dovy 0.1.1 (main, 16 December 2026), Kafka in KRaft mode on OpenJDK 21.0.13 with a 1 GiB heap per node, both on one 4-core x86-64 cloud machine, clients included. Dovy wins one case and loses the others. On three nodes its consumers read 37% faster than Kafka's, while its producers, whose every record is committed through Raft on three replicas before the answer, reach 24 to 52% of Kafka. On one node producers reach 88% of Kafka with 100-byte records and 41% with 1 KiB records, and consumers 91%. The latency bar compares 99th percentiles at 5,000 records a second: Kafka answers in 8 to 17 ms, Dovy in 0.16 to 0.3 s. These bars have Dovy syncing every produce to disk, which Kafka does not by default; with <code>--no-sync</code> (in a cluster, durability by replication like Kafka) one node passes Kafka on 100-byte producers (110%) and consumers (109%), and three nodes' producers reach 31 to 65%. Dovy syncs each produce to disk before it answers and Kafka by default does not; turning Dovy's sync off changes little. A first run the same morning had Dovy's producers at 5 to 18%: computing CRC-32C with the CPU's own instruction (Raft's log had its own byte-by-byte loop), and merging the database's tables less often, brought them here. The database now merges its tables beside the writes instead of inside them, idle partitions no longer push a node into a snapshot after every entry, and Raft finds each committed proposal by a lookup; three nodes still vary by about a quarter from run to run on this shared machine. Hover over a bar for the figures; the data and scripts are in <a href="https://github.com/nassimus26/dovy/tree/main/bench/stream">bench/stream</a>.</p>
-      </figure>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-stream.html">More on Dovy-Stream</a>
         <a class="btn" href="dovy-stream/index.html">Documentation</a>
         <a class="btn" href="dovy-stream/overview.html">Overview</a>
         <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
@@ -229,7 +238,7 @@
           <p class="pitch">Tensors, kernels and automatic differentiation written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. Typed bindings bring the Python data-science ecosystem along for everything else.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:48%"></i></span>About 48%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:81%"></i></span>About 81%</div></dd></div>
           <div><dt>Competes with</dt><dd>PyTorch, JAX, scikit-learn</dd></div>
           <div><dt>Runs on</dt><dd>CPU today; CUDA and Metal next</dd></div>
         </dl>
@@ -238,13 +247,14 @@
         <li class="wip"><strong>Native tensors</strong><span>Views, broadcasting, reductions; packed matrix products on every core with AVX-512 or AVX2 chosen at build time, vector <code>exp</code>, <code>tanh</code> and GELU. MLIR fusion next.</span></li>
         <li class="done"><strong>Layers, losses, optimizers</strong><span>Linear, Conv2d, attention, normalization, GELU, Adam and AdamW, schedules and clipping, checkpoints in safetensors under PyTorch's names.</span></li>
         <li class="wip"><strong>Compiled autodiff</strong><span>Pullbacks keep only what the backward pass reads, <code>@Checkpoint</code> recomputation and the optimizer applied inside the backward pass.</span></li>
-        <li class="plan"><strong>GPU kernels</strong><span><code>@Kernel</code> for CUDA and Metal through MLIR, with fused matrix-product, attention and normalization kernels.</span></li>
+        <li class="done"><strong>Images, audio and video</strong><span>The <code>image</code>, <code>audio</code> and <code>video</code> packages: PNG and JPEG, WAV and FLAC, resampling, STFT and mel spectrograms, video frames through ffmpeg, all straight to tensors.</span></li>
+        <li class="wip"><strong>GPU kernels</strong><span><code>@Kernel</code> functions compiled to PTX for CUDA and to Metal source, launched through the CUDA driver or run on the CPU with the same checks. Metal launch, MLIR fusion and Dovy's own matrix-product, attention and normalization kernels next.</span></li>
         <li class="done"><strong>Migration from Python</strong><span>A PyTorch-to-Dovy mapping, <code>compat.py</code> checked against CPython, and type profiling of running Python code.</span></li>
         <li class="done"><strong>Classical ML</strong><span>The native <code>learn</code> package for scikit-learn users: linear models, trees, forests, k-means, pipelines and metrics, each checked against scikit-learn's results; scikit-learn itself typed as <code>python.sklearn</code>.</span></li>
       </ul>
       <div class="bench-callout">
         <div class="big">vs PyTorch</div>
-        <p><strong>A perceptron, an image classifier and a small transformer</strong>, migrated from their PyTorch originals and trained to the same accuracy, measured for step time, memory and largest batch on CPU, CUDA and Metal. Then genta, a real multi-task model, rewritten on it.</p>
+        <p><strong>A perceptron, an image classifier and a small transformer</strong>, migrated from their PyTorch originals and trained to the same accuracy, measured for step time, memory and largest batch on CPU, CUDA and Metal. Then <a href="dovy-genta.html">GENTA</a>, a real multi-task model, rewritten on it.</p>
       </div>
       <h3 class="sub">The data science ecosystem, typed</h3>
       <ul class="libs">
@@ -253,15 +263,16 @@
         <li class="done" style="--l:#14b8a6"><span><b class="lib-name">Polars</b> <code>python.polars</code></span><span class="st">Bound</span></li>
         <li class="done" style="--l:#f08a24"><span><b class="lib-name">matplotlib</b> <code>python.matplotlib</code></span><span class="st">Bound</span></li>
         <li class="done" style="--l:#8b5cf6"><span><b class="lib-name">SciPy</b> <code>python.scipy</code></span><span class="st">Bound</span></li>
-        <li class="done" style="--l:#06a6c9"><span><b class="lib-name">ONNX and ONNX Runtime</b> <code>python.onnx</code></span><span class="st">Bound</span></li>
+        <li class="done" style="--l:#06a6c9"><span><b class="lib-name">ONNX and ONNX Runtime</b> <code>python.onnx</code>, <code>onnxruntime</code></span><span class="st">Bound</span></li>
         <li class="done" style="--l:#7cb518"><span><b class="lib-name">OpenCV</b> <code>python.opencv</code></span><span class="st">Bound</span></li>
+        <li class="done" style="--l:#d4a017"><span><b class="lib-name">XGBoost</b> <code>python.xgboost</code>, <code>xgboost</code></span><span class="st">Bound</span></li>
+        <li class="done" style="--l:#22a55a"><span><b class="lib-name">LightGBM</b> <code>python.lightgbm</code>, <code>lightgbm</code></span><span class="st">Bound</span></li>
         <li class="wip" style="--l:#e5484d"><span><b class="lib-name">Jupyter kernel</b> <code>dovy jupyter</code></span><span class="st">Partly</span></li>
-        <li class="wip" style="--l:#d4a017"><span><b class="lib-name">XGBoost</b> <code>python.xgboost</code></span><span class="st">Partly</span></li>
-        <li class="wip" style="--l:#22a55a"><span><b class="lib-name">LightGBM</b> <code>python.lightgbm</code></span><span class="st">Partly</span></li>
         <li class="wip" style="--l:#c04fd8"><span><b class="lib-name">Hugging Face</b> <code>python.huggingface</code></span><span class="st">Partly</span></li>
         <li class="done" style="--l:#ff6b4a"><span><b class="lib-name">scikit-learn</b>, native port <code>learn</code> and <code>python.sklearn</code></span><span class="st">Native and bound</span></li>
       </ul>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-ai.html">More on Dovy-AI</a>
         <a class="btn" href="dovy-ai/index.html">Documentation</a>
         <a class="btn" href="dovy-ai/getting-started.html">Getting started</a>
         <a class="btn" href="docs/23-data-science-libraries.html">Data science libraries</a>
@@ -281,7 +292,7 @@
           <p class="pitch">A reactive UI toolkit that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with the platform's accessibility on each.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:23%"></i></span>About 23%</div> desktop and web first, then mobile</dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:86%"></i></span>About 86%</div> desktop and web first, then mobile</dd></div>
           <div><dt>Competes with</dt><dd>Flutter, Compose Multiplatform, SwiftUI</dd></div>
           <div><dt>Targets</dt><dd>macOS, Windows, Linux, web, iOS, Android</dd></div>
         </dl>
@@ -295,9 +306,42 @@
         <li class="plan"><strong>A fast loop</strong><span>Live reload, <code>@Preview</code>, golden-image tests and an inspector.</span></li>
       </ul>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-ui.html">More on Dovy-UI</a>
         <a class="btn" href="dovy-ui/index.html">Documentation</a>
         <a class="btn" href="dovy-ui/overview.html">Overview</a>
         <a class="btn" href="dovy-ui/components-and-state.html">Components and state</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Dovy-3D -->
+  <section class="product p-ui" id="dovy-3d">
+    <div class="wrap">
+      <div class="product-head">
+        <div>
+          <span class="kicker">Library · 3D graphics</span>
+          <h2><span class="p-grad">Dovy-3D</span></h2>
+          <p class="tagline">Meshes in, pictures out, a viewport in every window.</p>
+          <p class="pitch">A 3D library of its own beside the standard library: meshes and transforms, PLY, OBJ, glTF and STL read and written, a CPU rasterizer for pictures and golden tests, and a <code>Viewport3D</code> widget for Dovy-UI drawn on the GPU where the window has one.</p>
+        </div>
+        <dl class="facts">
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:85%"></i></span>About 85%</div> textures and a GPU depth buffer next</dd></div>
+          <div><dt>Packages</dt><dd><code>dovy3d</code>, <code>dovy3dui</code></dd></div>
+          <div><dt>Formats</dt><dd>PLY, OBJ and MTL, glTF and GLB, STL</dd></div>
+        </dl>
+      </div>
+      <ul class="caps">
+        <li class="done"><strong>Meshes</strong><span>Colours, normals, texture coordinates and PBR materials; transforms, bounds, welding and simplification.</span></li>
+        <li class="done"><strong>Every common format</strong><span>Read and written, checked against trimesh both ways.</span></li>
+        <li class="done"><strong>A CPU rasterizer</strong><span>Depth buffer, Lambert and PBR shading, wireframe and points, the same pixels on every machine.</span></li>
+        <li class="done"><strong>A viewport for Dovy-UI</strong><span>Orbit, pan and zoom by mouse, touch and keys, on Vulkan, Direct3D 12 or Metal, or the CPU.</span></li>
+        <li class="done"><strong>Golden-image tests</strong><span><code>expectGolden</code> with tolerances, blessed with <code>dovy test --update-goldens</code>.</span></li>
+        <li class="wip"><strong>Textures and a GPU depth buffer</strong><span>Image textures from MTL and glTF, and per-pixel shading on the GPU.</span></li>
+      </ul>
+      <div class="product-links">
+        <a class="btn primary" href="dovy-3d/index.html">Documentation</a>
+        <a class="btn" href="dovy-3d/getting-started.html">Getting started</a>
+        <a class="btn" href="dovy-3d/formats.html">Formats</a>
       </div>
     </div>
   </section>
@@ -320,9 +364,9 @@
         </div>
       </div>
       <div class="cta">
-        <a class="btn primary" href="index.html#start">Get started with Dovy</a>
-        <a class="btn" href="index.html#status">See the whole roadmap</a>
-        <a class="btn ghost" href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">Detailed progress</a>
+        <a class="btn primary" href="get-started.html">Get started with Dovy</a>
+        <a class="btn" href="roadmap.html">See the whole roadmap</a>
+        <a class="btn ghost" href="spec/roadmap.html">Detailed progress</a>
       </div>
     </div>
   </section>
@@ -333,18 +377,19 @@
     <div>
       <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="index.html">Home</a>
       <a href="interop.html">Interoperability</a>
       <a href="faq.html">FAQ</a>
-      <a href="index.html#newsletter">Newsletter</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261215poc" defer></script>
+<script src="common.js?v=20261218hero" defer></script>
 </body>
 </html>

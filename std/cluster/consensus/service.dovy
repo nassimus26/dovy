@@ -48,8 +48,32 @@ internal enum ServiceCommand {
     Compact(group: Int, index: Int, data: Bytes)
     CompactKeeping(group: Int, index: Int, keepBytes: Int)
     Transfer(group: Int, to: Int)
+    // Sync every group's log (`syncEvery`).
+    SyncAll
+    // The sync running beside the loop has ended (see `SyncRun`).
+    Synced
     Stop
 }
+
+// The log syncs of a serving loop. At most one runs at a time, in a task,
+// while the loop goes on taking commands, appending and sending leaders'
+// appends; what must wait for a sync (replies, applied entries, reads)
+// waits in `held` for the sync numbered `gen` to end.
+internal class SyncRun() {
+    // Syncs started and ended, counted from 1.
+    internal var started = 0
+    internal var done = 0
+    internal var running = false
+    // Entries were written that the running sync may not cover.
+    internal var waiting = false
+    // Each group's log end when the running sync started.
+    internal var marks = Map<Int, DurableMark>()
+    internal let finished = Channel<Int>(capacity = 1)
+    internal var held = List<HeldRound>()
+}
+
+// A round's work that waits for sync `gen` to end.
+internal value HeldRound(internal gen: Int, internal ready: HostReady)
 
 // Each group's leader and term as the serving loop last saw them, read
 // without a round through the loop (asked on every request a program
@@ -125,6 +149,11 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // memory survives any minority of crashes, but a whole-cluster
         // power cut may lose the last acknowledged entries.
         syncEntries: Bool = true,
+        // Without `syncEntries`: also sync every group's log this often, as
+        // Redis's `appendfsync everysec` does, so a whole-cluster power cut
+        // loses at most this much of the acknowledged writes; null leaves
+        // it to the system.
+        syncEvery: Duration? = null,
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
         let service = RaftService(inbox, id, logs, entry, syncEntries)
@@ -138,19 +167,34 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // Each log is opened here first, to report what fails to the
         // caller; the service's fiber opens it again for itself.
         if logs != null {
+            let shared = SharedLog.open(logs)?
             for g in groups {
-                let log = FileLog.open("$logs/group-$g", if join { voters } else { layout[g] ?? voters }, if layout.containsKey(g) { [] } else { learners })?
-                log.close()
+                _ = shared.group(g, if join { voters } else { layout[g] ?? voters }, if layout.containsKey(g) { [] } else { learners })?
             }
+            shared.close()
         }
         let files = logs != null
+        // Leases need clocks that keep to the drift bound: measured here.
+        let watch = clockWatch(on, config.maxDriftPpm)
         service.scope.spawn {
             let host = RaftHost(id, config)
+            // Logs in files are synced beside the loop (see `serve`): a
+            // leader then counts its own entries only once synced.
+            host.durableLimit = logs != null and syncEntries
+            // Every group's log is in one file, synced once a round.
+            var shared: SharedLog? = null
+            if logs != null {
+                shared = match SharedLog.open(logs) {
+                    Ok(l) -> l
+                    Err(e) -> fail("the Raft logs cannot be opened: ${e.message}")
+                }
+            }
             for g in groups {
                 let gv = if join { voters } else { layout[g] ?? voters }
                 let gl = if layout.containsKey(g) { List<Int>() } else { learners }
-                if files {
-                    _ = host.open(g, match FileLog.open("$logs/group-$g", gv, gl) {
+                let sl = shared
+                if sl != null {
+                    _ = host.open(g, match sl.group(g, gv, gl) {
                         Ok(log) -> log
                         Err(e) -> fail("the log of group $g cannot be opened: ${e.message}")
                     })
@@ -158,14 +202,22 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(gv, gl) })
                 }
             }
-            service.serve(on, host, peers, committed)
+            service.serve(on, host, peers, committed, shared, watch)
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
+        let period = syncEvery
+        if not syncEntries and period != null and files {
+            service.scope.every(period) { _ = inbox.trySend(ServiceCommand.SyncAll) }
+        }
         return Ok(service)
     }
 
-    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>) {
+    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>, shared: SharedLog? = null, watch: ClockWatch? = null) {
         var peers = first
+        // Whether this node's leaders may answer reads under their lease,
+        // checked against the clock watch once a second of ticks.
+        var leases = true
+        var ticks = 0
         // Nodes cut off by `partition`, for fault-injection tests.
         var cut = List<Int>()
         // Proposals waiting for their entry, by group and index: looked up
@@ -184,6 +236,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // every round of messages.
         var nodes = on.nodes()
         var nodesAt = __monotonicNanos()
+        let run = SyncRun()
         while true {
             // Every command already waiting is taken before the groups are
             // made ready, so concurrent proposals share one append, one
@@ -197,9 +250,26 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 let command = next ?? break
                 match command {
                     ServiceCommand.Stop -> { stopping = true }
+                    ServiceCommand.Synced -> {
+                        if run.running and endSync(run, host, false) and run.waiting {
+                            startSync(run, host, shared)
+                        }
+                    }
                     ServiceCommand.Tick -> {
                         host.tick()
                         book.note(host.leaders())
+                        ticks += 1
+                        let w = watch
+                        if w != null and ticks % 50 == 0 {
+                            let ok = w.ok()
+                            if ok != leases or not ok {
+                                leases = ok
+                                for g in host.ids() {
+                                    let raft = host.group(g) ?? continue
+                                    raft.leasesAllowed = ok
+                                }
+                            }
+                        }
                     }
                     ServiceCommand.Step(b) -> {
                         if not cut.contains(b.from) {
@@ -211,7 +281,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         host.close(group)
                         book.forget(group)
                         let dir = logs
-                        if erase and dir != null {
+                        if erase and shared != null {
+                            shared.erase(group)
+                        } else if erase and dir != null {
                             eraseLog("$dir/group-$group")
                         }
                     }
@@ -227,6 +299,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             _ = raft.compactKeeping(index, keepBytes, Bytes.empty())
                         }
                     }
+                    ServiceCommand.SyncAll -> {
+                        for g in host.ids() {
+                            let raft = host.group(g) ?? continue
+                            raft.store.sync()
+                        }
+                    }
                     ServiceCommand.Transfer(group, to) -> {
                         let raft = host.group(group)
                         if raft != null {
@@ -235,9 +313,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                     ServiceCommand.Open(group, voters) -> {
                         if host.group(group) == null {
-                            let dir = logs
-                            if dir != null {
-                                _ = host.open(group, match FileLog.open("$dir/group-$group", voters, []) {
+                            if shared != null {
+                                _ = host.open(group, match shared.group(group, voters, []) {
                                     Ok(log) -> log
                                     Err(e) -> fail("the log of group $group cannot be opened: ${e.message}")
                                 })
@@ -325,7 +402,19 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 next = inbox.tryReceive()
             }
             if stopping {
-                break
+                // The running sync ends, and what waits for one goes out
+                // once what was written since is synced too.
+                if run.running {
+                    _ = endSync(run, host, true)
+                }
+                // What was written but not yet synced is made durable
+                // before the node goes (a stop for an upgrade or a reboot).
+                if not syncEntries {
+                    for g in host.ids() {
+                        let raft = host.group(g) ?? continue
+                        raft.store.sync()
+                    }
+                }
             }
             let ready = host.ready()
             if __monotonicNanos() - nodesAt > 100000000 {
@@ -344,11 +433,16 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             // after this sync, so an entry never counts the leader's copy
             // before it is kept. Everything else waits for the sync.
             sendBatches(on, nodes, ready.batches, peers, cut, true)
-            // What a group must keep before it answers anyone. Each group
-            // has its own log file: their syncs run side by side, so a round
-            // over many busy groups takes one sync's time, not their sum
-            // (otherwise heartbeats wait behind them and leaders are lost).
-            var handles = List<DataSync>()
+            // What a group must keep before it answers anyone. With logs in
+            // files (one file for every group) the sync runs beside the
+            // loop: this round's replies, applied entries and reads wait
+            // for a sync that started after its appends, while the next
+            // rounds take commands, append and send leaders' appends. A
+            // leader counts its own entries only once a sync covering them
+            // ended (`Raft.markDurable`), so an entry still counts only
+            // copies on stable storage. Logs in memory have nothing to wait
+            // for.
+            var needs = false
             for g in ready.groups {
                 if g.ready.mustSync {
                     let raft = host.group(g.group) ?? continue
@@ -358,65 +452,85 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         }
                         syncedTerm[g.group] = raft.currentTerm
                     }
-                    let h = raft.store.dataSync()
-                    if h == null {
+                    if shared == null {
                         raft.store.sync()
                     } else {
-                        handles.add(h)
+                        needs = true
                     }
                 }
             }
-            if handles.count == 1 {
-                sure(handles[0].run())
-            } else if handles.count > 1 {
-                let syncs = TaskScope()
-                for h in handles {
-                    syncs.spawn {
-                        sure(h.run())
-                    }
-                }
-                syncs.join()
-                syncs.close()
+            let gen = if needs {
+                run.started + 1
+            } else if run.held.count > 0 {
+                run.held[run.held.count - 1].gen
+            } else {
+                run.done
             }
-            for g in ready.groups {
-                let snap = g.ready.snapshot
-                if snap != null {
-                    committed.send(Committed(g.group, snap.index, snap.data, snapshot = true))
-                    lastCommand[g.group] = snap.index
+            if needs or ready.batches.count > 0 or ready.groups.count > 0 {
+                run.held.add(HeldRound(gen, ready))
+            }
+            if stopping {
+                // A last sync, here, of what was written since the one
+                // that ran, and everything waiting goes out.
+                if needs or run.waiting {
+                    shared?.sync()
+                    run.started += 1
+                    run.done = run.started
+                    run.waiting = false
                 }
-                for e in g.ready.committed {
-                    if e.kind == EntryKind.Command {
-                        committed.send(Committed(g.group, e.index, e.data))
-                        lastCommand[g.group] = e.index
-                    } else if e.kind == EntryKind.Noop {
-                        let raft = host.group(g.group)
-                        if raft != null and raft.leaderSince == e.index {
-                            book.caughtUp(g.group, raft.currentTerm, lastCommand[g.group] ?? 0)
+            } else if needs {
+                run.waiting = true
+                if not run.running {
+                    startSync(run, host, shared)
+                }
+            }
+            // The rounds whose sync has ended, in order.
+            while run.held.count > 0 and run.held[0].gen <= run.done {
+                let done = run.held.removeAt(0).ready
+                for g in done.groups {
+                    let snap = g.ready.snapshot
+                    if snap != null {
+                        committed.send(Committed(g.group, snap.index, snap.data, snapshot = true))
+                        lastCommand[g.group] = snap.index
+                    }
+                    for e in g.ready.committed {
+                        if e.kind == EntryKind.Command {
+                            committed.send(Committed(g.group, e.index, e.data))
+                            lastCommand[g.group] = e.index
+                        } else if e.kind == EntryKind.Noop {
+                            let raft = host.group(g.group)
+                            if raft != null and raft.leaderSince == e.index {
+                                book.caughtUp(g.group, raft.currentTerm, lastCommand[g.group] ?? 0)
+                            }
+                        }
+                        // A proposal is answered once it is committed and applied.
+                        let ws = waiting.remove((g.group, e.index))
+                        if ws != null {
+                            for w in ws {
+                                w.send(Proposed(e.index))
+                            }
                         }
                     }
-                    // A proposal is answered once it is committed and applied.
-                    let ws = waiting.remove((g.group, e.index))
-                    if ws != null {
-                        for w in ws {
-                            w.send(Proposed(e.index))
+                    // Every command up to a read's index was handed over above.
+                    for rs in g.ready.reads {
+                        let reply = reading.remove(rs.id)
+                        if reply != null {
+                            let upTo = lastCommand[g.group] ?? 0
+                            reply.send(if rs.index < upTo { rs.index } else { upTo })
                         }
                     }
                 }
-                // Every command up to a read's index was handed over above.
-                for rs in g.ready.reads {
-                    let reply = reading.remove(rs.id)
-                    if reply != null {
-                        let upTo = lastCommand[g.group] ?? 0
-                        reply.send(if rs.index < upTo { rs.index } else { upTo })
-                    }
-                }
+                sendBatches(on, nodes, done.batches, peers, cut, false)
             }
-            sendBatches(on, nodes, ready.batches, peers, cut, false)
+            if stopping {
+                break
+            }
         }
         // Stopped: no command is taken any more, and everyone waiting gets
         // an answer, so no caller waits for a service that is gone.
         inbox.close()
         host.closeAll()
+        shared?.close()
         while true {
             let left = inbox.tryReceive() ?? break
             match left {
@@ -436,6 +550,47 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             reply.close()
         }
         finished.close()
+    }
+
+    // Starts a sync of the logs' file in a task: it posts `Synced` once
+    // ended. Taken here, not in a round, the file's handle is that of the
+    // file in use when no other sync runs (see `SharedLog.dataSync`).
+    internal fun startSync(run: SyncRun, host: RaftHost, shared: SharedLog?) {
+        let log = shared ?? return
+        run.started += 1
+        run.running = true
+        run.waiting = false
+        var marks = Map<Int, DurableMark>()
+        for g in host.ids() {
+            let raft = host.group(g) ?? continue
+            marks[g] = raft.durableMark()
+        }
+        run.marks = marks
+        let h = log.dataSync()
+        let gen = run.started
+        let finished = run.finished
+        let box = inbox
+        scope.spawn {
+            if h != null {
+                sure(h.run())
+            }
+            finished.send(gen)
+            _ = post(box, ServiceCommand.Synced)
+        }
+    }
+
+    // Takes the end of the running sync, waiting for it with `wait`; then
+    // each group's entries it covered count as durable. False when it has
+    // not ended.
+    internal fun endSync(run: SyncRun, host: RaftHost, wait: Bool): Bool {
+        let gen = if wait { run.finished.receive() ?? return false } else { run.finished.tryReceive() ?? return false }
+        run.done = gen
+        run.running = false
+        for (g, mark) in run.marks.entries {
+            host.group(g)?.markDurable(mark)
+        }
+        run.marks = Map()
+        return true
     }
 
     // Sends the leaders' appends (`early`) or every other message of

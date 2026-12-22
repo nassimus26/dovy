@@ -1,0 +1,16 @@
+error: a `List<Tensor>` in a @Differentiable function is read by index (`xs[i]`), looped over (`for x in xs`), or passed whole to another @Differentiable function
+  --> autodiff_lists.dovy:13:40
+   |
+13 | fun last(ws: List<Tensor<f64>>): f64 = ws.reversed()[0].sum().item()
+   |                                        ^^^^^^^^^^^^^
+error: `jacobian` of a function of a `List<Tensor>` is not compiled yet; `first` takes one
+  --> autodiff_lists.dovy:20:11
+   |
+20 |     print(jacobian(first)(ws))
+   |           ^^^^^^^^^^^^^^^
+error: `jvp(first)`: forward mode through a `List<Tensor>` parameter is not compiled yet
+  --> autodiff_lists.dovy:21:11
+   |
+21 |     print(jvp(first)(ws))
+   |           ^^^^^^^^^^
+error: could not compile `autodiff_lists`: 3 errors

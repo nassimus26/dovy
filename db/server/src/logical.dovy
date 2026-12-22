@@ -45,6 +45,10 @@ pub value CatalogAnswer(pub columns: List<String>, pub types: List<ColumnType>, 
 // none; and the database name the client asked for.
 pub class CatalogSession(pub database: String = "") {
     pub var snapshot = 0
+    // Whether the client proved who it is (the server checked its
+    // password): a publication granted to a role is shown and served
+    // only then.
+    pub var authenticated = false
 }
 
 // The snapshot name a slot exports for its token, and back.
@@ -135,7 +139,8 @@ pub shared class LinkState() {
 }
 
 // The stream to one replication client.
-pub class ReplicationLink(internal tcp: TcpStream, pub state: LinkState) {
+// `authenticated`: whether the client proved its role (CatalogSession).
+pub class ReplicationLink(internal tcp: TcpStream, pub state: LinkState, pub authenticated: Bool = false) {
     internal fun frame(body: Bytes): Bool {
         let b = ByteBuffer()
         b.add(u8(100))
@@ -368,7 +373,7 @@ internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user:
             return false
         }
         let state = LinkState()
-        let link = ReplicationLink(tcp, state)
+        let link = ReplicationLink(tcp, state, conn.authenticated)
         let scope = TaskScope()
         scope.spawn {
             readStatus(tcp, state)

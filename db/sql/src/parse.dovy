@@ -299,9 +299,11 @@ pub enum Statement {
     RefreshReplication(name: String)
     // `drop replication name [keep slot]`.
     DropReplication(name: String, keepSlot: Bool)
-    // `create | alter | drop publication name version n [(key c, ...)] [as
-    // select ...]` and `grant | revoke subscribe on publication name
-    // to | from role`: `op` names which.
+    // `create [or replace] | alter | drop publication name version n
+    // [(key c, ...)] [to role, ...] [as select ...]` and `grant | revoke
+    // subscribe on publication name [version n] to | from role, ...`: `op`
+    // names which (`replace` for `create or replace`); `role` holds the
+    // roles, separated by commas (empty: `to` was not written).
     Publication(op: String, name: String, version: Int, key: List<String>, query: String, role: String)
     // `create subscription name from 'url' publication p version n into
     // table [(key c, ...)] [as select ...] [with (...)]`, `alter
@@ -486,8 +488,19 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         p.expectWord("on")?
         p.expectWord("publication")?
         let name = p.name()?
+        // `version n`: that version only; without it, every version.
+        var version = 0
+        if p.eatWord("version") {
+            version = match p.next() {
+                Tok.Num(v) -> v.toInt() ?? 0
+                other -> return Err(SqlError("syntax error: expected the publication's version at ${describe(other)}"))
+            }
+            if version < 1 {
+                return Err(SqlError("a publication's version is a whole number from 1", "22023"))
+            }
+        }
         p.expectWord(if grant { "to" } else { "from" })?
-        return Ok(Statement.Publication(if grant { "grant" } else { "revoke" }, name, 0, [], "", p.name()?))
+        return Ok(Statement.Publication(if grant { "grant" } else { "revoke" }, name, version, [], "", (roleList(p)?).join(",")))
     }
     if p.isWord("refresh") and wordAt(p.toks, p.at + 1) == "replication" {
         _ = p.next()
@@ -508,6 +521,14 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         }
         if p.eatWord("subscription") {
             return createSubscription(p, "create")
+        }
+        // `create or replace publication`: the same contract, its query
+        // and subscribers set as given; run at every start of the owner.
+        if p.isWord("or") and wordAt(p.toks, p.at + 1) == "replace" and wordAt(p.toks, p.at + 2) == "publication" {
+            p.expectWord("or")?
+            p.expectWord("replace")?
+            p.expectWord("publication")?
+            return publication(p, "replace")
         }
         // `create or replace subscription`: changed only when it differs.
         if p.isWord("or") and wordAt(p.toks, p.at + 1) == "replace" and wordAt(p.toks, p.at + 2) == "subscription" {
@@ -1482,6 +1503,16 @@ internal fun nameList(p: Parser): Result<List<String>, SqlError> {
     return Ok(out)
 }
 
+// `a, b, c`: names without parentheses (the roles of a grant).
+internal fun roleList(p: Parser): Result<List<String>, SqlError> {
+    var out = List<String>()
+    out.add(p.name()?)
+    while p.eatSym(",") {
+        out.add(p.name()?)
+    }
+    return Ok(out)
+}
+
 // `c = e, d = f`.
 internal fun assignments(p: Parser): Result<List<(String, Expr)>, SqlError> {
     var sets = List<(String, Expr)>()
@@ -1900,16 +1931,22 @@ internal fun publication(p: Parser, op: String): Result<Statement, SqlError> {
         return Err(SqlError("a publication's version is a whole number from 1", "22023"))
     }
     var key = List<String>()
-    if op == "create" and p.eatSym("(") {
+    if (op == "create" or op == "replace") and p.eatSym("(") {
         p.expectWord("key")?
         key = nameList(p)?
+    }
+    // `to billing, shipping`: the databases (roles) that may subscribe to
+    // this version, replacing those it had.
+    var to = ""
+    if op != "drop" and p.eatWord("to") {
+        to = (roleList(p)?).join(",")
     }
     var query = ""
     if op != "drop" {
         p.expectWord("as")?
         query = replicationQuery(p)?
     }
-    return Ok(Statement.Publication(op, name, version, key, query, ""))
+    return Ok(Statement.Publication(op, name, version, key, query, to))
 }
 
 internal fun createSubscription(p: Parser, op: String): Result<Statement, SqlError> {

@@ -1,0 +1,7 @@
+tensor parallel, steps after resume: 4
+tensor parallel, resumed run takes the same steps: true
+tensor parallel, resumed on two groups: true
+pipeline, steps after resume: 4
+pipeline, resumed run takes the same steps: true
+pipeline, resumed with GPipe: true
+a checkpoint of two shards for three stages: true

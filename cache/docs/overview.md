@@ -2,7 +2,7 @@
 
 Dovy-Cache is an in-memory data store written in Dovy. It speaks Redis's protocol, so Redis clients and tools connect to it unchanged; it shards itself across a cluster and moves its slots online when a node joins or fails; and it can keep its data on Dovy-DB's write-ahead log when a cache must survive a restart.
 
-> **Status.** One node passes most of Redis 7.4's own test suite, redis-py's suite passes 976 tests against a three-node cluster, Lua scripts, ACLs, client-side caching and TLS included, and the cluster moves slots online, fails over and grows by itself (step 5.2 of the [roadmap](../../spec/roadmap.md), about 95%). The cache inside one program, `cache.Cache` and `@Cached`, works and is tested. See [Status](status.md).
+> **Status.** One node passes most of Redis 7.4's own test suite, redis-py's suite passes 979 tests against a three-node cluster, Lua scripts, ACLs, client-side caching and TLS included, and the cluster moves slots online, fails over and grows by itself (step 5.2 of the [roadmap](../../spec/roadmap.md), about 95%). The cache inside one program, `cache.Cache` and `@Cached`, works and is tested. See [Status](status.md).
 
 ## Two forms, one cache
 
@@ -22,7 +22,7 @@ The two meet in services: `@Cached` keeps its entries in the program by default,
 
 ## Competes with
 
-Redis and Valkey. Every benchmark against Redis is run on the same machines and published with the cases Dovy loses.
+Redis and Valkey.
 
 ---
 

@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scripting and web pages · Dovy tutorials</title>
+<meta name="description" content="Level 16 · Advanced. Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.">
+<link rel="canonical" href="https://dovy.cc/tutorials/16-scripting-and-web-pages.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/tutorials/16-scripting-and-web-pages.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy tutorials, Scripting and web pages">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Scripting and web pages · Dovy tutorials">
+<meta property="og:description" content="Level 16 · Advanced. Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.">
+<meta property="og:url" content="https://dovy.cc/tutorials/16-scripting-and-web-pages.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Scripting and web pages",
+  "description": "Level 16 · Advanced. Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.",
+  "url": "https://dovy.cc/tutorials/16-scripting-and-web-pages.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Advanced"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Scripting and web pages", "item": "https://dovy.cc/tutorials/16-scripting-and-web-pages.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy tutorials">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html" aria-current="page">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Tutorials</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Beginner</p>
+<ul>
+<li><a href="01-hello-dovy.html">Hello, Dovy</a></li>
+<li><a href="02-values-and-types.html">Values and types</a></li>
+<li><a href="03-functions-and-control-flow.html">Functions and control flow</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Intermediate</p>
+<ul>
+<li><a href="05-your-own-types.html">Your own types</a></li>
+<li><a href="06-traits-and-generics.html">Traits and generics</a></li>
+<li><a href="07-errors-and-resources.html">Errors and resources</a></li>
+<li><a href="08-closures-and-pipelines.html">Closures and pipelines</a></li>
+<li><a href="09-projects-packages-and-tests.html">Projects, packages and tests</a></li>
+<li><a href="10-dependencies.html">Dependencies</a></li>
+</ul>
+<p class="side-group">Advanced</p>
+<ul>
+<li><a href="11-concurrency.html">Concurrency</a></li>
+<li><a href="12-multithreading.html">Multithreading</a></li>
+<li><a href="13-artificial-intelligence.html">Artificial intelligence</a></li>
+<li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+<li><a href="15-calling-go.html">Calling Go</a></li>
+<li><a href="16-scripting-and-web-pages.html" aria-current="page">Scripting and web pages</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Tutorials</a></p>
+<h1>Scripting and web pages</h1>
+<p class="hero-lead"><strong>Level 16 · Advanced.</strong> Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of <code>.dovy</code> pages as PHP hosting serves <code>.php</code> files.</p>
+</header>
+<p>A compiled program cannot know every rule its users will want: a shop's discounts, a CRM's automations, a report's formulas. With the <code>script</code> package of the standard library, any Dovy program can load Dovy source while it runs, check it, and run it in a sandbox, so its users change those rules without a new build. The same engine runs web pages: <code>dovy serve</code> serves a folder where <code>.dovy</code> pages sit next to HTML, CSS and images. <a href="../spec/31-scripting.html">Chapter 31</a> of the specification has every detail.</p>
+<h2 id="a-rule-written-by-a-user">A rule written by a user</h2>
+<p>The shop's owner writes the discount rule as a script. It is plain Dovy: a constant, a function, an <code>if</code>. It imports <code>shop</code>, the API the program gives its scripts, and names the version of that API it was written for on its first lines:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>rules/scripts/discount.dovy</em></div><pre><code class="dovy">// script: shop 1
+import shop
+
+const LOYAL: Int = 5
+
+// The discount, in percent, for an order: written by the shop's owner.
+fun discount(order: Order): Int {
+    var percent = 0
+    if order.total &gt;= 100 {
+        percent += 5
+    }
+    if shop.ordersOf(order.customer) &gt;= LOYAL {
+        percent += 10
+    }
+    return min(percent, 20)
+}</code></pre></div>
+<h2 id="the-program-that-runs-it">The program that runs it</h2>
+<p>The program describes what scripts may see with a <code>ScriptApi</code>: a record type <code>Order</code> and one function, <code>ordersOf</code>, whose parameter and result types are written as in Dovy. The function behind it is an ordinary Dovy function that gets the script's arguments. A <code>ScriptHost</code> puts the API together with what else scripts may use (<code>Allow</code>) and the limits of every call (<code>Limits</code>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>rules/src/main.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, HostCall}
+
+// What the shop lets its scripts see and call.
+fun ordersOf(call: HostCall): Result&lt;ScriptValue, String&gt; {
+    let customer = call.string(0)?
+    let n = if customer == "ada" { 7 } else { 1 }
+    return Ok(ScriptValue.int(n))
+}
+
+fun order(customer: String, total: Int): ScriptValue =
+    ScriptValue.record("Order", ["customer": ScriptValue.text(customer), "total": ScriptValue.int(total)])
+
+fun main(): Result&lt;Unit&gt; {
+    let api = ScriptApi("shop", version = 1)
+        .record("Order", ["customer", "total"])
+        .function("ordersOf", ["customer: String"], result = "Int", call = ordersOf)
+    let host = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 100ms))
+
+    let rules = host.load("scripts/discount.dovy")?
+    for (who, total) in [("ada", 120), ("bob", 120), ("bob", 30)] {
+        let percent = rules.call("discount", [order(who, total)])?
+        print("$who, $total euros: $percent% off")
+    }
+
+    // A formula typed by a user, with named inputs.
+    print(host.eval("price * qty - 5", ["price": ScriptValue.int(12), "qty": ScriptValue.int(3)])?)
+
+    // A mistake is found when the script is loaded, before anything runs.
+    match host.compile("typo.dovy", "import shop\nprint(shop.orderOf(\"ada\"))") {
+        Ok(_) -&gt; print("loaded")
+        Err(e) -&gt; print(e.message)
+    }
+
+    // A runaway script stops at its limit; the program goes on.
+    let loop = host.compile("loop.dovy", "var n = 0\nwhile true {\n    n += 1\n}")?
+    match loop.run() {
+        Ok(_) -&gt; print("finished")
+        Err(e) -&gt; print("stopped: ${e.text}")
+    }
+    return Ok(())
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">rules $ dovy run</span>
+ada, 120 euros: 15% off
+bob, 120 euros: 5% off
+bob, 30 euros: 0% off
+31
+typo.dovy:2: error: `shop` has no function `orderOf`: did you mean `ordersOf`?
+stopped: the script ran past its time limit (100ms)</div></div>
+<p>Four things to notice:</p>
+<ul>
+<li><strong>Checked before it runs.</strong> <code>host.load</code> and <code>host.compile</code> parse the script and check every name, every call's number of arguments, every import and every call into the API. A mistake is an <code>Err(ScriptError)</code> with each problem by file and line, and nothing of the script runs.</li>
+<li><strong>Nothing by default.</strong> A script reaches only the API and the packages listed in <code>Allow</code> (<code>math</code>, <code>text</code>, <code>json</code>, <code>time</code>, and <code>fs</code> for the folders granted with <code>Allow(files = [...])</code>). <code>import os</code> or <code>import net</code> is refused when the script is loaded.</li>
+<li><strong>Bounded.</strong> Each call has a time, memory, call depth and output limit. Reaching one returns <code>Err(ScriptFailure)</code> with its kind (<code>Limit(Time)</code> here) and the script's stack trace; the program is never stopped by a script.</li>
+<li><strong>Values cross the boundary.</strong> Arguments and results are <code>ScriptValue</code>s: numbers, strings, lists, maps, records and enum cases. Their types are checked against the API's and the script's declarations at each crossing.</li>
+</ul>
+<p>When the API grows, write it as a trait instead and mark it <code>@ScriptApi</code>: the compiler writes the <code>ScriptApi</code> for you, with the records and enums the methods name, and every call goes to the implementation you hand it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@ScriptApi(name = "shop", version = 1)
+pub trait Shop {
+    fun ordersOf(customer: String): Int
+}
+
+shared class ShopForScripts(db: Orders) : Shop {
+    fun ordersOf(customer: String): Int = db.count(customer)
+}
+
+let host = ScriptHost(api = shopScriptApi(ShopForScripts(db)))</code></pre></div>
+<p>A rule that needs the network gets it from the host, never directly: list the hosts in <code>Allow(connect = ["rates.example.com"])</code> and give <code>ScriptHost(fetcher = ...)</code> the function that makes the requests, and the rule may <code>import http</code> and call <code>http.get(url)</code>. A URL on any other host stops the rule.</p>
+<h2 id="rules-that-change-while-the-program-runs">Rules that change while the program runs</h2>
+<p><code>host.watch(dir)</code> loads every <code>.dovy</code> file of a folder. <code>refresh()</code> loads the files that changed since, and keeps the previous version of a file whose new version does not check, so a typo saved by mistake never takes a rule away:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let rules = host.watch("rules").ok() ?? fail("no rules")
+// ... later, on a timer or a file notification:
+let change = rules.refresh()
+print("${change.loaded.count} loaded, ${change.rejected.count} rejected")
+for s in rules.all() {
+    if s.has("onOrder") {
+        _ = s.call("onOrder", [order("ada", 120)])
+    }
+}</code></pre></div>
+<h2 id="rules-that-use-the-whole-language">Rules that use the whole language</h2>
+<p>The interpreter that ran the rule above lives in your program and takes the part of Dovy rules and formulas need. When the shop's owner wants more, classes, traits, tuples or generic functions, the host gives the script to the full interpreter: the compiler's own front end checks it, with the messages of <code>dovy check</code>, and the compiler's MIR interpreter runs it, in a worker process the host starts (<code>dovy script-worker</code>). Nothing in the rule or the calls changes. Give every field and parameter of the API its type, so the compiler can check the script against them, and the default <code>Engine.Auto</code> picks the full interpreter for the scripts that need it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let api = ScriptApi("shop", version = 1)
+    .record("Order", ["customer: String", "total: Int"])
+    .function("ordersOf", ["customer: String"], result = "Int", call = ordersOf)
+let host = ScriptHost(api = api, allow = Allow(packages = ["math"]))
+let rules = host.load("scripts/tiers.dovy")?    // a rule written with a trait and classes
+print(rules.engine)                             // Full; a rule stage 1 accepts stays Compact</code></pre></div>
+<p>The host finds <code>dovy</code> through <code>DOVY_SCRIPT_WORKER</code>, <code>ScriptHost(dovy = ...)</code> or the <code>PATH</code>, so ship it with the program when its scripts need the full interpreter. <code>Engine.Full</code> sends every script there and <code>Engine.Compact</code> none. <a href="../docs/26-scripting-and-hosting.html">The guide</a> lists what crosses between the two and the speed of each.</p>
+<h2 id="web-pages">Web pages</h2>
+<p><code>dovy serve</code> serves a folder as a website. A <code>.dovy</code> file is a page: a script with the <code>page</code> API, run for each request, whose <code>print</code> output is the response. Everything else is served as a file:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">site/
+  index.dovy        /
+  hello.dovy        /hello
+  css/site.css      /css/site.css
+  data/             what pages may write; never served
+  site.toml         the site's settings; never served</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// site/hello.dovy
+import page
+
+let name = page.query("name") ?? "visitor"
+var visits = page.session("visits") ?? 0
+visits += 1
+page.setSession("visits", visits)
+
+print("""
+    &lt;!doctype html&gt;
+    &lt;html&gt;
+    &lt;head&gt;&lt;title&gt;Hello&lt;/title&gt;&lt;link rel="stylesheet" href="/css/site.css"&gt;&lt;/head&gt;
+    &lt;body&gt;
+      &lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;
+      &lt;p&gt;You have seen this page $visits times.&lt;/p&gt;
+    &lt;/body&gt;
+    &lt;/html&gt;
+    """)</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve site
+serving site on http://127.0.0.1:8080</code></pre></div>
+<p>Open <code>http://127.0.0.1:8080/hello?name=Ada</code>: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. <code>page.escape</code> makes text safe inside HTML; <code>page.form</code>, <code>page.param</code>, <code>page.cookie</code>, <code>page.setCookie</code>, <code>page.redirect</code> and <code>page.status</code> cover forms, cookies and redirects; sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (<code>page.csrfField()</code>, <code>page.checkCsrf()</code>), password hashes (<code>page.hashPassword</code>, <code>page.verifyPassword</code>), file uploads (<code>page.saveUpload</code>), mail (<code>page.mail</code>), files of the site shared between pages (<code>import "lib/menu.dovy"</code>) and, with <code>[database]</code> in <code>site.toml</code>, the site's MySQL database (<code>import db</code>, then <code>db.query("select * from posts where id = ?", [id])</code>); <a href="../spec/31-scripting.html#3111-shared-hosting-dovy-serve">31.11</a> lists them all.</p>
+<h3 id="pages-written-as-html">Pages written as HTML</h3>
+<p>A page that is mostly HTML reads better as a template: a <code>.dhtml</code> file is HTML with marks where Dovy writes values, and runs like a <code>.dovy</code> page (<code>/hello</code> finds <code>hello.dhtml</code> too). The same page:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# site/hello.dhtml #}
+{%
+let name = page.query("name") ?? "visitor"
+let visits = (page.session("visits") ?? 0) + 1
+page.setSession("visits", visits)
+let title = "Hello"
+%}
+{% include "_header.dhtml" %}
+  &lt;h1&gt;Hello, {{ name }}!&lt;/h1&gt;
+  &lt;p&gt;You have seen this page {{ visits }} times.&lt;/p&gt;
+{% if visits &gt; 3 %}
+  &lt;p&gt;Welcome back.&lt;/p&gt;
+{% end %}
+{% include "_footer.dhtml" %}</code></pre></div>
+<p><code>{{ value }}</code> writes a value escaped for HTML, so a visitor's <code>&lt;script&gt;</code> shows as text and there is no <code>escape</code> to forget; <code>{{{ value }}}</code> writes HTML the page trusts as it is. <code>{% if %}</code>, <code>{% else %}</code>, <code>{% for x in xs %}</code> and <code>{% end %}</code> wrap the parts a page hides or repeats, and other <code>{% %}</code> hold any Dovy code. <code>{% include "_header.dhtml" %}</code> puts another template in place, which sees the page's variables (here <code>title</code>); a file whose name starts with <code>_</code> is such a part, never a page. A line holding only tags leaves no blank line in the page, and an error names the template's own line. The server keeps each template's script, in memory and in <code>.cache/</code> for CGI, until the file or a part it includes changes.</p>
+<p>Each request runs in the site's sandbox: a page may write files only under <code>data/</code>, may not run programs or open connections, and stops at the site's limits (2 seconds, 64 MB by default, set lower in <code>site.toml</code>). A page that fails answers <code>500</code> and the rest of the site goes on; with <code>debug = true</code> in <code>site.toml</code> the error and the line show on the page while you develop.</p>
+<h2 id="putting-a-site-online">Putting a site online</h2>
+<p><code>dovy serve</code> runs <code>dovy-serve</code>, one static program of about 15 MB with no dependency, which ships in the release archives (<code>dovy-serve-linux-x64.tar.gz</code>). It runs a site in three ways:</p>
+<ul>
+<li><strong>Behind a reverse proxy</strong>: <code>dovy serve site --listen 127.0.0.1:8080</code>, with nginx, Apache or Caddy in front for HTTPS.</li>
+<li><strong>As a FastCGI server</strong>, as PHP-FPM runs: <code>dovy serve site --fastcgi 127.0.0.1:9000</code>, then <code>fastcgi_pass 127.0.0.1:9000;</code> in nginx or <code>ProxyPass "/" "fcgi://127.0.0.1:9000/"</code> in Apache.</li>
+<li><strong>As a CGI program</strong>, on hosting that runs CGI scripts but no server of yours: put <code>dovy-serve</code> in the site's <code>cgi-bin/</code> and send the pages to it from <code>.htaccess</code>, while Apache serves the other files itself (<code>Options -MultiViews</code> stops Apache from looking for a <code>guestbook.*</code> file itself and answering 404). This is how the demo at <a href="https://dovy.cc/demo/">dovy.cc/demo</a> runs, on OVHcloud's shared hosting:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Options -MultiViews
+RewriteEngine On
+RewriteRule ^(data|private|logs|\.sessions|\.cache)(/|$) - [F]
+RewriteRule (^|/)site\.toml$ - [F]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteCond %{REQUEST_FILENAME} !\.(dovy|dhtml|php)$
+RewriteRule ^ - [L]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteRule ^ cgi-bin/dovy-serve [L]</code></pre></div>
+<p>Requests for <code>.php</code> addresses go to <code>dovy-serve</code> too: it runs the Dovy page of the same name, so a site moved from PHP (<a href="../docs/27-moving-from-php.html">Moving from PHP</a>) keeps its links, and it never sends a PHP file's source.</p>
+<p>The site may also be a subfolder of the web space (<code>www/demo/</code> with its own <code>cgi-bin/</code>): <code>dovy-serve</code> takes as its site the folder that holds its <code>cgi-bin/</code>, sees paths from there, and turns a page's redirect to <code>/guestbook</code> into <code>/demo/guestbook</code>, so links between pages are best written relative (<code>guestbook</code>, <code>css/site.css</code>).</p>
+<p>Every request can be written to an access log in Apache's format, which hosting dashboards already read, and every error, with the lines pages write with <code>page.log("...")</code>, to an error log: name the files in <code>site.toml</code> (<code>[log]</code> with <code>access = "logs/access.log"</code> and <code>error = "logs/error.log"</code>) or, for every site of a server, with <code>--access-log</code> and <code>--error-log</code>.</p>
+<p>One server can also host many sites: <code>dovy serve --sites /srv/sites</code> serves <code>/srv/sites/example.com</code> for requests to <code>example.com</code> and <code>www.example.com</code>. Before publishing, <code>dovy serve site --check</code> checks every page and exits with an error if one would fail.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="15-calling-go.html"><small>Previous</small>Calling Go</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#a-rule-written-by-a-user">A rule written by a user</a></li>
+<li><a href="#the-program-that-runs-it">The program that runs it</a></li>
+<li><a href="#rules-that-change-while-the-program-runs">Rules that change while the program runs</a></li>
+<li><a href="#rules-that-use-the-whole-language">Rules that use the whole language</a></li>
+<li><a href="#web-pages">Web pages</a></li>
+<li><a href="#putting-a-site-online">Putting a site online</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

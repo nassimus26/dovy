@@ -876,7 +876,7 @@ fun bindingLine(a: Analysis, file: Int, s: Int, e: Int): (Int, Int)? {
 fun addType(a: Analysis, file: Int, s: Int, e: Int): List<Action> {
     let bind = bindingLine(a, file, s, e) ?? return []
     for h in a.inlayHints(file, bind.0, bind.1) {
-        if h.2 {
+        if h.2 and h.1.startsWith(":") {
             let shown = if h.1.startsWith(": ") then h.1.drop(2) else h.1
             return [Action("Write the type `$shown`", "refactor.rewrite", -1, [Edit(file, h.0, h.0, h.1)], false)]
         }

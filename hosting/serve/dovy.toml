@@ -1,0 +1,16 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# `dovy-serve` (`dovy serve`): serves a folder of `.dovy` pages next to
+# HTML, CSS and images, as PHP hosting serves `.php` files. Each page is a
+# script (chapter 31), checked on its first request, kept, checked again
+# when its file changes, and run in a sandbox with the site's limits.
+# Over HTTP behind a reverse proxy, over FastCGI behind Apache or nginx,
+# or as a CGI program.
+[package]
+name = "dovy_serve"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+mysql = { path = "../../db-drivers/mysql" }

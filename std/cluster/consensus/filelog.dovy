@@ -25,6 +25,9 @@ internal const RECORD_ENTRIES = 1
 internal const RECORD_STATE = 2
 
 pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: File, internal var size: Int) : LogStore {
+    // Files a snapshot replaced, closed at the next `dataSync`.
+    internal var retired = List<File>()
+
     // Opens the log in `dir`, creating the directory if needed. With
     // `voters`, a log that holds nothing yet starts as one of the first
     // replicas of a group with those voters (and learners).
@@ -92,7 +95,9 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
             return
         }
         mem.append(entries)
-        write(encodeEntries(entries))
+        let record = entriesFrame(null, entries)
+        sure(file.writeBytesAt(size, record))
+        size += record.count
     }
 
     pub fun install(snapshot: Snapshot) {
@@ -109,15 +114,29 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
         sure(file.syncData())
     }
 
-    pub override fun dataSync(): DataSync? = file.dataSync()
+    // Files a snapshot replaced are closed here rather than at once: a
+    // sync started earlier may still be running on one (see
+    // `SharedLog.dataSync`).
+    pub override fun dataSync(): DataSync? {
+        closeRetired()
+        return file.dataSync()
+    }
+
+    internal fun closeRetired() {
+        for f in retired {
+            f.close()
+        }
+        retired = List()
+    }
 
     pub override fun close() {
+        closeRetired()
         file.close()
     }
 
     internal fun persistSnapshot(snapshot: Snapshot) {
         sure(writeSnapshot(dir, snapshot))
-        file.close()
+        retired.add(file)
         let (f, s) = sure(rewrite(dir, mem))
         file = f
         size = s
@@ -192,7 +211,22 @@ internal fun decodeSnapshot(raw: Bytes): Snapshot? {
 }
 
 internal fun encodeEntries(entries: List<Entry>): Bytes {
-    let out = ByteBuffer()
+    let out = ByteBuffer(capacity = entriesSize(entries))
+    putEntries(out, entries)
+    return out.toBytes()
+}
+
+// The bytes `putEntries` adds for `entries`.
+internal fun entriesSize(entries: List<Entry>): Int {
+    var n = 9
+    for e in entries {
+        n += 25 + e.data.count
+    }
+    return n
+}
+
+// Adds an entries record to `out`.
+internal fun putEntries(out: ByteBuffer, entries: List<Entry>) {
     out.add(u8(RECORD_ENTRIES))
     putInt(out, entries.count)
     for e in entries {
@@ -206,7 +240,6 @@ internal fun encodeEntries(entries: List<Entry>): Bytes {
         putInt(out, e.data.count)
         out.addBytes(e.data)
     }
-    return out.toBytes()
 }
 
 internal fun replay(mem: MemoryLog, record: Bytes) {
@@ -270,6 +303,42 @@ internal fun readRecords(data: Bytes): List<Bytes> {
         at += 8 + length
     }
     return out
+}
+
+// A frame built in place, so that its payload is not copied once more
+// behind the header: `frameBuffer` starts a buffer with eight zero bytes
+// where the header goes, the payload is added after them, and `sealFrame`
+// writes the header. The checksum is taken over the whole buffer from
+// `FRAME_SEED`, the CRC-32C seed under which eight zero bytes leave the
+// register as it starts, so it is the checksum of the payload alone.
+internal const FRAME_SEED = 3753373677
+
+internal fun frameBuffer(payload: Int): ByteBuffer {
+    let out = ByteBuffer(capacity = payload + 8)
+    putFixed(out, 0, 8)
+    return out
+}
+
+internal fun sealFrame(out: ByteBuffer): Bytes {
+    let sum = frameSum(out)
+    out.writeU32(0, out.count - 8, bigEndian = true)
+    out.writeU32(4, sum, bigEndian = true)
+    return out.toBytes()
+}
+
+// Apart from `sealFrame`, so that the bytes shared to read them are let
+// go before the header is written over: writing them while shared would
+// copy the buffer.
+internal fun frameSum(out: ByteBuffer): Int = out.toBytes().crc32c(FRAME_SEED)
+
+// Group `g`'s record of `entries`, framed.
+internal fun entriesFrame(g: Int?, entries: List<Entry>): Bytes {
+    let out = frameBuffer(8 + entriesSize(entries))
+    if g != null {
+        putInt(out, g)
+    }
+    putEntries(out, entries)
+    return sealFrame(out)
 }
 
 internal fun frame(payload: Bytes): Bytes {

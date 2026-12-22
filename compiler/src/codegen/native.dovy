@@ -15,7 +15,7 @@
 // each other by name, as the parts of a split build do.
 
 import os
-import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
+import mir.{isComparison, TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
 
 // The registers integer arguments go in, in order (System V). On Windows
 // the code is written for these and the arguments of each call moved to
@@ -104,7 +104,7 @@ internal fun isFloatNum(num: Num): Bool = match num {
 }
 
 // The operations LLVM's backend computes on vectors.
-internal fun vectorOp(op: BinOp, num: Num): Bool = if isFloatNum(num) then (op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul or op == BinOp.Div) else (op == BinOp.And or op == BinOp.Or or op == BinOp.Xor)
+internal fun vectorOp(op: BinOp, num: Num): Bool = if isFloatNum(num) then (op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul or op == BinOp.Div or isComparison(op)) else (isComparison(op) or op == BinOp.And or op == BinOp.Or or op == BinOp.Xor)
 
 // The scalar type of a vector's lanes, and their count.
 internal fun laneOf(t: MTy): (MTy, Int) = match t {
@@ -196,6 +196,7 @@ fun stmtGap(program: Program, s: Stmt, win: Bool = false): String? {
                     Rvalue.Splat(o)           -> if operandSupported(o) then null else "vector operand"
                     Rvalue.Bin(op, num, a, b, _) -> if isVecCopy(a) and isVecCopy(b) and vectorOp(op, num) then null else "vector operation"
                     Rvalue.Un(op, _, a, _)    -> if isVecCopy(a) and (op == UnOp.Neg or op == UnOp.Sqrt) then null else "vector operation"
+                    Rvalue.Select(_, a, b, c) -> if isVecCopy(a) and isVecCopy(b) and isVecCopy(c) then null else "vector operand"
                     Rvalue.Fma(_, a, b, c)    -> if isVecCopy(a) and isVecCopy(b) and isVecCopy(c) then null else "vector operand"
                     else                      -> "vector operation"
                 }
@@ -207,6 +208,7 @@ fun stmtGap(program: Program, s: Stmt, win: Bool = false): String? {
                 Rvalue.Offset(a, b, _)       -> if operandSupported(a) and operandSupported(b) then null else "offset"
                 Rvalue.Cast(from, to, v, _)  -> if numSupported(from) and numSupported(to) and operandSupported(v) then null else "cast"
                 Rvalue.Splat(_)              -> "splat"
+                Rvalue.Select(_, a, b, c)    -> if operandSupported(a) and operandSupported(b) and operandSupported(c) then null else "select"
                 Rvalue.Fma(num, a, b, c)     -> if isFloatNum(num) and operandSupported(a) and operandSupported(b) and operandSupported(c) then null else "fma"
             }
         }
@@ -1778,8 +1780,26 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
                 asm.store(RAX, RBP, scratch + 16, 8)
                 fma(isF64(num))
             }
+            Rvalue.Select(_, c, a, b) -> select(c, a, b)
             else -> asm.ud2()
         }
+    }
+
+    // rax = `a` where `c` is 1, else `b`, with no branch: `b` with the
+    // bits that differ from `a` changed when `-c` is all ones.
+    fun select(c: Operand, a: Operand, b: Operand) {
+        operand(RAX, a)
+        asm.store(RAX, RBP, scratch, 8)
+        operand(RAX, b)
+        asm.store(RAX, RBP, scratch + 8, 8)
+        operand(RAX, c)
+        asm.mov(RCX, RAX)
+        asm.neg(RCX)
+        asm.load(RAX, RBP, scratch, 8)
+        asm.load(RDX, RBP, scratch + 8, 8)
+        asm.xorReg(RAX, RDX)
+        asm.andReg(RAX, RCX)
+        asm.xorReg(RAX, RDX)
     }
 
     fun isF64(num: Num): Bool = match num {
@@ -1808,7 +1828,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         var i = 0
         while i < n {
             let at = i * ls
-            let lane = { o: Operand -> laneOperand(o, at, lt) }
+            let lane = { o: Operand -> laneOperand(o, i) }
             match rv {
                 Rvalue.Use(o) -> operand(RAX, lane(o))
                 Rvalue.Splat(o) -> operand(RAX, o)
@@ -1832,6 +1852,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
                     asm.store(RAX, RBP, scratch + 16, 8)
                     fma(isF64(num))
                 }
+                Rvalue.Select(_, c, a, b) -> select(lane(c), lane(a), lane(b))
                 else -> asm.ud2()
             }
             asm.store(RAX, RBP, vecTemp + at, ls)
@@ -1845,9 +1866,13 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         }
     }
 
-    // Lane `at` (in bytes) of a vector operand, of type `lt`.
-    fun laneOperand(o: Operand, at: Int, lt: MTy): Operand = match o {
-        Operand.Copy(p) -> Operand.Copy(p.field(at, lt))
+    // Lane `i` of a vector operand, whose lanes may be of another type
+    // than the result's: a comparison's, a choice's condition.
+    fun laneOperand(o: Operand, i: Int): Operand = match o {
+        Operand.Copy(p) -> {
+            let (t, _) = laneOf(p.ty)
+            Operand.Copy(p.field(i * bytesOf(t), t))
+        }
         else            -> o
     }
 

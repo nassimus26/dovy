@@ -18,6 +18,9 @@ pub enum NetErrorKind {
 // A failed network operation: its kind, the address, and the system's
 // error number (0 when the failure is not the system's).
 pub value NetError(pub kind: NetErrorKind, pub address: String, pub code: Int = 0) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String {
         let what = match kind {
             NetErrorKind.NotFound -> "no such socket file"
@@ -158,6 +161,16 @@ fun bare(host: String): String =
 
 fun shown(host: String, port: Int): String = SocketAddress(bare(host), port).show()
 
+// Ok when a connection to `host` and `port` may go out: always, except
+// in a test whose `test.network` refuses it (19.7).
+fun outgoing(host: String, port: Int): Result<Unit, NetError> {
+    let refusal = __networkRefusal(bare(host), port)
+    if refusal != null {
+        return Err(NetError(NetErrorKind.PermissionDenied, refusal))
+    }
+    return Ok(Unit)
+}
+
 // The addresses to try for `host` and `port`, as the runtime takes them.
 fun targets(host: String, port: Int): Result<List<String>, NetError> {
     let h = bare(host)
@@ -187,6 +200,11 @@ pub fun resolve(host: String): Result<List<String>, NetError> {
     if familyOf(h) != null {
         return Ok([h])
     }
+    // Asking a name server for a name goes out too.
+    let refusal = __networkRefusal(h, -1)
+    if refusal != null {
+        return Err(NetError(NetErrorKind.PermissionDenied, refusal))
+    }
     let found = answer(RESOLVE, h, "", h)?
     var out: List<String> = []
     for line in found.split("\n") {
@@ -205,6 +223,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     // addresses are tried in turn, IPv4 first.
     pub static fun connect(host: String, port: Int): Result<TcpStream, NetError> {
         let name = shown(host, port)
+        outgoing(host, port)?
         var last = NetError(NetErrorKind.HostNotFound, name)
         for target in targets(host, port)? {
             match answer(CONNECT, target, "", name) {
@@ -441,6 +460,7 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
 
     // Send `data` as one datagram to `port` on `host`.
     pub fun sendTo(data: Bytes, host: String, port: Int): Result<Unit, NetError> {
+        outgoing(host, port)?
         let to = targets(host, port)?
         answer(SEND_TO, "$handle ${to[0]}", __string(data.toList()), shown(host, port))?
         return Ok(Unit)

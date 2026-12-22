@@ -4,16 +4,33 @@
 // Replications declared on types (chapter 24.6): the owner's `@Published`
 // type writes its publication, the consumer's `@Replicated` row type,
 // checked against it, writes its subscription; its repository reads. A
-// field `placedAt` is the column `placed_at`.
+// field `placedAt` is the column `placed_at`. The owner names the
+// databases it publishes to (`to`).
 
 import sql
 
-@Published("customers", version = 1)
+@Published("customers", version = 1, to = ["billing", "shipping"])
 @Table("accounts")
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)
 
 @Published("shippable", version = 2, query = "select o.id, c.name, o.total, o.placed_at from orders o join customers c on c.id = o.customer_id")
 value ShippableV2(@Id id: Int, name: String, total: Int, placed_at: Int)
+
+// A long query laid out over several lines (a `"""` string, dedented as
+// anywhere else), or held in a constant, `+` of constants included.
+@Published("spenders", version = 1, to = ["billing"], query = """
+    select c.id, c.name, sum(o.total) as spent
+    from customers c join orders o on o.customer_id = c.id
+    where o.paid
+    group by c.id, c.name
+    """)
+value SpenderV1(@Id id: Int, name: String, spent: Int)
+
+const ACTIVE = "select id, name from customers"
+const ACTIVE_ONLY = ACTIVE + " where active"
+
+@Published("active", version = 1, to = ["shipping"], query = ACTIVE_ONLY)
+value ActiveV1(@Id id: Int, name: String)
 
 @Table("customers")
 @Replicated(from = "accounts", publication = "customers", version = 1, filter = "active and city is not null", maxLag = 5s)
@@ -35,7 +52,11 @@ trait BillingCustomers : sql.Repository<BillingCustomer, Int> {
 
 fun main() {
     print(customerV1Publication())
+    print(customerV1Subscribers())
     print(shippableV2Publication())
+    print(shippableV2Subscribers().count)
+    print(spenderV1Publication())
+    print(activeV1Publication())
     print(billingCustomerSubscription("postgresql://billing@accounts-db:5432/accounts", "password_from = 'env:ACCOUNTS'"))
     print(parcelSubscription("postgresql://o'neil@orders-db/orders"))
     let r = billingCustomerReplication()

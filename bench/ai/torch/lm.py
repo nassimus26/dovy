@@ -7,7 +7,7 @@ import os
 import torch
 from torch import nn
 
-from common import load, train, report
+from common import load, train, report, inference
 
 VOCAB, SIZE, LENGTH = 32, 64, 64
 steps = int(os.environ.get("AI_STEPS", "200"))
@@ -76,4 +76,5 @@ times, loss = train(steps, batch * LENGTH, step)
 with torch.no_grad():
     tx, ty = windows(held, [i * (LENGTH + 1) for i in range(32)])
     accuracy = (model(tx).argmax(-1) == ty).float().mean().item()
+inference(model, tx)
 report(times, batch * LENGTH, loss, accuracy)

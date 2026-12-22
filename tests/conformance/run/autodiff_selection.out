@@ -1,0 +1,18 @@
+scalars at 0.3: 5.1312609096189625, central true, jvp true
+scalars at -2: -1.479333014645908, central true, jvp true
+scalars at 0.9: 6.801968574240362, central true, jvp true
+singles at 0.3: 4.4544163 4.4544163
+singles at -0.5: 2.7187314 2.7187314
+tensors: Tensor[4]([3.248827942987126, 7.476196488085423, 9.366929930991523, 7.191998043055907])
+  0: central true, jvp true
+  1: central true, jvp true
+  2: central true, jvp true
+  3: central true, jvp true
+scalarLeft -13.385715: Tensor[3]([-2.5, -2.6799998, -2.3469388]) -3.4428573
+jvp -2.5
+huber 0.98125 Tensor[4]([0.05, -0.25, 0.25, 0.225])
+huberLoss 0.98125 Tensor[4]([0.050000012, -0.25, 0.25, 0.225])
+gelu exact Tensor[4]([0.11585195, -0.0040498674, 1.3997891, 0.7343459])
+functional Tensor[4]([0.11585194, -0.0040496886, 1.3997892, 0.73434585])
+backward Tensor[4]([0.6574683, -0.011945589, 1.1274691, 1.0554166])
+erf Tensor[4]([0.2227026, -0.9999779, 0.96610516, 0.7969082]) 0.5204998778130465 0.5204999

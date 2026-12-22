@@ -1,0 +1,345 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sharded data-parallel state (ZeRO, Rajbhandari et al.; FSDP), for
+// `DataParallel(zero = 1, 2 or 3)` (29.10).
+//
+// The vector of every parameter then every buffer is cut into one piece
+// per worker of the step, the spans of the reduce-scatter: worker i owns
+// piece i, keeps the optimizer's state for it alone (stage 1), steps it
+// with the summed gradients of its span and keeps the new piece, with a
+// copy on the next worker so that one lost node loses no state.
+// Stage 1 keeps each worker's whole gradient vector until the next step,
+// as without sharding; stage 2 frees it once the reduce-scatter has read
+// it, and the summed span once its piece has stepped. Below stage 3 the
+// workers then fetch every piece and keep the whole model for the next
+// step's forward pass; at stage 3 (FSDP-style) they keep only their
+// pieces, and a worker fetches every piece at the start of its share and
+// drops the whole model once its gradients are computed.
+//
+// The optimizers are elementwise (SGD, Adam), so stepping a piece as one
+// flat parameter is the step of the whole model, to the bit: a sharded
+// run takes the steps an unsharded one takes.
+
+import cluster
+import cluster.{Cluster, Node}
+import tensor.{Tensor, tensor}
+import ml.{Parameter, OptimizerRecipe, Shipment, ship}
+
+// Piece `index` of a sharded run: elements `from..<to` of the vector of
+// every parameter then every buffer, kept on `owner` with a copy on
+// `backup` (the owner itself when it is the only worker).
+pub value PieceAt(pub from: Int, pub to: Int, pub owner: Node, pub backup: Node)
+
+// What elements `from..<to` of a run hold: their values, the optimizer's
+// state for the parameters' elements among them by kind (`first`,
+// `velocity`) as one flat list each, and its other state (`rate`,
+// `steps`).
+value Span(values: List<f32>, kinds: Map<String, List<f32>>, globals: Map<String, Shipment>)
+
+fun pieceKey(me: Cluster, run: String, version: Int, index: Int): String = slotOf(me, run, version, "piece", index)
+
+// On a node: piece `index` of `run` at `version`, empty when it has none.
+// A piece is kept as a replica of one flat value with the optimizer's
+// state for it.
+internal fun pieceHere(run: String, version: Int, index: Int): Replica {
+    let me = cluster.here() ?? fail("a piece is kept on a node")
+    return runs.replica(pieceKey(me, run, version, index)) ?? Replica([], [], [], [])
+}
+
+// On a node: keeps `piece` as piece `index` of `run` at `version`.
+internal fun keepPiece(run: String, version: Int, index: Int, piece: Replica): Int {
+    let me = cluster.here() ?? fail("a piece is kept on a node")
+    runs.putReplica(pieceKey(me, run, version, index), piece)
+    return 0
+}
+
+// Piece `index`, fetched from its owner or else its copy.
+fun fetchPiece(me: Cluster, run: String, version: Int, index: Int, at: PieceAt): Replica {
+    for node in [at.owner, at.backup] {
+        if node.id == me.node.id {
+            let got = runs.replica(pieceKey(me, run, version, index))
+            if got != null {
+                return got
+            }
+            continue
+        }
+        let got = me.run(node) { pieceHere(run, version, index) }.ok()
+        if got != null and not got.isEmpty {
+            return got
+        }
+    }
+    fail("lost piece: piece ${index} of step ${version}")
+}
+
+// The whole vector of a run at `version`: its pieces joined, or the seed.
+internal fun wholeVector(me: Cluster, run: String, version: Int, layout: List<PieceAt>, seed: Replica?): List<f32> {
+    var all: List<f32> = []
+    if layout.isEmpty {
+        let s = seed ?? fail("lost replica: no node has step ${version} of the run")
+        for v in s.values {
+            all.addAll(v.values)
+        }
+        for b in s.buffers {
+            all.addAll(b.values)
+        }
+        return all
+    }
+    for (i, at) in layout.indexed() {
+        all.addAll(fetchPiece(me, run, version, i, at).values[0].values)
+    }
+    return all
+}
+
+// On a worker, for its share of a sharded step: the whole vector at the
+// job's version, kept for the step below stage 3.
+internal fun zeroValues(me: Cluster, job: Job): List<f32> {
+    let key = slotOf(me, job.run, job.version, "full", 0)
+    if job.zero < 3 {
+        let kept = runs.vector(key)
+        if kept != null {
+            return kept
+        }
+    }
+    let all = wholeVector(me, job.run, job.version, job.layout, job.seed)
+    if job.zero < 3 {
+        runs.putVector(key, all)
+    }
+    return all
+}
+
+// The kind of a per-parameter state tensor `name` (`first` of
+// `first.3`) when tensor `count` is parameter `.3`'s size among
+// `sizes`; null for the optimizer's other state.
+fun kindOf(name: String, count: Int, sizes: List<Int>): String? {
+    let parts = name.split(".")
+    if parts.count < 2 {
+        return null
+    }
+    let last = parts[parts.count - 1]
+    let i = last.toInt() ?? return null
+    if i < 0 or i >= sizes.count or sizes[i] != count {
+        return null
+    }
+    return name.dropLast(last.byteCount + 1)
+}
+
+// Elements `from..<to` of the run as `seed` holds it whole.
+fun seedSpan(s: Replica, from: Int, to: Int): Span {
+    var all: List<f32> = []
+    let sizes = s.values.map { it.values.count }
+    var paramCount = 0
+    for v in s.values {
+        all.addAll(v.values)
+        paramCount += v.values.count
+    }
+    for b in s.buffers {
+        all.addAll(b.values)
+    }
+    var flat: Map<String, List<f32>> = [:]
+    var globals: Map<String, Shipment> = [:]
+    for (k, name) in s.names.indexed() {
+        let t = s.state[k]
+        let kind = kindOf(name, t.values.count, sizes)
+        if kind != null {
+            var got = flat[kind] ?? []
+            got.addAll(t.values)
+            flat[kind] = got
+        } else {
+            globals[name] = t
+        }
+    }
+    let pb = min(to, paramCount)
+    var kinds: Map<String, List<f32>> = [:]
+    if from < pb {
+        for (kind, values) in flat {
+            if values.count != paramCount {
+                fail("the run's optimizer state `${kind}` has ${values.count} elements for ${paramCount}")
+            }
+            kinds[kind] = values.slice(from, pb)
+        }
+    }
+    return Span(all.slice(from, to), kinds, globals)
+}
+
+// Elements `from..<to` of the run at `version`, from the pieces of
+// `layout` they overlap, or from `seed` when no node keeps the run.
+fun spanAt(me: Cluster, run: String, version: Int, layout: List<PieceAt>, seed: Replica?, paramCount: Int, from: Int, to: Int): Span {
+    if layout.isEmpty {
+        let s = seed ?? fail("lost replica: no node has step ${version} of the run")
+        return seedSpan(s, from, to)
+    }
+    var values: List<f32> = []
+    var kinds: Map<String, List<f32>> = [:]
+    var globals: Map<String, Shipment> = [:]
+    for (i, at) in layout.indexed() {
+        if at.to <= from or at.from >= to {
+            continue
+        }
+        let piece = fetchPiece(me, run, version, i, at)
+        let a = max(from, at.from)
+        let b = min(to, at.to)
+        values.addAll(piece.values[0].values.slice(a - at.from, b - at.from))
+        let pb = min(b, paramCount)
+        for (k, name) in piece.names.indexed() {
+            if name.endsWith(".0") {
+                if a < pb {
+                    let kind = name.dropLast(2)
+                    var got = kinds[kind] ?? []
+                    got.addAll(piece.state[k].values.slice(a - at.from, pb - at.from))
+                    kinds[kind] = got
+                }
+            } else if globals[name] == null {
+                globals[name] = piece.state[k]
+            }
+        }
+    }
+    return Span(values, kinds, globals)
+}
+
+// Stepping, on the owner of piece `index` (elements `from..<to`, the
+// span it summed in the reduce-scatter): the piece's parameters step as
+// one flat parameter with an optimizer built from `recipe`, its buffers
+// take the summed (weighted) values, and the new piece is kept here at
+// `version + 1` and copied to `backup`. Gives the piece's size, or -1
+// when the copy could not be made because `backup` was lost.
+internal fun zeroApply(
+    run: String,
+    version: Int,
+    index: Int,
+    from: Int,
+    to: Int,
+    paramCount: Int,
+    old: List<PieceAt>,
+    seed: Replica?,
+    recipe: OptimizerRecipe,
+    stage: Int,
+    backup: Node,
+): Int {
+    let me = cluster.here() ?? fail("a step runs on a node")
+    let prefix = "${me.node.id}|${run}|"
+    let sumKey = slotOf(me, run, version, "sum", index)
+    let sum = runs.vector(sumKey) ?? fail("lost sum: span ${index} of step ${version}")
+    if stage >= 2 {
+        // The reduce-scatter has read every share: the gradients go.
+        runs.dropKind(prefix, version, "share")
+    }
+    let span = spanAt(me, run, version, old, seed, paramCount, from, to)
+    let n = max(0, min(to, paramCount) - from)
+    var values: List<f32> = []
+    var names: List<String> = []
+    var state: List<Shipment> = []
+    if n > 0 {
+        let p = Parameter(tensor(span.values.slice(0, n), [n]))
+        p.grad = tensor(sum.slice(0, n), [n])
+        let optimizer = recipe.make([p])
+        var restored: Map<String, Tensor<f32>> = [:]
+        for (name, t) in optimizer.stateTensors() {
+            if name.endsWith(".0") and t.count == n {
+                let flat = span.kinds[name.dropLast(2)] ?? fail("the run has no optimizer state `${name.dropLast(2)}` for elements ${from}..<${to}")
+                restored[name] = tensor(flat, [n])
+            } else {
+                let g = span.globals[name] ?? fail("the run has no optimizer state `${name}`")
+                restored[name] = g.unpacked()
+            }
+        }
+        // The rate is the caller's, which a schedule may have changed.
+        if restored["rate"] != null {
+            restored["rate"] = tensor([recipe.settings[0]], [1])
+        }
+        optimizer.restoreState(restored).ok() ?? fail("the run's optimizer state does not fit a `${recipe.kind}` optimizer")
+        optimizer.step()
+        values.addAll(p.value.toList())
+        for (name, t) in optimizer.stateTensors() {
+            names.add(name)
+            state.add(ship(t))
+        }
+    }
+    values.addAll(sum.slice(n, to - from))
+    let piece = Replica([Shipment([to - from], values)], [], names, state)
+    runs.putReplica(pieceKey(me, run, version + 1, index), piece)
+    if stage >= 2 {
+        runs.dropKind(prefix, version, "sum")
+    }
+    if backup.id != me.node.id {
+        let next = version + 1
+        let copied = me.run(backup) { keepPiece(run, next, index, piece) }
+        if copied.isErr() {
+            return -1
+        }
+    }
+    return to - from
+}
+
+// On a node, once every piece of step `version - 1` has stepped: drops
+// what the run kept for older steps, the old pieces and whole vector,
+// and any piece of `version` that `layout` does not give this node;
+// below stage 3 it fetches every piece and keeps the whole vector for
+// the next step. Gives the elements the node keeps for the run.
+internal fun zeroSettle(run: String, version: Int, stage: Int, layout: List<PieceAt>): Int {
+    let me = cluster.here() ?? fail("a run is kept on a node")
+    let prefix = "${me.node.id}|${run}|"
+    runs.drop(prefix, version - 1)
+    runs.dropKind(prefix, version - 1, "piece")
+    runs.dropKind(prefix, version - 1, "full")
+    var mine: List<Int> = []
+    for (i, at) in layout.indexed() {
+        if at.owner.id == me.node.id or at.backup.id == me.node.id {
+            mine.add(i)
+        }
+    }
+    runs.keepPieces(prefix, version, mine)
+    if stage < 3 {
+        runs.putVector(slotOf(me, run, version, "full", 0), wholeVector(me, run, version, layout, null))
+    }
+    return runs.keptUnder(prefix)
+}
+
+// On a node: the elements it keeps for `run`, of every step.
+internal fun keptHere(run: String): Int {
+    let me = cluster.here() ?? fail("a run is kept on a node")
+    return runs.keptUnder("${me.node.id}|${run}|")
+}
+
+// The whole run from its pieces, in `layout`'s order: the values of the
+// parameters then the buffers, and the optimizer's state named as
+// `wanted` (an optimizer's `stateTensors()` on the whole model, whose
+// parameters have `sizes` elements).
+internal fun joinPieces(pieces: List<Replica>, sizes: List<Int>, wanted: List<(String, Tensor<f32>)>): (List<f32>, Map<String, Tensor<f32>>) {
+    var values: List<f32> = []
+    var kinds: Map<String, List<f32>> = [:]
+    var globals: Map<String, Shipment> = [:]
+    for piece in pieces {
+        values.addAll(piece.values[0].values)
+        for (k, name) in piece.names.indexed() {
+            if name.endsWith(".0") {
+                let kind = name.dropLast(2)
+                var got = kinds[kind] ?? []
+                got.addAll(piece.state[k].values)
+                kinds[kind] = got
+            } else if globals[name] == null {
+                globals[name] = piece.state[k]
+            }
+        }
+    }
+    var offsets: List<Int> = []
+    var at = 0
+    for s in sizes {
+        offsets.add(at)
+        at += s
+    }
+    var state: Map<String, Tensor<f32>> = [:]
+    for (name, t) in wanted {
+        let kind = kindOf(name, t.count, sizes)
+        if kind != null {
+            let parts = name.split(".")
+            let ix = parts[parts.count - 1].toInt() ?? 0
+            let flat = kinds[kind] ?? fail("the run has no optimizer state `${kind}`")
+            state[name] = tensor(flat.slice(offsets[ix], offsets[ix] + sizes[ix]), t.shape)
+        } else {
+            let g = globals[name] ?? fail("the run has no optimizer state `${name}`")
+            state[name] = g.unpacked()
+        }
+    }
+    return (values, state)
+}

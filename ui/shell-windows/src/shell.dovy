@@ -1,0 +1,670 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A top-level Win32 window holding a `ui.Window`: each message becomes an
+// `InputEvent` handed to `dispatch`, and each frame the window has changed
+// is drawn by the reference rasterizer and put on the screen with
+// `SetDIBitsToDevice`, or drawn by the GPU with Direct3D 12 and presented
+// through a DXGI swapchain (gpu.dovy).
+
+@When(os = "windows")
+import ui.{Window, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
+@When(os = "windows")
+import os
+@When(os = "windows")
+import time.{Instant}
+
+/// Why a window could not be opened.
+@When(os = "windows")
+pub value ShellError(pub message: String) : Error {}
+
+// One message the window procedure received, handled by `pump`.
+@When(os = "windows")
+internal value Message(hwnd: Int, msg: u32, wp: u64, lp: i64, mods: KeyMods)
+
+// The messages Windows sent to the shell's windows since the last pump.
+// The window procedure is a C callback, so it captures nothing: it leaves
+// them here.
+@When(os = "windows")
+internal shared class Inbox() {
+    var queue: List<Message> = []
+
+    internal fun add(m: Message) {
+        queue.add(m)
+    }
+
+    internal fun take(): List<Message> {
+        let out = queue
+        queue = []
+        return out
+    }
+}
+
+@When(os = "windows")
+internal lazy let inbox: Inbox = Inbox()
+
+// The window procedure: notes the messages the shell handles and lets
+// Windows do the rest.
+@When(os = "windows")
+internal fun windowProc(hwnd: Ptr<Unit>?, msg: u32, wp: u64, lp: i64): i64 {
+    let id = if hwnd == null then 0 else hwnd.address
+    // The modifiers as they were when this message was sent: by the time
+    // `pump` handles it the keys may be up.
+    let mods = unsafe {
+        KeyMods(
+            primary = GetKeyState(VK_CONTROL) < 0,
+            shift = GetKeyState(VK_SHIFT) < 0,
+            alt = GetKeyState(VK_MENU) < 0,
+        )
+    }
+    if msg == WM_CLOSE {
+        inbox.add(Message(id, msg, wp, lp, mods))
+        return 0
+    }
+    if msg == WM_ERASEBKGND {
+        return 1
+    }
+    // A screen reader asks for the window's root element (UI Automation).
+    if msg == WM_GETOBJECT and (lp & 0xFFFFFFFF) == UIA_ROOT_OBJECT_ID {
+        let root = uiaTree.rootId()
+        if root != 0 {
+            uiaTree.note()
+            return uiaReturn(hwnd, wp, lp, uiaTree.objectOf(root))
+        }
+        // Not copied yet: the next pump copies it, and the reader asks again.
+        uiaTree.note()
+    }
+    if HANDLED.contains(msg) {
+        inbox.add(Message(id, msg, wp, lp, mods))
+    }
+    return unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+@When(os = "windows")
+internal const HANDLED: List<u32> = [
+    WM_SIZE,
+    WM_KEYDOWN,
+    WM_SYSKEYDOWN,
+    WM_CHAR,
+    WM_MOUSEMOVE,
+    WM_LBUTTONDOWN,
+    WM_LBUTTONUP,
+    WM_MOUSEWHEEL,
+    WM_RBUTTONUP,
+    WM_DROPFILES,
+    WM_PAINT,
+    WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION,
+    WM_DPICHANGED,
+]
+
+// A window procedure, as Windows calls it.
+@When(os = "windows")
+internal type WndProc = @Convention(C) (Ptr<Unit>?, u32, u64, i64) -> i64
+
+@When(os = "windows")
+internal lazy let windowClass: Ptr<u16> = register()
+
+// Registers the shell's window class once.
+@When(os = "windows")
+internal fun register(): Ptr<u16> {
+    let name = wide("DovyWindow")
+    unsafe {
+        let cls = calloc(1, 80) ?? fail("out of memory")
+        putU32(cls, 0, 80)
+        putU32(cls, 4, CS_OWNDC)
+        let proc: WndProc = windowProc
+        cls.offset(8).cast<WndProc>().write(proc)
+        cls.offset(24).cast<Ptr<Unit>?>().write(GetModuleHandleW(null))
+        cls.offset(40).cast<Ptr<Unit>?>().write(LoadCursorW(null, IDC_ARROW))
+        cls.offset(64).cast<Ptr<u16>>().write(name)
+        if RegisterClassExW(cls) == 0 {
+            fail("RegisterClassExW failed")
+        }
+        free(cls)
+    }
+    return name
+}
+
+/// An application window on the screen.
+@When(os = "windows")
+pub class AppWindow(internal var ui: Window) {
+    internal var hwnd: Ptr<Unit>? = null
+    internal var msg: Ptr<u8>? = null
+    internal var info: Ptr<u8>? = null
+    internal var pixels: Ptr<u8>? = null
+    internal var pixelBytes: Int = 0
+    internal var drawnFrame: Int = -1
+    // The GPU renderer, when it draws this window (gpu.dovy).
+    internal var gpu: GpuFrames? = null
+    internal var highSurrogate: Int = 0
+    internal var down: Bool = false
+    internal var spaceKey: Bool = false
+    /// Pixels per dp: 1 at 96 dpi, 1.5 at 144, 2 at 192.
+    pub var scale: f32 = 1
+    internal var lastBlink: Instant = Instant.now()
+    internal var caretShown: Bool = true
+    internal var lastTick: Instant = Instant.now()
+    /// False once the person closed the window.
+    pub var open: Bool = true
+    /// How many frames were put on the screen.
+    pub var presented: Int = 0
+    /// When frames run: on the display's grid (its refresh rate), none
+    /// while nothing changes.
+    pub let pacer: FramePacer = FramePacer(refreshInterval(refreshRate(displayHz())))
+
+    /// The window's content, for queries and handles (30.10).
+    pub get window: Window = ui
+
+    /// The window's handle (HWND), for drivers and tests.
+    pub get id: Int {
+        let h = hwnd
+        return if h == null then 0 else h.address
+    }
+
+    /// Handles every message waiting, then draws if anything changed.
+    /// Returns false once the window is closed.
+    pub fun pump(): Bool {
+        unsafe {
+            while open and Int(PeekMessageW(msg, null, 0, 0, PM_REMOVE)) != 0 {
+                TranslateMessage(msg)
+                DispatchMessageW(msg)
+            }
+        }
+        for m in inbox.take() {
+            if m.hwnd == self.id {
+                self.handle(m)
+            }
+        }
+        self.syncAccessibility()
+        let now = Instant.now()
+        if open and pacer.due(now) {
+            pacer.ranAt(now)
+            let step = now - lastTick
+            lastTick = now
+            ui.tick(if step > 100ms then 100ms else step)
+            ui.settle()
+            if Instant.now() - lastBlink >= 530ms {
+                lastBlink = Instant.now()
+                ui.setCaret(not caretShown)
+                caretShown = not caretShown
+            }
+            self.present(false)
+        }
+        return open
+    }
+
+    /// Runs until the window is closed: it sleeps until a message comes
+    /// or a frame is due, and wakes for the caret's blink.
+    pub fun run() {
+        while self.pump() {
+            self.waitForInput(pacer.idleWait(ui, Instant.now()))
+        }
+        self.close()
+    }
+
+    // Blocks until a message is in the queue or `d` has passed.
+    internal fun waitForInput(d: Duration) {
+        if d <= Duration(0) {
+            return
+        }
+        unsafe {
+            MsgWaitForMultipleObjects(0, null, 0, u32((d.nanos + 999999) / 1000000), QS_ALLINPUT)
+        }
+    }
+
+    /// Closes the window.
+    pub fun close() {
+        unsafe {
+            if hwnd != null {
+                // Screen readers let go of the window's elements.
+                uiaReturn(hwnd, 0, 0, null)
+                gpu?.close()
+                gpu = null
+                DestroyWindow(hwnd)
+                hwnd = null
+                free(msg)
+                free(info)
+                if pixels != null {
+                    free(pixels)
+                    pixels = null
+                }
+            }
+        }
+        open = false
+    }
+
+    internal fun point(lp: i64): (f32, f32) = (f32(lowWord(lp)) / scale, f32(highWord(lp)) / scale)
+
+    internal fun handle(m: Message) {
+        let k = m.msg
+        match {
+            k == WM_LBUTTONDOWN -> {
+                let (x, y) = self.point(m.lp)
+                unsafe { SetCapture(hwnd) }
+                down = true
+                ui.send(InputEvent.PointerDown(x, y))
+            }
+            k == WM_LBUTTONUP -> {
+                let (x, y) = self.point(m.lp)
+                if down {
+                    unsafe { ReleaseCapture() }
+                    down = false
+                }
+                ui.send(InputEvent.PointerUp(x, y))
+            }
+            k == WM_RBUTTONUP -> {
+                // A secondary click asks for the context menu there (30.9).
+                let (x, y) = self.point(m.lp)
+                ui.send(InputEvent.ContextMenu(x, y))
+            }
+            k == WM_DROPFILES -> self.dropFiles(m.wp)
+            k == WM_MOUSEMOVE -> {
+                let (x, y) = self.point(m.lp)
+                ui.send(InputEvent.PointerMove(x, y))
+            }
+            k == WM_MOUSEWHEEL -> {
+                // Screen coordinates, in the window's from here; 120 a notch.
+                let pt = unsafe { calloc(1, 8) } ?? fail("out of memory")
+                putI32(pt, 0, i32(lowWord(m.lp)))
+                putI32(pt, 4, i32(highWord(m.lp)))
+                unsafe { ScreenToClient(hwnd, pt) }
+                let x = f32(i32At(pt, 0)) / scale
+                let y = f32(i32At(pt, 4)) / scale
+                unsafe { free(pt) }
+                let delta = signed16(Int((m.wp >> 16) & 0xFFFF))
+                ui.send(InputEvent.Wheel(x, y, f32(-delta) * 48 / 120))
+            }
+            k == WM_KEYDOWN or k == WM_SYSKEYDOWN -> self.key(m.wp, m.mods)
+            k == WM_CHAR -> self.char(Int(m.wp), m.mods)
+            k == WM_IME_COMPOSITION -> self.composition(m.lp)
+            k == WM_IME_ENDCOMPOSITION -> ui.send(InputEvent.Compose(""))
+            k == WM_SIZE -> {
+                let w = f32(Int(m.lp & 0xFFFF)) / scale
+                let h = f32(Int((m.lp >> 16) & 0xFFFF)) / scale
+                if w > 0 and h > 0 and (w != ui.width or h != ui.height) {
+                    ui.send(InputEvent.Resize(w, h))
+                }
+            }
+            k == WM_DPICHANGED -> {
+                let dpi = Int(m.wp & 0xFFFF)
+                if dpi > 0 {
+                    scale = quarter(f64(dpi))
+                    drawnFrame = -1
+                }
+            }
+            k == WM_PAINT -> self.present(true)
+            k == WM_CLOSE -> {
+                open = false
+            }
+            else -> {}
+        }
+    }
+
+    // Files dropped from another application: their paths, given where
+    // they were let go (30.1).
+    internal fun dropFiles(drop: u64) {
+        var files: List<String> = []
+        unsafe {
+            let n = DragQueryFileW(drop, 0xFFFFFFFF, null, 0)
+            for i in 0..<Int(n) {
+                let len = DragQueryFileW(drop, u32(i), null, 0)
+                let buf = calloc(u64(len) + 1, 2) ?? fail("out of memory")
+                DragQueryFileW(drop, u32(i), buf.cast<u16>(), len + 1)
+                files.add(fromUtf16(buf.cast<u16>(), Int(len)))
+                free(buf)
+            }
+            let pt = calloc(1, 8) ?? fail("out of memory")
+            DragQueryPoint(drop, pt)
+            let x = f32(i32At(pt, 0)) / scale
+            let y = f32(i32At(pt, 4)) / scale
+            free(pt)
+            DragFinish(drop)
+            ui.send(InputEvent.DragOver(x, y))
+            ui.send(InputEvent.Drop(x, y, Dropped(files = files)))
+        }
+    }
+
+    internal fun key(vk: u64, mods: KeyMods) {
+        // The space bar is a key (it presses buttons); the WM_CHAR that
+        // follows it is not typed again.
+        spaceKey = vk == 0x20
+        let k = keyOf(Int(vk)) ?? (if mods.primary or mods.alt then letterKey(Int(vk)) else null)
+        if k != null {
+            ui.send(InputEvent.KeyDown(k, mods))
+        }
+    }
+
+    // Text typed: one UTF-16 unit a message, a pair for characters past
+    // U+FFFF. Control characters and keys handled by `key` are skipped.
+    internal fun char(u: Int, mods: KeyMods) {
+        if u >= 0xD800 and u < 0xDC00 {
+            highSurrogate = u
+            return
+        }
+        var v = u
+        if u >= 0xDC00 and u < 0xE000 {
+            if highSurrogate == 0 {
+                return
+            }
+            v = 0x10000 + ((highSurrogate - 0xD800) << 10) + (u - 0xDC00)
+            highSurrogate = 0
+        }
+        if v == 0x20 and spaceKey {
+            spaceKey = false
+            return
+        }
+        if v < 0x20 or v == 0x7F {
+            return
+        }
+        if mods.primary and not mods.alt {
+            return
+        }
+        ui.send(InputEvent.TextInput("${Char(v)}"))
+    }
+
+    // The input method's text being composed, shown in the field until it
+    // is committed (which arrives as WM_CHAR).
+    internal fun composition(lp: i64) {
+        if (lp & i64(GCS_COMPSTR)) == 0 {
+            return
+        }
+        unsafe {
+            let imc = ImmGetContext(hwnd) ?? return
+            let bytes = Int(ImmGetCompositionStringW(imc, GCS_COMPSTR, null, 0))
+            var text = ""
+            if bytes > 0 {
+                let buf = calloc(u64(bytes + 2), 1) ?? fail("out of memory")
+                ImmGetCompositionStringW(imc, GCS_COMPSTR, buf, u32(bytes))
+                text = fromUtf16(buf.cast<u16>(), bytes / 2)
+                free(buf)
+            }
+            ImmReleaseContext(hwnd, imc)
+            ui.send(InputEvent.Compose(text))
+        }
+    }
+
+    // Puts the frame on the screen when it changed, or when `always`.
+    internal fun present(always: Bool) {
+        if not always and drawnFrame == ui.paintCount {
+            return
+        }
+        drawnFrame = ui.paintCount
+        // On the GPU, through the window's swapchain when it has one.
+        let g = gpu
+        if g != null and g.presentHwnd(ui, scale, hwnd) {
+            presented += 1
+            return
+        }
+        let img = self.frameImage(scale)
+        let bytes = img.bgra()
+        unsafe {
+            if pixels == null or pixelBytes != bytes.count {
+                if pixels != null {
+                    free(pixels)
+                }
+                pixels = calloc(u64(bytes.count), 1)
+                pixelBytes = bytes.count
+            }
+            let held = __bufferHold(bytes)
+            memcpy(pixels, held, u64(bytes.count))
+            __bufferRelease(held)
+            let bmi = info ?? fail("no bitmap header")
+            bitmapHeader(bmi, img.width, img.height)
+            let dc = GetDC(hwnd)
+            SetDIBitsToDevice(dc, 0, 0, u32(img.width), u32(img.height), 0, 0, 0, u32(img.height), pixels, bmi, 0)
+            ReleaseDC(hwnd, dc)
+        }
+        presented += 1
+    }
+
+    /// The pixels of the window as Windows holds them, red, green, blue
+    /// and alpha: what the person sees (30.12).
+    pub fun screenshot(): List<u8> {
+        // A frame the swapchain presented never was in the shell's
+        // bitmap.
+        let direct = gpu?.presentedPixels()
+        if direct != null {
+            return direct
+        }
+        var out: List<u8> = []
+        let w = Int((ui.width * scale).ceil())
+        let h = Int((ui.height * scale).ceil())
+        unsafe {
+            let dc = GetDC(hwnd)
+            let mem = CreateCompatibleDC(dc)
+            let bmp = CreateCompatibleBitmap(dc, i32(w), i32(h))
+            let old = SelectObject(mem, bmp)
+            BitBlt(mem, 0, 0, i32(w), i32(h), dc, 0, 0, SRCCOPY)
+            SelectObject(mem, old)
+            let buf = calloc(u64(w * h * 4), 1) ?? fail("out of memory")
+            let bmi = calloc(1, 44) ?? fail("out of memory")
+            bitmapHeader(bmi, w, h)
+            GetDIBits(mem, bmp, 0, u32(h), buf, bmi, 0)
+            out.reserve(w * h * 4)
+            for i in 0..<(w * h) {
+                let p = buf.offset(i * 4)
+                out.add(p.offset(2).read())
+                out.add(p.offset(1).read())
+                out.add(p.read())
+                out.add(u8(255))
+            }
+            free(bmi)
+            free(buf)
+            DeleteObject(bmp)
+            DeleteDC(mem)
+            ReleaseDC(hwnd, dc)
+        }
+        return out
+    }
+}
+
+// A BITMAPINFOHEADER for 32-bit top-down pixels, `w` by `h`.
+@When(os = "windows")
+internal fun bitmapHeader(p: Ptr<u8>, w: Int, h: Int) {
+    putU32(p, 0, 40)
+    putI32(p, 4, i32(w))
+    putI32(p, 8, i32(-h))
+    putU16(p, 12, 1)
+    putU16(p, 14, 32)
+    putU32(p, 16, 0)
+}
+
+// A letter held with a modifier is a shortcut (30.9): `Key.A` to `Key.Z`.
+@When(os = "windows")
+internal fun letterKey(vk: Int): Key? {
+    if vk < 0x41 or vk > 0x5A {
+        return null
+    }
+    let name = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z".split(" ")
+    return Key.parse(name[vk - 0x41])
+}
+
+// The key a virtual-key code names, for the keys that are not text.
+@When(os = "windows")
+internal fun keyOf(vk: Int): Key? = match vk {
+    0x09 -> Key.Tab
+    0x0D -> Key.Enter
+    0x20 -> Key.Space
+    0x1B -> Key.Escape
+    0x25 -> Key.Left
+    0x26 -> Key.Up
+    0x27 -> Key.Right
+    0x28 -> Key.Down
+    0x24 -> Key.Home
+    0x23 -> Key.End
+    0x21 -> Key.PageUp
+    0x22 -> Key.PageDown
+    0x2E -> Key.Delete
+    0x08 -> Key.Backspace
+    0x5D -> Key.ContextMenu
+    0x70 -> Key.F1
+    0x71 -> Key.F2
+    0x72 -> Key.F3
+    0x73 -> Key.F4
+    0x74 -> Key.F5
+    0x75 -> Key.F6
+    0x76 -> Key.F7
+    0x77 -> Key.F8
+    0x78 -> Key.F9
+    0x79 -> Key.F10
+    0x7A -> Key.F11
+    0x7B -> Key.F12
+    else -> null
+}
+
+// The display's refresh rate, from its current mode (`DEVMODEW`'s
+// `dmDisplayFrequency`), or 0.
+@When(os = "windows")
+internal fun displayHz(): f64 = unsafe {
+    let mode = calloc(1, 220) ?? fail("out of memory")
+    putI32(mode, 68, 220)
+    let hz = if Int(EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, mode)) != 0 then Int(i32At(mode, 184)) else 0
+    free(mode)
+    f64(if hz > 1 then hz else 0)
+}
+
+// Quarter steps of 96 dpi, as Windows offers them (100%, 125%, 150%...).
+@When(os = "windows")
+internal fun quarter(dpi: f64): f32 {
+    if dpi < 48 or dpi > 384 {
+        return 1
+    }
+    return f32((dpi / 96 * 4).round() / 4)
+}
+
+// Pixels per dp: `DOVY_UI_SCALE`, else the screen's dpi.
+@When(os = "windows")
+internal fun scaleOfScreen(): f32 {
+    let v = os.env("DOVY_UI_SCALE")?.toFloat()
+    if v != null and v >= 0.5 and v <= 4 {
+        return f32(v)
+    }
+    return unsafe {
+        let dc = GetDC(null)
+        let dpi = Int(GetDeviceCaps(dc, LOGPIXELSX))
+        ReleaseDC(null, dc)
+        quarter(f64(dpi))
+    }
+}
+
+// The size text is drawn at against the dp grid (30.4): `DOVY_UI_TEXT_SCALE`,
+// else Windows' "Make text bigger" (Accessibility, `TextScaleFactor`, in
+// percent), else 1.
+@When(os = "windows")
+internal fun textScaleOf(): f32 {
+    let v = os.env("DOVY_UI_TEXT_SCALE")?.toFloat()
+    if v != null and v >= 0.5 and v <= 3 {
+        return f32(v)
+    }
+    let percent = unsafe {
+        let data = calloc(1, 4) ?? fail("out of memory")
+        let size = calloc(1, 4) ?? fail("out of memory")
+        putI32(size, 0, 4)
+        let key = wide("Software\\Microsoft\\Accessibility")
+        let name = wide("TextScaleFactor")
+        let status = Int(RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, null, data, size))
+        let got = if status == 0 then Int(i32At(data, 0)) else 100
+        free(key.cast<u8>())
+        free(name.cast<u8>())
+        free(data)
+        free(size)
+        got
+    }
+    return if percent >= 100 and percent <= 225 then f32(percent) / 100 else 1
+}
+
+// The device facts the shell reports (30.4): touch when a touch screen is
+// ready and no mouse is present, hover with a mouse.
+@When(os = "windows")
+internal fun facts(ui: Window, touch: Bool, mouse: Bool): Device = Device(
+    width = ui.width,
+    height = ui.height,
+    pointer = if touch and not mouse then PointerKind.Touch else PointerKind.Mouse,
+    hover = mouse or not touch,
+    textScale = textScaleOf(),
+)
+
+// Whether the system has a touch screen ready, and a mouse.
+@When(os = "windows")
+internal fun systemPointers(): (Bool, Bool) = unsafe {
+    let digitizer = Int(GetSystemMetrics(SM_DIGITIZER))
+    let touch = (digitizer & NID_READY) != 0 and (digitizer & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH)) != 0
+    (touch, Int(GetSystemMetrics(SM_MOUSEPRESENT)) != 0)
+}
+
+/// Opens a window titled `title` showing `content`, `width` by `height`
+/// dp. `scale` is the pixels per dp; 0 reads it from the screen.
+@When(os = "windows")
+pub fun openWindow(
+    title: String,
+    width: Int = 800,
+    height: Int = 600,
+    scale: f32 = 0,
+    @AmbientRoot content: () -> Unit,
+): Result<AppWindow, ShellError> {
+    let ui = Window(title, content)
+    ui.width = f32(width)
+    ui.height = f32(height)
+    let app = AppWindow(ui)
+    unsafe {
+        SetProcessDPIAware()
+        app.scale = if scale > 0 then scale else scaleOfScreen()
+        let cls = windowClass
+        // The outer size that gives the asked client size.
+        let rect = calloc(1, 16) ?? fail("out of memory")
+        putI32(rect, 8, i32(Int((f32(width) * app.scale).ceil())))
+        putI32(rect, 12, i32(Int((f32(height) * app.scale).ceil())))
+        AdjustWindowRect(rect, WS_OVERLAPPEDWINDOW, 0)
+        let outerW = i32At(rect, 8) - i32At(rect, 0)
+        let outerH = i32At(rect, 12) - i32At(rect, 4)
+        free(rect)
+        let name = wide(title)
+        app.hwnd = CreateWindowExW(
+            0,
+            cls,
+            name,
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            i32(outerW),
+            i32(outerH),
+            null,
+            null,
+            GetModuleHandleW(null),
+            null,
+        )
+        free(name.cast<u8>())
+        if app.hwnd == null {
+            return Err(ShellError("CreateWindowExW failed"))
+        }
+        app.msg = calloc(1, 48)
+        app.info = calloc(1, 44)
+        DragAcceptFiles(app.hwnd, 1)
+        uiaTree.opened(app.hwnd, title)
+        ShowWindow(app.hwnd, SW_SHOW)
+        UpdateWindow(app.hwnd)
+    }
+    let (touch, mouse) = systemPointers()
+    ui.setDevice(facts(ui, touch, mouse))
+    let cb = WinClipboard(app)
+    ui.clipboard = cb
+    ui.fileDialogs = WinFileDialogs(app)
+    ui.settle()
+    app.gpu = openGpuFrames()
+    app.present(true)
+    return Ok(app)
+}
+
+/// Opens a window and runs it until the person closes it.
+@When(os = "windows")
+pub fun run(
+    title: String,
+    width: Int = 800,
+    height: Int = 600,
+    @AmbientRoot content: () -> Unit,
+): Result<Unit, ShellError> {
+    let app = openWindow(title, width, height, content = content)?
+    app.run()
+    return Ok(())
+}

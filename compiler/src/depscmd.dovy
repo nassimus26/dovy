@@ -4,10 +4,10 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, outdatedReport, removeDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
+import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeDependency, removeGoDependency, removeRustDependency, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
 import fs
 
-const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--offline]"
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features]] [--offline]"
 
 // Say what a command did on standard error, or why it failed: the exit
 // status.
@@ -47,9 +47,15 @@ internal fun addCommand(args: List<String>): Int {
             a.dev = true
         } else if name == "--optional" {
             a.optional = true
+        } else if name == "--go" {
+            a.go = true
+        } else if name == "--rust" {
+            a.rust = true
+        } else if name == "--no-default-features" {
+            a.noDefaultFeatures = true
         } else if name == "--offline" {
             offline = true
-        } else if ["--name", "--branch", "--rev", "--tag", "--dir", "--registry", "--path", "--features"].contains(name) {
+        } else if ["--name", "--branch", "--rev", "--tag", "--dir", "--registry", "--path", "--features", "--git"].contains(name) {
             if value == null {
                 i += 1
                 if i >= args.count {
@@ -72,6 +78,8 @@ internal fun addCommand(args: List<String>): Int {
                 a.registry = v
             } else if name == "--path" {
                 a.path = v
+            } else if name == "--git" {
+                a.git = v
             } else {
                 for f in v.split(",") {
                     a.features.add(f)
@@ -96,6 +104,18 @@ internal fun addCommand(args: List<String>): Int {
     if a.path != null and (a.repo != null or picks > 0 or a.dir != null) {
         return misused("--path names a local package; it goes with no repository, --branch, --rev, --tag or --dir", ADD_USAGE)
     }
+    if a.go and (picks > 0 or a.dir != null or a.registry != null or a.dev or a.optional or a.name != null) {
+        return misused("--go adds a Go module; it goes with a module path or --path only", ADD_USAGE)
+    }
+    if a.rust and (a.go or a.dir != null or a.registry != null or a.dev or a.optional or a.name != null) {
+        return misused("--rust adds a Rust crate; it goes with a crate name, --path or --git, --features and --no-default-features only", ADD_USAGE)
+    }
+    if (a.git != null or a.noDefaultFeatures) and not a.rust {
+        return misused("--git and --no-default-features go with --rust", ADD_USAGE)
+    }
+    if a.git != null and a.path != null {
+        return misused("give one of --git and --path", ADD_USAGE)
+    }
     if a.optional and a.dev {
         return misused("--optional is for [dependencies]; it goes with no --dev", ADD_USAGE)
     }
@@ -107,10 +127,16 @@ internal fun addCommand(args: List<String>): Int {
 internal fun dependencyCommand(args: List<String>): Int {
     let what = args[0]
     var offline = false
+    var go = false
+    var rust = false
     var names: List<String> = []
     for a in args.drop(1) {
         if a == "--offline" {
             offline = true
+        } else if a == "--go" and what == "remove" {
+            go = true
+        } else if a == "--rust" and what == "remove" {
+            rust = true
         } else if a.startsWith("-") {
             printError("error: unknown option `$a`")
             return 2
@@ -120,7 +146,13 @@ internal fun dependencyCommand(args: List<String>): Int {
     }
     if what == "remove" {
         if names.count != 1 {
-            return misused("name the dependency to remove", "usage: dovyc remove NAME [--offline]")
+            return misused("name the dependency to remove", "usage: dovyc remove NAME [--go | --rust] [--offline]")
+        }
+        if go {
+            return said(removeGoDependency(".", names[0]))
+        }
+        if rust {
+            return said(removeRustDependency(".", names[0]))
         }
         return said(removeDependency(".", names[0], offline))
     }
@@ -134,7 +166,22 @@ internal fun dependencyCommand(args: List<String>): Int {
         return misused("`dovyc $what` takes no path; run it in the project", "usage: dovyc $what")
     }
     if what == "vendor" {
-        return said(vendorProject(".", offline))
+        let code = said(vendorProject(".", offline))
+        if code != 0 {
+            return code
+        }
+        match vendorGoModules(offline) {
+            Ok(text) -> {
+                if text != "" {
+                    printError(text)
+                }
+                return 0
+            }
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
     }
     match outdatedReport(".") {
         Ok(text) -> {
@@ -223,10 +270,25 @@ internal fun publishCommand(args: List<String>): Int {
     var registry: String? = null
     var index: String? = null
     var offline = false
+    var maven = false
+    var repository: String? = null
+    var sign = false
+    var build = true
     var i = 1
     while i < args.count {
         let a = args[i]
-        if a == "--offline" {
+        if a == "--maven" {
+            maven = true
+        } else if a == "--sign" {
+            sign = true
+        } else if a == "--no-build" {
+            build = false
+        } else if a == "--repository" and i + 1 < args.count {
+            i += 1
+            repository = args[i]
+        } else if a.startsWith("--repository=") {
+            repository = a.__slice(13, a.byteCount)
+        } else if a == "--offline" {
             offline = true
         } else if (a == "--registry" or a == "--index") and i + 1 < args.count {
             i += 1
@@ -240,9 +302,24 @@ internal fun publishCommand(args: List<String>): Int {
         } else if a.startsWith("--index=") {
             index = a.__slice(8, a.byteCount)
         } else {
-            return misused("unexpected `$a`", "usage: dovyc publish [--registry NAME] [--index CLONE]")
+            return misused("unexpected `$a`", "usage: dovyc publish [--registry NAME] [--index CLONE] | --maven [--repository URL|DIR] [--sign] [--no-build]")
         }
         i += 1
+    }
+    if maven {
+        match publishMaven(".", repository, sign, build) {
+            Ok(said) -> {
+                let _ = fs.stdout().write(said)
+                return 0
+            }
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    if repository != null or sign or not build {
+        return misused("--repository, --sign and --no-build go with --maven", "usage: dovyc publish --maven [--repository URL|DIR] [--sign] [--no-build]")
     }
     match publishProject(".", registry, index, offline) {
         Ok(said) -> {
@@ -255,4 +332,22 @@ internal fun publishCommand(args: List<String>): Int {
             return 1
         }
     }
+}
+
+// Go modules of `dovyc vendor` (15.11): the build writes the bridge,
+// whose modules `go mod vendor` copies into `vendor/go`, without the old
+// copy; what to say.
+fun vendorGoModules(offline: Bool): Result<String, String> {
+    let root = findRoot(".")?
+    if not goHasModules(root)? {
+        return Ok("")
+    }
+    removeTree(fs.join(fs.join(root, "vendor"), "go"))
+    var args = ["build", "."]
+    if offline {
+        args.add("--offline")
+    }
+    let request = buildRequest(args)?
+    let unit = loadUnit(root, request.std, false, fetching(offline))?
+    return Ok(vendorGo(unit)? ?? "")
 }

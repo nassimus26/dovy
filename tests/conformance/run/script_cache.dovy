@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The disk cache of the full engine (chapter 31.10): with
+// `ScriptHost(diskCache = dir)` the worker keeps each checked script in
+// `dir`, so a later run, with its own worker, loads the same script, API
+// and grants without checking it again. A script with errors is not kept,
+// and a change to the script or the API is a new entry.
+
+import fs
+import os
+import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
+
+fun entries(dir: String): Int = (fs.list(dir).ok() ?? []).filter { it.endsWith(".mir") }.count
+
+fun main() {
+    let dir = fs.join(os.tempDir(), "dovy-script-cache-${__wallNanos()}")
+    let api = ScriptApi("shop", version = 1)
+        .function("price", ["item: String"], result = "Int") { call -> Ok(ScriptValue.int((call.string(0)?).byteCount * 10)) }
+    let source = """
+        import shop
+
+        class Basket(items: List<String>) {
+            pub fun total(): Int {
+                var t = 0
+                for i in items {
+                    t += shop.price(i)
+                }
+                return t
+            }
+        }
+
+        fun total(items: List<String>): Int = Basket(items).total()
+        """
+
+    print("-- the first run checks the script and keeps it")
+    let first = ScriptHost(api = api, engine = Engine.Full, diskCache = dir)
+    let a = first.compile("basket.dovy", source).ok() ?? fail("the script loads")
+    print(a.call("total", [ScriptValue.list([ScriptValue.text("tea"), ScriptValue.text("bread")])]).ok()?.show() ?? "failed")
+    print("entries: ${entries(dir)}")
+
+    print("-- a later run, with its own worker, reads it back")
+    let second = ScriptHost(api = api, engine = Engine.Full, diskCache = dir)
+    let b = second.compile("basket.dovy", source).ok() ?? fail("the script loads from the cache")
+    print(b.call("total", [ScriptValue.list([ScriptValue.text("milk")])]).ok()?.show() ?? "failed")
+    print("entries: ${entries(dir)}")
+
+    print("-- a script with errors is not kept")
+    match second.compile("broken.dovy", "fun f(): Int = \"no\"\n") {
+        Ok(_) -> print("loaded")
+        Err(e) -> print("refused: ${not e.problems.isEmpty}")
+    }
+    print("entries: ${entries(dir)}")
+
+    print("-- a changed script is a new entry")
+    let c = second.compile("basket.dovy", source + "\nfun count(items: List<String>): Int = items.count\n").ok() ?? fail("loads")
+    print(c.call("count", [ScriptValue.list([ScriptValue.text("a"), ScriptValue.text("b")])]).ok()?.show() ?? "failed")
+    print("entries: ${entries(dir)}")
+    _ = fs.removeAll(dir)
+}

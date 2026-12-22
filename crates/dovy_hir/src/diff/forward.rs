@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 
 use dovy_syntax::{SyntaxKind, SyntaxNode, TextRange};
 
-use super::{Fail, Signature, Ty, name_of, params_of, public, ret_of};
+use super::{Fail, MASKS, SCALAR_FUNCTIONS, Signature, TENSOR_MAKERS, Ty, name_of, params_of, public, ret_of};
 
 /// A value and its tangent: None when the tangent is zero.
 #[derive(Clone)]
@@ -58,8 +58,13 @@ struct Fwd<'a> {
     /// with them whatever their first value.
     mutable: HashSet<String>,
     next: usize,
+    /// The loops the statement being written is in: `break` and
+    /// `continue` are written as they are inside one.
+    loops: usize,
     /// The `Mesh` parameters.
     mesh_params: HashSet<String>,
+    /// The element type of the result: `f64` or `f32`.
+    elem: String,
 }
 
 fn tangent_name(name: &str) -> String {
@@ -86,7 +91,8 @@ impl Fwd<'_> {
 
     fn statement(&mut self, st: &SyntaxNode) -> Result<Option<Dual>, Fail> {
         use SyntaxKind::*;
-        let only = "forward mode differentiates `let`s, `var`s, assignments, `for` and `while` loops and a `return`";
+        let only =
+            "forward mode differentiates `let`s, `var`s, assignments, `if`s, `for` and `while` loops and a `return`";
         match st.kind() {
             LOCAL_DECL => {
                 let bind = st.children().find(|c| c.kind() == BIND_PAT);
@@ -97,7 +103,12 @@ impl Fwd<'_> {
                 let dn = tangent_name(&name);
                 if st.text().to_string().trim_start().starts_with("var") {
                     self.out.push(format!("var {name} = {}", x.v));
-                    self.out.push(format!("var {dn} = {}", x.tangent()));
+                    if x.d.is_none() && !x.tensor {
+                        // A constant first value: a zero of the function's type.
+                        self.out.push(format!("var {dn}: {} = 0.0", self.elem));
+                    } else {
+                        self.out.push(format!("var {dn} = {}", x.tangent()));
+                    }
                     self.mutable.insert(name.clone());
                     self.locals.insert(name.clone(), Dual { v: name, d: Some(dn), tensor: x.tensor, mesh: x.mesh });
                 } else {
@@ -156,11 +167,13 @@ impl Fwd<'_> {
                 }
                 let saved = self.locals.clone();
                 self.out.push(format!("{} {{", head.trim()));
+                self.loops += 1;
                 for s in body.children() {
                     if self.statement(&s)?.is_some() {
                         return Err((s.text_range(), "a `return` inside a loop".into()));
                     }
                 }
+                self.loops -= 1;
                 self.out.push("}".into());
                 // What the body declared is gone; its `var`s keep their names.
                 self.locals = saved;
@@ -173,10 +186,63 @@ impl Fwd<'_> {
                     };
                     Ok(Some(self.expr(&v)?))
                 }
+                // The values and tangents are `var`s of the function
+                // written out, so a branch or a jump is written as it is.
+                Some(e) if e.kind() == IF_EXPR => {
+                    self.branch_statement(&e)?;
+                    Ok(None)
+                }
+                Some(j) if matches!(j.kind(), BREAK_EXPR | CONTINUE_EXPR) && j.children().next().is_none() => {
+                    if self.loops == 0 {
+                        return Err((j.text_range(), "`break` and `continue` go in a loop".into()));
+                    }
+                    let word = if j.kind() == BREAK_EXPR { "break" } else { "continue" };
+                    self.out.push(word.into());
+                    Ok(None)
+                }
                 _ => Err((st.text_range(), only.into())),
             },
             _ => Err((st.text_range(), only.into())),
         }
+    }
+
+    /// `if cond { ... } else { ... }` as a statement, its `else` left out
+    /// or another `if`: written as it is, each branch's statements with
+    /// their tangents. What a branch declares is gone after it.
+    fn branch_statement(&mut self, e: &SyntaxNode) -> Result<(), Fail> {
+        use SyntaxKind::*;
+        let mut kids = e.children();
+        let (Some(cond), Some(then)) = (kids.next(), kids.next()) else {
+            return Err((e.text_range(), "an `if` without a condition and a block".into()));
+        };
+        let c = self.constant(&cond)?;
+        let saved = self.locals.clone();
+        self.out.push(format!("if {c} {{"));
+        self.branch_block(&then)?;
+        self.locals = saved.clone();
+        if let Some(other) = e.children().find(|c| c.kind() == ELSE_BRANCH).and_then(|b| b.children().next()) {
+            self.out.push("} else {".into());
+            if other.kind() == IF_EXPR {
+                self.branch_statement(&other)?;
+            } else {
+                self.branch_block(&other)?;
+            }
+            self.locals = saved;
+        }
+        self.out.push("}".into());
+        Ok(())
+    }
+
+    fn branch_block(&mut self, block: &SyntaxNode) -> Result<(), Fail> {
+        for st in block.children() {
+            if st.kind() == SyntaxKind::LOCAL_DECL && st.text().to_string().trim_start().starts_with("var") {
+                return Err((st.text_range(), "a `var` inside a branch: declare it before the `if`".into()));
+            }
+            if self.statement(&st)?.is_some() {
+                return Err((st.text_range(), "a `return` inside an `if`".into()));
+            }
+        }
+        Ok(())
     }
 
     fn expr(&mut self, e: &SyntaxNode) -> Result<Dual, Fail> {
@@ -217,6 +283,10 @@ impl Fwd<'_> {
                     return fail("use this prefix operator");
                 }
                 let a = self.expr(&inner)?;
+                if a.d.is_none() {
+                    // `-1`, `f32(-1)`: a constant stays one.
+                    return Ok(Dual::constant(format!("(-{})", a.v), a.tensor));
+                }
                 let d = a.d.as_ref().map(|d| if a.tensor { format!("{d}.neg()") } else { format!("-{d}") });
                 Ok(self.bind(format!("-{}", a.v), d, a.tensor))
             }
@@ -265,9 +335,6 @@ impl Fwd<'_> {
     }
 
     fn binary(&mut self, a: &Dual, b: &Dual, sym: &str, at: TextRange) -> Result<Dual, Fail> {
-        if b.tensor && !a.tensor && sym != "@" {
-            return Err((at, "write the tensor on the left of a scalar".into()));
-        }
         let tensor = a.tensor || b.tensor;
         let value = format!("{} {sym} {}", a.v, b.v);
         let r = self.fresh();
@@ -366,7 +433,33 @@ impl Fwd<'_> {
             return Err((at, format!("`.{name}()` on a mesh is written `.{name}(...).must()` here")));
         }
         if !a.tensor {
-            return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
+            if !args.is_empty() || !SCALAR_FUNCTIONS.contains(&name) {
+                return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
+            }
+            let r = self.fresh();
+            self.out.push(format!("let {r} = {}.{name}()", a.v));
+            let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, false)) };
+            let d = scalar_tangent(name, &a.v, &r, &da);
+            let dr = tangent_name(&r);
+            self.out.push(format!("let {dr} = {d}"));
+            return Ok(Dual { v: r, d: Some(dr), tensor: false, mesh: false });
+        }
+        if matches!(name, "maximum" | "minimum") {
+            let [arg] = args else { return Err((at, format!("`.{name}()` takes one argument"))) };
+            let Some(other) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            let b = self.expr(&other)?;
+            if !b.tensor {
+                return Err((at, format!("`.{name}()` takes a tensor")));
+            }
+            let lose = if name == "maximum" { "less" } else { "greater" };
+            let value = format!("{}.{name}({})", a.v, b.v);
+            if a.d.is_none() && b.d.is_none() {
+                return Ok(self.bind(value, None, true));
+            }
+            let m = self.fresh();
+            self.out.push(format!("let {m} = {}.{lose}({})", a.v, b.v));
+            let d = format!("{}.unmasked({m}) + {}.masked({m})", a.tangent(), b.tangent());
+            return Ok(self.bind(value, Some(d), true));
         }
         if name == "matmul" && args.len() == 1 {
             let Some(arg) = args[0].children().last() else { return Err((at, "an empty argument".into())) };
@@ -403,6 +496,9 @@ impl Fwd<'_> {
         self.out.push(format!("let {r} = {value}"));
         let tensor = !matches!(name, "item" | "at");
         let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, tensor)) };
+        if MASKS.contains(&name) {
+            return Ok(Dual::constant(r, true));
+        }
         let d = match name {
             "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows"
             | "at" | "picked" | "addedRows" | "placedPicks" => {
@@ -413,6 +509,15 @@ impl Fwd<'_> {
             "sqrt" => format!("{da} / {r} * 0.5"),
             "tanh" => format!("{da} - {da} * {r} * {r}"),
             "relu" => format!("{da} * {}.step()", a.v),
+            "erf" => format!("{da}.erfBackward({})", a.v),
+            "abs" => format!("{da} * {}.sign()", a.v),
+            "gelu" => format!("{da}.geluBackward({})", a.v),
+            "geluExact" => format!("{da}.geluExactBackward({})", a.v),
+            "sin" | "cos" | "asinh" | "log1p" => format!("{da}.{name}Backward({})", a.v),
+            "clamp" => format!("{da} * {}.inside({list})", a.v),
+            "atLeast" => format!("{da}.unmasked({}.below({list}))", a.v),
+            "atMost" => format!("{da}.unmasked({}.above({list}))", a.v),
+            "masked" | "unmasked" => format!("{da}.{name}({list})"),
             "softmax" => {
                 let along = if list.is_empty() { "-1".to_string() } else { list.clone() };
                 format!("{r} * ({da} - ({r} * {da}).sum({along}, true))")
@@ -422,7 +527,8 @@ impl Fwd<'_> {
                     at,
                     format!(
                         "`.{name}()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, \
-                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, \
+                         log1p, tanh, sqrt, neg, erf, abs, sin, cos, asinh, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, \
+                         unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, \
                          rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)"
                     ),
                 ));
@@ -574,6 +680,9 @@ impl Fwd<'_> {
         let path = callee.text().to_string().trim().to_string();
         let last = path.rsplit('.').next().unwrap_or(&path).to_string();
         let prefix = path[..path.len() - last.len()].to_string();
+        if let Some(r) = self.selected_call(e, &last, &args)? {
+            return Ok(r);
+        }
         let sig = self.sigs.get(&path).or_else(|| (!prefix.is_empty()).then(|| self.sigs.get(&last)).flatten());
         if let Some(sig) = sig {
             if sig.params.len() != args.len() {
@@ -638,6 +747,7 @@ impl Fwd<'_> {
             "log" => format!("{da} / {}", a.v),
             "sqrt" => format!("{da} * 0.5 / {r}"),
             "tanh" => format!("{da} * (1.0 - {r} * {r})"),
+            "erf" | "abs" => scalar_tangent(&last, &a.v, &r, &da),
             "sin" if !prefix.is_empty() => format!("{da} * {prefix}cos({})", a.v),
             "cos" if !prefix.is_empty() => format!("-{da} * {prefix}sin({})", a.v),
             _ => return Err((at, format!("`{path}` is not @Differentiable"))),
@@ -645,6 +755,83 @@ impl Fwd<'_> {
         let dr = tangent_name(&r);
         self.out.push(format!("let {dr} = {d}"));
         Ok(Dual { v: r, d: Some(dr), tensor: false, mesh: false })
+    }
+
+    /// `select(mask, a, b)` of tensors, `min`, `max` and `clamp` of
+    /// scalars, and tensor constructors of constant arguments, as in
+    /// reverse mode.
+    fn selected_call(&mut self, e: &SyntaxNode, last: &str, args: &[SyntaxNode]) -> Result<Option<Dual>, Fail> {
+        let at = e.text_range();
+        let bare = last.split('<').next().unwrap_or(last).trim();
+        if TENSOR_MAKERS.contains(&bare) && !self.sigs.contains_key(bare) && !args.iter().any(|a| self.varies(a)) {
+            let whole = e.text().to_string();
+            let open = e
+                .children()
+                .find(|c| c.kind() == SyntaxKind::ARG_LIST)
+                .map_or(whole.len(), |l| usize::from(l.text_range().start()) - usize::from(e.text_range().start()));
+            let mut list = Vec::new();
+            for arg in e.children().filter(|c| c.kind() == SyntaxKind::ARG_LIST).flat_map(|l| l.children()) {
+                let Some(v) = arg.children().last() else { continue };
+                let text = arg.text().to_string();
+                let skip = usize::from(v.text_range().start()) - usize::from(arg.text_range().start());
+                list.push(format!("{}{}", &text[..skip], self.constant(&v)?));
+            }
+            let value = format!("{}({})", whole[..open].trim(), list.join(", "));
+            return Ok(Some(self.bind(value, None, true)));
+        }
+        match (last, args.len()) {
+            ("select", 3) if !self.sigs.contains_key("select") => {
+                let mask = self.constant(&args[0])?;
+                let (a, b) = (self.expr(&args[1])?, self.expr(&args[2])?);
+                if !a.tensor || !b.tensor {
+                    return Err((at, "`select(mask, a, b)` selects between two tensors".into()));
+                }
+                let d = (a.d.is_some() || b.d.is_some())
+                    .then(|| format!("select({mask}, {}, {})", a.tangent(), b.tangent()));
+                Ok(Some(self.bind(format!("select({mask}, {}, {})", a.v, b.v), d, true)))
+            }
+            ("min" | "max", 2) | ("clamp", 3) if !self.sigs.contains_key(last) => {
+                let mut ops = Vec::new();
+                for a in args {
+                    ops.push(self.expr(a)?);
+                }
+                if ops.iter().any(|o| o.tensor) {
+                    return Err((at, format!("`{last}` of tensors is a method here")));
+                }
+                let texts: Vec<String> = ops.iter().map(|o| o.v.clone()).collect();
+                let value = format!("{last}({})", texts.join(", "));
+                if ops.iter().all(|o| o.d.is_none()) {
+                    return Ok(Some(self.bind(value, None, false)));
+                }
+                let (x, y) = (&texts[0], &texts[1]);
+                // Which operand the result is, for each one.
+                let picks = match last {
+                    "max" => vec![
+                        format!("{x} < {y} {{ 0.0 }} else {{ 1.0 }}"),
+                        format!("{x} < {y} {{ 1.0 }} else {{ 0.0 }}"),
+                    ],
+                    "min" => vec![
+                        format!("{x} > {y} {{ 0.0 }} else {{ 1.0 }}"),
+                        format!("{x} > {y} {{ 1.0 }} else {{ 0.0 }}"),
+                    ],
+                    _ => {
+                        let z = &texts[2];
+                        vec![
+                            format!("{x} < {y} or {x} > {z} {{ 0.0 }} else {{ 1.0 }}"),
+                            format!("{x} < {y} {{ 1.0 }} else {{ 0.0 }}"),
+                            format!("{x} > {z} {{ 1.0 }} else {{ 0.0 }}"),
+                        ]
+                    }
+                };
+                let terms: Vec<String> = ops
+                    .iter()
+                    .zip(&picks)
+                    .filter_map(|(o, p)| o.d.as_ref().map(|d| format!("{d} * (if {p})")))
+                    .collect();
+                Ok(Some(self.bind(value, Some(terms.join(" + ")), false)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Whether `e` reads a value that has a tangent.
@@ -693,14 +880,24 @@ impl Fwd<'_> {
         Ok(Dual { v: r, d: Some(dr), tensor: a.tensor, mesh: false })
     }
 
+    /// The value of a block: `let`s, then the expression it gives.
     fn arm(&mut self, block: &SyntaxNode) -> Result<Dual, Fail> {
         let stmts: Vec<SyntaxNode> = block.children().collect();
-        match stmts.as_slice() {
-            [st] if st.kind() == SyntaxKind::EXPR_STMT => match st.children().next() {
-                Some(e) => self.expr(&e),
-                None => Err((st.text_range(), "an empty branch".into())),
-            },
-            _ => Err((block.text_range(), "a branch of an `if` must be one expression yet".into())),
+        let Some((last, lets)) = stmts.split_last() else {
+            return Err((block.text_range(), "an empty branch".into()));
+        };
+        for st in lets {
+            if st.kind() != SyntaxKind::LOCAL_DECL || st.text().to_string().trim_start().starts_with("var") {
+                return Err((
+                    st.text_range(),
+                    "a branch of an `if` used as a value holds `let`s and then its value".into(),
+                ));
+            }
+            self.statement(st)?;
+        }
+        match last.children().next() {
+            Some(e) if last.kind() == SyntaxKind::EXPR_STMT => self.expr(&e),
+            _ => Err((last.text_range(), "a branch of an `if` used as a value ends with its value".into())),
         }
     }
 }
@@ -719,6 +916,9 @@ pub(super) fn jvp(
     for (p, ty) in params_of(f) {
         params.push((p, Ty::parse(&ty).ok_or((range, format!("`{name}`: a parameter of another type")))?));
     }
+    if params.iter().any(|(_, t)| t.list) {
+        return Err((range, "forward mode through a `List<Tensor>` parameter is not compiled yet".into()));
+    }
     let ret = Ty::parse(&ret_of(f)).ok_or((range, format!("`{name}`: a result of another type")))?;
     if ret.mesh.is_some() {
         return Err((range, format!("`{name}` returns a tensor on a mesh")));
@@ -731,7 +931,18 @@ pub(super) fn jvp(
         })
         .collect();
     let mesh_params = params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect();
-    let mut w = Fwd { sigs, returns, forward, out: Vec::new(), locals, mutable: HashSet::new(), next: 0, mesh_params };
+    let mut w = Fwd {
+        sigs,
+        returns,
+        forward,
+        out: Vec::new(),
+        locals,
+        mutable: HashSet::new(),
+        next: 0,
+        loops: 0,
+        mesh_params,
+        elem: ret.elem.clone(),
+    };
     let body = f.children().find(|c| c.kind() == SyntaxKind::FUN_BODY).ok_or((range, "no body".to_string()))?;
     let result = match body.children().next() {
         Some(block) if block.kind() == SyntaxKind::BLOCK => {
@@ -758,4 +969,21 @@ pub(super) fn jvp(
     }
     writeln!(out, "    return ({}, {})\n}}", result.v, result.tangent()).unwrap();
     Ok(out)
+}
+
+/// The tangent of a scalar function `name` of `x`, from its result `r`
+/// and the tangent `dx` of `x`.
+fn scalar_tangent(name: &str, x: &str, r: &str, dx: &str) -> String {
+    match name {
+        "exp" => format!("{dx} * {r}"),
+        "log" => format!("{dx} / {x}"),
+        "sqrt" => format!("{dx} * 0.5 / {r}"),
+        "tanh" => format!("{dx} * (1.0 - {r} * {r})"),
+        "erf" => format!("{dx} * 1.1283791670955126 * (0.0 - {x} * {x}).exp()"),
+        "abs" => format!("{dx} * (if {x} > 0.0 {{ 1.0 }} else if {x} < 0.0 {{ -1.0 }} else {{ 0.0 }})"),
+        "sin" => format!("{dx} * {x}.cos()"),
+        "asinh" => format!("{dx} / (1.0 + {x} * {x}).sqrt()"),
+        "log1p" => format!("{dx} / (1.0 + {x})"),
+        _ => format!("(0.0 - {dx}) * {x}.sin()"),
+    }
 }

@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The logs of a site (31.11): every request in its access logs, and every
+// error and `page.log` line in its error logs, each written to as many
+// files as the server and the site name, in the formats a hosting
+// dashboard or a log tool reads.
+//
+//   access: Apache's `common` or `combined` format, or `json`, one line a
+//           request
+//   error:  `text` (`[time] [level] site path: message`) or `json`
+//
+// A file past its size limit is renamed `NAME.1` (`NAME.1` to `NAME.2`...,
+// keeping `keep` of them) and started again. Lines are appended, so many
+// processes (CGI) and fibers can write to the same file.
+
+import fs
+import time.{Instant}
+
+// One file a log goes to, and how its lines are written.
+pub value LogTarget(pub path: String, pub format: String)
+
+// The logs of a site, from the server's options and the site's `[log]`.
+pub value LogConfig(
+    pub access: List<LogTarget> = [],
+    // None: errors go to standard error (the web server's error log under
+    // CGI and FastCGI).
+    pub errors: List<LogTarget> = [],
+    // `info` keeps the lines pages write with `page.log`; `error` keeps
+    // only failures.
+    pub level: String = "info",
+    // Bytes before a file is rotated; 0 never rotates.
+    pub maxSize: Int = 10 * 1024 * 1024,
+    pub keep: Int = 5,
+)
+
+pub const ACCESS_FORMATS: List<String> = ["combined", "common", "json"]
+pub const ERROR_FORMATS: List<String> = ["text", "json"]
+
+// What one request was, for its access log line.
+pub value AccessEntry(
+    pub site: String,
+    pub remote: String,
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub status: Int,
+    pub bytes: Int,
+    pub referer: String,
+    pub agent: String,
+    pub host: String,
+    pub millis: Int,
+)
+
+pub fun accessLine(e: AccessEntry, format: String, at: Instant): String {
+    let target = if e.query.isEmpty { e.path } else { "${e.path}?${e.query}" }
+    if format == "json" {
+        return "{\"time\":${quote(at.iso())},\"site\":${quote(e.site)},\"host\":${quote(e.host)},\"remote\":${quote(e.remote)},\"method\":${quote(e.method)},\"path\":${quote(e.path)},\"query\":${quote(e.query)},\"status\":${e.status},\"bytes\":${e.bytes},\"ms\":${e.millis},\"referer\":${quote(e.referer)},\"agent\":${quote(e.agent)}}"
+    }
+    let remote = if e.remote.isEmpty { "-" } else { e.remote }
+    let size = if e.bytes == 0 { "-" } else { "${e.bytes}" }
+    let common = "$remote - - [${at.toDateTime().format("dd/MMM/yyyy:HH:mm:ss")} +0000] \"${e.method} ${clean(target)} HTTP/1.1\" ${e.status} $size"
+    if format == "common" {
+        return common
+    }
+    return "$common \"${clean(if e.referer.isEmpty { "-" } else { e.referer })}\" \"${clean(if e.agent.isEmpty { "-" } else { e.agent })}\""
+}
+
+pub fun errorLine(site: String, level: String, path: String, message: String, format: String, at: Instant): String {
+    if format == "json" {
+        return "{\"time\":${quote(at.iso())},\"level\":${quote(level)},\"site\":${quote(site)},\"path\":${quote(path)},\"message\":${quote(message)}}"
+    }
+    let place = if path.isEmpty { site } else { "$site $path" }
+    // One line each: a trace's lines are joined.
+    return "[${at.iso()}] [$level] ${place.trim()}: ${message.replace("\n", " | ")}"
+}
+
+// Writes the line to each file, rotating those past the size limit; to
+// standard error when there are none.
+pub fun writeLog(targets: List<LogTarget>, lines: List<String>, cfg: LogConfig, rotations: Rotations) {
+    if targets.isEmpty {
+        for l in lines {
+            printError(l)
+        }
+        return
+    }
+    for i in 0..<targets.count {
+        let path = targets[i].path
+        if cfg.maxSize > 0 {
+            let size = fs.size(path).ok() ?? 0
+            if size >= cfg.maxSize and rotations.claim(path) {
+                rotate(path, cfg.keep)
+                rotations.done(path)
+            }
+        }
+        if fs.appendText(path, lines[i] + "\n").ok() == null {
+            // The folder may not be there yet (`logs/` of a new site).
+            let cut = path.lastIndexOf("/")
+            if cut != null and cut.byte > 0 {
+                _ = fs.createDir(path.__slice(0, cut.byte), parents = true)
+                if fs.appendText(path, lines[i] + "\n").ok() != null {
+                    continue
+                }
+            }
+            // A log that cannot be written must not take the site down.
+            printError("dovy-serve: cannot write the log $path")
+        }
+    }
+}
+
+// `path` becomes `path.1`, `path.1` becomes `path.2`... up to `keep`.
+fun rotate(path: String, keep: Int) {
+    if keep <= 0 {
+        _ = fs.remove(path)
+        return
+    }
+    var n = keep
+    _ = fs.remove("$path.$keep")
+    while n > 1 {
+        let older = "$path.${n - 1}"
+        if fs.exists(older) {
+            _ = fs.rename(older, "$path.$n")
+        }
+        n -= 1
+    }
+    _ = fs.rename(path, "$path.1")
+}
+
+// Which files a fiber of this process is rotating now, so that two do not
+// rotate the same file at once.
+pub shared class Rotations() {
+    var busy: Set<String> = Set()
+
+    pub fun claim(path: String): Bool {
+        if busy.contains(path) {
+            return false
+        }
+        busy.add(path)
+        return true
+    }
+
+    pub fun done(path: String) {
+        busy.remove(path)
+    }
+}
+
+// Control characters out of a field of a text line, and `"` escaped, so a
+// request cannot forge a line.
+fun clean(text: String): String {
+    var out: List<u8> = []
+    for i in 0..<text.byteCount {
+        let b = text.byteAt(i)
+        if b == 34 or b == 92 {
+            out.add(92)
+            out.add(b)
+        } else if b < 32 or b == 127 {
+            for x in "\\x${Int(b).toString(16)}".bytes().toList() {
+                out.add(x)
+            }
+        } else {
+            out.add(b)
+        }
+    }
+    return Bytes(out).decodeUtf8() ?? ""
+}
+
+// The targets given as `PATH` or `FORMAT:PATH` (server options) with
+// `{site}` replaced by the site's folder name.
+pub fun targetsOf(specs: List<String>, site: String, defaultFormat: String, formats: List<String>): Result<List<LogTarget>, String> {
+    var out: List<LogTarget> = []
+    for spec in specs {
+        var format = defaultFormat
+        var path = spec
+        let colon = spec.indexOf(":")
+        if colon != null {
+            let f = spec.__slice(0, colon.byte)
+            if formats.contains(f) {
+                format = f
+                path = spec.__slice(colon.byte + 1, spec.byteCount)
+            }
+        }
+        out.add(LogTarget(path.replace("{site}", site), format))
+    }
+    return Ok(out)
+}

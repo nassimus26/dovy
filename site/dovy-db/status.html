@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status · Dovy-DB documentation</title>
-<meta name="description" content="Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-16). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
+<meta name="description" content="Dovy-DB, step 5.1 of the roadmap, is done (checked on 2026-12-18). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,17 +12,22 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Status · Dovy-DB documentation">
-<meta property="og:description" content="Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-16). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
+<meta property="og:description" content="Dovy-DB, step 5.1 of the roadmap, is done (checked on 2026-12-18). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-16). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.",
+  "description": "Dovy-DB, step 5.1 of the roadmap, is done (checked on 2026-12-18). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.",
   "url": "https://dovy.cc/dovy-db/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -87,6 +92,7 @@
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="operations.html">Operations</a></li>
@@ -104,14 +110,15 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-DB is about 98% done (step 5.1 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, checked on 2026-12-16). Everything marked done below is on <code>main</code> with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.</p>
+<p class="hero-lead">Dovy-DB, step 5.1 of the <a href="../spec/roadmap.html">roadmap</a>, is done (checked on 2026-12-18). Everything marked done below is on <code>main</code> with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.</p>
 </header>
 <h2 id="done">Done</h2>
 <div class="table"><table>
@@ -126,15 +133,13 @@
 <tr><td>Backups</td><td>Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point</td><td><a href="backup-and-restore.html">Backup and restore</a></td></tr>
 <tr><td>History</td><td>Every version of a row table's rows kept by the engine through flushes and merges, with each commit's time and writer; <code>for system_time all</code> and <code>as of</code>; <code>@History</code> in the ORM reads it</td><td><a href="history.html">History</a></td></tr>
 <tr><td>Encryption at rest</td><td>Per database, per table or collection, per column or field; key rotation, blind indexes, crypto-erase</td><td><a href="security.html">Security</a></td></tr>
-<tr><td>Reactive</td><td>Key, row, graph and vector watches; live SQL, live documents, live aggregates, live geo regions and time-series windows; <code>LISTEN</code>/<code>NOTIFY</code> and <code>SUBSCRIBE</code> over the wire protocol</td><td><a href="reactive.html">Reactive API</a></td></tr>
-<tr><td>Fault and stress tests</td><td>Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed; the <code>db/stress</code> campaign: bank invariants, an isolation checker, lock storms, SQL and pgbench over the wire, a kill -9 loop, cluster chaos with node joins, crashes, losses, partitions, a power cut of every node and crashes during splits and moves, with an integrity pass and a progress watchdog on every run</td><td><a href="testing.html">Testing</a></td></tr>
+<tr><td>Reactive</td><td>Key, row, graph and vector watches; live SQL, live documents, live aggregates, live top-n, live geo regions and time-series windows, on one database and over a cluster; <code>LISTEN</code>/<code>NOTIFY</code> and <code>SUBSCRIBE</code> over the wire protocol</td><td><a href="reactive.html">Reactive API</a></td></tr>
+<tr><td>Fault and stress tests</td><td>Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters<details class="more"><summary>Details</summary><ul><li>deterministic simulations replayable from a seed; the <code>db/stress</code> campaign: bank invariants, an isolation checker, lock storms, SQL and pgbench over the wire, a kill -9 loop, cluster chaos with node joins, crashes, losses, partitions, a power cut of every node and crashes during splits and moves, with an integrity pass and a progress watchdog on every run</li></ul></details></td><td><a href="testing.html">Testing</a></td></tr>
 </table></div>
-<h2 id="left">Left</h2>
+<h2 id="beyond-step-51">Beyond step 5.1</h2>
 <div class="table"><table>
 <tr><th>Item</th><th>Status</th></tr>
-<tr><td>Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once (<a href="cross-database-replication.html">page</a>)</td><td><code>create replication</code> runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side; publications and subscriptions run between Dovy-DB databases over <code>pgoutput</code>; Dovy-Stream (and Kafka) topics as targets, written transactionally; <code>@Replicated</code> and <code>@Published</code> checked at compile time, their subscriptions replaced when the type changes and their lag checked against <code>maxLag</code>; joins of publications; retention limits; <code>dovy db contracts pull</code>; PostgreSQL 16's own <code>CREATE SUBSCRIPTION</code> copies and follows a publication (<code>dovydb_stress pgsub</code>), and Debezium's PostgreSQL connector captures it (<code>dovydb_stress debezium</code>)</td></tr>
-<tr><td>Live top-n queries and live queries over a cluster</td><td>Planned, the last part of the reactive API</td></tr>
-<tr><td>The remaining long simulated fault runs and the full published benchmark set</td><td>In progress</td></tr>
+<tr><td>Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once (<a href="cross-database-replication.html">page</a>)</td><td><code>create replication</code> runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side<details class="more"><summary>Details</summary><ul><li>publications and subscriptions run between Dovy-DB databases over <code>pgoutput</code>; Dovy-Stream (and Kafka) topics as targets, written transactionally; <code>@Replicated</code> and <code>@Published</code> checked at compile time, the owner naming the databases each version goes to (<code>to</code>, listed in <code>[subscribers]</code>, served only to an authenticated role, revoked at the next batch; <a href="sharing-tables-between-services.html">Sharing a table between services</a>), <code>dovy doc --data</code> drawing the whole system, their subscriptions replaced when the type changes and their lag checked against <code>maxLag</code>; joins of publications; retention limits; <code>dovy db contracts pull</code>; PostgreSQL 16's own <code>CREATE SUBSCRIPTION</code> copies and follows a publication (<code>dovydb_stress pgsub</code>), and Debezium's PostgreSQL connector captures it (<code>dovydb_stress debezium</code>)</li></ul></details></td></tr>
 <tr><td>A prebuilt server binary that chooses its data models with <code>--features</code></td><td>Planned (<a href="building.html">Building</a>)</td></tr>
 <tr><td>Metrics and traces export</td><td>Planned (<a href="operations.html">Operations</a>)</td></tr>
 <tr><td>Reference pages for configuration keys, command-line tools and every error code</td><td>Planned; the <a href="sql-reference.html">SQL reference</a> and <a href="api-reference.html">API reference</a> are written</td></tr>
@@ -150,7 +155,7 @@
 <p>On this page</p>
 <ul>
 <li><a href="#done">Done</a></li>
-<li><a href="#left">Left</a></li>
+<li><a href="#beyond-step-51">Beyond step 5.1</a></li>
 <li><a href="#measured">Measured</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -160,12 +165,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

@@ -2,13 +2,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Application tests (30.12): the real window on an X server (Xvfb in the
-// cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server.
-// Without a display they say so and pass.
+// cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server,
+// and on a Wayland compositor (`weston --backend=headless
+// --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`; drops need a
+// seat, which `DISPLAY=:99 weston --backend=x11 --socket=wayland-x11`
+// has; input methods need text-input-v3, which sway has:
+// `WLR_BACKENDS=headless WLR_RENDERER=pixman sway`). Without a display they
+// say so and pass.
 
-import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
+import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
+import fs
+import json
+import time.{Instant}
 
 class Clicks(pub var n: Int = 0) {}
+
+class Got(pub var text: String = "") {}
 
 @View
 fun Counter(shown: Clicks) {
@@ -40,7 +50,7 @@ fun until(app: AppWindow, done: () -> Bool): Bool {
 @Serial
 test "a click through the X server reaches the button, and typing reaches the field" {
     let shown = Clicks()
-    let app = openWindow("counter", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("counter", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -62,7 +72,7 @@ test "a click through the X server reaches the button, and typing reaches the fi
 @Serial
 test "what the person sees is what the reference renderer drew" {
     let shown = Clicks()
-    let app = openWindow("pixels", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("pixels", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -79,14 +89,285 @@ test "what the person sees is what the reference renderer drew" {
         }
         i += 1
     }
+    // The GPU draws shapes and shadows to a level or two of the
+    // reference rasterizer.
+    if app.renderer == "vulkan" {
+        assert(nearly(seen, drawn))
+    } else {
+        assert(differ == 0)
+    }
+    app.close()
+}
+
+// Draws `app` with the reference rasterizer, whatever renderer it opened
+// with: for tests of the CPU's own path.
+fun onCpu(app: AppWindow) {
+    app.gpuLater = false
+    app.gpu?.close()
+    app.gpu = null
+}
+
+// Whether a GPU frame shows the reference rasterizer's pixels: each colour
+// channel within a level, except where two such roundings meet (a shadow
+// under a stroke), within two, on a few pixels.
+fun nearly(a: List<u8>, b: List<u8>): Bool {
+    assert(a.count == b.count)
+    var two = 0
+    var i = 0
+    while i < a.count {
+        if i % 4 != 3 {
+            let d = Int(a[i]) - Int(b[i])
+            let far = if d < 0 then -d else d
+            if far > 2 {
+                return false
+            }
+            if far == 2 {
+                two += 1
+            }
+        }
+        i += 1
+    }
+    return two <= 16
+}
+
+// Opens a window on X11 drawn by the GPU, presenting through a Vulkan
+// swapchain when `direct`, else reading frames back, and checks that the
+// screen shows the reference rasterizer's pixels before and after a click.
+fun gpuScreen(direct: Bool): Result<Unit, any Error> {
+    let shown = Clicks()
+    let app = openWindow("gpu", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    // This test's own GPU renderer, in place of one the window may have.
+    onCpu(app)
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer (build with --features uivulkan, with a Vulkan device): test skipped")
+        app.close()
+        return Ok(())
+    }
+    g.direct = direct
+    app.gpu = g
+    assert(app.renderer == "vulkan")
+    app.present(true)
+    // A swapchain may show its image a moment after the present.
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    // Counted before the click: the pump that takes the click may draw its
+    // frame at once, and the frames after it, unchanged, are kept.
+    let before = g.frames
+    let submitted = g.submissions
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    assert(until(app) { g.frames > before })
+    // Through the swapchain, one submission a frame, drawing and copying
+    // to the window together.
+    if direct {
+        assert(g.submissions - submitted == g.frames - before)
+    }
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    assert(app.renderer == "vulkan")
+    // Through the swapchain every frame, or none.
+    if direct {
+        assert(g.presentedDirect == g.frames)
+    } else {
+        assert(g.presentedDirect == 0)
+    }
+    app.close()
+    return Ok(())
+}
+
+@Serial
+test "with the GPU renderer, frames presented through a Vulkan swapchain show the reference rasterizer's pixels" {
+    gpuScreen(true)?
+}
+
+@Serial
+test "with the GPU renderer and frames read back, the screen shows the reference rasterizer's pixels" {
+    gpuScreen(false)?
+}
+
+// What the compositor shows of the window titled `title`: its pixels on
+// sway's screen, through sway's IPC (where the window is) and `grim`
+// (screencopy). Null on another compositor, or without them.
+fun compositorShot(title: String): List<u8>? {
+    let dir = os.env("XDG_RUNTIME_DIR") ?? return null
+    let socks = (fs.list(dir).ok() ?? []).filter { it.startsWith("sway-ipc.") }
+    let sock = socks.first ?? return null
+    let tree = os.run("swaymsg", ["-s", "$dir/$sock", "-t", "get_tree"], timeout = 5s).ok() ?? return null
+    let root = json.parse(tree.stdout).ok() ?? return null
+    let view = findView(root, title) ?? return null
+    let rect = view.get("rect") ?? return null
+    let inner = view.get("window_rect") ?? return null
+    let x = intOf(rect.get("x")) + intOf(inner.get("x"))
+    let y = intOf(rect.get("y")) + intOf(inner.get("y"))
+    let w = intOf(inner.get("width"))
+    let h = intOf(inner.get("height"))
+    let file = "$dir/dovy-shot.ppm"
+    let grabbed = os.run("grim", ["-g", "$x,$y ${w}x$h", "-t", "ppm", file], timeout = 5s).ok() ?? return null
+    if grabbed.status != 0 {
+        return null
+    }
+    let bytes = fs.readBytes(file).ok() ?? return null
+    fs.remove(file).ok()
+    // P6, the width and height, 255, then the pixels' red, green, blue.
+    var at = 0
+    var fields = 0
+    while fields < 4 and at < bytes.count {
+        if bytes.get(at) == u8(10) or bytes.get(at) == u8(32) {
+            fields += 1
+        }
+        at += 1
+    }
+    var out: List<u8> = []
+    out.reserve(w * h * 4)
+    while at + 2 < bytes.count {
+        out.add(bytes.get(at))
+        out.add(bytes.get(at + 1))
+        out.add(bytes.get(at + 2))
+        out.add(u8(255))
+        at += 3
+    }
+    return out
+}
+
+// The window titled `title` in sway's tree.
+fun findView(node: json.JsonValue, title: String): json.JsonValue? {
+    let name = node.get("name")
+    if name == json.JsonValue.Str(title) and node.get("pid") != null {
+        return node
+    }
+    for key in ["nodes", "floating_nodes"] {
+        let kids = node.get(key) ?? continue
+        var i = 0
+        while true {
+            let kid = kids.at(i) ?? break
+            let found = findView(kid, title)
+            if found != null {
+                return found
+            }
+            i += 1
+        }
+    }
+    return null
+}
+
+fun intOf(v: json.JsonValue?): Int = match v {
+    json.JsonValue.Integer(n) -> n
+    else -> 0
+}
+
+@Serial
+test "on Wayland, frames presented through a Vulkan swapchain reach the compositor" {
+    let shown = Clicks()
+    let app = openWindow("gpu wayland", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer (build with --features uivulkan, with a Vulkan device): test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.gpu = g
+    app.present(true)
+    assert(g.presentedDirect == 1)
+    // Asked again with nothing changed: nothing drawn, submitted or
+    // presented; the compositor keeps showing the last frame.
+    let submitted = g.submissions
+    app.present(true)
+    assert(g.presentedDirect == 1)
+    assert(g.submissions == submitted)
+    // What sway shows of the window is the GPU's frame.
+    let first = compositorShot("gpu wayland")
+    if first == null {
+        print("no sway screencopy here: the compositor's pixels are not checked")
+    } else {
+        let drawn = app.window.drawn().rgba()
+        assert(until(app) {
+            let seen = compositorShot("gpu wayland") ?? []
+            seen.count == drawn.count and nearly(seen, drawn)
+        })
+        // Exactly the GPU's pixels: no frame of the CPU's reached it.
+        let gpuFrame = (g.frame(app.window, app.scale) ?? fail("no GPU frame")).rgba()
+        assert(gpuFrame != drawn)
+        assert(compositorShot("gpu wayland") == gpuFrame)
+    }
+    app.close()
+}
+
+@Serial
+test "after a change only the damaged box is sent, and the screen still matches" {
+    let shown = Clicks()
+    let app = openWindow("damage", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    // The reference rasterizer's damage, sent to the X server (the GPU's
+    // is checked in ui/vulkan).
+    onCpu(app)
+    app.pump()
+    let before = app.window.partialFrames
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    // The change is put on the screen at the next frame's slot.
+    assert(until(app) { app.window.partialFrames > before })
+    let seen = app.screenshot()
+    // The frame kept, which ui/core checks against whole frames.
+    let whole = app.window.drawn().rgba()
+    assert(seen.count == whole.count)
+    var differ = 0
+    var i = 0
+    while i < seen.count {
+        if seen[i] != whole[i] and i % 4 != 3 {
+            differ += 1
+        }
+        i += 1
+    }
     assert(differ == 0)
+    app.close()
+}
+
+@Serial
+test "on a high-density screen the window has twice the pixels, and clicks land in dp" {
+    let shown = Clicks()
+    let app = openWindow("hidpi", 400, 300, scale = 2, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    app.pump()
+    assert(app.window.width == 400)
+    let seen = app.screenshot()
+    let drawn = app.window.drawn(2).rgba()
+    assert(seen.count == 800 * 600 * 4)
+    assert(seen.count == drawn.count)
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2) * 2), Int((b.y + b.h / 2) * 2))
+    assert(until(app) { shown.n == 1 })
+    d.close()
     app.close()
 }
 
 @Serial
 test "copy and paste go through the X clipboard, to and from other programs" {
     let shown = Clicks()
-    let app = openWindow("clipboard", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("clipboard", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -106,6 +387,8 @@ test "copy and paste go through the X clipboard, to and from other programs" {
     d.control(0x76)
     assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from xclip" })
     d.type("x")
+    // Select everything, then copy it.
+    d.control(0x61)
     d.control(0x63)
     assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from xclipx" })
     app.pump()
@@ -118,4 +401,852 @@ test "copy and paste go through the X clipboard, to and from other programs" {
     assert(out.stdout == "from xclipx")
     d.close()
     app.close()
+}
+
+@Serial
+test "on a Wayland compositor the window maps and shows what the renderer drew" {
+    let shown = Clicks()
+    let app = openWindow("wayland", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    assert(until(app) { app.presented > 0 })
+    let seen = app.screenshot()
+    let drawn = app.window.drawn().rgba()
+    // 400 by 300 unless the compositor tiles windows (sway gives the
+    // window the whole screen): the size the window was configured to.
+    assert(seen.count == drawn.count and seen.count > 0)
+    // On the GPU (the default) within its rounding.
+    if app.renderer == "vulkan" {
+        assert(nearly(seen, drawn))
+    } else {
+        var differ = 0
+        var i = 0
+        while i < seen.count {
+            if seen[i] != drawn[i] and i % 4 != 3 {
+                differ += 1
+            }
+            i += 1
+        }
+        assert(differ == 0)
+    }
+    // A change is drawn and given to the compositor again.
+    let before = app.presented
+    shown.n = 0
+    let screen = Screen(app.window)
+    screen.find(byText("Clicked 0")).click()
+    assert(until(app) { app.presented > before })
+    assert(screen.find(byText("Clicked 1")).all().count == 1)
+    // On the CPU only the box the click changed went to the compositor,
+    // and what it shows (on sway) is still the whole frame.
+    if app.renderer == "cpu" {
+        assert((app.wl?.damagedFrames ?? 0) > 0)
+        if compositorShot("wayland") != null {
+            let drawn = app.window.drawn().rgba()
+            assert(until(app) { compositorShot("wayland") == drawn })
+        }
+    }
+    app.close()
+    assert(not app.open)
+}
+
+// The arguments of a Wayland event, as libwayland hands them over.
+fun wlArgs(values: List<Int>): Ptr<u8> = unsafe {
+    let p = calloc(u64(values.count + 1), 8) ?? fail("out of memory")
+    for i in 0..<values.count {
+        p.offset(i * 8).cast<i32>().write(i32(values[i]))
+    }
+    p
+}
+
+@Serial
+test "Wayland pointer and key events reach the window as a person's input" {
+    let shown = Clicks()
+    let app = openWindow("wayland input", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    let screen = Screen(app.window)
+    // Motion (x and y in 24.8 fixed point), then the left button.
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    let x = Int((b.x + b.w / 2).floor()) * 256
+    let y = Int((b.y + b.h / 2).floor()) * 256
+    way.pointerEvent(2, wlArgs([0, x, y]))
+    way.pointerEvent(3, wlArgs([1, 0, 0x110, 1]))
+    way.pointerEvent(3, wlArgs([2, 0, 0x110, 0]))
+    assert(until(app) { shown.n == 1 })
+    // Keys go through the compositor's keymap, when its seat has one.
+    if way.xkbState == null {
+        print("no keyboard on this seat: key test skipped")
+        app.close()
+        return Ok(())
+    }
+    let f = screen.find(byLabel("Name")).first() ?? fail("no field")
+    f.focus()
+    // Evdev's KEY_A is 30, KEY_D 32.
+    for code in [30, 32, 30] {
+        way.keyboardEvent(3, wlArgs([0, 0, code, 1]))
+        way.keyboardEvent(3, wlArgs([0, 0, code, 0]))
+    }
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "ada" })
+    app.close()
+}
+
+shared class Finished(var done: Bool = false) {
+    pub fun set() {
+        done = true
+    }
+
+    pub fun get(): Bool = done
+}
+
+// What a screen reader does, through the desktop's own client library
+// (pyatspi over libatspi): find the application, walk its elements, then
+// press the button.
+const READER: String = """
+import pyatspi, sys
+desktop = pyatspi.Registry.getDesktop(0)
+app = None
+for i in range(desktop.childCount):
+    a = desktop.getChildAtIndex(i)
+    if a is not None and a.name == "a11y":
+        app = a
+if app is None:
+    print("no application")
+    sys.exit(1)
+def walk(node, depth):
+    print("  " * depth + node.getRoleName() + " " + repr(node.name))
+    for i in range(node.childCount):
+        walk(node.getChildAtIndex(i), depth + 1)
+walk(app, 0)
+button = pyatspi.findDescendant(app, lambda n: n.getRole() == pyatspi.ROLE_PUSH_BUTTON)
+states = button.getState()
+print("focusable", states.contains(pyatspi.STATE_FOCUSABLE))
+print("action", button.queryAction().getName(0))
+c = button.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+print("sized", c.width > 0 and c.height > 0)
+button.queryAction().doAction(0)
+"""
+
+// A Python with pyatspi, the client library screen readers use.
+fun pyatspiPython(): String? {
+    for p in ["python3", "python3.12", "python3.13", "python3.11"] {
+        let r = os.run(p, ["-c", "import pyatspi"], timeout = 10s).ok()
+        if r != null and r.status == 0 {
+            return p
+        }
+    }
+    return null
+}
+
+@Serial
+test "a screen reader finds the window's elements through AT-SPI and presses the button" {
+    let python = pyatspiPython()
+    let registry = "/usr/libexec/at-spi2-registryd"
+    if python == null or not fs.exists(registry) or os.env("DISPLAY") == null {
+        print("no AT-SPI registry or pyatspi: accessibility test skipped")
+        return Ok(())
+    }
+    // A bus of its own for the test, with the registry on it.
+    let bus = os.run("dbus-daemon", ["--session", "--fork", "--print-address=1", "--print-pid=1"], timeout = 10s).ok()
+    if bus == null or bus.status != 0 {
+        print("no dbus-daemon: accessibility test skipped")
+        return Ok(())
+    }
+    let lines = bus.stdout.trim().split("\n")
+    let address = lines[0].trim()
+    let pid = lines[1].trim()
+    test.env.set("AT_SPI_BUS_ADDRESS", address)
+    let reg = os.start(registry, [], stdout = os.Stdio.Null, stderr = os.Stdio.Null)?
+    sleep(500ms)
+    let shown = Clicks()
+    let app = openWindow("a11y", 400, 300, backend = Backend.X11) { Counter(shown) }?
+    let finished = Finished()
+    let reader = async {
+        let out = os.run(python, ["-c", READER], timeout = 30s)
+        finished.set()
+        out
+    }
+    var turns = 0
+    while not finished.get() and turns < 3000 {
+        app.pump()
+        sleep(5ms)
+        turns += 1
+    }
+    let out = (await reader)?
+    print(out.stdout)
+    printError(out.stderr)
+    assert(out.status == 0)
+    assert(out.stdout.contains("frame 'a11y'"))
+    assert(out.stdout.contains("push button 'Clicked 0'"))
+    assert(out.stdout.contains("text 'Name'") or out.stdout.contains("entry 'Name'"))
+    assert(out.stdout.contains("focusable True"))
+    assert(out.stdout.contains("action click"))
+    assert(out.stdout.contains("sized True"))
+    assert(until(app) { shown.n == 1 })
+    app.close()
+    _ = reg.kill()
+    os.run("kill", [pid]).ok()
+}
+
+test "a touch screen without a mouse makes the device facts touch, with larger targets" {
+    let w = Window("facts", { Counter(Clicks()) })
+    w.width = 360
+    w.height = 640
+    let touch = facts(w, Pointers(true, false))
+    assert(touch.touch)
+    assert(not touch.hover)
+    assert(touch.minTarget == 48)
+    assert(touch.width == 360 and touch.height == 640)
+    // A laptop with a touch screen and a touchpad keeps the mouse's facts.
+    let both = facts(w, Pointers(true, true))
+    assert(not both.touch)
+    assert(both.hover)
+    assert(facts(w, Pointers(false, true)).minTarget == 24)
+    assert(both.textScale == textScaleOf())
+}
+
+@Serial
+test "the X window reports its pointers and text size as device facts" {
+    let app = openWindow("device", 400, 300, backend = Backend.X11) { Counter(Clicks()) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = app.window.deviceFacts
+    // Xvfb has a mouse and no touch screen.
+    assert(d.pointer == PointerKind.Mouse)
+    assert(d.hover)
+    assert(d.width == 400 and d.height == 300)
+    assert(d.textScale == textScaleOf())
+    assert(pointersOf(app.display).mouse)
+    app.close()
+}
+
+@View
+fun Sliding(open: State<Bool>) {
+    let w = animate(if open.value then f32(280) else f32(0), Motion.Tween(3s, Easing.Linear))
+    Box(modifier = Modifier.width(Dp(w)) + Modifier.height(Dp(40)) + Modifier.background(Color(30, 90, 200, 255))) {}
+}
+
+@Serial
+test "while an animation runs, frames come on the display's grid, not as fast as the loop spins" {
+    var cell: State<Bool>? = null
+    let app = openWindow("pacing", 300, 100, backend = Backend.X11) {
+        let open = state(false)
+        cell = open
+        Sliding(open)
+    }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    (cell ?? fail("no state")).value = true
+    let before = app.presented
+    assert(app.runFor(1s))
+    let frames = app.presented - before
+    print("frames in a second: $frames at ${app.pacer.interval}")
+    // 60 a second, give or take the machine's load.
+    assert(frames >= 40 and frames <= 64)
+    assert(app.window.moving)
+    app.close()
+}
+
+@Serial
+test "a still window puts no frame on the screen" {
+    let app = openWindow("still", 300, 100, backend = Backend.X11) { Text("still") }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    assert(app.runFor(200ms))
+    let before = app.presented
+    assert(app.runFor(1s))
+    assert(app.presented == before)
+    assert(not app.window.moving)
+    app.close()
+}
+
+@Serial
+test "a still window sleeps on its display connection and wakes as soon as input comes" {
+    let shown = Clicks()
+    let app = openWindow("sleeping", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    assert(app.runFor(200ms))
+    // A still window wakes about every 50 ms, not every 4 ms.
+    let before = app.wakes
+    assert(app.runFor(1s))
+    let wakes = app.wakes - before
+    print("wakes in a second: $wakes")
+    assert(wakes <= 40)
+    // A click wakes it at once, though it was ready to wait a second.
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    let start = Instant.now()
+    app.waitForInput(1s)
+    let waited = Instant.now() - start
+    print("woke after $waited")
+    assert(waited < 500ms)
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    app.close()
+}
+
+// Pumps the window and a drag source until `done` holds.
+fun dragUntil(app: AppWindow, src: DragSource, done: () -> Bool): Bool {
+    for _ in 0..<200 {
+        app.pump()
+        src.pump()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+@View
+fun Desk(log: Clicks, got: Clicks, drops: Got) {
+    Column {
+        ContextMenu(menu = {
+            MenuItem("Rename") { log.n += 1 }
+            MenuItem("Delete") { log.n += 10 }
+        }) {
+            Button("report.txt") { got.n += 1 }
+        }
+        let take = Modifier.onDrop { d -> drops.text = "${d.files.join(",")}|${d.text}" }
+        Column(modifier = Modifier.width(Dp(300)) + Modifier.height(Dp(120)) + Modifier.label("Inbox") + take) {
+            Text("Drop files here")
+        }
+    }
+}
+
+@Serial
+test "a secondary click through the X server opens the context menu, and the Menu key too" {
+    let log = Clicks()
+    let app = openWindow("menus", 400, 300, backend = Backend.X11) { Desk(log, Clicks(), Got()) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    d.rightClick(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    let item = screen.find(byLabel("Delete")).first()?.bounds ?? fail("no item")
+    d.click(Int((item.x + item.w / 2).floor()), Int((item.y + item.h / 2).floor()))
+    assert(until(app) { log.n == 10 })
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().isEmpty })
+    // From the keyboard: the Menu key on the focused button, Enter on the
+    // first item.
+    d.key(0xff67)
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    d.key(0xff0d)
+    assert(until(app) { log.n == 11 })
+    d.close()
+    app.close()
+}
+
+@Serial
+test "files dragged from another application over XDND reach the element that takes them" {
+    let drops = Got()
+    let app = openWindow("drops", 400, 300, backend = Backend.X11) { Desk(Clicks(), Clicks(), drops) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let screen = Screen(app.window)
+    let inbox = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    let x = Int((inbox.x + inbox.w / 2).floor())
+    let y = Int((inbox.y + inbox.h / 2).floor())
+    let src = dragFiles(["/tmp/a report.txt", "/tmp/café.png"]) ?? fail("no source")
+    // Over the button the window refuses; over the inbox it takes it.
+    let b = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    src.enter(app.id, Int(b.x + 4), Int(b.y + 4))
+    assert(dragUntil(app, src) { src.statuses == 1 })
+    assert(not src.accepted)
+    src.moveTo(x, y)
+    assert(dragUntil(app, src) { src.statuses == 2 })
+    assert(src.accepted)
+    src.drop()
+    assert(dragUntil(app, src) { src.finished })
+    assert(src.taken)
+    assert(drops.text == "/tmp/a report.txt,/tmp/café.png|")
+    src.close()
+    // Text, and a drop where nothing takes it.
+    let text = dragText("hello ✓") ?? fail("no source")
+    text.enter(app.id, x, y)
+    assert(dragUntil(app, text) { text.statuses == 1 })
+    text.drop()
+    assert(dragUntil(app, text) { text.finished })
+    assert(drops.text == "|hello ✓")
+    text.close()
+    let lost = dragText("lost") ?? fail("no source")
+    lost.enter(app.id, Int(b.x + 4), Int(b.y + 4))
+    assert(dragUntil(app, lost) { lost.statuses == 1 })
+    lost.drop()
+    assert(dragUntil(app, lost) { lost.finished })
+    assert(not lost.taken)
+    assert(drops.text == "|hello ✓")
+    lost.close()
+    app.close()
+}
+
+// A desktop portal's FileChooser that answers at once (python with Gio):
+// it notes each call in the file named by its first argument, then sends
+// the `Response` signal with the files of its second argument (none: the
+// person cancelled).
+const PORTAL: String = """
+import sys
+from gi.repository import Gio, GLib
+log, answer = sys.argv[1], sys.argv[2]
+XML = ('<node><interface name="org.freedesktop.portal.FileChooser">'
+    '<method name="OpenFile"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>'
+    '<method name="SaveFile"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>'
+    '</interface></node>')
+info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+def note(line):
+    with open(log, "a") as f:
+        f.write(line + chr(10))
+def call(conn, sender, path, iface, method, params, inv):
+    parent, title, opts = params.unpack()
+    token = opts.get("handle_token", "t")
+    handle = "/org/freedesktop/portal/desktop/request/%s/%s" % (sender[1:].replace(".", "_"), token)
+    filters = ";".join(n + "=" + ",".join(p for _, p in pats) for n, pats in opts.get("filters", []))
+    note("%s|%s|%s|%s|%s|%s" % (method, parent.split(":")[0], title, opts.get("multiple", False), opts.get("current_name", ""), filters))
+    inv.return_value(GLib.Variant("(o)", (handle,)))
+    uris = [u for u in answer.split(",") if u]
+    conn.emit_signal(sender, handle, "org.freedesktop.portal.Request", "Response",
+        GLib.Variant("(ua{sv})", (0 if uris else 1, {"uris": GLib.Variant("as", uris)})))
+def bus(conn, name):
+    conn.register_object("/org/freedesktop/portal/desktop", info, call, None, None)
+Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.portal.Desktop", 0, bus, lambda c, n: note("ready"), None)
+GLib.MainLoop().run()
+"""
+
+// A Python with Gio, to play the portal.
+fun gioPython(): String? {
+    for p in ["python3", "python3.12", "python3.13", "python3.11"] {
+        let r = os.run(p, ["-c", "from gi.repository import Gio"], timeout = 10s).ok()
+        if r != null and r.status == 0 {
+            return p
+        }
+    }
+    return null
+}
+
+@View
+fun Opener(got: Got) {
+    Column {
+        Button("Open") {
+            got.text = chooseFiles(title = "Pick notes", filters = [FileFilter("Text", ["*.txt", "*.md"])]).join(",")
+        }
+        Button("Save") {
+            got.text = chooseSaveFile(title = "Save notes", name = "notes.txt") ?? "cancelled"
+        }
+    }
+}
+
+// Starts the portal and waits until it owns its name.
+fun startPortal(python: String, address: String, log: String, answer: String): os.Process? {
+    let before = (fs.readText(log).ok() ?? "").split("ready").count
+    let p = os.start(
+        python,
+        ["-c", PORTAL, log, answer],
+        env = ["DBUS_SESSION_BUS_ADDRESS": address],
+        stdout = os.Stdio.Null,
+        stderr = os.Stdio.Null,
+    ).ok() ?? return null
+    for _ in 0..<500 {
+        if (fs.readText(log).ok() ?? "").split("ready").count > before {
+            return p
+        }
+        sleep(10ms)
+    }
+    return null
+}
+
+@Serial
+test "file dialogs go through the desktop portal: files chosen, and a cancel" {
+    let python = gioPython()
+    if python == null or os.env("DISPLAY") == null {
+        print("no python with Gio or no X display: portal test skipped")
+        return Ok(())
+    }
+    let bus = os.run("dbus-daemon", ["--session", "--fork", "--print-address=1", "--print-pid=1"], timeout = 10s).ok()
+    if bus == null or bus.status != 0 {
+        print("no dbus-daemon: portal test skipped")
+        return Ok(())
+    }
+    let lines = bus.stdout.trim().split("\n")
+    let address = lines[0].trim()
+    let pid = lines[1].trim()
+    test.env.set("DBUS_SESSION_BUS_ADDRESS", address)
+    let log = "/tmp/dovy-portal-$pid.log"
+    let portal = startPortal(python, address, log, "file:///home/ada/a%20note.txt,file:///home/ada/b.md") ?? fail("the portal did not start")
+    let got = Got()
+    let app = openWindow("portal", 400, 300, backend = Backend.X11) { Opener(got) }?
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Open")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { got.text != "" })
+    assert(got.text == "/home/ada/a note.txt,/home/ada/b.md")
+    _ = portal.kill()
+    // Now the person cancels.
+    let cancel = startPortal(python, address, log, "") ?? fail("the portal did not start")
+    let s = screen.find(byText("Save")).first()?.bounds ?? fail("no button")
+    d.click(Int((s.x + s.w / 2).floor()), Int((s.y + s.h / 2).floor()))
+    assert(until(app) { got.text == "cancelled" })
+    let calls = (fs.readText(log).ok() ?? "").split("\n").filter { it.contains("|") }
+    assert(calls == ["OpenFile|x11|Pick notes|True||Text=*.txt,*.md", "SaveFile|x11|Save notes|False|notes.txt|"])
+    d.close()
+    app.close()
+    _ = cancel.kill()
+    os.run("kill", [pid]).ok()
+    _ = fs.remove(log)
+}
+
+// Event arguments with an object in the last place, as libwayland gives
+// `wl_data_device.enter`: four 32-bit values, then the offer.
+fun wlArgsWith(values: List<Int>, last: Ptr<u8>): Ptr<u8> = unsafe {
+    var all = values
+    all.add(0)
+    let p = wlArgs(all)
+    p.offset(values.count * 8).cast<Ptr<u8>?>().write(last)
+    p
+}
+
+@Serial
+test "on Wayland, files dropped from another program reach the window as paths" {
+    let log = Clicks()
+    let got = Clicks()
+    let drops = Got()
+    let app = openWindow("wayland drops", 400, 300, backend = Backend.Wayland) { Desk(log, got, drops) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    if way.dataDevice == null {
+        // Headless Weston has no seat; Weston on X11 has one.
+        print("no seat on this compositor: drop test skipped")
+        app.close()
+        return Ok(())
+    }
+    // A real offer, made by a source the window owns, through the
+    // selection the compositor hands to the focused window.
+    way.offerSelection("file:///tmp/a%20b.txt\r\nfile:///tmp/c.txt\r\n", ["text/uri-list"], 1)
+    // An earlier test's selection may come first: wait for this one.
+    let offered = until(app) { offersType(way, "text/uri-list") }
+    if not offered {
+        print("the compositor gave no keyboard focus: drop test skipped")
+        app.close()
+        return Ok(())
+    }
+    let offer = way.selectionOffer ?? fail("no offer")
+    assert((way.offerTypes[offer.address] ?? []).contains("text/uri-list"))
+    // The drag the compositor would send over the inbox: enter, motion,
+    // drop; the data comes through the offer's pipe.
+    let screen = Screen(app.window)
+    let b = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    let x = Int((b.x + b.w / 2).floor()) * 256
+    let y = Int((b.y + b.h / 2).floor()) * 256
+    way.dataDeviceEvent(1, wlArgsWith([7, 0, x, y], offer))
+    way.dataDeviceEvent(3, wlArgs([0, x, y]))
+    way.dataDeviceEvent(4, wlArgs([]))
+    assert(until(app) { drops.text != "" })
+    assert(drops.text == "/tmp/a b.txt,/tmp/c.txt|")
+    app.close()
+}
+
+@Serial
+test "on Wayland, copy puts the text on the seat's selection and paste reads it back through a pipe" {
+    let shown = Clicks()
+    let app = openWindow("wayland clipboard", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    if way.dataDevice == null {
+        print("no seat on this compositor: clipboard test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.window.clipboard.write("héllo, Wayland")
+    let offered = until(app) { offersType(way, "text/plain;charset=utf-8") }
+    if not offered {
+        print("the compositor gave no keyboard focus: clipboard test skipped")
+        app.close()
+        return Ok(())
+    }
+    assert(app.window.clipboard.read() == "héllo, Wayland")
+    // The same text through the offer and its pipe, as from another
+    // program. Weston's clipboard keeps a copy of each selection, read
+    // from the window's source, and answers from it once it has it.
+    assert(until(app) { way.readSelection() == "héllo, Wayland" })
+    app.close()
+}
+
+// Whether the selection's offer lists `type`.
+fun offersType(way: Wayland, type: String): Bool {
+    let offer = way.selectionOffer ?? return false
+    return (way.offerTypes[offer.address] ?? []).contains(type)
+}
+
+// An input method, as IBus or an on-screen keyboard is one on a wlroots
+// compositor: a second client of the compositor speaking input-method-v2,
+// whose text the compositor hands to the window's text input.
+class ImClient {
+    var display: Ptr<u8>? = null
+    var registry: Ptr<u8>? = null
+    var method: Ptr<u8>? = null
+    var names: Map<String, u32> = [:]
+    var active: Bool = false
+    var dones: Int = 0
+    var methodIface: Ptr<u8>? = null
+
+    // Every event waiting, read and handled.
+    fun roundtrip() {
+        currentIm.with(self) {
+            unsafe {
+                wl_display_roundtrip(display)
+            }
+        }
+    }
+
+    fun preedit(text: String) {
+        unsafe {
+            wl_proxy_marshal_flags(method, 1, null, 1, 0, text.toC(), i32(text.byteCount), i32(text.byteCount))
+        }
+    }
+
+    fun commitString(text: String) {
+        unsafe {
+            wl_proxy_marshal_flags(method, 0, null, 1, 0, text.toC())
+        }
+    }
+
+    // Applies the requests sent since the last commit.
+    fun commit() {
+        unsafe {
+            wl_proxy_marshal_flags(method, 3, null, 1, 0, u32(dones))
+            wl_display_flush(display)
+        }
+    }
+
+    fun close() {
+        unsafe {
+            if method != null {
+                wl_proxy_marshal_flags(method, 6, null, 1, WL_MARSHAL_FLAG_DESTROY)
+            }
+            wl_display_roundtrip(display)
+            wl_display_disconnect(display)
+        }
+    }
+}
+
+lazy let currentIm = ContextKey<ImClient>()
+
+fun imDispatch(impl: Ptr<u8>?, proxy: Ptr<u8>?, opcode: u32, message: Ptr<u8>?, args: Ptr<u8>?): c.Int {
+    let im = currentIm.get() ?? return 0
+    let p = proxy ?? return 0
+    let a = args ?? return 0
+    if im.registry != null and p.address == (im.registry?.address ?? 0) {
+        if opcode == 0 {
+            im.names[argString(a, 1)] = argU32(a, 0)
+        }
+    } else if opcode == 0 {
+        im.active = true
+    } else if opcode == 1 {
+        im.active = false
+    } else if opcode == 5 {
+        im.dones += 1
+    }
+    return 0
+}
+
+// Connects an input method to the compositor, or null when it has no
+// input-method-v2 (Weston has only the older protocols).
+fun connectInputMethod(): ImClient? {
+    let im = ImClient()
+    unsafe {
+        im.display = wl_display_connect(null)
+        if im.display == null {
+            return null
+        }
+        im.registry = wl_proxy_marshal_flags(im.display, 1, coreInterface("registry"), 1, 0, NULL)
+        wl_proxy_add_dispatcher(im.registry, imDispatch, null, null)
+    }
+    im.roundtrip()
+    let seatName = im.names["wl_seat"]
+    let managerName = im.names["zwp_input_method_manager_v2"]
+    if seatName == null or managerName == null {
+        unsafe {
+            wl_display_disconnect(im.display)
+        }
+        return null
+    }
+    unsafe {
+        let nulls = calloc(16, 8) ?? fail("out of memory")
+        let manager = iface("zwp_input_method_manager_v2", 1, [("get_input_method", "on"), ("destroy", "")], [], nulls)
+        let method = iface(
+            "zwp_input_method_v2",
+            1,
+            [
+                ("commit_string", "s"),
+                ("set_preedit_string", "sii"),
+                ("delete_surrounding_text", "uu"),
+                ("commit", "u"),
+                ("get_input_popup_surface", "no"),
+                ("grab_keyboard", "n"),
+                ("destroy", ""),
+            ],
+            [
+                ("activate", ""),
+                ("deactivate", ""),
+                ("surrounding_text", "suu"),
+                ("text_change_cause", "u"),
+                ("content_type", "uu"),
+                ("done", ""),
+                ("unavailable", ""),
+            ],
+            nulls,
+        )
+        let seat = wl_proxy_marshal_flags(im.registry, 0, coreInterface("seat"), 1, 0, seatName, "wl_seat".toC(), u32(1), NULL)
+        let mgr = wl_proxy_marshal_flags(im.registry, 0, manager, 1, 0, managerName, "zwp_input_method_manager_v2".toC(), u32(1), NULL)
+        im.method = wl_proxy_marshal_flags(mgr, 0, method, 1, 0, seat, NULL)
+        wl_proxy_add_dispatcher(im.method, imDispatch, null, null)
+    }
+    im.roundtrip()
+    return im
+}
+
+// Event arguments holding one string, as libwayland gives
+// `preedit_string` and `commit_string`.
+fun cString(text: String): Ptr<u8> = unsafe {
+    wlArgsWith([], strdup(text.toC()) ?? fail("out of memory"))
+}
+
+// Pumps the window and the input method until `done` holds.
+fun untilBoth(app: AppWindow, im: ImClient, done: () -> Bool): Bool {
+    for _ in 0..<200 {
+        app.pump()
+        im.roundtrip()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+@Serial
+test "on Wayland, an input method composes text in the focused field and commits it" {
+    let shown = Clicks()
+    let app = openWindow("wayland input method", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    // What the window does with text-input-v3's events, on any compositor.
+    let screen = Screen(app.window)
+    let f = screen.find(byLabel("Name")).first() ?? fail("no field")
+    f.focus()
+    way.textInputEvent(2, cString("ka"))
+    way.textInputEvent(5, wlArgs([1]))
+    assert(way.textState.shown == "ka")
+    way.textInputEvent(3, cString("か"))
+    way.textInputEvent(5, wlArgs([2]))
+    assert(way.textState.shown == "")
+    assert(screen.find(byLabel("Name")).first()?.text == "か")
+    // A real input method, where the compositor has one to talk to.
+    if way.textInput == null {
+        print("no text-input-v3 on this compositor: input method test skipped")
+        app.close()
+        return Ok(())
+    }
+    let im = connectInputMethod()
+    if im == null {
+        print("no input-method-v2 on this compositor: input method test skipped")
+        app.close()
+        return Ok(())
+    }
+    // The field focused with the window's text focus enables the text
+    // input, and the compositor activates the input method.
+    let activated = untilBoth(app, im) { im.active }
+    if not activated {
+        print("the compositor gave no text focus: input method test skipped")
+        im.close()
+        app.close()
+        return Ok(())
+    }
+    assert(way.textState.enabled)
+    im.preedit("ni")
+    im.commit()
+    assert(untilBoth(app, im) { way.textState.shown == "ni" })
+    im.commitString("你")
+    im.preedit("")
+    im.commit()
+    assert(untilBoth(app, im) { screen.find(byLabel("Name")).first()?.text == "か你" })
+    assert(way.textState.shown == "")
+    // Focus leaving the field disables the text input: the input method
+    // is deactivated.
+    screen.find(byText("Clicked 0")).first()?.focus()
+    assert(untilBoth(app, im) { not im.active })
+    assert(not way.textState.enabled)
+    im.close()
+    app.close()
+}
+
+test "the first frame is on the screen before the GPU renderer opens; it opens at the next pump and draws the frames after it" {
+    test.env.set("DOVY_UI_RENDERER", "vulkan")
+    let shown = Clicks()
+    let app = openWindow("first", 400, 300, scale = 1, backend = Backend.X11) { Counter(shown) }?
+    // Drawn by the reference rasterizer, before any GPU work.
+    assert(app.presented == 1)
+    assert(app.gpu == null)
+    app.pump()
+    if app.gpu == null {
+        print("no GPU renderer here: the window stays on the CPU")
+        app.close()
+        return Ok(())
+    }
+    assert(app.renderer == "vulkan")
+    Screen(app.window).find(byText("Clicked 0")).click()
+    assert(until(app) { (app.gpu?.frames ?? 0) > 0 })
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    app.close()
+}
+
+test "unasked, the GPU renderer is used where the machine has a GPU: a DRM render node or NVIDIA's device" {
+    let dir = "/tmp/dovy-gpu-nodes-${Instant.now().nanos}"
+    fs.createDir(dir, parents = true).ok() ?? fail("no directory")
+    test.env.set("DOVY_UI_GPU_NODES", dir)
+    // A card node alone (a display without rendering) is no GPU to draw with.
+    fs.writeText("$dir/card0", "").ok() ?? fail("cannot write")
+    assert(not gpuAsked())
+    fs.writeText("$dir/renderD128", "").ok() ?? fail("cannot write")
+    assert(gpuAsked())
+    test.env.set("DOVY_UI_RENDERER", "cpu")
+    assert(not gpuAsked())
+    test.env.set("DOVY_UI_GPU_NODES", "$dir/none")
+    test.env.set("DOVY_UI_RENDERER", "vulkan")
+    assert(gpuAsked())
+    let _ = fs.removeAll(dir)
 }

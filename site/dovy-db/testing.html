@@ -15,7 +15,12 @@
 <meta property="og:description" content="A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass. Every scenario is a workload of db/stress (the package dovydb_stress), run by…">
 <meta property="og:url" content="https://dovy.cc/dovy-db/testing.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -87,6 +92,7 @@
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="operations.html">Operations</a></li>
@@ -104,12 +110,13 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Testing</h1>
 <p class="hero-lead">A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass. Every scenario is a workload of <code>db/stress</code> (the package <code>dovydb_stress</code>), run by its tests on every change and run long and at scale before a release. The unit tests of each package (<code>db/core</code>, <code>db/sql</code>, <code>db/server</code>, <code>db/replica</code>, <code>db/cluster</code>) come first; this page is about the load, fault and isolation runs above them.</p>
 </header>
@@ -199,10 +206,11 @@
 <tr><td>Crash at every byte of the log, torn and damaged files, flipped bits</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>db/core</code> tests</td></tr>
 <tr><td>Lost, delayed, duplicated and reordered messages, torn disk writes, replayed from a seed</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td><code>db/replica</code>, <code>db/cluster</code> simulations</td></tr>
 </table></div>
-<p>Not covered yet, and planned:</p>
+<p>Long runs:</p>
 <ul>
-<li>Rolling upgrades with nodes of two versions in one cluster. This needs two releases; until then every build must open a database written by an earlier one (the upgrade test).</li>
-<li>Soak runs of a day or more. A 300-round run (12 minutes, 52,879 operations, ORM clients, clocks 2 s apart) passes every check. It also shows resident memory growing with the work done: about 30 KB per transaction, all of it live objects in the allocator's small blocks. It grows faster with node restarts than with partitions or no faults. Stopped nodes are freed: their databases, Raft groups and logs are no longer counted. Part of the growth was each range's Raft log, which kept its last 10,000 entries in memory whatever their size: it is now bounded by size as well (4 MB of entries per range, <code>keepBytes</code>). Part was the runtime's cycle collector, whose per-fiber buffer of candidates held up to 10,000 dead objects in every long-lived fiber: it now drops dead and retaken candidates every 1,024. What holds the rest, shared byte strings of keys and values, is the open item. Open files stay flat. <code>chaos --faults none|restarts|partitions</code> runs one kind of fault at a time, and each progress line gives the small-block megabytes beside the resident ones.</li>
+<li><strong>Rolling upgrade across releases</strong> (<code>db/stress/rolling_upgrade.py</code>, nodes built from <code>db/stress/upgrade-node</code>): a three-node cluster of 0.2.0 serves a bank workload over the PostgreSQL protocol while its nodes are replaced one at a time by the current build, then back to 0.2.0, with nodes of both releases serving together at each step. On 2026-12-17: 30,187 acknowledged transactions (4,501 refused attempts retried), every node's total right, no acknowledged transaction missing from the ledger.</li>
+<li><strong>Soak</strong> (<code>chaos --rounds 1500 --seed 11</code>, the default mix of faults): 74 minutes, 147,151 transactions through 748 crashes with restarts, 746 partitions, 3 joins and 3 nodes lost for good; it passes every check. Memory grows with the first hour of work and then levels off: 56 MB of small-block pages at round 100, 220 MB at 500, 524 MB at 1,000, 724 MB at 1,460, 728 MB at 1,480 (1.5 GB resident for the whole cluster of up to six nodes in one process). The first hour is the transaction records a cluster keeps (<code>keepRecords</code>, an hour by default), the memtables and block caches filling, and each range's Raft log (bounded at 4 MB, <code>keepBytes</code>). Open files stay flat. Before 2026-12-18 the same run took four to five times the pages: a worker thread that freed more blocks than it allocated kept them on its own lists while the others took new pages; the runtime now hands such a surplus back (10.4 of the specification). Stopped nodes are freed, and the leak check at exit (<code>DOVY_CHECK_LEAKS</code>) finds nothing. <code>chaos --faults none|restarts|partitions</code> runs one kind of fault at a time, and each progress line gives the small-block megabytes beside the resident ones.</li>
+<li><strong>Seed sweeps</strong>: the weekly workflow <code>DB seed sweeps</code> (<code>.github/workflows/db-sweeps.yml</code>) runs the hardest 40-round chaos run over eight new seeds and ten new seeds of the long cluster simulation (<code>DOVYDB_SIM_SEEDS=FIRST:COUNT</code>) each week, and prints the command that replays a failing seed.</li>
 </ul>
 <h2 id="results">Results</h2>
 <p>Measured in a 4-core cloud container, release build, on 2026-12-16. Every run below passed every check.</p>
@@ -215,34 +223,8 @@
 <p><img src="../img/dovy-db/stress-long.svg" alt="Long runs on one node: 10 minutes of bank transfers at serializable with 256 clients, 5 minutes of lock storms and of SQL over the wire, 3 minutes of isolation-checked appends" loading="lazy"></p>
 <p>The long runs above also passed with 1,000 SQL connections at serializable (about 30 transactions a second: most are refused with 40001, as they should be, and retried), with 100 kill -9 of the server on small memtables so that kills land in flushes and compactions (74,541 acknowledged operations, nothing lost), and with every edge scenario at 64 clients for a minute each.</p>
 <p>Also passed: list-append with 128 clients for 30 s at each level (3,877, 3,764 and 2,970 transactions a second, no anomaly); lock storms at 36,764 lock operations a second with 64 clients and 14,687 with 256; 25 kills of the server with nothing acknowledged lost and the integrity pass clean after each.</p>
-<h2 id="bugs-these-runs-found">Bugs these runs found</h2>
-<p>Each was fixed with a regression test in the package where it lived:</p>
-<ul>
-<li>A storage transaction dropped while still open, by a caller that returned early on an error, was never ended. The engine kept its writes, its snapshot and its locks for as long as the database ran. A transaction now rolls back when its last reference goes.</li>
-<li>A transaction name reused after a node restarted let an old vote decide a new transaction, losing acknowledged commits: names now carry a nonce drawn at each start.</li>
-<li>A vote was matched to a log entry by its index alone, so a vote for an entry a new leader overwrote counted for the new one: votes carry a fingerprint of the entry.</li>
-<li>The ranges of a lost node were not always copied back: a restarted node was taken for the lost one, and a failed move was never tried again. A repair loop now runs on the coordinator.</li>
-<li>A node that had just joined froze: its Raft service blocked on a full channel while the applier copied a range. The applier now reads from an unbounded backlog.</li>
-<li><code>select ... for update</code> that waited for a lock returned the row as it was before the wait, letting read committed overdraw an account: the row is read again once locked.</li>
-<li>Two sessions opening a table at the same time kept separate row-id counters and overwrote each other's inserts: one table object per schema.</li>
-<li>A lock wait that closed two cycles at once was never refused.</li>
-<li>A node that restarted after missing a range split ran the split's new half from an empty log on its old rows: it could lead that range, serve stale reads and write over rows the others had changed, losing acknowledged commits. A restarted node now runs only the ranges whose bounds it stores, and starts the new half when it applies the split itself.</li>
-<li>Rows inserted while <code>alter table ... set storage</code> rewrote their table were lost: the rewrite read the rows at its snapshot and the writer wrote into the table it replaced. Statements now take PostgreSQL's table locks (AccessShare to read, RowShare to lock rows, RowExclusive to write, Share to create an index, AccessExclusive to rewrite or drop), and a repeatable read or serializable writer whose snapshot is older than a schema change of its table fails with 40001.</li>
-<li>Lock waits were not first come first: a newcomer could take a lock while earlier waiters still waited, so under a hot row one client waited 60 s while the others went ahead. Waiters now queue in order as in PostgreSQL (a holder strengthening its lock goes first), the deadlock detector follows the queue, and the hot-row run fails if any client waits 30 s. The longest wait fell to 0.3 s and the rate went up by 60%.</li>
-<li>The fix above left a gap: a node that had missed a split and then caught up from a copy of the parent range never started the new range, so once another of its replicas was lost the range had no majority and stopped. A node now runs every range it is listed in: one whose state it lacks as a passive member, which votes but never stands for leader, and whose entries wait until it holds the range, by applying the split or by a copy from the range's leader.</li>
-<li>Two transactions updating one row of a column-stored table at read committed: the second, once the first committed, failed with a duplicate key, or wrote over the first with the row as it was before the wait. An update moves a row of a column table to a new id; the old id now points at the new one, and a writer that waited follows it, as PostgreSQL follows a row's update chain. <code>insert ... on conflict do update</code> on a column table changed nothing for the same reason.</li>
-<li>A replica move cut short by a crash, after adding the new replica and before taking the old one out, left the range with one replica too many for ever, and when the extra one was later lost there was no free node to move it to. A move now marks the replica it takes out in the same log entry that adds the new one, the repair loop finishes such moves, and a lost replica that no live node can replace just leaves.</li>
-<li>A range that moved away from a node and later came back to it reopened the node's old Raft log, with the members the range had back then, so the node could ask old members for votes before the leader reached it. A node a range leaves now erases its log of that range, and comes back from an empty one.</li>
-<li>Copying a range to a node (a new replica, or one behind a compacted log) also took the bounds of every range whose id starts with the same digits: the scan for range 1's bounds ran up to <code>Q/g/1\xff</code>, which holds <code>Q/g/1009350453</code>. The receiver dropped or overwrote those ranges' bounds, so a range could lose the writes of a whole span of keys, or keep a leader that could serve nothing. It showed in the 40-round chaos runs as accounts next to each other all short, and as ranges with no reachable leader. A range now takes exactly its own keys. A copy also keeps the rows of the other ranges the node holds.</li>
-<li>A node's view of the ranges, merged from what other nodes told it, could lack a range for a moment after a split. A scan then skipped that range's rows without an error, and a key lookup in it stopped the client. Scans now refresh the view until the ranges meet, else they fail with 40001, and a lookup goes to the nearest range, which answers that the key moved.</li>
-<li>A repair copying a range to a node that had not yet heard of the range (a split moments before) could retry for minutes and hold up every other repair. The node is told the layout first, and a copy gives up after 30 s until the next repair.</li>
-<li>A replica that could not reach its leader when told to copy past a compacted log went on applying later entries to its old state. It now stops serving the range and holds the entries until the copy arrives.</li>
-<li><code>LIKE</code> ignored escape characters and rejected <code>ESCAPE</code>. Every ORM query derived from <code>StartingWith</code> or <code>Containing</code> failed on Dovy-DB. <code>LIKE</code> now takes PostgreSQL's default backslash escape and an <code>ESCAPE</code> clause.</li>
-<li>A failure inside an ORM <code>@Transactional</code> method left its transaction open, so the next call committed the failed call's writes.</li>
-<li>With <code>@History</code>, a save refused for a stale <code>@Version</code> still wrote a version of the row. Histories then held doubles and could end with no open version.</li>
-<li>A full disk was reported as a generic I/O error. It is now PostgreSQL's <code>53100</code> (no space left on device), and commits go through again as soon as there is room.</li>
-<li>After every node of a cluster lost power at once, none could come back, as each waited for a seed that was also down: <code>ClusterConfig(startAlone = true)</code> starts a node anyway and keeps asking its seeds.</li>
-</ul>
+<h2 id="what-the-runs-caught">What the runs caught</h2>
+<p>These runs caught 24 bugs in replication, locking, range splits, recovery and the ORM. Each one is fixed, with a regression test in the package where it lived, so the same runs now pass. The list is kept in the repository's history.</p>
 <h2 id="running-the-tests">Running the tests</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy test -p dovydb_stress              # every workload, short, about 3 minutes
 dovy build --release -p dovydb_stress
@@ -268,7 +250,7 @@ $B orm --clients 64 --seconds 60; $B orm-crash --rounds 10; $B orm-features; $B 
 <li><a href="#the-five-properties">The five properties</a></li>
 <li><a href="#scenario-map">Scenario map</a></li>
 <li><a href="#results">Results</a></li>
-<li><a href="#bugs-these-runs-found">Bugs these runs found</a></li>
+<li><a href="#what-the-runs-caught">What the runs caught</a></li>
 <li><a href="#running-the-tests">Running the tests</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -278,12 +260,12 @@ $B orm --clients 64 --seconds 60; $B orm-crash --rounds 10; $B orm-features; $B 
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

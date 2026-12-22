@@ -71,6 +71,7 @@ Native builds for every major operating system, and the WebAssembly build, are r
 | Dovy dynamic library | `[lib] type = "dynamic"` | Sharing code between Dovy programs built together; loading parts of a program on demand (23.9) |
 | Plugin | `[lib] type = "plugin"` | Extensions loaded at run time, built separately, possibly by others (23.9) |
 | Python extension module | `[lib] type = "python"` | Speeding up part of a Python program |
+| Java library: a jar, a Kotlin interface, and an Android AAR when `[lib.java] targets` lists Android | `[lib] type = "java"` | Calling Dovy from Java, Kotlin and Android apps (15.5) |
 | WebAssembly module or component | `--target wasm32-wasi`, `--target wasm32-web` | Browsers, edge platforms, plugins |
 | Container image | `dovy build --image` | A minimal image holding the static binary |
 
@@ -91,7 +92,18 @@ dovy build --release --target all            # every target listed in dovy.toml
 
 Builds are reproducible: the same sources (including embedded files and declared environment inputs), lock file, compiler version, target, CPU baseline and build options produce the same bytes.
 
-**Status:** `dovy test --target` builds a project's tests for another target and runs them through the target's runner program, such as qemu or wine ([19.12](19-testing.md#1912-running-tests)). `--target` builds programs, C libraries written in Dovy (`[lib] type = "c"`) and the C libraries a project depends on (12.11) for the native targets. The tool carries the runtime of every target it was built with (`DOVY_RUNTIME_TARGETS` when building `dovy`; a release lists every native target). A build for another target compiles with the same backends, links with LLVM's `lld` through `clang`, archives with `llvm-ar`, and compiles C for the target with `clang`; `import c` reads the target's headers, and `c.Long` takes the target's width. Toolchain components live in `~/.dovy/toolchains/`: the LLVM tools in `llvm/bin`, and each target's C library in `<target>/sysroot` (or `DOVY_SYSROOT_<TARGET>`). Where a target has none, the sysroots of the system's cross packages are used (`gcc-aarch64-linux-gnu`, `mingw-w64`), and Debian's `musl-dev` is made into a sysroot by `dovy` itself. musl programs are linked statically. `dovy targets` lists each target and what it still needs. Output goes to `target/<target>/` in a project and to a folder named after the target for a single file, so builds for several targets live side by side; `dovy run` runs only programs for the host. Tested: `linux-arm64` under `qemu`, static `linux-x64-musl`, and `windows-x64-gnu`, from Linux, with C libraries from Git (CMake, `configure`), archives (Make), Meson, vcpkg and Conan. Not yet: fetching the LLVM tools and sysroots as pinned toolchain components, so that nothing has to be installed (they come with the release server, as MLIR does); `windows-x64` from a non-Windows host, which needs Microsoft's SDK; `macos-*` from other hosts, which Apple's SDK licence allows only on Apple machines; `@MultiVersion`, `--target all` and `@When`. `--cpu` sets the baseline of the code LLVM compiles (release builds and the optimized part of mixed builds): `native`, a level such as `x86-64-v3` or `armv9`, or a processor's name, which clang checks; without it a build uses the target's baseline (x86-64 without AVX, for instance, where a fused `fma` is a call of the C library's `fma`; with `--cpu x86-64-v3` it is one `vfmadd`). Dev code compiled by Cranelift uses the building machine's instruction set.
+**Status (cross-compilation).** `--target` builds programs, C libraries written in Dovy and the C libraries a project depends on (12.11) for the native targets.
+
+- The tool carries the runtime of every target it was built with. A release carries every native target.
+- A cross build links with LLVM's `lld` through `clang`. `import c` reads the target's headers.
+- Toolchains live in `~/.dovy/toolchains/`. The system's cross packages are used where a target has none, and musl programs are linked statically.
+- `dovy targets` lists each target and what it still needs. Output goes to `target/<target>/`.
+- `dovy test --target` runs tests through qemu or wine ([19.12](19-testing.md#1912-running-tests)).
+- `--cpu` sets the baseline of release code: `native`, a level such as `x86-64-v3`, or a processor's name.
+- Tested from Linux: `linux-arm64` under qemu, static `linux-x64-musl` and `windows-x64-gnu`, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan.
+- Android (`android-arm64`, `android-x64`): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through `DOVY_ANDROID_NDK`, `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` or the SDK's `ndk` folder, and `os == "android"` selects code in `@When`. The Dovy-UI shell for Android (`ui/shell-android`) and the Gradle plugin of 18.5 build on them. Releases of `dovy` carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.
+
+Not yet: fetching pinned LLVM tools and sysroots, `windows-x64` (MSVC) from other hosts, `macos-*` from other hosts (Apple's licence), `@MultiVersion`, `--target all` and `@When`.
 
 ## 23.5 WebAssembly
 
@@ -197,7 +209,13 @@ A binary contains the code its program can reach, and nothing else. This holds f
 
 The footprint targets above are checked by the benchmark suite on every merge from Phase 3 on.
 
-**Status:** `--size-report` and `size-budget` are implemented. The report reads the linked binary's symbols, so it counts what ships, and names each part: the program, each package, the standard library, each runtime component (scheduler and fibers, cycle collector, failures and stack traces, I/O, C calls, system interface, core), the Rust core library the runtime uses, and the C library and startup code. For each runtime component it says which Dovy function first calls into it, and for each Dovy function the chain of calls from `main` that reaches it. A release build over `size-budget` fails and names the report. The runtime is split by the linker's section garbage collection, and the compiler leaves out the components the program cannot reach even where the runtime's start-up would name them: it computes what the MIR reaches from the entry point (the same reachability the report uses), drops the preemption polls when no fiber is started and no C thread calls in, since one fiber never yields, and links the cycle collector only when a reached type can be part of a cycle, through a hook the entry point sets (`dovy_rt_use_cycles`); without it, nothing in the runtime names the collector. A C library keeps both. Hello world is 166 KB on disk on Linux x86-64 with 5.3 KB of code (14 KB before), under the 500 KB target; most of the rest on disk is the C start-up code, symbol tables and section alignment.
+**Status (size).** `--size-report` and `size-budget` are in.
+
+- The report reads the linked binary, so it counts what ships. It names each part: the program, each package, the standard library, each runtime component, the C library and start-up code.
+- For each runtime component it says which Dovy function first calls into it.
+- A release build over `size-budget` fails and names the report.
+- The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.
+- Hello world is 166 KB on disk on Linux x86-64, with 5.3 KB of code, under the 500 KB target.
 
 ## 23.8 Embedded and freestanding programs
 

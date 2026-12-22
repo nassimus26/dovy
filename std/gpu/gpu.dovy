@@ -1,0 +1,886 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// GPU programming (chapter 27.7). A kernel is an ordinary Dovy function
+// marked `@Kernel` whose first parameter is the `Thread` it runs as:
+//
+//     @Kernel
+//     fun saxpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
+//         let i = thread.global.x
+//         if i < x.count { y[i] = a * x[i] + y[i] }
+//     }
+//
+// The compiler checks that it stays inside what a GPU runs (scalars,
+// value types, `GpuSlice`, `math`, no allocation, classes, fibers or
+// I/O), compiles it to PTX for CUDA and to Metal Shading Language for
+// Metal, embeds both, and declares `launchSaxpy(a, x, y, on, threads)`,
+// which runs it on a device: `Device.best()` picks CUDA when a driver
+// and a GPU are there, Metal on a Mac, and the CPU otherwise. On the CPU
+// the kernel is the same compiled function, called once per thread, so
+// its results are the GPU's (bit for bit where the GPU rounds as the
+// CPU does: no fused multiply-add the source did not ask for).
+//
+// Memory on a device is a `GpuBuffer<T>`, made by `upload` or `allocate`
+// and freed with its last reference; a kernel takes its `slice`.
+
+import sync.{ConcurrentMap}
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+@Foreign
+unsafe fun dlopen(path: Ptr<u8>, flags: c.Int): Ptr<Unit>?
+@Foreign
+unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+
+/// A failure of a device: no driver, no memory, a kernel that failed. The
+/// message is the driver's own where there is one.
+pub value GpuError(pub message: String) : Error {
+    pub fun describe(): String = message
+}
+
+/// Three sizes or indices, `x` first.
+pub value Dim3(pub x: Int, pub y: Int, pub z: Int) {
+    /// How many there are in all: `x * y * z`.
+    pub get product: Int = x * y * z
+}
+
+/// Where a kernel's thread is: `global`, its index in the whole launch;
+/// `local`, its index in its block; `block`, its block's index;
+/// `blockSize`, the threads of a block; and `gridSize`, the blocks.
+/// `cpuState` is where the CPU keeps the thread's block (0 on a GPU,
+/// which never reads it).
+pub value Thread(
+    pub global: Dim3,
+    pub local: Dim3,
+    pub block: Dim3,
+    pub blockSize: Dim3,
+    pub gridSize: Dim3,
+    pub cpuState: Int = 0
+) {
+    /// Waits until every thread of the block has called it, so that what
+    /// each wrote to the block's shared memory before is seen by all after.
+    /// A thread that has returned no longer counts.
+    pub fun sync() {
+        let (state, _) = cpuBlockOf(cpuState, "sync")
+        if not state.fibers {
+            fail(SHARED_IN_BODY)
+        }
+        let (wait, wake) = state.arrive()
+        for w in wake {
+            w.send(1)
+        }
+        if wait != null {
+            let _ = wait.receive()
+        }
+    }
+
+    /// `count` elements of `T` shared by the threads of the block: the
+    /// same memory for every thread, as long as the block runs. Each call
+    /// in a kernel is its own array (on a GPU, `count` is a constant).
+    /// The memory starts as zeros on the CPU and as anything on a GPU.
+    pub fun shared<T: CLayout>(count: Int): GpuSlice<T> {
+        let (state, cell) = cpuBlockOf(cpuState, "shared")
+        let k = unsafe { cell.offset(1).read() }
+        unsafe { cell.offset(1).write(k + 1) }
+        let address = state.region(k, count * sizeOf<T>())
+        return GpuSlice(pointerAt<T>(address), count)
+    }
+}
+
+const SHARED_IN_BODY: String =
+    "a kernel calls `sync` and `shared` in its own body, not in a function it calls, so that the CPU runs its blocks together"
+
+/// The block a CPU thread runs in and the thread's own cell: the block's
+/// key, then the count of `shared` calls the thread has made.
+fun cpuBlockOf(state: Int, what: String): (CpuBlock, Ptr<Int>) {
+    if state == 0 {
+        fail(SHARED_IN_BODY)
+    }
+    let cell = pointerAt<Int>(state)
+    let key = unsafe { cell.read() }
+    let block = cpuBlocks.get(key) ?? fail("`$what` outside a kernel's launch")
+    return (block, cell)
+}
+
+/// A CPU thread's cell, two `Int`s.
+fun threadCell(): Ptr<Int> {
+    unsafe {
+        let p = malloc(u64(16)) ?? fail("out of memory")
+        return p.cast<Int>()
+    }
+}
+
+/// The blocks the CPU is running, by key.
+lazy let cpuBlocks = ConcurrentMap<Int, CpuBlock>()
+
+/// A block the CPU runs for a kernel that uses shared memory or `sync`:
+/// its shared arrays, in the order the kernel asks for them, and its
+/// barrier, when its threads run together (`fibers`).
+internal shared class CpuBlock(var size: Int, pub let fibers: Bool) {
+    var regions: List<Int> = []
+    var sizes: List<Int> = []
+    var arrived = 0
+    var waiting: List<Channel<Int>> = []
+
+    /// The address of shared array `k`, of `bytes` bytes, made the first
+    /// time a thread asks for it.
+    pub fun region(k: Int, bytes: Int): Int {
+        if k < regions.count {
+            if sizes[k] != bytes {
+                fail("shared array $k is ${sizes[k]} bytes in one thread and $bytes in another")
+            }
+            return regions[k]
+        }
+        let p = unsafe { malloc(u64(max(bytes, 1))) } ?? fail("out of memory")
+        for i in 0..<bytes {
+            unsafe { p.offset(i).write(u8(0)) }
+        }
+        regions.add(p.address)
+        sizes.add(bytes)
+        return p.address
+    }
+
+    /// A thread reaches the barrier: the channel it waits on, or, for the
+    /// last one, the threads to wake.
+    pub fun arrive(): (Channel<Int>?, List<Channel<Int>>) {
+        arrived += 1
+        if arrived >= size {
+            let wake = waiting
+            waiting = []
+            arrived = 0
+            return (null, wake)
+        }
+        let c = Channel<Int>(capacity = 1)
+        waiting.add(c)
+        return (c, [])
+    }
+
+    /// A thread has returned: the barrier waits for one fewer, and the
+    /// threads to wake if the others were all waiting.
+    pub fun leave(): List<Channel<Int>> {
+        size -= 1
+        if arrived > 0 and arrived >= size {
+            let wake = waiting
+            waiting = []
+            arrived = 0
+            return wake
+        }
+        return []
+    }
+
+    /// Frees the shared arrays.
+    pub fun release() {
+        for r in regions {
+            unsafe { free(pointerAt<u8>(r)) }
+        }
+        regions = []
+        sizes = []
+    }
+}
+
+/// Runs thread `thread` of a block for `runBlocks`: the failure it ended
+/// with, if any, and its index.
+fun runCpuThread(kernel: shared (Thread) -> Unit, thread: Thread, state: CpuBlock): (Int, String)? {
+    let run = catchFailure { kernel(thread) }
+    for w in state.leave() {
+        w.send(1)
+    }
+    return match run {
+        Ok(_) -> null
+        Err(e) -> (thread.global.x, e.message)
+    }
+}
+
+/// `count` elements of `T` in a device's memory, as a kernel sees them:
+/// `s[i]` reads and `s[i] = v` writes, failing out of range (on a GPU the
+/// launch then fails with the kernel's name).
+pub value GpuSlice<T: CLayout>(pub ptr: Ptr<T>, pub count: Int) {
+    pub fun get(index: Int): T {
+        if index < 0 or index >= count {
+            fail("index $index out of range for a GpuSlice of $count")
+        }
+        return unsafe { ptr.offset(index).read() }
+    }
+
+    pub fun set(index: Int, element: T) {
+        if index < 0 or index >= count {
+            fail("index $index out of range for a GpuSlice of $count")
+        }
+        unsafe { ptr.offset(index).write(element) }
+    }
+}
+
+
+/// The kinds of device.
+pub enum Backend { Cpu, Cuda, Rocm, Metal, Vulkan, WebGpu }
+
+/// What a device may have beyond the portable operations, asked with
+/// `dev.has(feature)`.
+pub enum Feature {
+    /// Matrix units: CUDA tensor cores (`sm_70` on), ROCm matrix cores.
+    TensorCores
+    /// 8-bit floating-point products (`sm_89` on).
+    Fp8
+    /// `bf16` arithmetic in hardware (`sm_80` on, ROCm, Apple GPUs).
+    Bf16
+    /// The tensor memory accelerator (`sm_90` on).
+    Tma
+    /// Memory the CPU and the device share without copies.
+    UnifiedMemory
+    /// Matrix operations across a SIMD group (Metal's `simdgroup_matrix`).
+    SubgroupMatrix
+}
+
+/// A CUDA GPU's compute capability: `sm_90` is 9.0.
+pub value Capability(major: Int, minor: Int) {
+    /// As CUDA writes it: `sm_90`.
+    pub get name: String = "sm_$major$minor"
+
+    /// Whether this capability is `other` or a later one.
+    pub fun atLeast(other: Capability): Bool = major > other.major or (major == other.major and minor >= other.minor)
+
+    /// `sm_90` (or `90`, `9.0`) as a capability, `null` when it is none.
+    pub static fun parse(text: String): Capability? {
+        let t = if text.startsWith("sm_") { text.replace("sm_", "") } else { text }
+        if t.contains(".") {
+            let parts = t.split(".")
+            if parts.count != 2 {
+                return null
+            }
+            let major = parts[0].toInt() ?? return null
+            let minor = parts[1].toInt() ?? return null
+            return Capability(major, minor)
+        }
+        let n = t.toInt() ?? return null
+        if n < 10 {
+            return null
+        }
+        return Capability(n / 10, n % 10)
+    }
+}
+
+/// What only a CUDA device has: `dev.cuda?.computeCapability`.
+pub value CudaInfo(computeCapability: Capability)
+
+/// The size of one `T` in bytes.
+fun sizeOf<T: CLayout>(): Int {
+    unsafe {
+        let p = (malloc(u64(16)) ?? fail("out of memory")).cast<T>()
+        let n = p.offset(1).address - p.address
+        free(p.cast<u8>())
+        return n
+    }
+}
+
+/// The address `address` as a pointer to `T`.
+fun pointerAt<T: CLayout>(address: Int): Ptr<T> {
+    unsafe {
+        let cell = malloc(u64(8)) ?? fail("out of memory")
+        cell.cast<Int>().write(address)
+        let p = cell.cast<Ptr<T>>().read()
+        free(cell)
+        return p
+    }
+}
+
+fun cString(text: String): Ptr<u8> {
+    let bytes = text.bytes().toList()
+    unsafe {
+        let p = malloc(u64(bytes.count + 1)) ?? fail("out of memory")
+        for i in 0..<bytes.count {
+            p.offset(i).write(bytes[i])
+        }
+        p.offset(bytes.count).write(u8(0))
+        return p
+    }
+}
+
+/// A device kernels run on.
+pub class Device(pub backend: Backend, driver: Cuda?) {
+    // The capability of a planned CUDA device.
+    var plannedCapability: Capability? = null
+
+    /// The device's name: `CPU`, or the GPU's.
+    pub get name: String = match backend {
+        Backend.Cpu -> "CPU"
+        Backend.Cuda -> driver?.name ?? "CUDA (planned)"
+        Backend.Rocm -> "ROCm"
+        Backend.Metal -> "Metal"
+        Backend.Vulkan -> "Vulkan"
+        Backend.WebGpu -> "WebGPU"
+    }
+
+    /// What only a CUDA device has; `null` on any other, so code checks
+    /// before it uses CUDA-only calls.
+    pub get cuda: CudaInfo? = cudaInfo()
+
+    internal fun cudaInfo(): CudaInfo? {
+        if backend != Backend.Cuda {
+            return null
+        }
+        let d = driver
+        if d != null {
+            return CudaInfo(Capability(d.major, d.minor))
+        }
+        let p = plannedCapability
+        return if p != null { CudaInfo(p) } else { null }
+    }
+
+    /// Whether this is a CUDA device of capability `major.minor` or a
+    /// later one: what a kernel variant's `minCapability` asks.
+    pub fun reaches(major: Int, minor: Int): Bool {
+        let info = cudaInfo() ?? return false
+        return info.computeCapability.atLeast(Capability(major, minor))
+    }
+
+    /// Whether the device has `feature`.
+    pub fun has(feature: Feature): Bool {
+        match backend {
+            Backend.Cpu -> return feature == Feature.UnifiedMemory
+            Backend.Cuda -> {
+                let info = cudaInfo() ?? return false
+                let cc = info.computeCapability
+                return match feature {
+                    Feature.TensorCores -> cc.atLeast(Capability(7, 0))
+                    Feature.Bf16 -> cc.atLeast(Capability(8, 0))
+                    Feature.Fp8 -> cc.atLeast(Capability(8, 9))
+                    Feature.Tma -> cc.atLeast(Capability(9, 0))
+                    Feature.UnifiedMemory -> true
+                    Feature.SubgroupMatrix -> false
+                }
+            }
+            Backend.Rocm -> return feature == Feature.TensorCores or feature == Feature.Bf16
+            Backend.Metal -> return feature == Feature.UnifiedMemory or feature == Feature.SubgroupMatrix or feature == Feature.Bf16
+            Backend.Vulkan -> return false
+            Backend.WebGpu -> return false
+        }
+    }
+
+    /// A device that answers what it is and what it has but runs nothing:
+    /// for choosing code, and testing that choice, on a machine without
+    /// it. `capability` is a CUDA device's.
+    pub static fun planned(backend: Backend, capability: Capability? = null): Device {
+        let d = Device(backend, null)
+        d.plannedCapability = capability
+        return d
+    }
+
+    internal fun driverOf(): Cuda = driver ?? fail("not a CUDA device")
+
+    /// The CPU, which every program has: kernels run as compiled code,
+    /// once per thread.
+    pub static fun cpu(): Device = Device(Backend.Cpu, null)
+
+    /// The first CUDA GPU, through the CUDA driver (`libcuda`), loaded
+    /// when this is called, so that a program built with kernels runs
+    /// where there is none. `Err` when there is no driver or no GPU.
+    pub static fun openCuda(): Result<Device, GpuError> {
+        let c = Cuda.open()?
+        return Ok(Device(Backend.Cuda, c))
+    }
+
+    /// The fastest device here: a CUDA GPU, then the CPU.
+    pub static fun best(): Result<Device, GpuError> {
+        match Device.openCuda() {
+            Ok(d) -> return Ok(d)
+            Err(_) -> {}
+        }
+        return Ok(Device.cpu())
+    }
+
+    /// A buffer of `count` elements of `T` on the device, set to zero.
+    pub fun allocate<T: CLayout>(count: Int): Result<GpuBuffer<T>, GpuError> {
+        let bytes = count * sizeOf<T>()
+        if backend != Backend.Cpu and driver == null {
+            return Err(GpuError("$name is planned or not bound: it holds no memory"))
+        }
+        if backend == Backend.Cuda {
+            let address = driverOf().alloc(bytes)?
+            return Ok(GpuBuffer<T>(self, address, count))
+        }
+        let n = if bytes > 0 { bytes } else { 1 }
+        unsafe {
+            let p = malloc(u64(n)) ?? fail("out of memory")
+            for i in 0..<n {
+                p.offset(i).write(u8(0))
+            }
+            return Ok(GpuBuffer<T>(self, p.address, count))
+        }
+    }
+
+    /// A buffer holding a copy of `values`.
+    pub fun upload<T: CLayout>(values: List<T>): Result<GpuBuffer<T>, GpuError> {
+        let out = allocate<T>(values.count)?
+        out.write(values)?
+        return Ok(out)
+    }
+
+    /// Run `code` over `threads` threads in blocks of `block`, with the
+    /// arguments `args`: what the generated `launch` functions call for a
+    /// GPU. The CPU runs kernels itself, so it is never asked.
+    pub fun run(code: KernelCode, threads: Int, block: Int, args: Args): Result<Unit, GpuError> = match backend {
+        Backend.Cuda -> {
+            let d = driver ?? return Err(GpuError("a planned device runs nothing: kernel `${code.name}`"))
+            d.launch(code, threads, blockOf(block), args)
+        }
+        Backend.Cpu -> Err(GpuError("the CPU runs kernels as compiled code, not through `run`"))
+        Backend.Metal -> Err(GpuError("Metal launches are not bound yet: kernel `${code.name}`, whose Metal source is `code.msl`"))
+        Backend.Rocm -> Err(GpuError("ROCm launches are not bound yet: kernel `${code.name}`"))
+        Backend.Vulkan -> Err(GpuError("Vulkan launches are not bound yet: kernel `${code.name}`"))
+        Backend.WebGpu -> Err(GpuError("WebGPU launches are not bound yet: kernel `${code.name}`"))
+    }
+
+    /// Wait for everything started on the device.
+    pub fun synchronize(): Result<Unit, GpuError> {
+        let d = driver
+        if d != null {
+            return d.synchronize()
+        }
+        return Ok(Unit)
+    }
+
+    /// Thread `index` of a launch over `threads` in blocks of `block`:
+    /// what the CPU runs a kernel as.
+    pub fun threadAt(index: Int, threads: Int, block: Int): Thread {
+        let size = blockOf(block)
+        let blocks = (threads + size - 1) / size
+        let b = index / size
+        let t = index - b * size
+        return Thread(Dim3(index, 0, 0), Dim3(t, 0, 0), Dim3(b, 0, 0), Dim3(size, 1, 1), Dim3(blocks, 1, 1))
+    }
+
+    /// Runs kernel `name` on the CPU block by block, for a kernel that
+    /// uses shared memory or `sync` (the compiler's launcher calls it):
+    /// each block gets its shared arrays, and with `syncs` its threads run
+    /// together as fibers, meeting at each `sync`; without it they run one
+    /// after another. A failure names the first failing thread.
+    pub fun runBlocks(name: String, threads: Int, block: Int, syncs: Bool, kernel: shared (Thread) -> Unit): Result<Unit, GpuError> {
+        let size = blockOf(block)
+        let blocks = (threads + size - 1) / size
+        for b in 0..<blocks {
+            let count = min(size, threads - b * size)
+            let key = unsafe { malloc(u64(8)) } ?? fail("out of memory")
+            let state = CpuBlock(count, syncs)
+            cpuBlocks.set(key.address, state)
+            var failed: (Int, String)? = null
+            if syncs {
+                var tasks: List<Task<(Int, String)?>> = []
+                for t in 0..<count {
+                    let g = b * size + t
+                    tasks.add(async {
+                        let cell = threadCell()
+                        unsafe {
+                            cell.write(key.address)
+                            cell.offset(1).write(0)
+                        }
+                        let th = Thread(Dim3(g, 0, 0), Dim3(t, 0, 0), Dim3(b, 0, 0), Dim3(size, 1, 1), Dim3(blocks, 1, 1), cell.address)
+                        let r = runCpuThread(kernel, th, state)
+                        unsafe { free(cell.cast<u8>()) }
+                        r
+                    })
+                }
+                for task in tasks {
+                    let r = await task
+                    if r != null and (failed == null or r.0 < (failed?.0 ?? 0)) {
+                        failed = r
+                    }
+                }
+            } else {
+                let cell = threadCell()
+                unsafe { cell.write(key.address) }
+                for t in 0..<count {
+                    let g = b * size + t
+                    unsafe { cell.offset(1).write(0) }
+                    let th = Thread(Dim3(g, 0, 0), Dim3(t, 0, 0), Dim3(b, 0, 0), Dim3(size, 1, 1), Dim3(blocks, 1, 1), cell.address)
+                    failed = runCpuThread(kernel, th, state)
+                    if failed != null {
+                        break
+                    }
+                }
+                unsafe { free(cell.cast<u8>()) }
+            }
+            state.release()
+            let _ = cpuBlocks.remove(key.address)
+            unsafe { free(key) }
+            if failed != null {
+                let (at, message) = failed ?? (0, "")
+                return Err(GpuError("kernel `$name` failed in thread $at: $message"))
+            }
+        }
+        return Ok(Unit)
+    }
+
+    /// The threads of a launch over `threads` in blocks of `block`, in
+    /// order: what the CPU runs a kernel for.
+    pub fun threadsOf(threads: Int, block: Int): List<Thread> {
+        let size = blockOf(block)
+        let blocks = (threads + size - 1) / size
+        var out: List<Thread> = []
+        out.reserve(threads)
+        for b in 0..<blocks {
+            for t in 0..<size {
+                let g = b * size + t
+                if g < threads {
+                    out.add(Thread(Dim3(g, 0, 0), Dim3(t, 0, 0), Dim3(b, 0, 0), Dim3(size, 1, 1), Dim3(blocks, 1, 1)))
+                }
+            }
+        }
+        return out
+    }
+}
+
+/// The threads of a block: `block`, or 256 when it is 0.
+fun blockOf(block: Int): Int = if block > 0 { block } else { 256 }
+
+/// `count` elements of `T` on `device`, freed with the last reference.
+pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int) : Closeable {
+    var freed: Bool = false
+
+    /// What a kernel takes.
+    pub get slice: GpuSlice<T> = GpuSlice<T>(pointerAt<T>(address), count)
+
+    /// A copy of the elements.
+    pub fun download(): Result<List<T>, GpuError> {
+        var out: List<T> = []
+        out.reserve(count)
+        if device.backend == Backend.Cuda {
+            let size = sizeOf<T>()
+            unsafe {
+                let host = malloc(u64(count * size + 1)) ?? fail("out of memory")
+                let copied = device.driverOf().toHost(host.address, address, count * size)
+                if copied != "" {
+                    free(host)
+                    return Err(GpuError(copied))
+                }
+                let p = host.cast<T>()
+                for i in 0..<count {
+                    out.add(p.offset(i).read())
+                }
+                free(host)
+            }
+            return Ok(out)
+        }
+        let p = pointerAt<T>(address)
+        for i in 0..<count {
+            out.add(unsafe { p.offset(i).read() })
+        }
+        return Ok(out)
+    }
+
+    /// Overwrite the first `values.count` elements.
+    pub fun write(values: List<T>): Result<Unit, GpuError> {
+        if values.count > count {
+            return Err(GpuError("${values.count} values do not fit in a buffer of $count"))
+        }
+        if device.backend == Backend.Cuda {
+            let size = sizeOf<T>()
+            unsafe {
+                let host = malloc(u64(values.count * size + 1)) ?? fail("out of memory")
+                let p = host.cast<T>()
+                for i in 0..<values.count {
+                    p.offset(i).write(values[i])
+                }
+                let copied = device.driverOf().toDevice(address, host.address, values.count * size)
+                free(host)
+                if copied != "" {
+                    return Err(GpuError(copied))
+                }
+            }
+            return Ok(Unit)
+        }
+        let p = pointerAt<T>(address)
+        for i in 0..<values.count {
+            unsafe { p.offset(i).write(values[i]) }
+        }
+        return Ok(Unit)
+    }
+
+    pub fun close() {
+        if freed {
+            return
+        }
+        freed = true
+        if device.backend == Backend.Cuda {
+            device.driverOf().release(address)
+        } else {
+            unsafe { free(pointerAt<u8>(address)) }
+        }
+    }
+}
+
+/// A kernel as the compiler embeds it: its name, its PTX and its Metal
+/// source. A text is empty when the build had no way to make it (PTX
+/// needs LLVM's NVPTX target in `clang` or `llc`).
+pub value KernelCode(pub name: String, pub ptx: String, pub msl: String)
+
+/// The arguments of a launch, each the bytes of one parameter of the
+/// kernel's entry point: a scalar as itself, a `GpuSlice` as its address
+/// then its count. Each is held in C memory until the arguments go.
+pub class Args() : Closeable {
+    var cells: List<Int> = []
+    var sizes: List<Int> = []
+    var buffers: List<Bool> = []
+
+    /// How many parameters the entry point has.
+    pub get count: Int = cells.count
+
+    /// A scalar or a value of plain numbers, as itself.
+    pub fun value<T: CLayout>(v: T) {
+        let size = sizeOf<T>()
+        unsafe {
+            let cell = malloc(u64(size + 8)) ?? fail("out of memory")
+            cell.cast<T>().write(v)
+            cells.add(cell.address)
+        }
+        sizes.add(size)
+        buffers.add(false)
+    }
+
+    /// A slice: its address, then its count.
+    pub fun slice<T: CLayout>(s: GpuSlice<T>) {
+        value(s.ptr.address)
+        buffers[buffers.count - 1] = true
+        value(s.count)
+    }
+
+    /// The address of the bytes of parameter `i`.
+    pub fun address(i: Int): Int = cells[i]
+    /// The size of parameter `i` in bytes.
+    pub fun size(i: Int): Int = sizes[i]
+    /// Whether parameter `i` is the address of a buffer.
+    pub fun isBuffer(i: Int): Bool = buffers[i]
+
+    pub fun close() {
+        for c in cells {
+            unsafe { free(pointerAt<u8>(c)) }
+        }
+        cells.clear()
+    }
+}
+
+// The CUDA driver's functions, read from `libcuda` by name, each a slot of
+// a table in C memory so that it can be called through its C type.
+type CuInitFn = @Convention(C) (u32) -> c.Int
+type CuDeviceGetFn = @Convention(C) (Ptr<u8>, c.Int) -> c.Int
+type CuDeviceGetNameFn = @Convention(C) (Ptr<u8>, c.Int, c.Int) -> c.Int
+type CuCtxCreateFn = @Convention(C) (Ptr<u8>, u32, c.Int) -> c.Int
+type CuCtxSetFn = @Convention(C) (Ptr<Unit>?) -> c.Int
+type CuSyncFn = @Convention(C) () -> c.Int
+type CuModuleLoadDataFn = @Convention(C) (Ptr<u8>, Ptr<u8>) -> c.Int
+type CuModuleGetFunctionFn = @Convention(C) (Ptr<u8>, Ptr<Unit>?, Ptr<u8>) -> c.Int
+type CuMemAllocFn = @Convention(C) (Ptr<u8>, c.Size) -> c.Int
+type CuMemFreeFn = @Convention(C) (u64) -> c.Int
+type CuMemcpyHtoDFn = @Convention(C) (u64, Ptr<u8>, c.Size) -> c.Int
+type CuMemcpyDtoHFn = @Convention(C) (Ptr<u8>, u64, c.Size) -> c.Int
+type CuMemsetFn = @Convention(C) (u64, u8, c.Size) -> c.Int
+type CuLaunchFn = @Convention(C) (Ptr<Unit>?, u32, u32, u32, u32, u32, u32, u32, Ptr<Unit>?, Ptr<u8>, Ptr<u8>?) -> c.Int
+type CuErrorStringFn = @Convention(C) (c.Int, Ptr<u8>) -> c.Int
+type CuDeviceGetAttributeFn = @Convention(C) (Ptr<u8>, c.Int, c.Int) -> c.Int
+
+const cuNames: List<String> = [
+    "cuInit", "cuDeviceGet", "cuDeviceGetName", "cuCtxCreate_v2", "cuCtxSetCurrent", "cuCtxSynchronize",
+    "cuModuleLoadData", "cuModuleGetFunction", "cuMemAlloc_v2", "cuMemFree_v2", "cuMemcpyHtoD_v2",
+    "cuMemcpyDtoH_v2", "cuMemsetD8_v2", "cuLaunchKernel", "cuGetErrorString", "cuDeviceGetAttribute",
+]
+
+/// The CUDA driver, a context on its first GPU, and the modules loaded.
+class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int, pub minor: Int) {
+    var modules: Map<String, Ptr<Unit>?> = [:]
+
+    internal static fun open(): Result<Cuda, GpuError> {
+        unsafe {
+            var lib = dlopen(cString("libcuda.so.1"), 2)
+            if lib == null {
+                lib = dlopen(cString("libcuda.so"), 2)
+            }
+            if lib == null {
+                return Err(GpuError("no CUDA driver: libcuda is not installed"))
+            }
+            let table = malloc(u64(8 * cuNames.count)) ?? fail("out of memory")
+            for i in 0..<cuNames.count {
+                let f = dlsym(lib, cString(cuNames[i]))
+                if f == null {
+                    return Err(GpuError("the CUDA driver has no ${cuNames[i]}: it is older than CUDA 11"))
+                }
+                table.cast<Ptr<Unit>?>().offset(i).write(f)
+            }
+            let initialize = table.cast<CuInitFn>().offset(0).read()
+            check(table, initialize(u32(0)), "cuInit")?
+            let cell = malloc(u64(272)) ?? fail("out of memory")
+            let deviceGet = table.cast<CuDeviceGetFn>().offset(1).read()
+            check(table, deviceGet(cell, 0), "cuDeviceGet")?
+            let device = cell.cast<c.Int>().read()
+            let deviceName = table.cast<CuDeviceGetNameFn>().offset(2).read()
+            check(table, deviceName(cell, 256, device), "cuDeviceGetName")?
+            let name = String.fromC(cell)
+            // The compute capability: attributes 75 and 76.
+            let attribute = table.cast<CuDeviceGetAttributeFn>().offset(15).read()
+            check(table, attribute(cell, 75, device), "cuDeviceGetAttribute")?
+            let major = Int(cell.cast<c.Int>().read())
+            check(table, attribute(cell, 76, device), "cuDeviceGetAttribute")?
+            let minor = Int(cell.cast<c.Int>().read())
+            let create = table.cast<CuCtxCreateFn>().offset(3).read()
+            check(table, create(cell, u32(0), device), "cuCtxCreate")?
+            let context = cell.cast<Ptr<Unit>?>().read()
+            free(cell)
+            return Ok(Cuda(table, context, name, major, minor))
+        }
+    }
+
+    // Each call sets the context first: fibers move between threads.
+    internal fun current(): Result<Unit, GpuError> {
+        unsafe {
+            let set = table.cast<CuCtxSetFn>().offset(4).read()
+            return check(table, set(context), "cuCtxSetCurrent")
+        }
+    }
+
+    internal fun synchronize(): Result<Unit, GpuError> {
+        current()?
+        unsafe {
+            let sync = table.cast<CuSyncFn>().offset(5).read()
+            return check(table, sync(), "cuCtxSynchronize")
+        }
+    }
+
+    internal fun alloc(bytes: Int): Result<Int, GpuError> {
+        current()?
+        unsafe {
+            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let allocate = table.cast<CuMemAllocFn>().offset(8).read()
+            let status = allocate(cell, u64(if bytes > 0 { bytes } else { 1 }))
+            let address = cell.cast<Int>().read()
+            free(cell)
+            check(table, status, "cuMemAlloc")?
+            let zero = table.cast<CuMemsetFn>().offset(12).read()
+            check(table, zero(u64(address), u8(0), u64(bytes)), "cuMemsetD8")?
+            return Ok(address)
+        }
+    }
+
+    internal fun release(address: Int) {
+        match current() {
+            Ok(_) -> unsafe {
+                let release = table.cast<CuMemFreeFn>().offset(9).read()
+                _ = release(u64(address))
+            }
+            Err(_) -> {}
+        }
+    }
+
+    // The empty string when the copy was made, else why not.
+    internal fun toDevice(device: Int, host: Int, bytes: Int): String {
+        match current() {
+            Ok(_) -> {}
+            Err(e) -> return e.message
+        }
+        unsafe {
+            let copy = table.cast<CuMemcpyHtoDFn>().offset(10).read()
+            return said(table, copy(u64(device), pointerAt<u8>(host), u64(bytes)), "cuMemcpyHtoD")
+        }
+    }
+
+    internal fun toHost(host: Int, device: Int, bytes: Int): String {
+        match current() {
+            Ok(_) -> {}
+            Err(e) -> return e.message
+        }
+        unsafe {
+            let copy = table.cast<CuMemcpyDtoHFn>().offset(11).read()
+            return said(table, copy(pointerAt<u8>(host), u64(device), u64(bytes)), "cuMemcpyDtoH")
+        }
+    }
+
+    // The kernel's function, its module loaded from its PTX once.
+    internal fun function(code: KernelCode): Result<Ptr<Unit>?, GpuError> {
+        if code.ptx == "" {
+            return Err(GpuError("kernel `${code.name}` has no PTX: the build found no LLVM with the NVPTX target"))
+        }
+        let known = modules[code.name]
+        unsafe {
+            let cell = malloc(u64(8)) ?? fail("out of memory")
+            var module: Ptr<Unit>? = null
+            if known != null {
+                module = known
+            } else {
+                let load = table.cast<CuModuleLoadDataFn>().offset(6).read()
+                let image = cString(code.ptx)
+                let status = load(cell, image)
+                free(image)
+                if status != 0 {
+                    free(cell)
+                    return Err(GpuError("kernel `${code.name}` did not load: ${describeStatus(table, status)}"))
+                }
+                module = cell.cast<Ptr<Unit>?>().read()
+                modules[code.name] = module
+            }
+            let get = table.cast<CuModuleGetFunctionFn>().offset(7).read()
+            let entry = cString(code.name)
+            let status = get(cell, module, entry)
+            free(entry)
+            let f = cell.cast<Ptr<Unit>?>().read()
+            free(cell)
+            check(table, status, "cuModuleGetFunction")?
+            return Ok(f)
+        }
+    }
+
+    internal fun launch(code: KernelCode, threads: Int, block: Int, args: Args): Result<Unit, GpuError> {
+        current()?
+        let f = function(code)?
+        // The entry point's last parameters: the number of threads, which
+        // the threads past it check, and a cell a failing thread sets to
+        // its index plus one.
+        let failed = alloc(8)?
+        args.value(threads)
+        args.value(failed)
+        let blocks = (threads + block - 1) / block
+        unsafe {
+            let params = malloc(u64(8 * args.count + 8)) ?? fail("out of memory")
+            for i in 0..<args.count {
+                params.cast<Int>().offset(i).write(args.address(i))
+            }
+            let run = table.cast<CuLaunchFn>().offset(13).read()
+            let status = run(f, u32(blocks), u32(1), u32(1), u32(block), u32(1), u32(1), u32(0), null, params, null)
+            free(params)
+            check(table, status, "cuLaunchKernel")?
+            let sync = table.cast<CuSyncFn>().offset(5).read()
+            check(table, sync(), "kernel `${code.name}`")?
+            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let copy = table.cast<CuMemcpyDtoHFn>().offset(11).read()
+            let copied = said(table, copy(cell, u64(failed), u64(8)), "cuMemcpyDtoH")
+            let thread = cell.cast<Int>().read()
+            free(cell)
+            release(failed)
+            if copied != "" {
+                return Err(GpuError(copied))
+            }
+            if thread != 0 {
+                return Err(GpuError("kernel `${code.name}` failed in thread ${thread - 1}"))
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+fun describeStatus(table: Ptr<u8>, status: c.Int): String {
+    unsafe {
+        let cell = malloc(u64(8)) ?? fail("out of memory")
+        cell.cast<Int>().write(0)
+        let text = table.cast<CuErrorStringFn>().offset(14).read()
+        _ = text(status, cell)
+        let p = cell.cast<Ptr<u8>?>().read()
+        free(cell)
+        return if p == null { "CUDA error $status" } else { String.fromC(p) }
+    }
+}
+
+fun said(table: Ptr<u8>, status: c.Int, what: String): String =
+    if status == 0 { "" } else { "$what: ${describeStatus(table, status)}" }
+
+fun check(table: Ptr<u8>, status: c.Int, what: String): Result<Unit, GpuError> {
+    let message = said(table, status, what)
+    return if message == "" { Ok(Unit) } else { Err(GpuError(message)) }
+}

@@ -7,6 +7,7 @@
 import net.{TcpStream, TcpListener, NetError}
 import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
 import os.{Shutdown, awaitShutdown}
+import metrics
 
 internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Network, e.message)
 
@@ -339,10 +340,15 @@ internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): By
 }
 
 // The bytes of a request.
-internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes, keepAlive: Bool = false): Bytes {
+internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes, keepAlive: Bool = false, absolute: Bool = false, proxyAuth: String = ""): Bytes {
     var out = ByteBuffer(body.count + 256)
-    out.addText("$method ${url.target} HTTP/1.1\r\n")
     let standard = (url.scheme == "http" and url.port == 80) or (url.scheme == "https" and url.port == 443)
+    // To a proxy, the whole URL (absolute form).
+    let target = if absolute { if standard { "${url.scheme}://${url.host}${url.target}" } else { "${url.scheme}://${url.host}:${url.port}${url.target}" } } else { url.target }
+    out.addText("$method $target HTTP/1.1\r\n")
+    if proxyAuth != "" {
+        out.addText("Proxy-Authorization: $proxyAuth\r\n")
+    }
     if not headers.contains("Host") {
         out.addText(if standard { "Host: ${url.host}\r\n" } else { "Host: ${url.host}:${url.port}\r\n" })
     }
@@ -573,7 +579,10 @@ pub value Server(
     pub workers: Int = 64,
     pub maxBody: Int = 16777216,
     // Serve HTTPS with this chain and key.
-    pub tls: TlsServerConfig? = null
+    pub tls: TlsServerConfig? = null,
+    // Serve the program's metrics at `/metrics` in the Prometheus text
+    // format, the runtime's own counters included (24.8, 20.10).
+    pub metrics: Bool = false,
 ) {
     // Listen on the address, ready for `serve`; port 0 picks a free one.
     pub fun bind(): Result<Listening, HttpError> {
@@ -586,15 +595,14 @@ pub value Server(
         // Over TLS the server offers HTTP/2 unless the config says otherwise.
         let secure = tls
         let config = if secure != null and secure.alpn.isEmpty { TlsServerConfig(secure.chain, secure.key, ["h2", "http/1.1"]) } else { secure }
-        return Ok(Listening(listener, workers, maxBody, config))
+        return Ok(Listening(listener, workers, maxBody, config, metrics))
     }
 
     // Listen and serve `app` until the program ends: a `Router`, or a
     // controller (24.5), whose generated `router()` gives its routes.
     pub fun serve<A>(app: A): Result<Unit, HttpError> {
-        let router = routesOf(app)
         let listening = bind()?
-        return listening.serve(router)
+        return listening.serve(routesOf(app))
     }
 
     // Listen and serve `app` until the system asks the program to end
@@ -621,6 +629,17 @@ pub value Server(
     }
 }
 
+// `router` with `GET /metrics`, and the runtime's counters in the
+// program's registry: `Server(metrics = true)`.
+pub fun metricsRoute(router: Router): Router {
+    metrics.runtime()
+    return router.get("/metrics") { _ -> metricsResponse() }
+}
+
+// The program's metrics as Prometheus scrapes them.
+pub fun metricsResponse(): Response =
+    Response.bytes(metrics.render().bytes(), contentType = "text/plain; version=0.0.4; charset=utf-8")
+
 // The routes of `app`: a `Router` itself, or a controller's.
 pub fun routesOf<A>(app: A): Router {
     comptime if A.name == "Router" {
@@ -631,7 +650,7 @@ pub fun routesOf<A>(app: A): Router {
 }
 
 // A server bound to its address.
-pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null) : Closeable {
+pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null, internal metrics: Bool = false) : Closeable {
     // The connections being served, so `close` can end the idle ones.
     internal let open: OpenConnections = OpenConnections()
 
@@ -641,7 +660,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
     // Serve `router`: every connection when `connections` is null, else
     // that many, then return once they are done.
     pub fun serve<A>(app: A, connections: Int? = null): Result<Unit, HttpError> {
-        let router = routesOf(app)
+        let router = if metrics { metricsRoute(routesOf(app)) } else { routesOf(app) }
         let queue = Channel<TcpStream>(capacity = workers)
         let limit = maxBody
         let secure = tls
@@ -699,6 +718,17 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
     // keeps its connections open does not keep the server running.
     pub fun close() {
         let idle = open.shut()
+        // A fiber parked in `accept` is not woken by the close itself: a
+        // connection of the server's own wakes it, and it then finds the
+        // listener closed.
+        let at = listener.localAddress().ok()
+        if at != null {
+            let host = if at.host == "0.0.0.0" or at.host == "::" or at.host.isEmpty { "127.0.0.1" } else { at.host }
+            match TcpStream.connect(host, at.port) {
+                Ok(t) -> t.close()
+                Err(_) -> {}
+            }
+        }
         listener.close()
         for conn in idle {
             conn.close()
@@ -899,6 +929,10 @@ pub fun sendHttp2(
     tls: TlsConfig = TlsConfig(),
     timeout: Duration? = null
 ): Result<Response, HttpError> {
+    let faked = fakedResponse(method, url, headers, body)
+    if faked != null {
+        return faked
+    }
     if timeout == null {
         return exchange(method, url, body, headers, maxBody, tls, true, true)
     }
@@ -920,10 +954,36 @@ pub fun send(
     http2: Bool = true,
     timeout: Duration? = null
 ): Result<Response, HttpError> {
+    let faked = fakedResponse(method, url, headers, body)
+    if faked != null {
+        return faked
+    }
     if timeout == null {
         return exchange(method, url, body, headers, maxBody, tls, http2)
     }
     return within(timeout, method, url, body, headers, maxBody, tls, http2)
+}
+
+// The answer of the running test's `test.http` to a request, or null
+// when no rule of it matches (19.7).
+internal fun fakedResponse(method: String, url: String, headers: Headers, body: Bytes): Result<Response, HttpError>? {
+    var sent: List<(String, String)> = []
+    for h in headers.entries {
+        sent.add((h.name, h.value))
+    }
+    let a = __httpOfTest(method, url, sent, body)
+    if a == null {
+        return null
+    }
+    let failure = a.failure
+    if failure != null {
+        return Err(HttpError(HttpErrorKind.Network, "$method $url: $failure"))
+    }
+    var hs = Headers()
+    for (name, value) in a.headers {
+        hs = hs.with(name, value)
+    }
+    return Ok(Response(a.status, hs, if method.upper() == "HEAD" { Bytes.empty() } else { a.body }))
 }
 
 internal fun within(
@@ -952,26 +1012,9 @@ internal fun exchange(
     h2c: Bool = false
 ): Result<Response, HttpError> {
     let u = Url.parse(url)?
-    let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
-    let tcp = match TcpStream.connect(host, u.port) {
-        Ok(c) -> c
-        Err(e) -> {
-            return Err(netFailure(e))
-        }
-    }
-    var secure: TlsStream? = null
-    if u.scheme == "https" {
-        let config = TlsConfig(tls.roots, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, tls.verify)
-        match TlsStream.over(tcp, host, config) {
-            Ok(t) -> {
-                secure = t
-            }
-            Err(e) -> {
-                return Err(tlsFailure(e))
-            }
-        }
-    }
-    let conn = Connection(tcp, secure)
+    let d = dial(u, tls, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, Proxy.fromEnvironment(), tunnel = h2c)?
+    let secure = d.secure
+    let conn = Connection(d.tcp, secure)
     if (secure?.alpn ?? "") == "h2" or (h2c and secure == null) {
         let h2 = H2Conn(conn, Wire(conn, maxBody), false, maxBody)
         return match h2.request(method, u, headers, body) {
@@ -982,7 +1025,7 @@ internal fun exchange(
             }
         }
     }
-    match conn.write(encodeRequest(method, u, headers, body)) {
+    match conn.write(encodeRequest(method, u, headers, body, absolute = d.absolute, proxyAuth = d.auth)) {
         Ok(_) -> {}
         Err(e) -> {
             conn.close()

@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Text for every renderer (30.3): the bundled fonts, Inter in two weights
+// (SIL Open Font License, `fonts/OFL.txt`), measured with their advances
+// and pair kerning, and drawn as antialiased glyph masks kept in a cache.
+// Fonts added with `addFont` are used for the characters the bundled ones
+// lack (other scripts, emoji outlines), in the order added. Layout and
+// drawing read the same numbers, so what is measured is what is drawn,
+// the same on every machine.
+
+/// The weight of a run of text.
+pub enum Weight {
+    Regular
+    SemiBold
+}
+
+/// The fonts of every window, with the cache of drawn glyphs.
+internal shared class FontSet() {
+    var faces: List<Font> = []
+    var masks: Map<Int, Mask> = [:]
+    var loaded: Bool = false
+
+    fun load() {
+        if loaded {
+            return
+        }
+        loaded = true
+        let regular = Font.parse("Inter", embedBytes("../fonts/Inter-Regular.ttf"))
+            ?? fail("the bundled font does not parse")
+        let semi = Font.parse("Inter SemiBold", embedBytes("../fonts/Inter-SemiBold.ttf"))
+            ?? fail("the bundled font does not parse")
+        faces.add(regular)
+        faces.add(semi)
+    }
+
+    internal fun add(f: Font) {
+        load()
+        faces.add(f)
+        masks = [:]
+    }
+
+    internal fun base(weight: Weight): Font {
+        load()
+        return if weight == Weight.SemiBold then faces[1] else faces[0]
+    }
+
+    // The face that draws `c`: the weight's own, else the first added font
+    // that has it, else the weight's own missing glyph.
+    internal fun faceFor(c: Char, weight: Weight): Int {
+        load()
+        let own = if weight == Weight.SemiBold then 1 else 0
+        if faces[own].has(c) {
+            return own
+        }
+        var i = 2
+        while i < faces.count {
+            if faces[i].has(c) {
+                return i
+            }
+            i += 1
+        }
+        return own
+    }
+
+    internal fun face(i: Int): Font = faces[i]
+
+    // The mask of glyph `g` of face `fi` at `px` pixels per em, its pen
+    // `sub` quarters of a pixel right of a whole pixel; positions relative
+    // to the pen on the baseline.
+    internal fun mask(fi: Int, g: Int, px: f64, sub: Int): Mask {
+        let size = Int((px * 64).floor())
+        let key = ((fi * 65536 + g) * 1048576 + size) * 4 + sub
+        let known = masks[key]
+        if known != null {
+            return known
+        }
+        let f = faces[fi]
+        let scale = px / f64(f.unitsPerEm)
+        let dx = f64(sub) / 4
+        let p = Path()
+        for contour in f.outline(g) {
+            addContour(p, contour, scale, dx)
+        }
+        let m = p.mask(-100000, -100000, 100000, 100000)
+        if masks.count > 4096 {
+            masks = [:]
+        }
+        masks[key] = m
+        return m
+    }
+}
+
+// One closed TrueType contour: on-curve points joined by lines, off-curve
+// points as quadratic controls with implied on-curve points between two of
+// them.
+fun addContour(p: Path, pts: List<OutlinePoint>, scale: f64, dx: f64) {
+    let n = pts.count
+    // Start on an on-curve point, or between the first two controls.
+    var first = 0
+    while first < n and not pts[first].on {
+        first += 1
+    }
+    var sx = 0.0
+    var sy = 0.0
+    if first == n {
+        sx = (f64(pts[0].x) + f64(pts[1].x)) / 2
+        sy = (f64(pts[0].y) + f64(pts[1].y)) / 2
+        first = 0
+    } else {
+        sx = f64(pts[first].x)
+        sy = f64(pts[first].y)
+        first += 1
+    }
+    p.moveTo(sx * scale + dx, -sy * scale)
+    var ctrl = false
+    var qx = 0.0
+    var qy = 0.0
+    for k in 0..<n {
+        let pt = pts[(first + k) % n]
+        let x = f64(pt.x)
+        let y = f64(pt.y)
+        if pt.on {
+            if ctrl {
+                p.quadTo(qx * scale + dx, -qy * scale, x * scale + dx, -y * scale)
+            } else {
+                p.lineTo(x * scale + dx, -y * scale)
+            }
+            ctrl = false
+        } else {
+            if ctrl {
+                let mx = (qx + x) / 2
+                let my = (qy + y) / 2
+                p.quadTo(qx * scale + dx, -qy * scale, mx * scale + dx, -my * scale)
+            }
+            qx = x
+            qy = y
+            ctrl = true
+        }
+    }
+    if ctrl {
+        p.quadTo(qx * scale + dx, -qy * scale, sx * scale + dx, -sy * scale)
+    }
+    p.close()
+}
+
+internal lazy let fontSet: FontSet = FontSet()
+
+/// Adds a TrueType font, read from its file's bytes, for the characters
+/// the bundled fonts lack. Returns false when the file is not a font this
+/// reader understands.
+pub fun addFont(name: String, file: Bytes): Bool {
+    let f = Font.parse(name, file) ?? return false
+    fontSet.add(f)
+    return true
+}
+
+/// The width of `text` set in one line at `size` dp, with kerning.
+pub fun textWidth(text: String, size: f32, weight: Weight = Weight.Regular): f32 {
+    var w = 0.0
+    for s in shape(text, weight) {
+        let scale = f64(size) / f64(fontSet.face(s.face).unitsPerEm)
+        w += f64(s.kern) * scale
+        w += f64(s.advance) * scale
+    }
+    return f32(w)
+}
+
+/// The ascent of the bundled font at `size`, in dp.
+internal fun ascentOf(size: f32, weight: Weight): f64 {
+    let f = fontSet.base(weight)
+    return f64(size) * f64(f.ascender) / f64(f.unitsPerEm)
+}
+
+/// The full height (ascent and descent) of the bundled font at `size`.
+internal fun extentOf(size: f32, weight: Weight): f64 {
+    let f = fontSet.base(weight)
+    return f64(size) * f64(f.ascender - f.descender) / f64(f.unitsPerEm)
+}

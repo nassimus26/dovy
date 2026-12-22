@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…">
 <meta property="og:url" content="https://dovy.cc/docs/17-security.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html" aria-current="page">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -339,6 +349,7 @@ sent 1120 bytes of key material</div></div>
 <tr><td>RSA encryption</td><td><code>crypto.rsaEncrypt</code>, <code>rsaDecrypt</code> with OAEP</td></tr>
 <tr><td>Random bytes and comparisons</td><td><code>crypto.random(n)</code> from the system's secure source, <code>crypto.equal(a, b)</code> in constant time</td></tr>
 <tr><td>Certificates and key stores</td><td><code>crypto.x509</code> (parse, verify chains, describe), <code>crypto.keystore</code> (PKCS #12, PKCS #8, PEM)</td></tr>
+<tr><td>Passwords</td><td><code>crypto.pbkdf2</code> with a random salt for new hashes; <code>crypto.bcrypt</code> (<code>bcrypt.verify</code>, <code>bcrypt.hash</code>) for the <code>$2y$</code> hashes of user tables moved from PHP, Python or Ruby</td></tr>
 <tr><td>Old protocols</td><td><code>crypto.legacy</code> (MD5, SHA-1), only to talk to old systems</td></tr>
 </table></div>
 <p>Errors are values: a malformed key, a ciphertext that does not authenticate or an invalid public key give a <code>CryptoError</code> with a <code>kind</code> and a message, never a crash or a silent wrong answer.</p>
@@ -487,7 +498,15 @@ let server = TlsServerConfig(chain, key, alpn = ["h2", "http/1.1"])</code></pre>
 <h2 id="dependencies">Dependencies</h2>
 <p><code>dovy.lock</code> pins every dependency to a commit and a checksum, Python wheels and C libraries included, and a build fails if a downloaded package does not match. <code>dovy vendor</code> copies every dependency into the repository for builds with no network. <code>dovy why &lt;name&gt;</code> says which dependency pulled a package in, and <code>dovy outdated</code> lists the ones with newer versions, so security updates are found and applied.</p>
 <h2 id="checklist">Checklist</h2>
-<p>1. No <code>unsafe</code> outside reviewed modules; search for it in review. 2. Passwords with <code>pbkdf2</code>, a random salt and <code>crypto.equal</code>; secrets <code>@Hidden</code>. 3. <code>AeadKey</code> for data at rest, with associated data binding each ciphertext to its place. 4. Parameters in every SQL statement; never build SQL from input. 5. Validation annotations on every type decoded from outside. 6. TLS everywhere, verification on, post-quantum hybrid kept as the default. 7. Signed release builds with their bill of materials; the lock file committed.</p>
+<ol>
+<li>No <code>unsafe</code> outside reviewed modules; search for it in review.</li>
+<li>Passwords with <code>pbkdf2</code>, a random salt and <code>crypto.equal</code>; secrets <code>@Hidden</code>.</li>
+<li><code>AeadKey</code> for data at rest, with associated data binding each ciphertext to its place.</li>
+<li>Parameters in every SQL statement; never build SQL from input.</li>
+<li>Validation annotations on every type decoded from outside.</li>
+<li>TLS everywhere, verification on, post-quantum hybrid kept as the default.</li>
+<li>Signed release builds with their bill of materials; the lock file committed.</li>
+</ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -502,7 +521,7 @@ let server = TlsServerConfig(chain, key, alpn = ["h2", "http/1.1"])</code></pre>
 <li><a href="#encrypting-data">Encrypting data</a></li>
 <li><a href="#tokens-and-signatures">Tokens and signatures</a></li>
 <li><a href="#key-agreement-classical-and-post-quantum">Key agreement, classical and post-quantum</a></li>
-<li><a href="#the-crypto-api">The <code>crypto</code> API</a></li>
+<li><a href="#the-crypto-api">The crypto API</a></li>
 <li><a href="#validating-input">Validating input</a></li>
 <li><a href="#secrets-and-configuration">Secrets and configuration</a></li>
 <li><a href="#tls">TLS</a></li>
@@ -517,12 +536,12 @@ let server = TlsServerConfig(chain, key, alpn = ["h2", "http/1.1"])</code></pre>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

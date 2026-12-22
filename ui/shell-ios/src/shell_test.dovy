@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the iOS shell decides without UIKit; the application itself is
+// checked in the Simulator by `check.sh` (ui/examples/hello-ios).
+
+import ui.{Text, Button, TextField, Checkbox, Slider, Column, Type, render, state}
+
+test "the shell refuses to run anywhere but iOS, with a reason" {
+    if onIos() {
+        return Ok(())
+    }
+    match run("test", content = { Text("hi") }) {
+        Ok(_) -> fail("ran outside iOS")
+        Err(e) -> {
+            assert e.message.contains("only on iOS")
+        }
+    }
+}
+
+test "UIKit's UTF-16 offsets map to the field's characters" {
+    // "a😀b": the emoji is one character and two UTF-16 units.
+    assert utf16Count("a😀b") == 4
+    let m = TextModel("a😀b", 2, 2)
+    assert m.length == 4
+    assert m.selection == (3, 3)
+    assert m.textIn(1, 3) == "😀"
+    assert m.fieldIndex(3) == 2
+    // An offset inside a surrogate pair rounds down to its character.
+    assert m.fieldIndex(2) == 1
+}
+
+test "a composition sits at the caret of the document UIKit sees" {
+    // "ni" composing "你" after "a", before "b".
+    let m = TextModel("ab", 1, 1, "你", 1, 1)
+    assert m.document == "a你b"
+    assert m.markedRange == (1, 2)
+    assert m.selection == (2, 2)
+    assert m.textIn(0, 3) == "a你b"
+    // Inside the composition is the caret; after it, the rest of the text.
+    assert m.fieldIndex(2) == 1
+    assert m.fieldIndex(3) == 2
+    // A selection under the composition is replaced by it.
+    let s = TextModel("abcd", 1, 3, "x", 1, 1)
+    assert s.document == "axd"
+    assert s.fieldIndex(3) == 4
+    assert TextModel("ab").markedRange == null
+}
+
+test "VoiceOver reads the same elements the Linux screen readers walk" {
+    let screen = render(width = 400, height = 400) {
+        let name = state("Ada")
+        let agree = state(true)
+        let level = state(5.0)
+        Column {
+            Text("Settings", style = Type.Title)
+            TextField(name, label = "Name")
+            Checkbox(agree, label = "Agree")
+            Slider(level, label = "Volume", min = 0, max = 10)
+            Button("Save", enabled = false) {}
+        }
+    }
+    let root = screen.window.rootElement ?? fail("no root")
+    let seen = readable(root)
+    let t = A11y(1, 2, 4, 8, 16, 32, 64, 128, 256, 1001, null, null)
+    let spoken = seen.map { spokenWith(it, t) }
+    assertThat(spoken.map { it.label }).containsExactly("Settings", "Name", "Agree", "Volume", "Save")
+    assert spoken[0].traits == 4
+    assert spoken[1].value == "Ada" and spoken[1].traits == 0
+    assert spoken[2].value == "1" and spoken[2].traits == 1 | 16
+    assert spoken[3].traits == 128
+    assert spoken[4].traits == 1 | 64
+}

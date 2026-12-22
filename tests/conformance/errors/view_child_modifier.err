@@ -1,0 +1,22 @@
+error: `weight` places a child of a `Row` or a `Column`, and this is in a `Stack` (30.11)
+  --> view_child_modifier.dovy:61:30
+   |
+61 |         Text("a", modifier = Modifier.weight(1))
+   |                              ^^^^^^^^^^^^^^^^^^
+   |
+help: take `weight` out, or move this into a `Row` or a `Column`
+error: `span` places a child of a `Grid`, and this is in a `Stack` (30.11)
+  --> view_child_modifier.dovy:62:52
+   |
+62 |         Text("b", modifier = Modifier.padding(4) + Modifier.span(2))
+   |                                                    ^^^^^^^^^^^^^^^^
+   |
+help: take `span` out, or move this into a `Grid`
+error: `span` places a child of a `Grid`, and this is in a `Row` (30.11)
+  --> view_child_modifier.dovy:69:30
+   |
+69 |         Text("e", modifier = Modifier.span(2))
+   |                              ^^^^^^^^^^^^^^^^
+   |
+help: take `span` out, or move this into a `Grid`
+error: could not compile `view_child_modifier`: 3 errors

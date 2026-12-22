@@ -1,0 +1,475 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A site served from a folder, request by request (chapter 31.11).
+
+import fs
+import os
+
+fun bodyOf(r: PageResponse): String = r.body.decodeUtf8() ?? ""
+
+fun tempSite(name: String): String {
+    let dir = fs.join(os.tempDir(), "dovy-serve-test-$name-${__monotonicNanos()}")
+    _ = fs.createDir(fs.join(dir, "data"), parents = true)
+    _ = fs.createDir(fs.join(dir, "blog"), parents = true)
+    _ = fs.writeText(
+        fs.join(dir, "hello.dovy"),
+        "import page\nprint(\"<p>Hello \${page.escape(page.query(\"n\") ?? \"you\")}</p>\")",
+    )
+    _ = fs.writeText(fs.join(dir, "blog/index.dovy"), "print(\"blog\")")
+    _ = fs.writeText(fs.join(dir, "broken.dovy"), "print(nope)")
+    _ = fs.writeText(fs.join(dir, "loop.dovy"), "while true {\n}")
+    _ = fs.writeText(
+        fs.join(dir, "write.dovy"),
+        "import fs\nimport page\nprint(fs.writeText(\"data/a.txt\", page.param(\"v\") ?? \"\").isOk)",
+    )
+    _ = fs.writeText(fs.join(dir, "escape.dovy"), "import fs\n_ = fs.writeText(\"a.txt\", \"x\")")
+    _ = fs.writeText(fs.join(dir, "about.html"), "<p>static</p>")
+    _ = fs.writeText(fs.join(dir, "data/secret.txt"), "secret")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[site]\ndebug = true\n\n[limits]\ntime = \"100ms\"\n")
+    return dir
+}
+
+fun get(site: Site, path: String, query: String = ""): PageResponse = site.handle(PageRequest("GET", path, query))
+
+test "pages, files and what is never served" {
+    let dir = tempSite("pages")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/hello", "n=%3Cb%3E")) == "<p>Hello &lt;b&gt;</p>\n"
+    assert get(site, "/hello.dovy").status == 200
+    assert get(site, "/blog").status == 301
+    assert bodyOf(get(site, "/blog/")) == "blog\n"
+    assert bodyOf(get(site, "/about.html")) == "<p>static</p>"
+    for path in ["/data/secret.txt", "/site.toml", "/.sessions/x", "/cgi-bin/dovy-serve", "/nothing"] {
+        assert get(site, path).status == 404
+    }
+    assert get(site, "/../etc/passwd").status == 400
+    assert get(site, "/broken").status == 500
+    assert get(site, "/loop").status == 504
+    _ = fs.removeAll(dir)
+}
+
+test "a page writes only under data/" {
+    let dir = tempSite("write")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = site.handle(PageRequest("POST", "/write", "", [("content-type", "application/x-www-form-urlencoded")], "v=42".bytes()))
+    assert bodyOf(r) == "true\n"
+    assert fs.readText(fs.join(dir, "data/a.txt")).ok() == "42"
+    // Writing anywhere else stops the page.
+    assert get(site, "/escape").status == 500
+    assert not fs.exists(fs.join(dir, "a.txt"))
+    _ = fs.removeAll(dir)
+}
+
+test "a page changed on disk is checked again" {
+    let dir = tempSite("reload")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/blog/")) == "blog\n"
+    sleep(20ms)
+    _ = fs.writeText(fs.join(dir, "blog/index.dovy"), "print(\"blog, edited\")")
+    assert bodyOf(get(site, "/blog/")) == "blog, edited\n"
+    _ = fs.removeAll(dir)
+}
+
+test "cleanPath and hidden" {
+    assert cleanPath("/a/./b/") == "a/b"
+    assert cleanPath("/a/../../etc") == null
+    assert hidden("data/x")
+    assert hidden("a/.git/config")
+    assert not hidden("css/site.css")
+}
+
+test "a CGI request" {
+    let r = requestFromCgi(["REQUEST_METHOD": "GET", "REQUEST_URI": "/hello?n=1", "QUERY_STRING": "n=1", "HTTP_HOST": "Example.com", "HTTPS": "on"], Bytes.empty())
+    assert r.path == "/hello"
+    assert r.host == "example.com"
+    assert r.https
+}
+
+test "a site in a subfolder of the web root" {
+    assert cgiSite("/home/u/www/demo/cgi-bin/dovy-serve") == "/home/u/www/demo"
+    assert cgiSite("/cgi-bin/dovy-serve") == ""
+    assert cgiSite("/usr/bin/dovy-serve") == null
+    assert underBase("/demo", "/demo") == "/"
+    assert underBase("/demo/blog/", "/demo") == "/blog/"
+    assert underBase("/demonstration", "/demo") == "/demonstration"
+}
+
+test "access and error logs, in the site's files and the server's" {
+    let dir = tempSite("logs")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"logs/access.log\"\nerror = [\"logs/error.log\"]\nmax_size = 300\nkeep = 2\n")
+    _ = fs.writeText(fs.join(dir, "note.dovy"), "import page\npage.log(\"hello from the page\")\nprint(\"ok\")")
+    let serverLog = fs.join(dir, "server-{site}.json")
+    let site = Site.open(dir, SiteConfig(serverAccess = ["json:$serverLog"])).ok() ?? fail("open")
+    _ = site.handle(PageRequest("GET", "/hello", "n=1", [("user-agent", "test \"agent\"")], remote = "203.0.113.9"))
+    _ = site.handle(PageRequest("GET", "/note"))
+    _ = site.handle(PageRequest("GET", "/broken"))
+    let access = fs.readText(fs.join(dir, "logs/access.log")).ok() ?? ""
+    let lines = access.lines()
+    assert lines.count == 3
+    assert lines[0].startsWith("203.0.113.9 - - [")
+    assert lines[0].contains("\"GET /hello?n=1 HTTP/1.1\" 200 ")
+    assert lines[0].endsWith("\"-\" \"test \\\"agent\\\"\"")
+    assert lines[2].contains("\"GET /broken HTTP/1.1\" 500 ")
+    let json = fs.readText(serverLog.replace("{site}", siteFolderName(dir))).ok() ?? ""
+    // (Rotated at 300 bytes too: the last request is in the current file.)
+    assert json.contains("\"path\":\"/broken\",\"query\":\"\",\"status\":500")
+    let errors = fs.readText(fs.join(dir, "logs/error.log")).ok() ?? ""
+    assert errors.contains("[info] ") and errors.contains("note.dovy: hello from the page")
+    assert errors.contains("[error] ") and errors.contains("broken.dovy: not loaded: ")
+    // Logs are never served.
+    assert get(site, "/logs/access.log").status == 404
+    // Past 300 bytes the access log is rotated, two old files kept.
+    for _ in 0..<12 {
+        _ = get(site, "/hello")
+    }
+    assert fs.exists(fs.join(dir, "logs/access.log.1"))
+    assert fs.exists(fs.join(dir, "logs/access.log.2"))
+    assert not fs.exists(fs.join(dir, "logs/access.log.3"))
+    _ = fs.removeAll(dir)
+}
+
+test "a site's logs stay in its folder" {
+    let dir = tempSite("logpath")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"../../tmp/x.log\"\n")
+    assert Site.open(dir, SiteConfig()).ok() == null
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"/etc/x.log\"\n")
+    assert Site.open(dir, SiteConfig()).ok() == null
+    _ = fs.removeAll(dir)
+}
+
+fun post(site: Site, path: String, body: String, remote: String = "10.0.0.1"): PageResponse =
+    site.handle(PageRequest("POST", path, body = body.bytes(), remote = remote))
+
+test "the playground runs visitors' scripts with nothing granted" {
+    let dir = fs.join(os.tempDir(), "dovy-serve-test-play-${__monotonicNanos()}")
+    _ = fs.createDir(dir, parents = true)
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[playground]\npath = \"play/run\"\nruns_per_minute = 5\n")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let ok = post(site, "/play/run", "fun main() {\n    print(\"hi\")\n}")
+    assert ok.status == 200
+    assert bodyOf(ok).contains("\"ok\":true,\"output\":\"hi\\u000a\"")
+    assert bodyOf(post(site, "/play/run", "import fs\nprint(fs.readText(\"site.toml\"))")).contains("does not allow the package `fs`")
+    assert bodyOf(post(site, "/play/run", "while true {\n}")).contains("time limit")
+    assert bodyOf(post(site, "/play/run", "var s = \"x\"\nwhile true {\n    s = s + s\n}")).contains("memory limit")
+    assert post(site, "/play/run", "print(1)").status == 200
+    // The sixth run of a minute from one address is refused; another address runs.
+    assert post(site, "/play/run", "print(1)").status == 429
+    assert post(site, "/play/run", "print(1)", remote = "10.0.0.2").status == 200
+    assert get(site, "/play/run").status == 405
+    assert get(site, "/.playground/rate.json").status == 404
+    _ = fs.removeAll(dir)
+}
+
+test "the snippets of a web site the playground runs" {
+    let html = "<pre><code class=\"dovy\">print(1 &lt; 2)</code></pre><pre><code class=\"dovy\">class A()</code></pre>"
+    assert dovyBlocks(html) == ["print(1 < 2)", "class A()"]
+}
+
+fun sessionCookie(r: PageResponse): String? {
+    let c = r.header("Set-Cookie") ?? return null
+    let semi = c.indexOf(";") ?? return null
+    return c.__slice(0, semi.byte)
+}
+
+fun phpSite(name: String): String {
+    let dir = tempSite(name)
+    _ = fs.createDir(fs.join(dir, "parts"), parents = true)
+    _ = fs.writeText(fs.join(dir, "parts/layout.dovy"), "const SITE = \"Shop\"\nfun header(title: String) {\n    print(\"<h1>\${SITE}: \${title}</h1>\")\n}\n")
+    _ = fs.writeText(fs.join(dir, "blog/post.dovy"), "import \"../parts/layout.dovy\"\nheader(\"Post\")\n")
+    _ = fs.writeText(fs.join(dir, "bad-import.dovy"), "import \"../../etc/x.dovy\"\nprint(1)\n")
+    _ = fs.writeText(fs.join(dir, "login.dovy"), "import page\npage.setSession(\"user\", \"ada\")\npage.setSession(\"visits\", 3)\npage.setSession(\"tags\", [\"a\", \"b\"])\npage.renewSession()\npage.flash(\"note\", \"Welcome\")\nprint(page.csrfToken().byteCount)\n")
+    _ = fs.writeText(fs.join(dir, "me.dovy"), "import page\nprint([page.session(\"user\"), page.session(\"visits\"), page.session(\"tags\"), page.takeFlash(\"note\"), page.takeFlash(\"note\")])\n")
+    _ = fs.writeText(fs.join(dir, "form.dovy"), "import page\nprint(page.checkCsrf())\nprint(page.formAll(\"tag\"))\n")
+    _ = fs.writeText(fs.join(dir, "pw.dovy"), "import page\nlet h = page.hashPassword(\"s3cret\")\nprint([page.verifyPassword(\"s3cret\", h), page.verifyPassword(\"wrong\", h), page.verifyPassword(\"s3cret\", \"junk\")])\n")
+    _ = fs.writeText(fs.join(dir, "up.dovy"), "import page\nlet u = page.upload(\"photo\") ?? return\nprint(u)\nprint(page.form(\"title\"))\npage.saveUpload(\"photo\", \"data/photos/\${page.safeFileName(\"../x y.png\")}\")\nprint(\"saved\")\n")
+    _ = fs.writeText(fs.join(dir, "up-bad.dovy"), "import page\npage.saveUpload(\"photo\", \"photos/x.png\")\n")
+    return dir
+}
+
+test "pages import other files of the site" {
+    let dir = phpSite("import")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/blog/post")) == "<h1>Shop: Post</h1>\n"
+    // An edited imported file reloads the page that imports it.
+    sleep(20ms)
+    _ = fs.writeText(fs.join(dir, "parts/layout.dovy"), "const SITE = \"Store\"\nfun header(title: String) {\n    print(\"<h1>\${SITE}: \${title}</h1>\")\n}\n")
+    assert bodyOf(get(site, "/blog/post")) == "<h1>Store: Post</h1>\n"
+    assert get(site, "/bad-import").status == 500
+    _ = fs.removeAll(dir)
+}
+
+test "sessions keep typed values, renew their id, flash and CSRF" {
+    let dir = phpSite("session")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let first = get(site, "/login")
+    assert bodyOf(first) == "48\n"
+    let cookie = sessionCookie(first) ?? fail("no session cookie")
+    let me = site.handle(PageRequest("GET", "/me", "", [("Cookie", cookie)]))
+    assert bodyOf(me) == "[ada, 3, [a, b], Welcome, null]\n"
+    // Renewing again gives a new id and forgets the old one.
+    let again = site.handle(PageRequest("GET", "/login", "", [("Cookie", cookie)]))
+    let cookie2 = sessionCookie(again) ?? fail("no new cookie")
+    assert cookie2 != cookie
+    assert bodyOf(site.handle(PageRequest("GET", "/me", "", [("Cookie", cookie)]))) == "[null, null, null, null, null]\n"
+    // CSRF: the token in the session must come back with the form.
+    let token = fs.readText(fs.join(dir, ".sessions/${cookie2.drop(11)}.json")).ok() ?? fail("session file")
+    let at = token.indexOf("\"_csrf\":\"") ?? fail("no token")
+    let t = token.__slice(at.byte + 9, at.byte + 9 + 48)
+    let form = [("Cookie", cookie2), ("Content-Type", "application/x-www-form-urlencoded")]
+    assert bodyOf(site.handle(PageRequest("POST", "/form", "", form, "_csrf=$t&tag[]=a&tag[]=b".bytes()))) == "true\n[a, b]\n"
+    assert bodyOf(site.handle(PageRequest("POST", "/form", "", form, "_csrf=nope&tag=x".bytes()))) == "false\n[x]\n"
+    _ = fs.removeAll(dir)
+}
+
+test "password hashes" {
+    let dir = phpSite("pw")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/pw")) == "[true, false, false]\n"
+    _ = fs.removeAll(dir)
+}
+
+test "file uploads are saved only into writable folders" {
+    let dir = phpSite("upload")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let body = "--XyZ\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nMy cat\r\n--XyZ\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"cat.png\"\r\nContent-Type: image/png\r\n\r\n\u{1}PNG\r\n--XyZ--\r\n"
+    let headers = [("Content-Type", "multipart/form-data; boundary=XyZ")]
+    let r = site.handle(PageRequest("POST", "/up", "", headers, body.bytes()))
+    assert bodyOf(r) == "[field: photo, name: cat.png, type: image/png, size: 4]\nMy cat\nsaved\n"
+    assert fs.readText(fs.join(dir, "data/photos/.._x_y.png")).ok() == null
+    assert fs.readText(fs.join(dir, "data/photos/_x_y.png")).ok() == "\u{1}PNG"
+    // Outside data/: refused; and nothing is left in the upload folder.
+    assert site.handle(PageRequest("POST", "/up-bad", "", headers, body.bytes())).status == 500
+    assert (fs.list(fs.join(dir, ".uploads")).ok() ?? []).isEmpty
+    _ = fs.removeAll(dir)
+}
+
+// Runs against a real MySQL or MariaDB named by DOVY_SERVE_MYSQL_URL
+// (`mysql://user:password@127.0.0.1:3306/name`); passes without one.
+test "pages query the site's MySQL database" {
+    let url = os.env("DOVY_SERVE_MYSQL_URL") ?? ""
+    if url != "" {
+        mysqlPages(url)
+    }
+}
+
+fun mysqlPages(url: String) {
+    let dir = tempSite("mysql")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[site]\ndebug = true\n\n[database]\nurl = \"$url\"\n")
+    _ = fs.writeText(fs.join(dir, "setup.dovy"), """
+        import page
+        import db
+        _ = db.execute("drop table if exists notes", [])
+        _ = db.execute("create table notes (id int auto_increment primary key, title varchar(100) unique, stars int)", [])
+        print("ok")
+        """)
+    _ = fs.writeText(fs.join(dir, "add.dovy"), """
+        import page
+        import db
+        let n = db.tryExecute("insert into notes (title, stars) values (?, ?)", [page.param("t") ?? "", 3])
+        match n {
+            Ok(rows) -> print("added \${rows} as \${db.lastInsertId()}")
+            Err(e)   -> print("refused: \${e.contains("Duplicate")}")
+        }
+        """)
+    _ = fs.writeText(fs.join(dir, "list.dovy"), """
+        import page
+        import db
+        for row in db.query("select id, title, stars from notes where stars > ? order by id", [0]) {
+            print("\${row["id"]} \${page.escape(row["title"] ?? "")}")
+        }
+        print(db.queryValue("select count(*) from notes", []))
+        print(db.queryOne("select title from notes where id = ?", [999]))
+        print(db.query("select title from notes where id in (?)", [[1, 2]]).count)
+        """)
+    _ = fs.writeText(fs.join(dir, "tx.dovy"), """
+        import page
+        import db
+        db.begin()
+        _ = db.execute("update notes set stars = 0", [])
+        db.rollback()
+        db.begin()
+        _ = db.execute("delete from notes", [])
+        print(db.queryValue("select sum(stars) from notes where 1 = ?", [1]))
+        """)
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/setup")) == "ok\n"
+    assert bodyOf(get(site, "/add", "t=first")) == "added 1 as 1\n"
+    assert bodyOf(get(site, "/add", "t=%3Cb%3E%27%3B%20drop%20table%20notes%3B%20--")) == "added 1 as 2\n"
+    assert bodyOf(get(site, "/add", "t=first")) == "refused: true\n"
+    assert bodyOf(get(site, "/list")) == "1 first\n2 &lt;b&gt;&#39;; drop table notes; --\n2\nnull\n2\n"
+    // A transaction the page leaves open is rolled back at the end.
+    assert bodyOf(get(site, "/tx")) == "null\n"
+    assert bodyOf(get(site, "/list")).endsWith("\n2\nnull\n2\n")
+    _ = fs.removeAll(dir)
+}
+
+test "a page without a database is told how to add one" {
+    let dir = tempSite("nodb")
+    _ = fs.writeText(fs.join(dir, "q.dovy"), "import db\nprint(db.query(\"select 1\", []))")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = get(site, "/q")
+    assert r.status == 500
+    assert bodyOf(r).contains("add `[database]`")
+    _ = fs.removeAll(dir)
+}
+
+test "PHP sources are never sent, and old .php addresses run the Dovy page" {
+    let dir = tempSite("php")
+    _ = fs.writeText(fs.join(dir, "config.php"), "<?php \$password = 'secret';")
+    _ = fs.writeText(fs.join(dir, "config.inc"), "secret")
+    _ = fs.writeText(fs.join(dir, "guest.php"), "<?php echo 'php';")
+    _ = fs.writeText(fs.join(dir, "guest.dovy"), "print(\"dovy\")")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert get(site, "/config.php").status == 404
+    assert get(site, "/config.inc").status == 404
+    assert bodyOf(get(site, "/guest.php")) == "dovy\n"
+    _ = fs.removeAll(dir)
+}
+
+test "a PHP site converted to Dovy pages runs as it did" {
+    let dir = tempSite("from-php")
+    _ = fs.createDir(fs.join(dir, "inc"), parents = true)
+    _ = fs.writeText(fs.join(dir, "inc/head.php"), "<title><?= htmlspecialchars(\$title ?? 'Home') ?></title>\n")
+    _ = fs.writeText(fs.join(dir, "inc/lib.php"), """
+        <?php
+        function price(float \$x, string \$cur = 'EUR'): string {
+            return sprintf('%.2f %s', \$x, \$cur);
+        }
+        """)
+    _ = fs.writeText(fs.join(dir, "shop.php"), """
+        <?php
+        session_start();
+        require 'inc/lib.php';
+        \$title = "Shop & co";
+        include 'inc/head.php';
+        \$items = ['tea' => 3.5, 'cake' => 4];
+        \$n = \$_SESSION['n'] ?? 0;
+        \$_SESSION['n'] = \$n + 1;
+        \$who = isset(\$_GET['who']) ? trim(\$_GET['who']) : 'guest';
+        if (\$who === '') {
+            \$who = 'guest';
+        }
+        ?>
+        <h1>Hi <?= htmlspecialchars(\$who) ?> (<?= \$n ?>)</h1>
+        <ul>
+        <?php foreach (\$items as \$name => \$p): ?>
+          <li><?= ucfirst(\$name) ?>: <?= price(\$p) ?></li>
+        <?php endforeach; ?>
+        </ul>
+        <?php
+        \$total = 0;
+        foreach (\$items as \$p) {
+            \$total += \$p;
+        }
+        switch (count(\$items)) {
+            case 0:
+                echo "empty";
+                break;
+            default:
+                echo "<p>" . count(\$items) . " items, " . number_format(\$total, 2) . "</p>\\n";
+        }
+        echo date('Y-m-d', 0), "\\n";
+        if (strpos(\$who, 'a') !== false) {
+            echo "has an a\\n";
+        }
+        """)
+    let report = convertPhpTree(dir).ok() ?? fail("convert")
+    // The page becomes a template, the included HTML a part of it, the
+    // file of functions a Dovy file the page imports.
+    assert report.written.sorted() == ["inc/_head.dhtml", "inc/lib.dovy", "shop.dhtml"]
+    let page = fs.readText(fs.join(dir, "shop.dhtml")).ok() ?? ""
+    assert page.contains("<h1>Hi {{ who }} ({{ n }})</h1>")
+    assert page.contains("{% include \"inc/_head.dhtml\" %}")
+    assert not page.contains("page.write(\"<ul>")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = site.handle(PageRequest("GET", "/shop.php", "who=%3Cada%3E"))
+    assert r.status == 200
+    assert bodyOf(r) == "<title>Shop &amp; co</title>\n<h1>Hi &lt;ada&gt; (0)</h1>\n<ul>\n  <li>Tea: 3.50 EUR</li>\n  <li>Cake: 4.00 EUR</li>\n</ul>\n<p>2 items, 7.50</p>\n1970-01-01\nhas an a\n"
+    _ = fs.removeAll(dir)
+}
+
+test "SQL built from values becomes a query with parameters" {
+    let php = "<?php\n\$r = mysqli_query(\$c, \"SELECT * FROM posts WHERE id = \$id AND title LIKE '%{\$_GET['t']}%' AND author = '\" . \$_GET['a'] . \"'\");\n\$pdo->query(\"SELECT * FROM \$table\");\n"
+    let r = convertPhp(php, "q.php")
+    assert r.dovy.contains("db.query(\"SELECT * FROM posts WHERE id = ? AND title LIKE ? AND author = ?\", [id, \"%\${page.query(\"t\")}%\", page.query(\"a\")])")
+    // A table's name cannot be a parameter: left as it is, and listed.
+    assert r.notes.count == 1
+    assert r.dovy.contains("TODO(php): this SQL is built from values")
+}
+
+test "passwords hashed by PHP's password_hash still check" {
+    // Made by PHP's password_hash("secret") at cost 4.
+    let php = "\$2y\$04\$KLb7wixzNhRlxmip8phDf.0bzFtKBVg5a3U.aw9lI76Xz8enaY5s6"
+    assert verifyPassword("secret", php)
+    assert not verifyPassword("Secret", php)
+}
+
+test "template pages fill HTML with escaped values" {
+    let dir = tempSite("dhtml")
+    _ = fs.writeText(fs.join(dir, "_top.dhtml"), "<title>{{ title }}</title>\n")
+    _ = fs.writeText(fs.join(dir, "list.dhtml"), """
+        {# a comment #}
+        {% let title = "A & B" %}
+        {% include "_top.dhtml" %}
+        <p>{{ page.query("who") ?? "you" }} {{{ "<b>ok</b>" }}} {{ null }}</p>
+        {% for n in [1, 2] %}
+          {% if n == 1 %}
+        <i>one</i>
+          {% else %}
+        <i>{{ n }}</i>
+          {% end %}
+        {% end %}
+        """)
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = get(site, "/list", "who=%3Cx%3E")
+    assert r.status == 200
+    assert bodyOf(r) == "<title>A &amp; B</title>\n<p>&lt;x&gt; <b>ok</b> </p>\n<i>one</i>\n<i>2</i>\n"
+    // `.php` addresses run templates too; templates and their parts are
+    // never sent as files, and a part is no page.
+    assert get(site, "/list.php").status == 200
+    assert get(site, "/list.html").status == 200
+    assert get(site, "/_top.dhtml").status == 404
+    assert get(site, "/_top").status == 404
+    assert not bodyOf(get(site, "/list.dhtml")).contains("{{")
+    // The page script is kept on disk for the next process (CGI).
+    assert fs.exists(fs.join(dir, ".cache/templates/list.dhtml.dovy"))
+    assert get(site, ".cache/templates/list.dhtml.dovy").status == 404
+    let again = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(again, "/list", "who=y")).startsWith("<title>A &amp; B</title>\n<p>y ")
+    // A changed part is read again.
+    _ = fs.writeText(fs.join(dir, "_top.dhtml"), "<title>{{ title }}!</title>\n")
+    let third = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(third, "/list")).startsWith("<title>A &amp; B!</title>")
+    _ = fs.removeAll(dir)
+}
+
+test "a template's errors name the template's lines" {
+    let dir = tempSite("dhtml-errors")
+    _ = fs.writeText(fs.join(dir, "_part.dhtml"), "<p>\n{{ nope }}</p>\n")
+    _ = fs.writeText(fs.join(dir, "a.dhtml"), "<p>a</p>\n\n{% include \"_part.dhtml\" %}\n")
+    _ = fs.writeText(fs.join(dir, "b.dhtml"), "<p>b</p>\n{% for x in [1] %}\n")
+    _ = fs.writeText(fs.join(dir, "c.dhtml"), "<p>c</p>\n<p>\n{{ [1][4] }}</p>\n")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let a = match site.page("a.dhtml") {
+        Ok(_)  -> fail("a")
+        Err(e) -> e
+    }
+    assert a.message.contains("_part.dhtml:2: error: unknown name `nope`")
+    let b = match site.page("b.dhtml") {
+        Ok(_)  -> fail("b")
+        Err(e) -> e
+    }
+    assert b.message.contains("b.dhtml:2: error: `{% for %}` is not closed with `{% end %}`")
+    let debug = Site.open(dir, SiteConfig(debug = true)).ok() ?? fail("open")
+    let c = get(debug, "/c")
+    assert c.status == 500
+    assert bodyOf(c).contains("c.dhtml:3")
+    _ = fs.removeAll(dir)
+}
+
+test "a page script becomes a template that writes the same page" {
+    let code = "import page\nimport fs\n\nvar xs = [\"<a>\", \"b\"]\npage.write(\"<ul>\\n\")\nfor x in xs {\n    page.write(\"  <li>\${page.escape(x)}</li>\\n\")\n}\npage.write(\"</ul>{x}{{\\n\")\n"
+    let t = dovyToTemplate(code)
+    assert t == "{% import fs %}\n{% var xs = [\"<a>\", \"b\"] %}\n<ul>\n{% for x in xs %}\n  <li>{{ x }}</li>\n{% end %}\n</ul>{x}{{ \"{\" }}{\n"
+}

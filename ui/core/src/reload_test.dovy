@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Live reload (30.8): state kept by identity across a rebuild of the
+// program, played here by a second window built from the same code.
+
+import fs
+import time.{Instant}
+
+// What the code "built again" looks like: a banner added above the
+// counter, a state that changed its type.
+shared class Version() {
+    var banner: Bool = false
+    var textual: Bool = false
+
+    fun set(banner: Bool = false, textual: Bool = false) {
+        self.banner = banner
+        self.textual = textual
+    }
+}
+
+lazy let version = Version()
+
+@View
+fun Banner() {
+    Text("new banner")
+}
+
+@View
+fun Clicker(name: String) {
+    let n = state(0)
+    Button("$name ${n.value}", onClick = { n.value += 1 })
+}
+
+@View
+fun Kind() {
+    if version.textual {
+        let s = state("a")
+        Text("text ${s.value}")
+    } else {
+        let s = state(0)
+        Button("number ${s.value}", onClick = { s.value += 1 })
+    }
+}
+
+@View
+fun Reloaded() {
+    let open = state(false)
+    let title = state("Draft")
+    Column {
+        if version.banner {
+            Banner()
+        }
+        Clicker("left")
+        Clicker("right")
+        Button("open") {
+            open.value = true
+            title.value = "Final"
+        }
+        if open.value {
+            Clicker("inner")
+        }
+        Text(title.value)
+    }
+}
+
+@Serial
+test "a rebuilt program takes back each state by its identity, with a component added above them" {
+    version.set()
+    let before = render(width = 300, height = 400) { Reloaded() }
+    before.find(byText("left 0")).click()
+    before.find(byText("left 1")).click()
+    before.find(byText("right 0")).click()
+    before.find(byText("open")).click()
+    before.find(byText("inner 0")).click()
+    let saved = before.window.saveState()
+    // The same code with a banner above: every value comes back,
+    // including the counter that only exists once `open` is back.
+    version.set(banner = true)
+    let after = render(width = 300, height = 400) { Reloaded() }
+    expect(after.find(byText("left 0"))).toFindOne()
+    after.window.restoreState(saved)
+    after.window.frame()
+    expect(after.find(byText("new banner"))).toFindOne()
+    expect(after.find(byText("left 2"))).toFindOne()
+    expect(after.find(byText("right 1"))).toFindOne()
+    expect(after.find(byText("inner 1"))).toFindOne()
+    expect(after.find(byText("Final"))).toFindOne()
+    assert(after.window.resetOnReload.isEmpty)
+    version.set()
+}
+
+@Serial
+test "a state whose type changed starts again, and the reload says so" {
+    version.set()
+    let before = render(width = 300, height = 200) { Kind() }
+    before.find(byText("number 0")).click()
+    let saved = before.window.saveState()
+    version.set(textual = true)
+    let after = render(width = 300, height = 200) { Kind() }
+    after.window.restoreState(saved)
+    after.window.frame()
+    expect(after.find(byText("text a"))).toFindOne()
+    assert(after.window.resetOnReload.count == 1)
+    assert(after.window.resetOnReload[0].contains("held `Int` and now holds `String`"))
+    version.set()
+}
+
+test "with DOVY_UI_STATE a window saves after each change and the next one starts from it" {
+    let path = "/tmp/dovy-ui-reload-${Instant.now().nanos}.txt"
+    let _ = fs.remove(path)
+    test.env.set("DOVY_UI_STATE", path)
+    let first = render(width = 300, height = 200) { Clicker("count") }
+    first.find(byText("count 0")).click()
+    first.find(byText("count 1")).click()
+    first.window.frame()
+    assert(fs.exists(path))
+    // The program started again reads it on its first frame.
+    let second = render(width = 300, height = 200) { Clicker("count") }
+    expect(second.find(byText("count 2"))).toFindOne()
+    let _ = fs.remove(path)
+}

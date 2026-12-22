@@ -1,0 +1,387 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Application tests (30.12): the real Win32 window, driven through
+// `SendInput`. Run on Windows, or under Wine:
+// `dovy test --target windows-x64-gnu`.
+
+@When(os = "windows")
+import ui.{Screen, Column, Button, TextField, Switch, Text, byText, byLabel, byRole, state, View, PointerKind, ContextMenu, MenuItem, Modifier, Dp, Role}
+
+@When(os = "windows")
+class Clicks(pub var n: Int = 0) {}
+
+@When(os = "windows")
+@View
+fun Counter(shown: Clicks) {
+    let n = state(0)
+    let name = state("")
+    let on = state(false)
+    Column {
+        Button("Clicked ${n.value}") {
+            n.value += 1
+            shown.n = n.value
+        }
+        TextField(name, label = "Name")
+        Switch(on, label = "Lights")
+    }
+}
+
+// Pumps the window until `done` holds, at most three seconds.
+@When(os = "windows")
+fun until(app: AppWindow, done: () -> Bool): Bool {
+    for _ in 0..<300 {
+        app.pump()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+@Serial
+@When(os = "windows")
+test "what the person sees is what the reference renderer drew" {
+    let shown = Clicks()
+    let app = openWindow("pixels", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    let seen = app.screenshot()
+    let drawn = app.window.drawn().rgba()
+    assert(seen.count == drawn.count)
+    var differ = 0
+    var i = 0
+    while i < seen.count {
+        if seen[i] != drawn[i] and i % 4 != 3 {
+            differ += 1
+        }
+        i += 1
+    }
+    // The GPU draws shapes and shadows to a level or two of the
+    // reference rasterizer.
+    if app.renderer == "d3d12" {
+        assert(nearly(seen, drawn))
+    } else {
+        assert(differ == 0)
+    }
+    app.close()
+}
+
+// Whether a GPU frame shows the reference rasterizer's pixels: each colour
+// channel within a level, except where two such roundings meet (a shadow
+// under a stroke), within two, on a few pixels.
+@When(os = "windows")
+fun nearly(a: List<u8>, b: List<u8>): Bool {
+    assert(a.count == b.count)
+    var two = 0
+    var i = 0
+    while i < a.count {
+        if i % 4 != 3 {
+            let d = Int(a[i]) - Int(b[i])
+            let far = if d < 0 then -d else d
+            if far > 2 {
+                return false
+            }
+            if far == 2 {
+                two += 1
+            }
+        }
+        i += 1
+    }
+    return two <= 16
+}
+
+// Opens a window drawn by Direct3D 12, presenting through a DXGI
+// swapchain when `direct`, else reading frames back, and checks that the
+// screen shows the reference rasterizer's pixels before and after a click.
+@When(os = "windows")
+fun gpuScreen(direct: Bool): Result<Unit, any Error> {
+    let shown = Clicks()
+    let app = openWindow("gpu", 400, 300, scale = 1) { Counter(shown) }?
+    // This test's own GPU renderer, in place of one the window may have.
+    app.gpu?.close()
+    app.gpu = null
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no Direct3D 12 device: test skipped")
+        app.close()
+        return Ok(())
+    }
+    g.direct = direct
+    app.gpu = g
+    assert(app.renderer == "d3d12")
+    app.present(true)
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    let before = g.frames
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    assert(until(app) { g.frames > before })
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    assert(app.renderer == "d3d12")
+    // Through the swapchain every frame, or none.
+    if direct {
+        assert(g.presentedDirect == g.frames)
+    } else {
+        assert(g.presentedDirect == 0)
+    }
+    app.close()
+    return Ok(())
+}
+
+@Serial
+@When(os = "windows")
+test "with the GPU renderer, frames presented through a DXGI swapchain show the reference rasterizer's pixels" {
+    gpuScreen(true)?
+}
+
+@Serial
+@When(os = "windows")
+test "with the GPU renderer and frames read back, the screen shows the reference rasterizer's pixels" {
+    gpuScreen(false)?
+}
+
+@Serial
+@When(os = "windows")
+test "DOVY_UI_RENDERER=cpu keeps the reference rasterizer" {
+    assert(openGpuFrames(false) == null)
+}
+
+@Serial
+@When(os = "windows")
+test "a click reaches the button, and typing, emoji included, reaches the field" {
+    let shown = Clicks()
+    let app = openWindow("counter", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    d.click(Int((f.x + 10).floor()), Int((f.y + 10).floor()))
+    assert(until(app) { screen.find(byLabel("Name")).first()?.focused == true })
+    d.type("Ada é 🙂")
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "Ada é 🙂" })
+    // Backspace takes the whole emoji; the space bar types a space.
+    d.press(0x08)
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "Ada é " })
+    d.press(0x20)
+    d.type("x")
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "Ada é  x" })
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "copy and paste go through the Windows clipboard" {
+    let shown = Clicks()
+    let app = openWindow("clipboard", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    let clip = app.window.clipboard
+    clip.write("from Windows ✓")
+    assert(clip.read() == "from Windows ✓")
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    d.click(Int((f.x + 10).floor()), Int((f.y + 10).floor()))
+    assert(until(app) { screen.find(byLabel("Name")).first()?.focused == true })
+    d.control(0x56)
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from Windows ✓" })
+    d.type("!")
+    d.control(0x41)
+    d.control(0x43)
+    assert(until(app) { clip.read() == "from Windows ✓!" })
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "at 200% the window has twice the pixels, and clicks land in dp" {
+    let shown = Clicks()
+    let app = openWindow("hidpi", 400, 300, scale = 2) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    assert(app.window.width == 400)
+    assert(app.screenshot().count == 800 * 600 * 4)
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2) * 2), Int((b.y + b.h / 2) * 2))
+    assert(until(app) { shown.n == 1 })
+    app.close()
+}
+
+// Sets Windows' text size (`TextScaleFactor`, in percent), or clears it.
+@When(os = "windows")
+fun setTextSize(percent: Int?) {
+    unsafe {
+        let key = wide("Software\\Microsoft\\Accessibility")
+        let name = wide("TextScaleFactor")
+        if percent != null {
+            let data = calloc(1, 4) ?? fail("out of memory")
+            putI32(data, 0, i32(percent))
+            RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_DWORD, data, 4)
+            free(data)
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name)
+        }
+        free(key.cast<u8>())
+        free(name.cast<u8>())
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "the window reports the mouse and Windows' text size as device facts" {
+    setTextSize(150)
+    let app = openWindow("device", 400, 300) { Counter(Clicks()) }?
+    let d = app.window.deviceFacts
+    setTextSize(null)
+    assert(d.textScale == 1.5)
+    assert(d.pointer == PointerKind.Mouse)
+    assert(d.hover)
+    assert(d.width == 400 and d.height == 300)
+    assert(textScaleOf() == 1)
+    app.close()
+}
+
+@When(os = "windows")
+class Got(pub var text: String = "") {}
+
+@When(os = "windows")
+@View
+fun Desk(log: Clicks, drops: Got) {
+    Column {
+        ContextMenu(menu = {
+            MenuItem("Rename") { log.n += 1 }
+            MenuItem("Delete") { log.n += 10 }
+        }) {
+            Button("report.txt") {}
+        }
+        let take = Modifier.onDrop { d -> drops.text = d.files.join(",") }
+        Column(modifier = Modifier.width(Dp(300)) + Modifier.height(Dp(120)) + Modifier.label("Inbox") + take) {
+            Text("Drop files here")
+        }
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "a secondary click opens the context menu, and files dropped from Explorer reach their target" {
+    let log = Clicks()
+    let drops = Got()
+    let app = openWindow("desk", 400, 300, scale = 1) { Desk(log, drops) }?
+    until(app) { app.presented > 0 }
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    d.rightClick(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    let item = screen.find(byLabel("Delete")).first()?.bounds ?? fail("no item")
+    d.click(Int((item.x + item.w / 2).floor()), Int((item.y + item.h / 2).floor()))
+    assert(until(app) { log.n == 10 })
+    let inbox = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    d.dropFiles(["C:\\notes\\a.txt", "C:\\notes\\café.png"], Int(inbox.x + 20), Int(inbox.y + 20))
+    assert(until(app) { drops.text == "C:\\notes\\a.txt,C:\\notes\\café.png" })
+    // Dropped where nothing takes files: nothing happens.
+    d.dropFiles(["C:\\lost.txt"], Int(b.x + 2), Int(b.y + 2))
+    for _ in 0..<20 {
+        app.pump()
+    }
+    assert(drops.text == "C:\\notes\\a.txt,C:\\notes\\café.png")
+    app.close()
+}
+
+// Calls through an element's table of functions, as UI Automation does:
+// the function at `slot` of the interface `p` points to.
+@When(os = "windows")
+fun method(p: Ptr<u8>, slot: Int): Ptr<u8> = unsafe { p.cast<Ptr<u8>>().read().offset(slot * 8) }
+
+@When(os = "windows")
+fun asOut(f: Ptr<u8>): IntOutFn = unsafe { f.cast<IntOutFn>().read() }
+
+@When(os = "windows")
+fun asQuery(f: Ptr<u8>): QueryFn = unsafe { f.cast<QueryFn>().read() }
+
+@When(os = "windows")
+fun asVoid(f: Ptr<u8>): VoidFn = unsafe { f.cast<VoidFn>().read() }
+
+// The name of the element behind the fragment `frag`, read with
+// `GetPropertyValue` through its simple interface.
+@When(os = "windows")
+fun nameOf(frag: Ptr<u8>): String {
+    unsafe {
+        let simple = frag.offset(-AT_FRAGMENT)
+        let v = calloc(1, 24) ?? fail("out of memory")
+        // GetPropertyValue, after get_ProviderOptions and
+        // GetPatternProvider.
+        let get = asOut(method(simple, 5))
+        get(simple, PROP_NAME, v)
+        var name = ""
+        if v.cast<u16>().read() == VT_BSTR {
+            let s = v.offset(8).cast<Ptr<u16>>().read()
+            var n = 0
+            while s.offset(n).read() != 0 {
+                n += 1
+            }
+            name = fromUtf16(s, n)
+        }
+        free(v)
+        return name
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "a screen reader walks the window through UI Automation and presses the button" {
+    let shown = Clicks()
+    let app = openWindow("uia", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    // As when a reader asks for the root: the tree is copied from then on.
+    uiaTree.note()
+    app.pump()
+    let root = uiaTree.objectOf(uiaTree.rootId())
+    unsafe {
+        let out = calloc(1, 8) ?? fail("out of memory")
+        // From the root's fragment, depth first, to the button.
+        let frag = root.offset(AT_FRAGMENT)
+        let navigate = asOut(method(frag, 3))
+        var found: Ptr<u8>? = null
+        var stack = [frag]
+        while not stack.isEmpty and found == null {
+            let at = stack.removeLast() ?? fail("unreachable")
+            if nameOf(at) == "Clicked 0" {
+                found = at
+                break
+            }
+            navigate(at, 3, out)
+            var child = out.cast<Ptr<u8>?>().read()
+            while child != null {
+                let c = child ?? fail("unreachable")
+                stack.add(c)
+                navigate(c, 1, out)
+                child = out.cast<Ptr<u8>?>().read()
+            }
+        }
+        let button = found ?? fail("no button in the tree")
+        // Its Invoke interface, asked by GUID as a client does.
+        let iid = calloc(1, 16) ?? fail("out of memory")
+        putU32(iid, 0, 0x54fcb24b)
+        putU16(iid, 4, 0xe18e)
+        putU16(iid, 6, 0x47a2)
+        for (i, b) in [0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2].indexed() {
+            iid.offset(8 + i).write(u8(b))
+        }
+        let q = asQuery(method(button, 0))
+        assert(q(button, iid, out) == S_OK)
+        let inv = out.cast<Ptr<u8>>().read()
+        let press = asVoid(method(inv, 3))
+        assert(press(inv) == S_OK)
+        free(iid)
+        free(out)
+    }
+    assert(until(app) { shown.n == 1 })
+    app.close()
+}

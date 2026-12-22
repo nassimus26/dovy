@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import os
+import ml
+import ml.{Layer, Linear, ReLU, Tanh, Sigmoid, GELU, SiLU, Conv2d, MaxPool2d, AvgPool2d, GlobalAvgPool, Flatten, BatchNorm2d, LayerNorm, MultiHeadAttention, Dropout, Sequential}
+import tensor.{Tensor, tensor}
+
+test "the version is ONNX Runtime's" {
+    assert version().split(".").count == 3
+}
+
+
+fun Result<T, OrtError>.mustOk<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun Result<T, OrtError>.mustErr<T>(): String = match self {
+    Ok(_) -> fail("an error was expected")
+    Err(e) -> e.message
+}
+
+// Inputs that are not all alike: a ramp folded through a sine.
+fun input(shape: List<Int>): Tensor<f32> {
+    var n = 1
+    for d in shape {
+        n = n * d
+    }
+    var values: List<f32> = []
+    for i in 0..<n {
+        values.add(f32((f64(i) * 0.37).sin()))
+    }
+    return tensor(values, shape)
+}
+
+// The largest difference between two tensors of the same shape.
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f64 {
+    assert a.shape == b.shape
+    let x = a.toList()
+    let y = b.toList()
+    var worst = 0.0
+    for i in 0..<x.count {
+        let d = f64(x[i] - y[i]).abs()
+        if d > worst {
+            worst = d
+        }
+    }
+    return worst
+}
+
+// The layers run by Dovy and, exported, by ONNX Runtime, on `x`.
+fun both(layers: List<any Layer>, x: Tensor<f32>, shape: List<Int>): (Tensor<f32>, Tensor<f32>, List<String>) {
+    let want = Sequential(layers).forward(x)
+    let model = export(layers, shape).mustOk()
+    let got = model.session().mustOk().run1(x).mustOk()
+    return (want, got, model.ops)
+}
+
+test "dense layers and activations give Dovy's outputs" {
+    // Exported as in evaluation, where dropout is the identity.
+    let dropout = Dropout()
+    dropout.train(false)
+    let layers: List<any Layer> = [Linear(3, 8, seed = 1), ReLU(), Linear(8, 8, seed = 2), GELU(), Linear(8, 8, seed = 3), GELU(exact = true), Linear(8, 4, seed = 4), SiLU(), dropout, Tanh(), Linear(4, 2, seed = 5), Sigmoid()]
+    let (want, got, ops) = both(layers, input([5, 3]), [-1, 3])
+    assert got.shape == [5, 2]
+    assert gap(want, got) < 0.00001
+    assert ops.count == 17
+}
+
+test "a session lists its ports and runs any batch" {
+    let model = export([Linear(3, 2, seed = 1)], [-1, 3]).mustOk()
+    let path = "${os.tempDir()}/dovy-ort-test.onnx"
+    model.save(path).mustOk()
+    let s = Session.open(path).mustOk()
+    assert s.inputs == [Port("x", "float", [-1, 3])]
+    assert s.outputs[0].name == "y"
+    assert s.outputs[0].type == "float"
+    let outs = s.run([("x", Feed.Float(input([7, 3])))]).mustOk()
+    assert outs[0].shape == [7, 2]
+    assert outs[0].floats.count == 14
+    assert s.run([("x", Feed.Float(input([2, 4])))]).mustErr().contains("x")
+    assert Session.open("/nope/missing.onnx").mustErr().byteCount > 0
+    assert Session.fromBytes(Bytes.of([u8(1), u8(2), u8(3)])).mustErr().byteCount > 0
+}
+
+test "convolutions, pools and batch normalization give Dovy's outputs" {
+    let bn = BatchNorm2d(4)
+    // Statistics from a batch of training, then evaluation, as exported.
+    _ = bn.forward(input([2, 4, 6, 6]))
+    bn.train(false)
+    let layers: List<any Layer> = [Conv2d(2, 4, 3, padding = 1, seed = 1), bn, ReLU(), MaxPool2d(2), Conv2d(4, 6, 2, stride = 1, seed = 2), AvgPool2d(2, stride = 1), GlobalAvgPool()]
+    let (want, got, ops) = both(layers, input([2, 2, 8, 8]), [-1, 2, 8, 8])
+    assert got.shape == [2, 6]
+    assert gap(want, got) < 0.0001
+    assert ops.contains("Conv") and ops.contains("BatchNormalization") and ops.contains("MaxPool") and ops.contains("AveragePool") and ops.contains("GlobalAveragePool")
+    let flat: List<any Layer> = [Conv2d(1, 2, 3, stride = 2, seed = 3), Flatten(), Linear(8, 3, seed = 4)]
+    let (w2, g2, _) = both(flat, input([3, 1, 5, 5]), [-1, 1, 5, 5])
+    assert g2.shape == [3, 3]
+    assert gap(w2, g2) < 0.00001
+}
+
+test "layer normalization and attention give Dovy's outputs" {
+    let ln = LayerNorm(8)
+    ln.weight.value = input([8]) + f32(1)
+    ln.bias.value = input([8]) * f32(0.5)
+    let layers: List<any Layer> = [Linear(8, 8, seed = 1), ln, MultiHeadAttention(8, 2, seed = 2), GELU()]
+    let (want, got, ops) = both(layers, input([2, 5, 8]), [-1, 5, 8])
+    assert got.shape == [2, 5, 8]
+    assert gap(want, got) < 0.0001
+    assert ops.contains("LayerNormalization") and ops.contains("Softmax")
+    let open: List<any Layer> = [MultiHeadAttention(8, 4, causal = false, seed = 3)]
+    let (w2, g2, _) = both(open, input([3, 4, 8]), [-1, -1, 8])
+    assert gap(w2, g2) < 0.0001
+    assert export([MultiHeadAttention(8, 2)], [-1, -1, 8]).mustErr().contains("fixed number of positions")
+}
+
+test "a layer with no ONNX form is named" {
+    assert export([ml.GRU(2, 3)], [-1, 4, 2]).mustErr().contains("no ONNX form")
+    assert export([Conv2d(1, 1, 3)], [-1, 4]).mustErr().contains("rank-4")
+}
+
+test "a feed of the wrong element type is ONNX Runtime's error" {
+    let s = export([Linear(2, 1, seed = 1)], [-1, 2]).mustOk().session().mustOk()
+    assert s.run([("x", Feed.Int64([1, 2], [1, 2]))]).mustErr().contains("type")
+}

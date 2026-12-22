@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under python. that wra…">
 <meta property="og:url" content="https://dovy.cc/docs/23-data-science-libraries.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html" aria-current="page">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -124,17 +134,17 @@
 <tr><td>pandas</td><td><code>python.pandas</code></td><td><code>DataFrame</code>, <code>Series</code> and <code>GroupBy</code>: typed columns, filters with <code>&amp;</code> <code>\|</code> <code>~</code>, group-by, joins, queries, CSV, Parquet and JSON</td><td>✅ Bound and tested</td></tr>
 <tr><td>Polars</td><td><code>python.polars</code></td><td><code>DataFrame</code>, <code>LazyFrame</code>, <code>Series</code> and expressions (<code>col</code>, <code>lit</code>, <code>ifElse</code>) with Dovy's operators; lazy queries over CSV and Parquet scans</td><td>✅ Bound and tested</td></tr>
 <tr><td>matplotlib</td><td><code>python.matplotlib</code></td><td><code>Figure</code> and <code>Axes</code>: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks</td><td>✅ Bound and tested</td></tr>
-<tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell</td><td>✅ Working, tested with a Jupyter client</td></tr>
+<tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from <code>dovy lsp</code></td><td>✅ Working, tested with a Jupyter client; 🔄 one running process between cells planned</td></tr>
 <tr><td>SciPy</td><td><code>python.scipy</code></td><td><code>optimize</code> (with Dovy closures as objectives, models and integrands), <code>stats</code>, <code>sparse</code>, <code>signal</code>, <code>integrate</code></td><td>✅ Bound and tested</td></tr>
-<tr><td>XGBoost</td><td><code>python.xgboost</code></td><td><code>Matrix</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading</td><td>✅ Bound and tested</td></tr>
-<tr><td>LightGBM</td><td><code>python.lightgbm</code></td><td><code>Dataset</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading</td><td>✅ Bound and tested</td></tr>
-<tr><td>ONNX and ONNX Runtime</td><td><code>python.onnx</code></td><td>Inference sessions on any <code>.onnx</code> model; Dovy's <code>ml</code> layers exported to ONNX and imported back</td><td>✅ Bound and tested</td></tr>
+<tr><td>XGBoost</td><td><code>python.xgboost</code>, and <code>xgboost</code> over its C API</td><td><code>Matrix</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>xgboost</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
+<tr><td>LightGBM</td><td><code>python.lightgbm</code>, and <code>lightgbm</code> over its C API</td><td><code>Dataset</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>lightgbm</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
+<tr><td>ONNX and ONNX Runtime</td><td><code>python.onnx</code>, and <code>onnxruntime</code> over its C API</td><td>Inference sessions on any <code>.onnx</code> model; Dovy's <code>ml</code> layers exported to ONNX and imported back; the <code>onnxruntime</code> package runs models and exports convolutions, normalization and attention with no Python</td><td>✅ Bound and tested</td></tr>
 <tr><td>Hugging Face</td><td><code>python.huggingface</code></td><td><code>tokenizers</code> (typed encodings, training, files), Hub downloads, <code>transformers</code> pipelines with typed results</td><td>✅ Tokenizers and Hub tested; 🔄 pipelines written, not yet tested (they need PyTorch)</td></tr>
 <tr><td>OpenCV</td><td><code>python.opencv</code></td><td><code>Image</code> (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades), <code>VideoReader</code>, <code>VideoWriter</code></td><td>✅ Bound and tested</td></tr>
 <tr><td>scikit-learn</td><td><code>learn</code></td><td>A native port in Dovy of scikit-learn's estimators: linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, splits, cross-validation and <code>Pipeline</code> (<a href="../dovy-ai/classical-machine-learning.html">Classical machine learning</a>)</td><td>✅ Native, checked against scikit-learn 1.10; 🔄 sparse inputs planned</td></tr>
 <tr><td>scikit-learn itself</td><td><code>python.sklearn</code></td><td>Estimators made by typed functions with scikit-learn's defaults (<code>logisticRegression(alpha, maxIter)</code>, <code>randomForestClassifier(trees, maxDepth, seed)</code>, ...): <code>Regressor</code>, <code>Classifier</code>, <code>Clusterer</code> and <code>Transformer</code>, pipelines, <code>trainTestSplit</code>, <code>crossValScore</code>, metrics</td><td>✅ Bound and tested</td></tr>
 </table></div>
-<p>Next: XGBoost, LightGBM and ONNX Runtime through their C APIs, so a trained model runs from a Dovy binary with no Python; and a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>).</p>
+<p>XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages of this repository (<code>packages/</code>), so a model trained in a notebook runs in a Dovy binary with no Python (<a href="#serving-models-with-no-python">Serving models with no Python</a>). Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>), and Hugging Face pipelines tested against a model with PyTorch.</p>
 <h2 id="installing-the-libraries">Installing the libraries</h2>
 <p>Each binding uses the library from the project's <code>[python-dependencies]</code> (12.11), which <code>dovy</code> installs into the project's own environment:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python-dependencies]
@@ -200,6 +210,7 @@ fun main() {
 <li>The value of a cell's last expression is shown under it: a figure as SVG, a pandas or Polars frame as a table, an OpenCV image as a PNG, anything else as text. A type of your own gets a look of its own by implementing <code>jupyter.Rich</code>, with <code>jupyter.html</code>, <code>markdown</code>, <code>svg</code> or <code>png</code>.</li>
 <li>A cell that does not compile, or fails while it runs, shows the error and is not kept.</li>
 </ul>
+<p>While a cell is written, the kernel answers Jupyter's completion and inspection requests (Tab and Shift-Tab) from <code>dovy lsp</code>, run for as long as the kernel lives, over the kept cells and the cell as typed (<code>dovy jupyter compose</code> places it after them): members after <code>.</code>, names in scope, signatures and the types of values.</p>
 <p>The cells before the new one run again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell. A kernel that keeps one running process between cells, so each cell runs once, is the next step; it needs the JIT that <code>dovy repl</code> will use (18.7).</p>
 <h2 id="scipy">SciPy</h2>
 <p>Objectives, models and integrands are Dovy closures. SciPy calls them through one C callback that finds the closure in the calling fiber's context, so a closure may capture what it needs and runs as compiled Dovy:</p>
@@ -273,6 +284,33 @@ fun main() {
     let onnxFile = huggingface.download("org/model", "model.onnx")
 }</code></pre></div>
 <p><code>trainBpe</code> trains a tokenizer on your own texts. Pipelines (<code>classify</code>, <code>generate</code>, <code>embed</code>, <code>answer</code>) need PyTorch as well as <code>transformers</code>; to run a model without PyTorch, download its ONNX export with <code>download</code> and run it with <code>python.onnx</code>.</p>
+<h2 id="serving-models-with-no-python">Serving models with no Python</h2>
+<p>The <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages bind the libraries' C APIs directly, as the <code>kafka</code> package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else. They read the files the Python packages write: a model trained in a notebook with <code>python.xgboost</code>, <code>python.lightgbm</code> or PyTorch is served this way. Add the package with a <code>path</code> dependency on this repository's <code>packages/</code> (or from its registry once published) and install the library: <code>brew install xgboost lightgbm onnxruntime</code>, the distribution's packages, or the shared library of the official release in <code>/usr/local/lib</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import xgboost
+import lightgbm
+import onnxruntime
+import onnxruntime.{Feed}
+import ml.{Layer, Conv2d, BatchNorm2d, ReLU, MaxPool2d, Flatten, Linear}
+import tensor.{tensor}
+
+fun main() {
+    let x = tensor([f32(0.1), f32(0.7), f32(0.4), f32(0.2)], [2, 2])
+    let booster = xgboost.load("model.json").orFail("load")         // saved by Python's XGBoost
+    print(booster.predict(xgboost.Matrix.of(x).orFail("matrix")))
+    let trees = lightgbm.load("model.txt").orFail("load")             // LightGBM's text format
+    print(trees.predict(x))
+
+    // Any ONNX model, through ONNX Runtime's C API.
+    let s = onnxruntime.Session.open("model.onnx").orFail("open")
+    print(s.inputs)                                                   // names, element types, shapes
+    let outs = s.run([("input_ids", Feed.Int64([101, 2023, 102], [1, 3]))])
+
+    // Dovy's own layers written as ONNX, with no Python and no protobuf library.
+    let layers: List&lt;any Layer&gt; = [Conv2d(1, 4, 3, padding = 1), BatchNorm2d(4), ReLU(), MaxPool2d(2), Flatten(), Linear(4 * 14 * 14, 10)]
+    let model = onnxruntime.export(layers, [-1, 1, 28, 28]).orFail("export")
+    _ = model.save("net.onnx")
+}</code></pre></div>
+<p><code>xgboost.train</code> and <code>lightgbm.train</code> train too, with the same typed <code>Params</code> as the Python bindings and early stopping on a validation set (the model keeps its trees up to the best round). <code>onnxruntime.export</code> writes <code>Linear</code>, <code>ReLU</code>, <code>Tanh</code>, <code>Sigmoid</code>, <code>GELU</code>, <code>SiLU</code>, <code>Conv2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>GlobalAvgPool</code>, <code>Flatten</code>, <code>BatchNorm2d</code> and <code>LayerNorm</code> (as in evaluation), self-attention (<code>MultiHeadAttention</code>, causal for a fixed number of positions) and <code>Dropout</code> (as nothing); its tests run each through ONNX Runtime and compare with Dovy's own outputs.</p>
 <h2 id="images-and-video">Images and video</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.opencv
 import python.opencv.{Rect, rgb}
@@ -292,7 +330,7 @@ fun main() {
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="15-interoperability.html"><small>Previous</small>Interoperability: Python, Rust and C</a><a class="next" href="16-distributed-systems.html"><small>Next</small>Distributed systems</a></nav>
+<nav class="pager"><a class="prev" href="15-interoperability.html"><small>Previous</small>Interoperability: Python, Rust, Go and C</a><a class="next" href="16-distributed-systems.html"><small>Next</small>Distributed systems</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
@@ -307,6 +345,7 @@ fun main() {
 <li><a href="#gradient-boosting">Gradient boosting</a></li>
 <li><a href="#onnx">ONNX</a></li>
 <li><a href="#hugging-face">Hugging Face</a></li>
+<li><a href="#serving-models-with-no-python">Serving models with no Python</a></li>
 <li><a href="#images-and-video">Images and video</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -316,12 +355,12 @@ fun main() {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

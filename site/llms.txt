@@ -16,6 +16,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 
 - [Getting started](https://dovy.cc/docs/01-getting-started.md): This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program.
 - [Tools and plugins](https://dovy.cc/docs/24-tools-and-plugins.md): Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA.
+- [Container images](https://dovy.cc/docs/25-container-images.md): Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0.
 - [Native cross-platform: write it once, run everywhere](https://dovy.cc/docs/20-cross-platform.md): Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor.
 - [Language guide](https://dovy.cc/docs/08-language-guide.md): This guide is a compact tour of the whole language, for readers who already program.
 - [The dovy command](https://dovy.cc/docs/06-the-dovy-command.md): One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager.
@@ -25,19 +26,37 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Producers and consumers](https://dovy.cc/docs/21-producer-consumer.md): A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed.
 - [Thread-safe collections](https://dovy.cc/docs/22-thread-safe-collections.md): The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot.
 - [Web services and HTTP](https://dovy.cc/docs/10-web-services.md): The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL.
+- [Scripting and shared hosting](https://dovy.cc/docs/26-scripting-and-hosting.md): Any Dovy program can run Dovy scripts while it runs: rules, formulas, automations and extensions its users write, checked when they are loaded, sandboxed, and bounded in time and memory.
+- [Moving from PHP](https://dovy.cc/docs/27-moving-from-php.md): A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database.
+- [](https://dovy.cc/docs/28-services.md): import config import config.{Sources} import sql import sql.{Crud, Database, Migration}
 - [Application services](https://dovy.cc/docs/11-application-services.md): Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches.
 - [Data: repositories, SQL and Dovy-DB](https://dovy.cc/docs/12-data-and-repositories.md): Dovy talks to databases through the sql package and repositories that the compiler writes from your types.
 - [AI and numerical computing](https://dovy.cc/docs/13-ai-and-numbers.md): Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime.
 - [Testing](https://dovy.cc/docs/14-testing.md): Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel.
-- [Interoperability: Python, Rust and C](https://dovy.cc/docs/15-interoperability.md): Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks.
+- [Interoperability: Python, Rust, Go and C](https://dovy.cc/docs/15-interoperability.md): Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks.
 - [Data science libraries](https://dovy.cc/docs/23-data-science-libraries.md): Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV.
 - [Distributed systems](https://dovy.cc/docs/16-distributed-systems.md): A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine.
 - [Security and cryptography](https://dovy.cc/docs/17-security.md): Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…
 - [Performance](https://dovy.cc/docs/18-performance.md): Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%.
-- [User interfaces: Dovy-UI](https://dovy.cc/docs/19-user-interfaces.md): Dovy-UI is the ui package: one toolkit for macOS, Windows, Linux, the web, iOS and Android.
+- [User interfaces: Dovy-UI](https://dovy.cc/docs/19-user-interfaces.md): Dovy-UI is the ui package: one toolkit for the desktop, the web and phones.
 - [Memory without a garbage collector](https://dovy.cc/docs/02-memory-model.md): This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular.
 - [Dovy for Python developers](https://dovy.cc/docs/05-dovy-for-python-developers.md): This guide is for people who write Python and want to read or write Dovy.
 - [Building by module](https://dovy.cc/docs/03-building-by-module.md): Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI).
+
+## The site
+
+- [Dovy-DB](https://dovy.cc/dovy-db.html): Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series in one SQL transaction, on one node, embedded or across a self-balancing Raft cluster. PostgreSQL drivers connect unchanged.
+- [Dovy-Cache](https://dovy.cc/dovy-cache.html): Dovy-Cache is an in-memory data store written in Dovy that Redis clients connect to: sharded and rebalanced by itself, online resharding, failover, persistence and scripts in Dovy, benchmarked against Redis.
+- [Dovy-Stream](https://dovy.cc/dovy-stream.html): Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.
+- [Dovy-AI](https://dovy.cc/dovy-ai.html): Dovy-AI is Dovy's own deep-learning stack, not a PyTorch wrapper: native tensors, compiled automatic differentiation, layers, optimizers and GPU kernels, shipped as one native binary and benchmarked against PyTorch.
+- [Dovy-UI](https://dovy.cc/dovy-ui.html): Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.
+- [Native cross-platform](https://dovy.cc/cross-platform.html): One Dovy codebase builds native executables for macOS, Windows and Linux on x64 and arm64, cross-compiled from any machine, one small file each with the same behaviour everywhere; WebAssembly, iOS, Android and embedded next.
+- [The Dovy language](https://dovy.cc/language.html): What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.
+- [Dovy benchmarks](https://dovy.cc/benchmarks.html): Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.
+- [Dovy roadmap](https://dovy.cc/roadmap.html): Where Dovy stands on its way to 1.0: the core language, the tools, services, the compiler written in Dovy, the ecosystem products and what comes next, with the progress of each phase.
+- [Get started with Dovy](https://dovy.cc/get-started.html): Install the dovy command with Homebrew, apt, dnf, Scoop, Nix, Docker or the install script, create your first project and find the tutorials, guides and specification.
+- [Why Dovy](https://dovy.cc/why-dovy.html): Why another language: easy languages are slow and fast languages are hard. Dovy compiles to native code with no garbage-collector pauses, catches bugs at compile time and ships one small file. Watch Dovy in 24 seconds.
+- [The Dovy newsletter](https://dovy.cc/newsletter.html): Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.
 
 ## Tutorials
 
@@ -54,7 +73,9 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Concurrency](https://dovy.cc/tutorials/11-concurrency.md): Doing several things at once with tasks, channels, timeouts and select.
 - [Multithreading](https://dovy.cc/tutorials/12-multithreading.md): Using every core: parallel work, shared state that cannot race, and fast builds.
 - [Artificial intelligence](https://dovy.cc/tutorials/13-artificial-intelligence.md): Tensors, gradients the compiler writes, and training a network.
-- [User interfaces with Dovy-UI](https://dovy.cc/tutorials/14-user-interfaces.md): One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.
+- [User interfaces with Dovy-UI](https://dovy.cc/tutorials/14-user-interfaces.md): Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.
+- [Calling Go](https://dovy.cc/tutorials/15-calling-go.md): Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.
+- [Scripting and web pages](https://dovy.cc/tutorials/16-scripting-and-web-pages.md): Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.
 
 ## Dovy-DB documentation
 
@@ -69,13 +90,14 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Backup and restore](https://dovy.cc/dovy-db/backup-and-restore.md): Backups are taken while the database runs, without stopping writers.
 - [Security: encryption at rest](https://dovy.cc/dovy-db/security.md): Blind indexes.
 - [Replication and distribution](https://dovy.cc/dovy-db/replication.md): How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites).
+- [Sharing a table between services](https://dovy.cc/dovy-db/sharing-tables-between-services.md): One service owns a table.
 - [Replicating between databases](https://dovy.cc/dovy-db/cross-database-replication.md): A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service.
 - [Clusters](https://dovy.cc/dovy-db/clusters.md): A Dovy-DB cluster keeps one database on several nodes.
 - [Operations](https://dovy.cc/dovy-db/operations.md): What there is to set, watch and plan for when Dovy-DB runs for real, on one node or a cluster.
 - [SQL reference](https://dovy.cc/dovy-db/sql-reference.md): Dovy-DB speaks a subset of PostgreSQL's SQL, through Session(db).execute(sql, params) when embedded and through the PostgreSQL wire protocol when run as a server.
 - [API reference](https://dovy.cc/dovy-db/api-reference.md): The types and calls a Dovy program uses to work with Dovy-DB, package by package.
 - [Testing](https://dovy.cc/dovy-db/testing.md): A database is trusted for what it never does.
-- [Status](https://dovy.cc/dovy-db/status.md): Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-db/status.md): Dovy-DB, step 5.1 of the roadmap, is done (checked on 2026-12-18).
 
 ## Dovy-Cache documentation
 
@@ -89,7 +111,8 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
-- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 95% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 976 tests against a three-node cluster (Lua scripts, ACLs, client-side caching and TLS included), and the cluster spreads slots over Raft gro…
+- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is done (checked on 2026-12-17): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 989 tests against a cluster of three nodes and three replica-only nodes and ioredis's passes with no failure against one node, and the cluster spreads…
+- [Operations](https://dovy.cc/dovy-cache/operations.md): Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.
 
 ## Dovy-Stream documentation
 
@@ -103,7 +126,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Operations](https://dovy.cc/dovy-stream/operations.md): What there is to set, watch and plan for when Dovy-Stream runs.
 - [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
 - [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 96% built (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is done (checked on 2026-12-18).
 
 ## Dovy-AI documentation
 
@@ -119,7 +142,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [From PyTorch and Python](https://dovy.cc/dovy-ai/from-pytorch-and-python.md): Most models and most data work start in Python.
 - [GPU](https://dovy.cc/dovy-ai/gpu.md): Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.
 - [API reference](https://dovy.cc/dovy-ai/api-reference.md): The packages of Dovy-AI that work today, with their main declarations.
-- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 48% done (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 81% done (checked on 2026-12-22).
 
 ## Dovy-UI documentation
 
@@ -135,7 +158,17 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [The web](https://dovy.cc/dovy-ui/the-web.md): On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform.
 - [Testing and tools](https://dovy.cc/dovy-ui/testing-and-tools.md): A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.
 - [API reference](https://dovy.cc/dovy-ui/api-reference.md): The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide.
-- [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI, step 5.5 of the roadmap, is being built (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI, step 5.5 of the roadmap, is being built (checked on 2026-12-17).
+
+## Dovy-3D documentation
+
+- [Getting started](https://dovy.cc/dovy-3d/getting-started.md): Dovy-3D is two packages: dovy3d, the meshes, formats and rasterizer, which needs only the standard library, and dovy3dui, the Viewport3D widget for Dovy-UI.
+- [Meshes](https://dovy.cc/dovy-3d/meshes.md): A Mesh is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.
+- [Formats](https://dovy.cc/dovy-3d/formats.md): Every format is read from bytes or text with decodeX and written with encodeX, and from files with readX and writeX; load and save choose by extension, and decode(bytes, format) by MeshFormat.
+- [Rendering](https://dovy.cc/dovy-3d/rendering.md): render(mesh, camera, options) draws a mesh on the CPU and returns an image.Image (RGBA, 8 bits a channel).
+- [The viewport](https://dovy.cc/dovy-3d/viewport.md): Viewport3D is a Dovy-UI component in the dovy3dui package: a mesh in a window, turned, moved and zoomed by the person.
+- [API reference](https://dovy.cc/dovy-3d/api-reference.md): Every public declaration of the dovy3d and dovy3dui packages.
+- [Status](https://dovy.cc/dovy-3d/status.md): Dovy-3D is row 7.6 of the roadmap: about 85% done.
 
 ## Specification
 

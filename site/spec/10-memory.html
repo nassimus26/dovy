@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10. Memory model · Dovy specification</title>
+<meta name="description" content="A guide that compares this model with ownership and borrowing, pattern by pattern, is in Memory without a garbage collector.">
+<link rel="canonical" href="https://dovy.cc/spec/10-memory.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/10-memory.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 10. Memory model">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="10. Memory model · Dovy specification">
+<meta property="og:description" content="A guide that compares this model with ownership and borrowing, pattern by pattern, is in Memory without a garbage collector.">
+<meta property="og:url" content="https://dovy.cc/spec/10-memory.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "10. Memory model",
+  "description": "A guide that compares this model with ownership and borrowing, pattern by pattern, is in Memory without a garbage collector.",
+  "url": "https://dovy.cc/spec/10-memory.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "10. Memory model", "item": "https://dovy.cc/spec/10-memory.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html" aria-current="page">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>10. Memory model</h1>
+<p class="hero-lead">A guide that compares this model with ownership and borrowing, pattern by pattern, is in <a href="../docs/02-memory-model.html">Memory without a garbage collector</a>.</p>
+</header>
+<p>The principle is <strong>Locked</strong>: flat, inline value types, and memory managed by optimized reference counting with no tracing garbage collector and no borrow checker. This is decision F8 in <a href="design-foundations.html">design foundations</a>, where the alternatives are compared. The details below are <strong>Locked</strong> as well.</p>
+<h2 id="101-summary">10.1 Summary</h2>
+<div class="table"><table>
+<tr><th>Kind</th><th>Storage</th><th>Reclaimed by</th></tr>
+<tr><td>Value, enum, tuple, <code>Array&lt;T, N&gt;</code></td><td>Inline, no header</td><td>Scope exit, or the owner being freed</td></tr>
+<tr><td>Class instance</td><td>Heap, 16-byte header (count and type)</td><td>Reference counting</td></tr>
+<tr><td>A <code>String</code> of at most 7 bytes</td><td>Inline, in the string's own two words (2.3)</td><td>Nothing to reclaim</td></tr>
+<tr><td>Buffers of <code>String</code>, <code>List</code>, <code>Map</code>, <code>Set</code></td><td>Heap, shared copy-on-write</td><td>Reference counting</td></tr>
+<tr><td><code>Box&lt;T&gt;</code></td><td>Heap</td><td>Reference counting</td></tr>
+</table></div>
+<h2 id="102-layout">10.2 Layout</h2>
+<ul>
+<li>A value occupies exactly the space of its fields plus alignment padding. The compiler may reorder fields to reduce padding, unless the type is marked <code>@Layout(C)</code>.</li>
+<li><code>T?</code> for a value adds a tag, placed in unused bits when there are any. <code>T?</code> for a class is a nullable pointer and adds nothing.</li>
+<li>An enum is as large as its largest variant plus a tag. The tag also uses unused bits when possible, so <code>Result&lt;Bool, Unit&gt;</code> is one byte.</li>
+<li><code>List&lt;Point&gt;</code> stores points contiguously. <code>List&lt;Account&gt;</code> stores pointers.</li>
+<li>A class instance that the compiler can prove never leaves its function is placed on the stack.</li>
+</ul>
+<h2 id="103-copies">10.3 Copies</h2>
+<p>Copying a value is a semantic copy. The compiler avoids the physical copy wherever it can:</p>
+<ul>
+<li>A value argument is passed as a pointer to the caller's storage when that storage cannot change during the call; otherwise it is copied. Either way the function sees its own unchanging copy (<a href="03-bindings-and-functions.html#how-arguments-are-passed-locked">3.4</a>).</li>
+<li>A value returned from a function is constructed directly in the caller's storage.</li>
+<li>The last use of a value is a move, not a copy, and a local may be released there rather than at the end of its scope; only <code>use</code> bindings are guaranteed to close at scope end (<a href="25-semantics.html#255-order-of-evaluation-and-initialization">25.5</a>).</li>
+<li>Collections and strings share their buffer until one copy is mutated. Mutating a collection whose buffer is not shared updates it in place.</li>
+</ul>
+<p>A lint reports value types larger than 64 bytes that are copied in a loop.</p>
+<h2 id="104-optimized-reference-counting">10.4 Optimized reference counting</h2>
+<p>The compiler inserts count updates in its mid-level IR and then removes most of them, following the Perceus approach used by Koka and Lean 4:</p>
+<ul>
+<li><strong>Borrow inference.</strong> A parameter that is only read is passed without touching the count.</li>
+<li><strong>Reuse.</strong> When a count is one, an update writes in place instead of allocating.</li>
+<li><strong>Drop specialization.</strong> Freeing code is generated per type, with no generic walk.</li>
+<li><strong>Moves.</strong> A store that is a variable's last use moves the reference instead of retaining it and releasing it later, so passing a freshly built object along costs no count update at all. A swap is moves too: <code>let t = a</code>, <code>a = b</code>, <code>b = t</code> updates no count, also for lists and strings changed in place around it (<code>run/swap_moves</code>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Non-atomic counts.</strong> An object confined to one fiber uses plain increments. Only instances of a <code>shared class</code> and buffers of shareable types pay for atomic counts; the choice is recorded in the object's header when it is allocated, so the same code handles both.</li>
+<li><strong>Adding to a list.</strong> <code>xs.add(v)</code> on a list variable moves a value just made into the list; only a value that stays somewhere else is counted.</li>
+<li><strong>One thread.</strong> A program made only of Dovy code (no foreign function, nothing exported to C) starts on one thread, and the runtime knows when it starts a second one: a worker for the first task, or a thread for blocking input and output. Until then even the atomic counts, such as those of strings, are changed as plain words. From the first other thread on they are atomic for the rest of the run.</li>
+<li><strong>Parameters lent on.</strong> A parameter that nothing reassigns is kept alive by the caller until the function returns, so passing it to another call takes no reference, even when that call changes the receiver in place. The variable of a <code>for</code> loop over a list is lent the same way: the loop holds the block it reads.</li>
+<li><strong>Sorting strings.</strong> <code>sorted()</code> on a list of strings moves the strings within the list's own block: a sort only changes their places, so no string is counted up or down, and equal strings cannot be told apart, so the order among them needs no care. Sorting half a million short strings went from 3 times the time of C's <code>qsort</code> with <code>strcmp</code> to under it (<code>run/sort_strings.dovy</code>). <code>sortedBy</code> with a string key orders the keys the same way, by their places, with equal keys kept in the order they had: 300 000 records sorted by name went from twice C's time to under it.</li>
+<li><strong>Short texts.</strong> The runtime copies a text of up to sixteen bytes as two words that may overlap, searches for one byte a word at a time down to the last word of the text, frees a string whose only reference goes without changing its count first, and releases a list of strings on the spot rather than through the work list that keeps the destruction of deep structures off the stack (a list of strings holds nothing that holds anything in turn). Building, splitting and parsing a short record went from 1.36 to 1.21 times the instructions of C's <code>snprintf</code>, <code>strchr</code> and <code>strtoll</code> (<code>run/short_texts.dovy</code>).</li>
+<li><strong>A result nobody reads.</strong> A method that ends every path with <code>return self</code>, as the methods of a builder do, is usually called for what it does: <code>text.append(word)</code>. Where such a call is a statement of its own and the compiler knows which method runs, it calls a version of the method that hands nothing back, so the reference is neither counted for the caller nor given up by it. A call whose result is chained, stored or passed on, and a call through a class that may replace the method, run the method as written (<code>run/self_returning.dovy</code>).</li>
+<li><strong>Elements lent to a call.</strong> <code>f(xs[i])</code>, where <code>xs</code> is a variable of the function that no lambda captures, <code>i</code> only computes, no other argument names <code>xs</code>, and the call hands over values only (no <code>inout</code> argument, no receiver changed in place), reads the element where it is and gives it to the call with no reference of its own. Nothing the callee runs can reach <code>xs</code>, so the list keeps the element until the call returns, and a callee that keeps or returns what it was given counts it then, as with any parameter. <code>s.chars()</code> is a value, not an object: the cursor of <code>for c in s.chars()</code> lives in the function's own variables, and a one-byte character takes the short way. Appending two million list elements to a <code>StringBuilder</code> and walking the ten million characters built went from 3.9 to 2.7 times the instructions of C's <code>memcpy</code> and byte loop (<code>run/element_kept.dovy</code>, <code>run/chars_cursor.dovy</code>).</li>
+<li><strong>Rows lent.</strong> In <code>grid[i][j]</code> and <code>grid[i].count</code> the row <code>grid[i]</code> is read only to read from it at once: when the index <code>j</code> only computes (variables, literals, arithmetic), nothing can run between the two readings, so the row is not counted. A grid kept as a list of lists is read at the cost of its two index checks.</li>
+</ul>
+<p>Objects are freed at a known point: when the last reference goes. There is no collector that stops the program; the cost of freeing is paid where the last reference goes, so releasing a large structure takes time in proportion to its size.</p>
+</details>
+<h2 id="105-cycles">10.5 Cycles</h2>
+<p>Reference counting alone leaks cycles.</p>
+<ul>
+<li><strong><code>weak var</code></strong> breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.</li>
+<li><strong>Acyclic by type.</strong> From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more. An object cannot be passed anywhere until its construction ends (4.2), so a reference stored by a constructor always points to an older object, and a cycle needs at least one reference stored later: in a <code>var</code> field, a list element, or something the compiler cannot see into (a trait value, a closure, an instance of an open class's subclass). A class reaches itself in a cycle only along a path through one of those, so a tree node whose children are <code>let</code> fields is acyclic even though its type refers to itself. *Status: implemented; open classes count as unknown.*</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Backup collector.</strong> For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.</li>
+<li><strong>Shared objects.</strong> References among instances of <code>shared class</code> must not form a cycle unless one link is <code>weak</code>, and the compiler checks it (<a href="decisions.html#q5">Q5</a>). Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.</li>
+</ul>
+<p>A lint points to class fields that make a type potentially cyclic and suggests <code>weak</code> where the field looks like a back-pointer.</p>
+</details>
+<h2 id="106-lifetime-of-resources">10.6 Lifetime of resources</h2>
+<p>A class that implements <code>Closeable</code> has <code>close()</code> called when its last reference goes away, unless it was already closed. <code>use</code> closes at the end of a block. A <code>Finish</code> is completed only by an explicit <code>finish()</code> or by <code>use</code> on success; the last reference going away only abandons it. See <a href="09-errors.html#97-deterministic-cleanup">chapter 9</a>.</p>
+<h2 id="107-safety-guarantees">10.7 Safety guarantees</h2>
+<p>In code without <code>unsafe</code>:</p>
+<div class="table"><table>
+<tr><th>Guarantee</th><th>How</th></tr>
+<tr><td>No use after free</td><td>Reference counting</td></tr>
+<tr><td>No null dereference</td><td><code>T</code> is never null; <code>T?</code> must be checked</td></tr>
+<tr><td>No out-of-bounds access</td><td>Bounds checks, removed where provable</td></tr>
+<tr><td>No uninitialized memory</td><td>Definite assignment; construction order</td></tr>
+<tr><td>No data races</td><td>Fiber confinement and <code>shared class</code>; <a href="11-concurrency.html">chapter 11</a></td></tr>
+<tr><td>No torn values</td><td>A consequence of no data races</td></tr>
+<tr><td>No integer overflow going unnoticed</td><td>Checked arithmetic</td></tr>
+</table></div>
+<p>Not guaranteed: absence of deadlock and termination.</p>
+<h2 id="108-unsafe">10.8 <code>unsafe</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">unsafe {
+    let p: Ptr&lt;u8&gt; = buffer.pointer()
+    p.offset(4).write(0xFF)
+}</code></pre></div>
+<ul>
+<li><code>unsafe</code> blocks may use raw pointers (<code>Ptr&lt;T&gt;</code>), call C functions directly, and reinterpret memory.</li>
+<li>A function that requires the caller to uphold a condition is declared <code>unsafe fun</code> and can be called only inside an <code>unsafe</code> block.</li>
+<li><code>unsafe</code> is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.</li>
+<li>Reads with no checks: <code>list.getUnchecked(i)</code> and <code>Simd.loadUnchecked(list, start)</code> are <code>unsafe fun</code>s that read as <code>list[i]</code> and <code>Simd.load</code> do, with no bounds check, for inner loops whose indices the code proves in range once before the loop, as <code>std/tensor</code>'s matrix-product kernels do with a <code>require</code>. Their offsets step with <code>wrappingAdd</code>, which is never checked either. Outside the range they read whatever memory is there.</li>
+</ul>
+<ul>
+<li>Vectors through a raw pointer: <code>Simd.loadPtr(p)</code> reads the <code>N</code> elements from the address <code>p: Ptr&lt;T&gt;</code> on, and <code>v.storePtr(p)</code> writes the lanes there, both <code>unsafe</code> and unchecked, with no alignment required. With <code>__bufferHold(list)</code> they let tasks read and write their own parts of one list's elements in place, as <code>std/tensor</code>'s matrix products do with the result. <code>p.prefetch()</code> asks for the cache line at <code>p</code> ahead of its reads: optimized code emits the processor's prefetch instruction, other builds do nothing; it never faults, whatever the address. Generic code steps a <code>Ptr&lt;u8&gt;</code> by bytes and casts it (<code>base.offset(i * size).cast&lt;T&gt;()</code>), since <code>Ptr&lt;T&gt;.offset</code> needs <code>T: CLayout</code>.</li>
+</ul>
+<h2 id="109-controlling-layout">10.9 Controlling layout</h2>
+<div class="table"><table>
+<tr><th>Annotation</th><th>Effect</th></tr>
+<tr><td><code>@Layout(C)</code></td><td>Field order and padding as a C compiler would lay them out</td></tr>
+<tr><td><code>@Layout(Packed)</code></td><td>No padding</td></tr>
+<tr><td><code>@Align(n)</code></td><td>Minimum alignment</td></tr>
+</table></div>
+<p>These apply to value types and are needed for C interop and for some numeric code.</p>
+<ul>
+<li>A <code>@Layout(C)</code> value crosses to C by value (15.2): every field must have a C layout itself (numbers, <code>Bool</code>, <code>Char</code>, pointers, other <code>@Layout(C)</code> values), and it has no type parameters. A <code>@Layout(Packed)</code> value does not cross by value, since C compilers disagree on how packed structs are passed.</li>
+<li><code>@Layout(C)</code> on an enum requires an integer backing type and variants without fields (2.6). The enum is stored as that integer, its variants' backing values, and crosses to C as a C enum or integer of that type. A value from C that is no variant's is undefined behaviour (25.7); a binding that may receive other values takes the integer and calls <code>fromRaw</code>.</li>
+<li><code>@Align(n)</code> takes a power of two up to 4096; it raises the alignment, and the size rounds up to it. Like C's <code>aligned</code> attribute, it does not change how C passes the value.</li>
+<li>Status: all three are implemented.</li>
+</ul>
+<h2 id="1010-allocation">10.10 Allocation</h2>
+<ul>
+<li>The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock. *Status: implemented for small blocks. Each worker carves blocks of up to 256 bytes from 4 MiB chunks of its own, split into 64 KiB pages of one size class each, 16 bytes apart: a block costs exactly its class, with no allocator header, and its class is found from its address. Freed blocks go on the worker's list for their class and are reused first; a block freed on another worker joins that worker's lists, and one freed on a thread with no worker joins a shared list, so no free takes a lock. A worker that frees more than it allocates (fibers on other workers build what its fibers drop, as a server's readers and writers do) keeps 256 KiB of free blocks of each class and hands the rest to the shared lists, which a worker short of blocks takes first: it looks when it has nothing to run, and every 4,096 frees or fiber switches, at most every 2 ms, and less often (up to every 256 ms) while it finds nothing to hand over: each look walks 256 KiB of blocks of each class, and idle carriers of a Dovy-Stream node that looked every 2 ms spent 40% of the node's processor time walking. Without that, such a worker's lists grew without end while the others took new pages (a Dovy-DB cluster under restarts took 296 MB of pages for about 40 MB of live blocks in 60 rounds; 64 MB with it; <code>run/memory_freed_elsewhere</code>). Chunk memory is kept for reuse for the life of the program. Binary trees went from 1.45x to about 1.2x its C reference's time with per-worker lists, and to about 1x with pages.*</li>
+<li><code>List.withCapacity(n)</code> and <code>StringBuilder(capacity = n)</code> reserve storage in advance.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><code>Arena</code> in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs. Objects in an arena are not counted, so building and dropping the graph costs no count updates. Safety comes from scope: an arena is bound with <code>use</code>, and the compiler checks that a reference to an object in the arena is never stored outside the arena's objects and the locals of its block, returned from that block, captured by a closure that outlives it, or sent to another fiber, as it checks a <code>Task</code> (11.3). A result that must outlive the arena is copied out with <code>arena.export(x)</code>, which copies the graph reachable from <code>x</code> into ordinary counted objects.</li>
+<li><code>memory.Budget</code> bounds the memory of one part of a program, such as a cache or a query: buffers and arenas created with <code>budget = b</code> are charged to it, and an allocation past its limit returns an error instead of growing the process. Budgets nest and report their use as metrics (<a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>).</li>
+</ul>
+</details>
+<h2 id="1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11 Why safe code is memory safe without a borrow checker</h2>
+<p>Ownership and borrowing are what other languages use to prove that no reference outlives its object. Dovy proves the same thing differently: every reference that can outlive a call is counted, and the compiler only skips a count where a fact it can check makes the skip safe. The cases, one by one:</p>
+<div class="table"><table>
+<tr><th>Way to reach freed memory</th><th>Why it cannot happen in safe code</th></tr>
+<tr><td>A reference outlives its object</td><td>Every stored reference holds a count. An object is freed only when its count reaches zero, so nothing that can still be read points to it</td></tr>
+<tr><td>A borrowed (uncounted) reference outlives its owner</td><td>The compiler borrows only from a binding that holds a count and does not change while the borrow is used: a parameter, or a local not reassigned in that span. A reference read from a <code>var</code> field, a collection or a shared object is retained instead, because a call in between could replace it (<a href="#104-optimized-reference-counting">10.4</a>)</td></tr>
+<tr><td>A pointer into a collection or a value outlives a resize</td><td>There are no interior pointers in safe code. Indexing gives a copy of a value or a counted reference to an object, and an <code>inout</code> element is exclusive for the call, so nothing can resize the collection meanwhile (<a href="03-bindings-and-functions.html#inout-parameters">3.4</a>)</td></tr>
+<tr><td>Two fibers race on a count or a field</td><td>Plain objects belong to one fiber; only shared objects and buffers of shareable types cross fibers, and they use atomic counts and the object's lock (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>, <a href="11-concurrency.html#116-shared-class">11.6</a>)</td></tr>
+<tr><td>A task reads its parent's locals after the parent returned</td><td>A task cannot outlive the block that started it (<a href="11-concurrency.html#113-structured-concurrency">11.3</a>), and it captures only shareable values, copied or retained. <code>spawn</code> work belongs to a <code>TaskScope</code> that outlives it by construction</td></tr>
+<tr><td>A weak reference reads a freed object</td><td>Reading a <code>weak var</code> checks the target's count and gives null when it is gone</td></tr>
+<tr><td>An object is used during or after its own destruction</td><td><code>close()</code> runs when the count is already zero; inside it <code>self</code> is borrowed and cannot be stored, so destruction cannot bring the object back. Its fields are released after <code>close()</code> returns</td></tr>
+<tr><td>An arena object outlives its arena</td><td>Arena references are confined to the arena's block and checked like a <code>Task</code> (<a href="#1010-allocation">10.10</a>)</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p>What this costs, and how the cost is kept down:</p>
+<ul>
+<li><strong>Counting.</strong> Passing a reference down the call stack is free (borrow inference); count updates happen only where a reference is stored, returned after being borrowed, or crosses a fiber. The compiler's <code>--explain</code> report lists the updates left in hot loops, and release builds must have none there (<a href="27-performance.html">27.4</a>).</li>
+<li><strong>Atomic counts.</strong> Only shared objects and shareable buffers pay for them. A shared object passed around millions of times a second by many fibers contends on one cache line, as an <code>Arc</code> does; borrowing keeps most of those passes free, and a value snapshot or a <code>sync</code> type is the remedy when the profiler shows otherwise.</li>
+<li><strong>Cycles.</strong> Plain objects are collected per fiber with no pause for other fibers; shared objects must be acyclic or use <code>weak</code>, checked by the compiler (<a href="#105-cycles">10.5</a>).</li>
+<li><strong>Destruction.</strong> Freeing happens where the last reference goes, in time proportional to what is freed. Only <code>use</code> bindings close at a guaranteed point, the end of their block; anything else may be released at its last use (<a href="25-semantics.html#255-order-of-evaluation-and-initialization">25.5</a>).</li>
+</ul>
+<p>The conformance suite holds a test for each row of the table, written to fail under an implementation that skips the rule, and the runtime's debug builds check every count for underflow.</p>
+</details>
+<h2 id="1012-owners-the-cycle-collector-and-destruction">10.12 Owners, the cycle collector and destruction</h2>
+<p>This section states the invariants the compiler and the runtime maintain together. Each one has conformance tests, and debug builds of the runtime check the ones that can be checked at run time.</p>
+<h3 id="who-owns-an-object">Who owns an object</h3>
+<p>Every object has an owner, recorded in its header when it is allocated:</p>
+<ul>
+<li><strong>A fiber</strong>, for an instance of a plain class and for the buffer of a collection of non-shareable elements. Its count is a plain integer.</li>
+<li><strong>Nobody in particular</strong>, for an instance of a <code>shared class</code> and for a buffer of shareable elements. Its count is atomic.</li>
+</ul>
+<p><strong>Invariant O1 (confinement).</strong> An object owned by a fiber is reachable only from that fiber: from its stack and from other objects that fiber owns. The shareability rules (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>) are what enforce it: what an <code>async</code> block, <code>spawn</code>, a channel, a shared object's field and a global can hold is shareable, so none of them can hold a reference to a fiber's object.</p>
+<details class="deep"><summary>More details</summary>
+<p><strong>Invariant O2 (no edge from shared to owned).</strong> A shared object never refers to an object owned by a fiber, because its fields are shareable. References go the other way freely: a fiber's object may hold a shared object.</p>
+<p><strong>Transfer.</strong> An owned object changes owner in exactly one way: as part of a task's result. When a task's fiber ends, every object it still owns is reachable only through its result (O1), so at <code>await</code> the awaiting fiber becomes the owner of all of them, together with the ended fiber's cycle candidates. The end of a fiber and the return of <code>await</code> synchronize, so the plain counts written on one OS thread are seen correctly on the other. A <code>Unique&lt;T&gt;</code> handle that moves a structure between running fibers (<a href="decisions.html#q14">Q14</a>) would be a second way, with the same rule: the sender can no longer reach anything it hands over.</p>
+<p>Work stealing moves a fiber between OS threads, not objects between fibers: its objects go with it and stay confined to it, so their counts stay plain.</p>
+</details>
+<h3 id="the-cycle-collector">The cycle collector</h3>
+<p><strong>Invariant C1 (cycles stay in one fiber).</strong> By O1 and O2, a cycle of references is either made only of objects owned by one fiber, or made only of shared objects. A cycle of shared objects is rejected at compile time unless one link is <code>weak</code> (<a href="#105-cycles">10.5</a>). Every cycle the native runtime can meet is therefore inside one fiber, and that fiber's own collector can find it.</p>
+<p><strong>Invariant C2 (no hidden references).</strong> The collector of a fiber runs only on that fiber, at a scheduling point: when it parks or yields, or at an allocation past its threshold. At that moment every reference the fiber holds is in a stack slot or in an object, and every reference in a stack slot either holds a count or is borrowed from one that does (<a href="#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11</a>). Trial deletion treats the counts that come from stack slots and from shared objects as external, so an object still reachable from the stack, or from anything outside the candidate graph, is never collected.</p>
+<p><strong>Invariant C3 (one collector per object).</strong> Only the owning fiber's collector looks at an object, and no other fiber can reach the object to change its references meanwhile (O1). The collector takes no lock and stops no other fiber.</p>
+<p>The compatibility runtime of migrated code, where O2 does not hold, uses a concurrent collector instead (<a href="decisions.html#q5">Q5</a>).</p>
+<h3 id="destruction">Destruction</h3>
+<p>When an object's count reaches zero, or the collector finds it in a garbage cycle:</p>
+<ol>
+<li><strong>It is marked as dying.</strong> Retaining a dying object fails, so nothing can bring it back.</li>
+<li><strong><code>close()</code> runs</strong> if it is <code>Closeable</code> and has not been closed yet. <code>close()</code> runs at most once per object, whether <code>use</code>, an explicit call or the last release reaches it first. Inside it, <code>self</code> is borrowed: it can be read and passed along, but storing it fails (step 1).</li>
+<li><strong>Its fields are released</strong> in reverse order of declaration, which may make other counts reach zero.</li>
+</ol>
+<ul>
+<li><strong>Cascades are iterative.</strong> Releasing a long chain or a deep tree uses a work list, not recursion, so it never overflows the stack. Objects are destroyed depth first, each <code>close()</code> running before that object's fields are released. Release builds take a shortcut that changes none of this: when a field's type is one class exactly (not <code>open</code>, with no superclass) and that class has no <code>close()</code>, the object's drop code destroys the field's instance in place if it holds its only reference, calling that class's drop code directly, up to 48 levels deep; deeper instances, shared ones, and those with weak references or a place in the cycle collector's buffer go to the work list as before. Every <code>close()</code> still runs through the work list in the same order. A block that holds nothing to close or release, such as a string, is freed at its last release without entering the work list.</li>
+<li><strong>Garbage cycles close first, then free.</strong> For a cycle the collector found, every member's <code>close()</code> runs before any member's fields are released, so a <code>close()</code> may still read the other members. The order of the <code>close()</code> calls within one cycle is unspecified.</li>
+<li><strong>Where it runs.</strong> On the fiber that released the last reference: the owner for an owned object, any fiber for a shared one. A shared object's <code>close()</code> therefore must not depend on which fiber runs it.</li>
+<li><strong>A <code>close()</code> that fails</strong> (it cannot return an error, but a bug can fail) is reported with its stack trace and the destruction goes on: the remaining fields are still released and the remaining objects of the cascade still destroyed. If the release was itself part of unwinding another failure, the first failure keeps unwinding and the second is attached to it as suppressed (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>).</li>
+<li><strong>A <code>close()</code> that parks</strong> parks its fiber like any other code. Cancellation does not interrupt it (<a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>).</li>
+<li><strong>Small blocks have a size class.</strong> A heap block of up to 256 bytes, header included, comes from pages the runtime carves into blocks of one size, in steps of 16 bytes, each worker thread with its own free lists. A release build passes the class of a block whose size it knows, so allocating and freeing an instance of a class are a pop and a push on a list. *Status: implemented (<code>dovy_rt_alloc_class</code>, <code>dovy_rt_free_class</code>), and inline in the generated code on x86-64 Linux, which reads the thread's pool from a thread-local slot; larger blocks come from the system's allocator.*</li>
+<li><strong>The end of <code>main</code> frees no memory by hand.</strong> When <code>main</code> reaches the end of its body, its variables are released as at the end of any block: every <code>close()</code> runs, in the order above, and every task is waited for. But while no live object has a <code>close()</code> to run and no task is left, an object that dies there is not destroyed: destroying it would only give memory back to an allocator that the operating system is about to discard whole. So a program that ends holding a large structure does not walk it to free it. Nothing a program can observe changes; a run with the leak check (<code>DOVY_CHECK_LEAKS</code>) frees everything, so that it can count. *Status: implemented in the runtime (<code>dovy_rt_main_end</code>), which counts the live <code>Closeable</code> instances and tasks; <code>main</code> returning early with <code>return</code>, failing, or called by the program itself frees as before.*</li>
+</ul>
+<h2 id="1013-objects-and-other-machines">10.13 Objects and other machines</h2>
+<p>A program can run as a cluster of nodes (<a href="29-distributed-execution.html">chapter 29</a>). The invariants above hold on each node unchanged, and one more connects them:</p>
+<p><strong>Invariant O3 (no counted reference crosses a machine).</strong> What crosses machines is transferable data (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>), copied into the receiving node's memory, where it gets an owner like any new object. A <code>Remote&lt;T&gt;</code> is an address, not a counted reference: it does not keep its object alive, and a call after the object is gone returns <code>RemoteError.Gone</code>.</p>
+<p>Consequences:</p>
+<ul>
+<li><strong>No distributed reference counting and no distributed cycle collection.</strong> Every count and every cycle is inside one node, and by C1 inside one fiber or among the shared objects of one node.</li>
+<li><strong>No shared memory between machines.</strong> Two nodes never see the same object, so the concurrent memory model of <a href="25-semantics.html">25</a> needs no extension and there are no data races across machines.</li>
+<li><strong>Destruction stays local.</strong> An object is destroyed on its own node by the rules above; the nodes that held addresses of it learn of it only when they next call it.</li>
+</ul>
+<h2 id="1014-types-that-must-be-consumed">10.14 Types that must be consumed</h2>
+<p>Some objects are wrong to forget: a transaction never committed or rolled back, a builder never finished, a reply never sent. Destruction would free them, silently. A type marked <code>@MustConsume</code> makes forgetting one a compile error: each instance must reach one of the type's methods marked <code>@Consumes</code> on every path that leaves the local holding it normally.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@MustConsume
+class Tx(pub name: String) {
+    pub fun put(x: Int) { ... }
+
+    @Consumes
+    pub fun commit() { ... }
+
+    @Consumes
+    pub fun rollback() { ... }
+}
+
+fun transfer(flag: Bool) {
+    let tx = begin()
+    tx.put(1)
+    if flag {
+        tx.commit()
+    }
+}   // error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p>The rules, which the compiler checks over each function body:</p>
+<ul>
+<li>A call of a <code>@Consumes</code> method on the local consumes the instance. Calling its other methods and reading its fields keep it to consume.</li>
+<li>Any other use of the local as a value hands the obligation on, and the local is done: passing it as an argument, storing it in a field, a list or another local, returning it, making it the value of a block, or capturing it in a lambda. The receiver of the obligation is checked where it is a local; a parameter or a field is not checked, so a function that takes one is trusted to consume or hand it on.</li>
+<li>Where branches join, an instance not consumed on one of them is still to consume. A <code>for</code> or <code>while</code> loop may run no time, so consuming inside one does not count after it, except in <code>while true</code>, which is left only by <code>break</code>.</li>
+<li>A local still holding an instance to consume where its block ends, at a <code>return</code>, at a <code>break</code> or <code>continue</code> that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, <code>begin()</code> or <code>let _ = begin()</code>.</li>
+<li>Paths that leave by a failure or by <code>?</code> with an error are exempt. Cleanup on those paths is what <code>use</code> and <code>close</code> are for (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>): a type can be both <code>@MustConsume</code> and <code>Closeable</code>, the second covering the failure paths.</li>
+</ul>
+<p><code>@MustConsume</code> is a compile-time rule only: it changes neither the layout nor the destruction of the type (<code>errors/must_consume.dovy</code>).</p>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="09-errors.html"><small>Previous</small>9. Null, errors and cleanup</a><a class="next" href="11-concurrency.html"><small>Next</small>11. Concurrency</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#101-summary">10.1 Summary</a></li>
+<li><a href="#102-layout">10.2 Layout</a></li>
+<li><a href="#103-copies">10.3 Copies</a></li>
+<li><a href="#104-optimized-reference-counting">10.4 Optimized reference counting</a></li>
+<li><a href="#105-cycles">10.5 Cycles</a></li>
+<li><a href="#106-lifetime-of-resources">10.6 Lifetime of resources</a></li>
+<li><a href="#107-safety-guarantees">10.7 Safety guarantees</a></li>
+<li><a href="#108-unsafe">10.8 unsafe</a></li>
+<li><a href="#109-controlling-layout">10.9 Controlling layout</a></li>
+<li><a href="#1010-allocation">10.10 Allocation</a></li>
+<li><a href="#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11 Why safe code is memory safe without a borrow checker</a></li>
+<li><a href="#1012-owners-the-cycle-collector-and-destruction">10.12 Owners, the cycle collector and destruction</a></li>
+<li><a href="#1013-objects-and-other-machines">10.13 Objects and other machines</a></li>
+<li><a href="#1014-types-that-must-be-consumed">10.14 Types that must be consumed</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

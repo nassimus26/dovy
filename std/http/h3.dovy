@@ -293,6 +293,10 @@ pub class Http3Connection(internal conn: QuicConnection, pub authority: String) 
 
 // `method` on `url`, an `https` URL, over HTTP/3 on a new connection.
 pub fun sendHttp3(method: String, url: String, body: Bytes = Bytes.empty(), headers: Headers = Headers(), tls: TlsConfig = TlsConfig()): Result<Response, HttpError> {
+    let faked = fakedResponse(method, url, headers, body)
+    if faked != null {
+        return faked
+    }
     let u = Url.parse(url)?
     if u.scheme != "https" {
         return Err(HttpError(HttpErrorKind.Unsupported, "HTTP/3 needs an https URL"))

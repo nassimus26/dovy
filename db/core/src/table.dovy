@@ -65,82 +65,26 @@ internal fun bloomHashes(key: Bytes): (Int, Int) = (crc32c(key), crc32c(key, 0x9
 // With `warm`, each block also goes into that cache as it is written, so
 // the first reads of a table just flushed find its blocks decoded.
 internal fun writeTable(path: String, entries: List<Entry>, id: Int = 0, ring: Keyring? = null, warm: BlockCache? = null): Result<Unit, IoError> {
-    let out = ByteBuffer()
-    var blockEntries = List<Entry>()
-    var blockNumber = 0
-    var index = ByteBuffer()
-    var block = ByteBuffer()
-    var last: Entry? = null
-    var keys = List<Bytes>()
+    // Written a megabyte at a time as blocks fill, as compaction writes,
+    // rather than built whole in memory first: a 64 MiB memtable's flush
+    // then never grows (and copies) a buffer the size of the table.
+    let w = TableWriter.create(path, id, ring, warm)?
     for e in entries {
-        if keys.isEmpty or compareBytes(keys[keys.count - 1], e.ikey.key) != 0 {
-            keys.add(e.ikey.key)
-        }
-        putEntry(block, e)
-        if warm != null {
-            blockEntries.add(e)
-        }
-        last = e
-        if block.count >= BLOCK {
-            let at = out.count
-            sealBlock(out, block.toBytes(), ring, id)
-            if warm != null {
-                warm.put(id * 4294967296 + blockNumber, blockEntries, out.count - at)
-                blockEntries = List<Entry>()
+        match w.add(e) {
+            Ok(_) -> {}
+            Err(err) -> {
+                w.abandon()
+                return Err(err)
             }
-            blockNumber += 1
-            let k = encodeIKey(e.ikey)
-            putVarint(index, k.count)
-            index.addBytes(k)
-            putVarint(index, at)
-            putVarint(index, out.count - at)
-            block = ByteBuffer()
         }
     }
-    let tail = last
-    if block.count > 0 and tail != null {
-        let at = out.count
-        sealBlock(out, block.toBytes(), ring, id)
-        if warm != null {
-            warm.put(id * 4294967296 + blockNumber, blockEntries, out.count - at)
-        }
-        let k = encodeIKey(tail.ikey)
-        putVarint(index, k.count)
-        index.addBytes(k)
-        putVarint(index, at)
-        putVarint(index, out.count - at)
-    }
-    let indexAt = out.count
-    sealBlock(out, index.toBytes(), ring, id)
-    let indexLength = out.count - indexAt
-    var bits = keys.count * BLOOM_BITS_PER_KEY
-    if bits < 64 {
-        bits = 64
-    }
-    // Whole bytes, since a reader takes the size from the filter's bytes.
-    bits = (bits + 7) / 8 * 8
-    var filter = List<u8>()
-    for _ in 0..<bits / 8 {
-        filter.add(u8(0))
-    }
-    for key in keys {
-        let (h1, h2) = bloomHashes(key)
-        for i in 0..<BLOOM_PROBES {
-            let bit = (h1 + i * h2) % bits
-            filter[bit / 8] = u8(Int(filter[bit / 8]) | (1 << (bit % 8)))
+    match w.finish() {
+        Ok(_) -> {}
+        Err(err) -> {
+            w.abandon()
+            return Err(err)
         }
     }
-    let bloomAt = out.count
-    sealBlock(out, Bytes(filter), ring, id)
-    let bloomLength = out.count - bloomAt
-    putFixed(out, indexAt, 8)
-    putFixed(out, indexLength, 8)
-    putFixed(out, bloomAt, 8)
-    putFixed(out, bloomLength, 8)
-    putFixed(out, MAGIC, 8)
-    let file = File.create(path)?
-    file.writeBytes(out.toBytes())?
-    file.finish()?
     return Ok(Unit)
 }
 
@@ -157,6 +101,20 @@ internal value BlockHandle(internal last: IKey, internal at: Int, internal lengt
 // Decoded blocks of every table of a database, up to a budget in bytes of
 // the blocks as stored; the oldest decoded block goes first. Tables never
 // change and their ids are never reused, so an entry never goes stale.
+// What a decoded block takes in memory: its keys and values, each a block
+// of its own, and the entry around them. The cache's budget counts this,
+// not the block's size on disk, which compression and the entry layout
+// make several times smaller.
+internal fun heldBytes(entries: List<Entry>): Int {
+    var n = 0
+    for e in entries {
+        n += e.ikey.key.count + (e.value?.count ?? 0) + ENTRY_OVERHEAD
+    }
+    return n
+}
+
+internal const ENTRY_OVERHEAD: Int = 96
+
 internal class BlockCache(internal budget: Int) {
     internal var blocks = Map<Int, List<Entry>>()
     internal var sizes = Map<Int, Int>()
@@ -244,7 +202,7 @@ internal class Sst(
             return Ok(hit)
         }
         let decoded = readBlock(i)?
-        cache.put(key, decoded, blocks[i].length)
+        cache.put(key, decoded, heldBytes(decoded))
         return Ok(decoded)
     }
 
@@ -395,7 +353,7 @@ internal fun checked(path: String, block: Bytes): Result<Bytes, Corruption> {
 // Writes a table a block at a time, as `writeTable` lays it out, for
 // compaction: the entries go to the file as blocks fill, so merging tables
 // holds a block of each in memory, never the tables themselves.
-internal class TableWriter(internal file: File, internal id: Int, internal ring: Keyring?) {
+internal class TableWriter(internal file: File, internal id: Int, internal ring: Keyring?, internal warm: BlockCache? = null) {
     // Bytes in the file so far, and those waiting to be written.
     internal var at = 0
     internal var pending = ByteBuffer()
@@ -405,9 +363,13 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
     internal var lastKey: Bytes? = null
     internal var hashes = List<(Int, Int)>()
     internal var count = 0
+    // With `warm`, the entries of the block being filled and its number,
+    // for the block cache.
+    internal var blockEntries = List<Entry>()
+    internal var blockNumber = 0
 
-    internal static fun create(path: String, id: Int, ring: Keyring? = null): Result<TableWriter, IoError> {
-        return Ok(TableWriter(File.create(path)?, id, ring))
+    internal static fun create(path: String, id: Int, ring: Keyring? = null, warm: BlockCache? = null): Result<TableWriter, IoError> {
+        return Ok(TableWriter(File.create(path)?, id, ring, warm))
     }
 
     internal fun add(e: Entry): Result<Unit, IoError> {
@@ -417,6 +379,9 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
             lastKey = e.ikey.key
         }
         putEntry(block, e)
+        if warm != null {
+            blockEntries.add(e)
+        }
         last = e.ikey
         count += 1
         if block.count >= BLOCK {
@@ -454,6 +419,12 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
         putVarint(index, start)
         putVarint(index, at - start)
         block = ByteBuffer()
+        let cache = warm
+        if cache != null {
+            cache.put(id * 4294967296 + blockNumber, blockEntries, at - start)
+            blockEntries = List<Entry>()
+        }
+        blockNumber += 1
         return Ok(Unit)
     }
 

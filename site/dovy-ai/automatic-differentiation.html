@@ -15,7 +15,12 @@
 <meta property="og:description" content="@Differentiable asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/automatic-differentiation.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -76,6 +81,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html" aria-current="page">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
 </ul>
@@ -99,15 +106,27 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Automatic differentiation</h1>
 <p class="hero-lead"><code>@Differentiable</code> asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.</p>
 </header>
+<div class="note"><p>New to derivatives? <a href="../dovy-ai/gradients-explained.html">What is differentiation?</a> explains differentiation, derivatives, gradients and backpropagation with no prior mathematics and live charts, then what Dovy does differently from PyTorch.</p>
+</div>
+<h2 id="in-plain-words">In plain words</h2>
+<p>Training a model means nudging each of its weights so that its error goes down. The derivative of the error with respect to a weight says which way to nudge it, and how much.</p>
+<p>Automatic differentiation computes those derivatives exactly, from the program itself. It applies the chain rule to each operation the program performs.</p>
+<p>PyTorch, by default, records every operation in a graph while the model runs. Afterwards, it walks that graph backwards to get the derivatives.</p>
+<p>Dovy works differently: the compiler writes the backward function as ordinary code, before the program runs, and optimizes it with the rest. Nothing is recorded at run time, and no graph is kept in memory.</p>
+<p><strong>Reverse mode</strong> (<code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>) walks back once from a single loss and gives the derivatives of all the parameters. This is what training needs.</p>
+<p><strong>Forward mode</strong> (<code>jvp</code>) suits the opposite case: functions with few inputs and many outputs.</p>
+<p><code>wrt</code> leaves out the gradients you don't need, such as those of frozen layers.</p>
+<p><code>valueAndStep</code> updates each weight as soon as its gradient is ready, so the gradients of a large model never all sit in memory at once.</p>
 <h2 id="the-calls">The calls</h2>
 <div class="table"><table>
 <tr><th>Call (<code>math.diff</code>)</th><th>Gives</th></tr>
@@ -227,6 +246,7 @@ after 300 steps below 0.001: true
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#in-plain-words">In plain words</a></li>
 <li><a href="#the-calls">The calls</a></li>
 <li><a href="#scalars">Scalars</a></li>
 <li><a href="#tensors">Tensors</a></li>
@@ -242,12 +262,12 @@ after 300 steps below 0.001: true
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

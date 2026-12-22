@@ -1,0 +1,12 @@
+node 3's own log moved: true
+group 1 node 1: term kept true, commit kept true, last kept true
+group 1 node 2: term kept true, commit kept true, last kept true
+group 1 node 3: term kept true, commit kept true, last kept true
+group 2 node 1: term kept true, commit kept true, last kept true
+group 2 node 2: term kept true, commit kept true, last kept true
+group 2 node 3: term kept true, commit kept true, last kept true
+node 1 starts group 1 after its snapshot: true
+group 1 commits after the restart: true
+group 2 commits after the restart: true
+an erased group comes back empty: true
+the other group is kept: true

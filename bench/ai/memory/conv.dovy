@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Training memory (bench/ai/memory): five 3x3 convolutions over [B, 3, S, S]
+// images (B = 8, S = 128 by default), one Adam step at a time, as conv.py.
+// Prints the median step; run.py records the peak memory.
+
+import tensor.{Tensor, randn}
+import ml.{Layer, Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam}
+import os
+import time.{Instant}
+
+fun main() {
+    let b = (os.env("B") ?? "8").toInt() ?? 8
+    let s = (os.env("S") ?? "128").toInt() ?? 128
+    let model = Sequential([
+        Conv2d(3, 64, 3, padding = 1, seed = 1), ReLU(), Conv2d(64, 64, 3, padding = 1, seed = 2), ReLU(), MaxPool2d(2),
+        Conv2d(64, 128, 3, padding = 1, seed = 3), ReLU(), Conv2d(128, 128, 3, padding = 1, seed = 4), ReLU(), MaxPool2d(2),
+        Conv2d(128, 256, 3, padding = 1, seed = 5), ReLU(), MaxPool2d(2), Flatten(), Linear(256 * (s / 8) * (s / 8), 10, seed = 6),
+    ])
+    let optimizer = Adam(model.parameters(), rate = f32(0.001))
+    let x: Tensor<f32> = randn([b, 3, s, s], seed = 1)
+    var times: List<f64> = []
+    for _ in 0..<3 {
+        let started = Instant.now()
+        let y = model.forward(x)
+        model.backwardParameters(y * (f32(2) / f32(y.count)))
+        optimizer.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+    }
+    print("step_ms ${times.drop(1).sortedBy { it }[0]}")
+}

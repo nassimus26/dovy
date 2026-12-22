@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every `@View` function takes `modifier`, `key` and `ref` without
+// declaring them (30.2): optional, named, after its own parameters, so a
+// trailing lambda still reaches its content; its wrap reads them from
+// `__viewArgs`. A component that declares one of them keeps its own.
+
+value Mod(text: String) : ViewModifier {}
+class R(k: String) : ViewRef {
+    pub fun viewKey(): String = k
+    pub fun viewTypeName(): String = "Card"
+}
+
+annotation View on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let a = __viewArgs.get()
+        let m = a?.modifier
+        let mt = if m is Mod then m.text else "-"
+        let k = if a?.key != null then "keyed" else "unkeyed"
+        let r = a?.ref?.viewKey() ?? "-"
+        print("${target.name}#${call.site != 0} $mt $k $r")
+        call.proceed()
+    }
+}
+
+@View
+fun Card(title: String, dense: Bool = false, content: () -> Unit) {
+    print("card $title $dense")
+    content()
+}
+
+@View
+fun Label(text: String, key: Int = 0) {
+    print("label $text $key")
+}
+
+fun main() {
+    Card("a") {
+        Label("x")
+    }
+    Card("b", modifier = Mod("pad"), key = 3, ref = R("r1")) {
+        Label("y", key = 9)
+    }
+}

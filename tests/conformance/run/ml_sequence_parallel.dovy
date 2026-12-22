@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sequence parallelism with `ml.cluster.TensorParallel` (29.10): between
+// the tensor-parallel layers, each shard normalizes only its rows of the
+// batch (`SequenceSplit`, `SequenceShared(LayerNorm)`), the layers made
+// with `sequence = true` gather the rows before their products and
+// scatter their sums after them, and `SequenceGather` joins the rows for
+// the head. An MLP block (Adam) and an attention block (heads and
+// positions split, SGD) train step by step as the same model on one
+// machine, on two shards and on three; a shard's node is lost along the
+// way and its shard moves to its copy's node.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, LayerNorm, ReLU, Flatten, MultiHeadAttention, Adam, SGD, mse}
+import ml.cluster.{TensorParallel, PartJob, PartResult, ColumnLinear, RowLinear, ShardedAttention, SequenceSplit, SequenceGather, SequenceShared, runShard, sgd, adam}
+
+fun mlpNet(): any Layer = Sequential([
+    SequenceSplit(),
+    SequenceShared(LayerNorm(8)),
+    ColumnLinear(8, 16, seed = 1, sequence = true),
+    ReLU(),
+    RowLinear(16, 8, seed = 2, sequence = true),
+    SequenceShared(LayerNorm(8)),
+    SequenceGather(),
+    Linear(8, 1, seed = 3),
+])
+
+fun mlpTwin(): any Layer = Sequential([LayerNorm(8), Linear(8, 16, seed = 1), ReLU(), Linear(16, 8, seed = 2), LayerNorm(8), Linear(8, 1, seed = 3)])
+
+fun attentionNet(): any Layer = Sequential([
+    SequenceSplit(),
+    SequenceShared(LayerNorm(8)),
+    ShardedAttention(8, 4, seed = 5, sequence = true),
+    SequenceShared(LayerNorm(8)),
+    SequenceGather(),
+    Flatten(),
+    Linear(40, 1, seed = 6),
+])
+
+fun attentionTwin(): any Layer = Sequential([LayerNorm(8), MultiHeadAttention(8, 4, seed = 5), LayerNorm(8), Flatten(), Linear(40, 1, seed = 6)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+// Whether the joined shards hold the twin's parameters.
+fun agrees(trainer: TensorParallel, twin: any Layer): Bool {
+    let whole = trainer.state().ok() ?? fail("state")
+    let theirs = twin.parameters()
+    var ok = whole.count == theirs.count
+    for i in 0..<whole.count {
+        ok = ok and whole[i].shape == theirs[i].value.shape and gap(whole[i], theirs[i].value) < f32(0.001)
+    }
+    return ok
+}
+
+// The MLP block on `shards` shards for 6 steps, against its twin.
+fun mlp(sim: Simulation, shards: Int): (Bool, Bool, Bool) {
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([12, 8], seed = 21)
+    let y = x.sum(1, keep = true).map({ v -> v * f32(0.3) })
+    let trainer = TensorParallel(main, shards, adam(rate = f32(0.01)))
+    let twin = mlpTwin()
+    let single = Adam(twin.parameters(), rate = f32(0.01))
+    var same = true
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<6 {
+        let loss = trainer.step(x, y) { node, job -> main.run(node) { runShard(job, mlpNet, lossOf) } }.ok() ?? fail("step ${step}")
+        let l = mse(twin.forward(x), y)
+        twin.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+        if step == 0 {
+            first = loss
+        }
+        last = loss
+    }
+    return (same, agrees(trainer, twin), last < first)
+}
+
+// The attention block on `shards` shards for 6 steps, losing node `lose`
+// before the fourth when it is above 0, against its twin.
+fun attention(sim: Simulation, shards: Int, lose: Int): (Bool, Bool, Int) {
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([3, 5, 8], seed = 11)
+    let y = x.sum(2).sum(1, keep = true).map({ v -> v * f32(0.1) })
+    let trainer = TensorParallel(main, shards, sgd(rate = f32(0.05), momentum = f32(0.9)))
+    let twin = attentionTwin()
+    let single = SGD(twin.parameters(), rate = f32(0.05), momentum = f32(0.9))
+    var same = true
+    var moved = 0
+    for step in 0..<6 {
+        if step == 3 and lose > 0 {
+            sim.crash(lose)
+        }
+        let loss = trainer.step(x, y) { node, job -> main.run(node) { runShard(job, attentionNet, lossOf) } }.ok() ?? fail("step ${step}")
+        moved += trainer.lastMoved
+        let l = mse(twin.forward(x), y)
+        twin.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+    }
+    return (same, agrees(trainer, twin), moved)
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let (same2, agree2, learns) = mlp(sim, 2)
+    print("MLP block, two shards, same as one model: ${same2}, parameters: ${agree2}, learns: ${learns}")
+    let (same3, agree3, _) = mlp(sim, 3)
+    print("MLP block, three shards (rows 4, 4, 4), same as one model: ${same3}, parameters: ${agree3}")
+    let (sameA3, agreeA3, _) = attention(sim, 3, 0)
+    print("attention block, three shards (positions 5, 5, 5), same as one model: ${sameA3}, parameters: ${agreeA3}")
+    let (sameA, agreeA, moved) = attention(sim, 2, 1)
+    print("attention block, two shards (positions 8, 7), same as one model: ${sameA}, parameters: ${agreeA}")
+    print("shards moved after the loss: ${moved}")
+    sim.close()
+}

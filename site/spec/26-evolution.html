@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>26. Versions, evolution and governance · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked.">
+<link rel="canonical" href="https://dovy.cc/spec/26-evolution.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/26-evolution.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 26. Versions, evolution and governance">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="26. Versions, evolution and governance · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:url" content="https://dovy.cc/spec/26-evolution.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "26. Versions, evolution and governance",
+  "description": "Everything in this chapter is Locked.",
+  "url": "https://dovy.cc/spec/26-evolution.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "26. Versions, evolution and governance", "item": "https://dovy.cc/spec/26-evolution.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html" aria-current="page">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>26. Versions, evolution and governance</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+</header>
+<h2 id="261-what-is-versioned">26.1 What is versioned</h2>
+<div class="table"><table>
+<tr><th>Thing</th><th>Version scheme</th><th>Changes allowed</th></tr>
+<tr><td>The <code>dovy</code> tool (compiler, runtime, tools)</td><td>Semantic versioning: <code>1.4.2</code></td><td>Minor releases add features and fix bugs. They never break a program that compiled and passed its tests with the previous release, except to fix a soundness or security bug</td></tr>
+<tr><td>The language</td><td>Editions, named by year: <code>2027</code></td><td>A new edition may change syntax and tighten rules. Every release of the tool compiles every edition it has ever supported</td></tr>
+<tr><td>The standard library</td><td>Released with the tool</td><td>Stable APIs follow the tool's guarantee. <code>@Experimental</code> APIs may change in any minor release</td></tr>
+<tr><td>Packages</td><td>Semantic versioning over Git tags, enforced</td><td><code>dovy release</code> compares the public API with the previous version tag and refuses a breaking change without a major version bump</td></tr>
+</table></div>
+<h2 id="262-release-cadence">26.2 Release cadence</h2>
+<ul>
+<li>A minor release of the tool every <strong>eight weeks</strong>, from a branch that has been in beta for the previous eight. Patch releases ship when needed.</li>
+<li>A new edition at most every <strong>three years</strong>, and only when there is something worth changing. An edition is announced with the release that previews it, and finalized two releases later.</li>
+<li>Every release states the editions it supports and the minimum operating system versions of each target.</li>
+</ul>
+<h2 id="263-stability-guarantee">26.3 Stability guarantee</h2>
+<p>From 1.0:</p>
+<ul>
+<li><strong>Source compatibility.</strong> A package that builds with tool version 1.x builds with every later 1.y, with the same behaviour, for the edition it declares.</li>
+<li><strong>Exceptions</strong>, each announced in the release notes with a lint released at least one minor version earlier where possible: soundness fixes, security fixes, and behaviour that contradicted this specification.</li>
+<li><strong>Not covered:</strong> the binary layout of Dovy types (F7), the exact text of diagnostics, performance, and anything marked <code>@Experimental</code> or reached through <code>unsafe</code> in a way chapter 25 forbids.</li>
+<li><strong>Long-term support.</strong> One minor release per year is designated long-term and receives security and soundness fixes for two years.</li>
+</ul>
+<h2 id="264-deprecation">26.4 Deprecation</h2>
+<ol>
+<li>A feature or API is marked <code>@Deprecated("message", replacement = ...)</code>. Every use warns, and <code>dovy fix</code> applies the replacement where one is given.</li>
+<li>It keeps working for at least the rest of the current edition.</li>
+<li>A new edition may remove it. <code>dovy fix --edition</code> rewrites what can be rewritten and lists the rest.</li>
+</ol>
+<h2 id="265-changing-the-language">26.5 Changing the language</h2>
+<ul>
+<li><strong>Design proposals.</strong> A change to the language, the standard library's stable API or the tool's interface is proposed as a written document in the language repository: motivation, design, alternatives considered, migration of existing code, and the conformance tests it adds.</li>
+<li><strong>Decision.</strong> Until 1.0, the project owner decides, and the decision log records each decision with its date. After 1.0, decisions are made by a core team named in the repository, in public, with a final comment period of two weeks.</li>
+<li><strong>Experiments.</strong> A proposal may ship first as <code>@Experimental</code>, enabled per package with <code>[experimental] features = [...]</code> in <code>dovy.toml</code>. An experimental feature is either stabilized or removed within four releases.</li>
+<li><strong>The specification moves with the implementation.</strong> A change is complete only when the chapters, the conformance suite (25.10) and the decision log are updated in the same change.</li>
+</ul>
+<h2 id="266-security-process">26.6 Security process</h2>
+<ul>
+<li>Vulnerabilities in the tool, the runtime or the standard library are reported privately to an address published in the repository, acknowledged within three working days, and fixed in a patch release for every supported release line.</li>
+<li>An advisory database in a public Git repository lists vulnerable and withdrawn package versions; <code>dovy audit</code> reads it and <code>dovy update</code> avoids withdrawn versions. The registry will carry the same data when it exists.</li>
+<li>Cryptographic code follows its upstream library's advisories (<a href="17-standard-library.html#cryptography">chapter 17</a>), and an upstream security release triggers a Dovy patch release.</li>
+</ul>
+<h2 id="267-licence">26.7 Licence</h2>
+<p>The copyright holder is Nassim MOUALEK. The repository has two licences:</p>
+<ul>
+<li><strong>Code: either the MIT License or the Apache License 2.0, at the user's choice.</strong> This covers the compiler, the runtime, the standard library, the compatibility libraries, <code>dovy migrate</code> and the other tools. The texts are in <code>LICENSE-MIT</code> and <code>LICENSE-APACHE</code>, and the attribution notice required by the Apache licence is in <code>NOTICE</code>.</li>
+<li><strong>Specification and documentation: CC BY-NC-SA 4.0</strong> (<code>LICENSE-DOCS</code>). This covers <code>SPEC.md</code>, <code>spec/</code> and <code>docs/</code>. They are free to read, share, translate and adapt for non-commercial use, with attribution and under the same licence. Commercial use of these texts, such as a paid book, course, training or certification that reproduces or adapts them, needs a commercial licence with a 12% royalty (<code>COMMERCIAL-LICENSE.md</code>). Original material about the language that does not reproduce these texts needs no licence. Code examples in the specification may be used in programs under the code licence.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p><strong>Attribution.</strong> The standard notice requirements of both licences apply: the copyright notice and the licence text are kept in copies and substantial portions of Dovy, and under the Apache licence the <code>NOTICE</code> file is kept as well.</p>
+<p><strong>Programs built with Dovy.</strong> A program's source code belongs to its author, under any licence. The compiled program is different: it contains parts of the runtime and the standard library, which are substantial portions of Dovy. Whoever distributes a compiled program (a binary, a library, a container image, a WebAssembly module, firmware) must include Dovy's copyright notice and licence text with it. There is no runtime exception, by decision of the copyright holder. Running a program on one's own machines or serving it over a network is not distribution and needs nothing. To make this one step:</p>
+<ul>
+<li><code>dovy build</code> writes <code>THIRD-PARTY-NOTICES.txt</code> next to each output: Dovy's notice and licence text, followed by those of every package and foreign library linked into the output, read from their manifests (<a href="12-modules-and-packages.html">12</a>). Only what is actually linked is listed.</li>
+<li>The same text is embedded in the binary, and <code>program --dovy-notices</code> prints it, unless the build sets <code>notices = "file"</code> because the program forbids extra flags.</li>
+<li><code>dovy licences</code> prints the file for a project, and <code>dovy licences --check</code> fails when a dependency has no licence or one the project's <code>[licences] allow</code> list rejects.</li>
+</ul>
+<p>The migration tool is not separated or licensed differently, including when it runs as a hosted or self-hosted service (<a href="16-migration.html#1611-the-migration-service">chapter 16</a>).</p>
+<p>Contributions are accepted with a Developer Certificate of Origin sign-off and no copyright assignment: code under the code licence, and specification or documentation text under CC BY-NC-SA 4.0 together with a grant to the copyright holder to also license that text commercially (<a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md#licence-of-contributions">CONTRIBUTING.md</a>).</p>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="25-semantics.html"><small>Previous</small>25. Semantic rules and conformance</a><a class="next" href="27-performance.html"><small>Next</small>27. Performance goals and benchmark gates</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#261-what-is-versioned">26.1 What is versioned</a></li>
+<li><a href="#262-release-cadence">26.2 Release cadence</a></li>
+<li><a href="#263-stability-guarantee">26.3 Stability guarantee</a></li>
+<li><a href="#264-deprecation">26.4 Deprecation</a></li>
+<li><a href="#265-changing-the-language">26.5 Changing the language</a></li>
+<li><a href="#266-security-process">26.6 Security process</a></li>
+<li><a href="#267-licence">26.7 Licence</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

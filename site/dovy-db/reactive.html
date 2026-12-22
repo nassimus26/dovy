@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are bu…">
 <meta property="og:url" content="https://dovy.cc/dovy-db/reactive.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -87,6 +92,7 @@
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="operations.html">Operations</a></li>
@@ -104,12 +110,13 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Reactive API</h1>
 <p class="hero-lead">Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are built on this.</p>
 </header>
@@ -156,7 +163,17 @@ for e in jobs.events() {
         LiveEvent.Removed(id, _) -&gt; remove(id)
     }
 }</code></pre></div>
-<p>A live SQL query reads one table and filters by a conjunction of <code>column = value</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>, the filters the engine decides exactly while it scans. It has no joins, grouping, ordering, limits or locking clauses. Others are refused with SQLSTATE 0A000.</p>
+<p>A live SQL query reads one table and filters by a conjunction of <code>column = value</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>, the filters the engine decides exactly while it scans. It has no joins, grouping or locking clauses, and takes <code>order by</code> only with <code>limit</code> (a live top-n, below). Others are refused with SQLSTATE 0A000.</p>
+<h2 id="live-top-n">Live top-n</h2>
+<p>With <code>order by</code> and <code>limit</code> (and an optional <code>offset</code>), a live query keeps a window of the result: a leaderboard, the newest ten orders, the five cheapest offers.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let leaders = session.live("select player, points from scores where season = 2026 order by points desc limit 10")?
+for e in leaders.events() {
+    show(leaders.rows())   // the window now, in order
+}</code></pre></div>
+<p>Its snapshot is the window in order. After it, a row that comes into the window is <code>Added</code>, one that leaves it is <code>Removed</code> (deleted, no longer matching, or pushed out by rows that sort before it), and one that changes inside it is <code>Changed</code>; a row that moves out of the window lets the next one in, without reading the table again. Ties are broken by row id, and nulls sort after every value, so they come last ascending and first descending, as in PostgreSQL. <code>rows()</code> gives the window as the events so far leave it, in order. In Dovy, <code>table.liveTop(db, [LiveOrder(column, descending)], limit, offset)</code> gives the same over a table, and <code>liveTopOf(rows, ...)</code> over any live rows. A live top-n keeps every row of the result in memory, ordered, so the filter should keep the result to a size that fits.</p>
+<h2 id="over-a-cluster">Over a cluster</h2>
+<p>On a cluster, <code>session.live</code>, <code>session.liveAggregate</code>, live top-n and <code>SUBSCRIBE</code> work as on one database (<a href="clusters.html">Clusters</a>). The snapshot is read from the leader of every range the table is in, each at its applied index; then the query follows the change feed of every node's local database, keeps the changes of the table and takes each row's change once, in its range's order: a change at or below the index the snapshot read its range at is in the snapshot already, and one at or below the version last taken for that row is another replica's copy of it. The feeds are opened before the snapshot is read, so no commit falls between them, and since every committed entry is applied by a majority of its range's replicas, a change keeps coming while any of them runs; a node that restarts goes on from its last token, and a node that joins is followed from when it is seen. Ranges that split or move under the query go on: a key's version keeps growing through both.</p>
+<p>What differs from one database: a change comes in the order of its own row's changes, not with those of other ranges, so two rows written by one transaction across ranges can arrive one after the other (each row's state is always one that committed); a token is the version of the row's range, so a cluster live query starts now and cannot be resumed from a token; and the query keeps one version for each row changed while it runs.</p>
 <h2 id="the-other-models">The other models</h2>
 <p>Places, time series, graphs and vectors are followed the same way, through the change feed, read by pulling and resumed from a token. A live region is a geofence: its snapshot is the places inside, then each place that comes in, moves inside or leaves, whether it was put, moved or removed.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let near = places.live(db, GeoRegion.Circle(GeoPoint(48.8566, 2.3522), 2000.0))?
@@ -173,10 +190,10 @@ for e in near.events() {
 <p>Every watch reads the change feed. A row watch keeps the writes under the table's prefix and decodes them: a row table's key is its row id and its value the row, and a column table's rows are inserted into its delta, deleted there or marked deleted in a sealed chunk (the mark names the chunk and the row's place, and the chunk's id column gives the row id). A commit that moves delta rows into chunks also writes chunk metadata, so its delta deletions are not reported as deletions. A live query scans at one snapshot and then reads the row watch from that snapshot's token, so no commit is seen twice or missed between the two. It keeps the ids of the rows in its result, which is how it tells <code>Added</code> from <code>Changed</code> and knows when an update takes a row out of it.</p>
 <h2 id="not-yet">Not yet</h2>
 <ul>
-<li>Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.</li>
-<li>Live queries with joins and <code>order by ... limit</code> (a live top-n); live aggregates folded by change rather than again over the result, and with <code>having</code> and <code>order by</code>.</li>
+<li>One token for a whole cluster, so a cluster live query can resume from it, and a transaction's rows across ranges delivered together.</li>
+<li>Live queries with joins; live aggregates folded by change rather than again over the result, and with <code>having</code> and <code>order by</code>.</li>
 <li>Live nearest-neighbour queries of vectors, and live graph patterns (<code>follow</code> kept up to date).</li>
-<li><code>SUBSCRIBE</code> in the extended query protocol and over a cluster, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).</li>
+<li><code>SUBSCRIBE</code> in the extended query protocol, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).</li>
 </ul>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -190,6 +207,8 @@ for e in near.events() {
 <li><a href="#listen-and-notify">LISTEN and NOTIFY</a></li>
 <li><a href="#subscribe-over-the-wire">SUBSCRIBE over the wire</a></li>
 <li><a href="#live-queries">Live queries</a></li>
+<li><a href="#live-top-n">Live top-n</a></li>
+<li><a href="#over-a-cluster">Over a cluster</a></li>
 <li><a href="#the-other-models">The other models</a></li>
 <li><a href="#how-it-works">How it works</a></li>
 <li><a href="#not-yet">Not yet</a></li>
@@ -201,12 +220,12 @@ for e in near.events() {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

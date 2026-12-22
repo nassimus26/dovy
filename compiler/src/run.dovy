@@ -170,7 +170,7 @@ fun keptScript(request: BuildRequest): KeptScript? {
             parts.add("$name ${fs.size(path).ok() ?? -1} ${fs.modified(path).ok() ?? -1}")
         }
     }
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
         parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
     }
     var script = ""
@@ -295,7 +295,7 @@ fun watchedRun(request: BuildRequest, scratch: String, program: List<String>): I
                 }
                 round += 1
                 live = "$exe.run$round"
-                match watchStart(exe, live, program) {
+                match watchStart(exe, live, program, round) {
                     Ok(p)  -> {
                         printError("[$name] ${if last != null then "restarted" else "started"}")
                         running = p
@@ -384,7 +384,7 @@ fun watchUnder(dir: String, out: inout List<String>) {
 }
 
 // Start the program built at `exe` from `live`, a copy of its own.
-fun watchStart(exe: String, live: String, program: List<String>): Result<os.Process, String> {
+fun watchStart(exe: String, live: String, program: List<String>, round: Int): Result<os.Process, String> {
     if fs.rename(exe, live).ok() == null {
         return Err("cannot write $live")
     }
@@ -393,10 +393,27 @@ fun watchStart(exe: String, live: String, program: List<String>): Result<os.Proc
     if os.env("DOVY_PROFILE") == null {
         env["DOVY_PROFILE"] = "dev"
     }
+    // Live reload (30.8): a Dovy-UI window saves its state to this file
+    // after each change and the next build reads it back, so state lives
+    // across restarts of one watch, never from one watch to the next.
+    if os.env("DOVY_UI_STATE") == null {
+        let state = uiStateOf(exe)
+        if round == 1 {
+            let _ = fs.remove(state)
+        }
+        env["DOVY_UI_STATE"] = state
+    }
     return match os.start(live, program, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
         Ok(p)  -> Ok(p)
         Err(e) -> Err("cannot run $live: ${e.message}")
     }
+}
+
+// The file a Dovy-UI program built at `exe` keeps its state in between two
+// builds of one watch: beside it, its extension replaced.
+fun uiStateOf(exe: String): String {
+    let base = if exe.endsWith(".exe") then exe.dropLast(4) else exe
+    return "$base.ui-state"
 }
 
 // Ask the program to end, end it by force when it has not left after

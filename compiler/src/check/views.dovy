@@ -1,0 +1,501 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two compile-time checks of Dovy-UI (spec 30.11), over the whole program
+// once every body is checked, as crates/dovy_hir/src/views.rs makes them.
+// The `ui` package marks what they need with annotations of its own,
+// matched by name (spec/decisions.md, 30.11):
+//
+// 1. Ambient values against their providers. A function that calls a
+//    function marked `@AmbientRead` (`ambient<T>()`) with a named type
+//    `T` requires `T`, and so does every function that calls it, unless
+//    the call is inside the content of a call marked `@AmbientProvide`
+//    (`provide(value) { }`) for that `T`, or `T` is marked
+//    `@AmbientDefault` (the toolkit's theme). A lambda counts as running
+//    where it is written. A lambda written as the argument of a parameter
+//    marked `@AmbientRoot` (`render { }`, a shell's `openWindow { }`) is
+//    where requirements end: one left there is an error, naming a
+//    function that reads it.
+// 2. Child modifiers typed by their parent. A call to a function marked
+//    `@ChildOf("Row Column")` (`Modifier.weight`) in the `modifier`
+//    argument of a call is an error when the component that call is
+//    written in, the nearest enclosing call of a `@Component` or a
+//    `@View`, is marked `@Container` and is not one of those named. Under
+//    any other component, or at the top of a function, the parent is not
+//    known here and nothing is reported.
+
+import hir.{Param, ON_FUNC, ON_ADT, ON_PARAM}
+
+// What one body, its lambdas included, needs and calls: the types read
+// with `ambient<T>()` and not provided there, and each call with the
+// types provided around it.
+class ViewNeeds {
+    internal var reads: List<Int> = []
+    internal var calls: List<Int> = []
+    internal var provided: List<List<Int>> = []
+}
+
+// A lambda where requirements end, at the call it is given to.
+class ViewRoot(
+    internal file: Int,
+    internal start: Int,
+    internal end: Int,
+    internal needs: ViewNeeds,
+) {}
+
+// What the annotations of `ui` mark.
+class ViewMarks {
+    internal var read: List<Bool> = []
+    internal var provide: List<Bool> = []
+    internal var container: List<Bool> = []
+    internal var component: List<Bool> = []
+    internal var defaults: List<Bool> = []
+    internal var root: Map<Int, List<Int>> = [:]
+    internal var childOf: Map<Int, List<String>> = [:]
+    internal var fills: Map<Int, List<String>> = [:]
+    internal var bounds: Map<Int, List<String>> = [:]
+    internal var scrolls: Map<Int, String> = [:]
+}
+
+// The words of an annotation's text, split at spaces.
+fun annotationWords(text: String): List<String> {
+    var names: List<String> = []
+    for x in text.split(" ") {
+        if x != "" {
+            names.add(x)
+        }
+    }
+    return names
+}
+
+pub fun viewChecks(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    let n = program.funcs.count
+    let m = ViewMarks()
+    var i = 0
+    while i < n {
+        m.read.add(false)
+        m.provide.add(false)
+        m.container.add(false)
+        m.component.add(false)
+        i += 1
+    }
+    i = 0
+    while i < program.adts.count {
+        m.defaults.add(false)
+        i += 1
+    }
+    var any = false
+    for u in program.annotations {
+        let d = program.annotationDefs[u.ann]
+        if d.builtin {
+            continue
+        }
+        let name = d.name
+        var known = true
+        if u.on == ON_FUNC and name == "AmbientRead" {
+            m.read[u.id] = true
+        } else if u.on == ON_FUNC and name == "AmbientProvide" {
+            m.provide[u.id] = true
+        } else if u.on == ON_FUNC and name == "Container" {
+            m.container[u.id] = true
+        } else if u.on == ON_FUNC and name == "Component" {
+            m.component[u.id] = true
+        } else if u.on == ON_FUNC and name == "ChildOf" {
+            let text = cx.annotationText(u, 0) ?? ""
+            var names: List<String> = []
+            for x in text.split(" ") {
+                if x != "" {
+                    names.add(x)
+                }
+            }
+            m.childOf[u.id] = names
+        } else if u.on == ON_FUNC and name == "Fills" {
+            m.fills[u.id] = annotationWords(cx.annotationText(u, 0) ?? "")
+        } else if u.on == ON_FUNC and name == "Bounds" {
+            m.bounds[u.id] = annotationWords(cx.annotationText(u, 0) ?? "")
+        } else if u.on == ON_FUNC and name == "Scrolls" {
+            m.scrolls[u.id] = cx.annotationText(u, 0) ?? ""
+        } else if u.on == ON_PARAM and name == "AmbientRoot" {
+            var at = m.root[u.id] ?? []
+            at.add(u.index)
+            m.root[u.id] = at
+        } else if u.on == ON_ADT and name == "AmbientDefault" {
+            m.defaults[u.id] = true
+        } else {
+            known = false
+        }
+        if known {
+            any = true
+        }
+    }
+    var out: List<BodyError> = []
+    if not any {
+        return out
+    }
+    // Requirements: each body's own needs, and the lambdas that end them.
+    var needs: List<ViewNeeds> = []
+    var roots: List<ViewRoot> = []
+    var f = 0
+    while f < n {
+        let own = ViewNeeds()
+        needs.add(own)
+        let body = ck.bodies[f]
+        if body != null and body.root >= 0 {
+            let w = ViewWalk(ck, m, body, cx.source(f).file, own)
+            w.walk(body.root)
+            for e in w.out {
+                out.add(e)
+            }
+            for r in w.roots {
+                roots.add(r)
+            }
+        }
+        f += 1
+    }
+    // Solve to a fixed point: each type a function requires, with the
+    // smallest name of a function that reads it.
+    var req: List<Map<Int, String>> = []
+    f = 0
+    while f < n {
+        var own: Map<Int, String> = [:]
+        for t in needs[f].reads {
+            addRequired(&own, t, readerName(ck, f))
+        }
+        req.add(own)
+        f += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        f = 0
+        while f < n {
+            let nd = needs[f]
+            var c = 0
+            while c < nd.calls.count {
+                let provided = nd.provided[c]
+                var mine = req[f]
+                for (t, r) in req[nd.calls[c]] {
+                    if not provided.contains(t) and addRequired(&mine, t, r) {
+                        changed = true
+                    }
+                }
+                req[f] = mine
+                c += 1
+            }
+            f += 1
+        }
+    }
+    f = 0
+    while f < n {
+        if req[f].count > 0 {
+            var shown: List<(String, String)> = []
+            for (t, who) in req[f] {
+                let item = (program.adts[t].name, who)
+                var at = shown.count
+                while at > 0 and before(item, shown[at - 1]) {
+                    at -= 1
+                }
+                shown.insert(at, item)
+            }
+            ck.ambientRequires[f] = shown
+        }
+        f += 1
+    }
+    for r in roots {
+        // "" stands for a read written in the root's own lambda.
+        var left: Map<Int, String> = [:]
+        for t in r.needs.reads {
+            left[t] = ""
+        }
+        var c = 0
+        while c < r.needs.calls.count {
+            let provided = r.needs.provided[c]
+            for (t, name) in req[r.needs.calls[c]] {
+                if provided.contains(t) {
+                    continue
+                }
+                let old = left[t]
+                if old == null or (old != "" and name < old) {
+                    left[t] = name
+                }
+            }
+            c += 1
+        }
+        var shown: List<(String, String)> = []
+        for (t, who) in left {
+            let item = (program.adts[t].name, who)
+            var at = shown.count
+            while at > 0 and before(item, shown[at - 1]) {
+                at -= 1
+            }
+            shown.insert(at, item)
+        }
+        for (ty, who) in shown {
+            let message =
+                if who == "" then "this reads `ambient<$ty>()`, and nothing above it provides a `$ty` (30.11)" else "`$who` reads `ambient<$ty>()`, and nothing above it here provides a `$ty` (30.11)"
+            out.add(BodyError(r.file, r.start, message, end = r.end, help = "wrap what reads it in `provide(...) { }` with a `$ty`, or read it with `ambientOr(...)` and a default"))
+        }
+    }
+    return out
+}
+
+// Whether `a` sorts before `b`: by the type's name, then the reader's.
+fun before(a: (String, String), b: (String, String)): Bool {
+    if a.0 != b.0 {
+        return a.0 < b.0
+    }
+    return a.1 < b.1
+}
+
+// Adds `t` read by `who` to `req`; whether it changed.
+fun addRequired(req: inout Map<Int, String>, t: Int, who: String): Bool {
+    let old = req[t]
+    if old == null or who < old {
+        req[t] = who
+        return true
+    }
+    return false
+}
+
+// The name a reader is shown by: a component's, not its moved body's.
+fun readerName(ck: Checker, f: Int): String {
+    let name = ck.cx.program.funcs[f].name
+    return if name.endsWith("\$body") then name.take(name.byteCount - 5) else name
+}
+
+// `weight` for `Modifier.weight`: the name after the type.
+fun shortName(name: String): String {
+    var at = name.byteCount
+    while at > 0 and name.__byte(at - 1) != 46 {
+        at -= 1
+    }
+    return name.drop(at)
+}
+
+class ViewWalk(ck: Checker, m: ViewMarks, body: Body, file: Int, var needs: ViewNeeds) {
+    internal var roots: List<ViewRoot> = []
+    internal var out: List<BodyError> = []
+    // The types provided around the expression being walked.
+    var provided: List<Int> = []
+    // The calls of components being walked into, innermost last.
+    var stack: List<Int> = []
+    // The axis each of them scrolls along, "" when not known.
+    var axes: List<String> = []
+
+    // An expansion of a generic function that reflects on its types, such
+    // as `ambient<Session>`, stands for its template.
+    fun origin(f: Int): Int {
+        let x = ck.expansions[f] ?? return f
+        return x.template
+    }
+
+    // The declared type given for the first type parameter of the call
+    // `x` to `f`, its origin, or -1.
+    fun typeArg(x: Expr, f: Int): Int {
+        let types = ck.cx.program.types
+        let e = ck.expansions[x.a]
+        if e == null {
+            return if x.tys.count > 0 then types.adtOf(x.tys[0]) else -1
+        }
+        let generics = ck.cx.program.funcs[f].generics
+        if generics.count == 0 {
+            return -1
+        }
+        for b in e.bindings {
+            if b.param == generics[0] {
+                return types.adtOf(b.ty)
+            }
+        }
+        return -1
+    }
+
+    fun isViewParam(p: Param): Bool =
+        p.fallback >= 0 and ck.cx.program.funcs[p.fallback].name.startsWith("__noView")
+
+    internal fun walk(e: Int) {
+        let x = body.exprs[e]
+        if x.kind != E_CALL {
+            for c in children(body, e) {
+                walk(c)
+            }
+            return
+        }
+        let program = ck.cx.program
+        let f = origin(x.a)
+        let targ = typeArg(x, f)
+        if m.read[f] and targ >= 0 and not m.defaults[targ] and not provided.contains(targ) {
+            needs.reads.add(targ)
+        }
+        needs.calls.add(x.a)
+        needs.provided.add(provided)
+        let gives = if m.provide[f] then targ else -1
+        let roots = m.root[f]
+        let params = program.funcs[f].params
+        var component = m.component[f]
+        for p in params {
+            if isViewParam(p) {
+                component = true
+            }
+        }
+        if component {
+            let axis = axisOf(f, x)
+            // A scrolling component directly in one along the same axis.
+            if axis != "" and axes.count > 0 and axes[axes.count - 1] == axis and not bounded(x, params, axis) {
+                let name = shortName(program.funcs[f].name)
+                let pname = program.funcs[stack[stack.count - 1]].name
+                out.add(BodyError(file, x.start, "this `$name` scrolls along its $axis inside a `$pname` that scrolls along it too, so it has no end to fill (30.11)", end = x.end, help = "give it a $axis in its `modifier`, or let only one of them scroll"))
+            }
+            stack.add(f)
+            axes.add(axis)
+        }
+        for c in children(body, e) {
+            var place = -1
+            var j = 0
+            while j < x.items.count {
+                if x.items[j] == c {
+                    place = x.places[j]
+                    break
+                }
+                j += 1
+            }
+            let lambda = body.exprs[c].kind == E_LAMBDA
+            if place >= 0 {
+                if lambda and roots != null and roots.contains(place) {
+                    let savedNeeds = needs
+                    let savedProvided = provided
+                    let savedStack = stack
+                    needs = ViewNeeds()
+                    provided = []
+                    stack = []
+                    walk(c)
+                    let own = needs
+                    needs = savedNeeds
+                    provided = savedProvided
+                    stack = savedStack
+                    self.roots.add(ViewRoot(file, x.start, x.end, own))
+                    continue
+                }
+                if lambda and gives >= 0 {
+                    provided.add(gives)
+                    walk(c)
+                    provided.removeLast()
+                    continue
+                }
+                if not lambda and place < params.count and params[place].name == "modifier" {
+                    let at = if component then stack.count - 2 else stack.count - 1
+                    modifiers(c, if at >= 0 then stack[at] else -1, if at >= 0 then axes[at] else "")
+                }
+            }
+            walk(c)
+        }
+        if component {
+            stack.removeLast()
+            axes.removeLast()
+        }
+    }
+
+    // The axis the call `x` of `f` scrolls along, or "" when not known.
+    fun axisOf(f: Int, x: Expr): String {
+        let spec = m.scrolls[f] ?? return ""
+        if spec == "height" or spec == "width" {
+            return spec
+        }
+        let params = ck.cx.program.funcs[f].params
+        var at = -1
+        var i = 0
+        while i < params.count {
+            if params[i].name == spec {
+                at = i
+                break
+            }
+            i += 1
+        }
+        if at < 0 {
+            return ""
+        }
+        var on = true
+        var j = 0
+        while j < x.items.count {
+            if x.places[j] == at {
+                let a = body.exprs[x.items[j]]
+                if a.kind != E_LIT or a.lit.kind != L_BOOL {
+                    return ""
+                }
+                on = a.lit.int == 1
+            }
+            j += 1
+        }
+        return if on == (spec == "vertical") then "height" else "width"
+    }
+
+    // Whether the `modifier` argument of the call `x` bounds `axis`.
+    fun bounded(x: Expr, params: List<Param>, axis: String): Bool {
+        var j = 0
+        while j < x.items.count {
+            let p = x.places[j]
+            if p < params.count and params[p].name == "modifier" and bounds(x.items[j], axis) {
+                return true
+            }
+            j += 1
+        }
+        return false
+    }
+
+    fun bounds(e: Int, axis: String): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_CALL {
+            let b = m.bounds[origin(x.a)]
+            if b != null and b.contains(axis) {
+                return true
+            }
+        }
+        for c in children(body, e) {
+            if bounds(c, axis) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The child modifiers in a `modifier` argument, outside lambdas,
+    // against the component it is written in.
+    fun modifiers(e: Int, parent: Int, axis: String) {
+        let x = body.exprs[e]
+        if x.kind == E_LAMBDA {
+            return
+        }
+        if x.kind == E_CALL and parent >= 0 and m.container[parent] {
+            let names = m.childOf[origin(x.a)]
+            let program = ck.cx.program
+            let pname = program.funcs[parent].name
+            if names != null and not names.contains(pname) {
+                let name = shortName(program.funcs[x.a].name)
+                var among = StringBuilder()
+                var k = 0
+                while k < names.count {
+                    if k > 0 {
+                        among.append(" or ")
+                    }
+                    among.append("a `${names[k]}`")
+                    k += 1
+                }
+                let them = among.build()
+                out.add(BodyError(file, x.start, "`$name` places a child of $them, and this is in a `$pname` (30.11)", end = x.end, help = "take `$name` out, or move this into $them"))
+            }
+        }
+        if x.kind == E_CALL and axis != "" and parent >= 0 {
+            let fills = m.fills[origin(x.a)]
+            if fills != null and fills.contains(axis) {
+                let program = ck.cx.program
+                let name = shortName(program.funcs[x.a].name)
+                let pname = program.funcs[parent].name
+                out.add(BodyError(file, x.start, "`$name` fills the $axis of its parent, and this `$pname` scrolls along its $axis, so there is no end to fill (30.11)", end = x.end, help = "give this a fixed $axis instead, or take `$name` out"))
+            }
+        }
+        for c in children(body, e) {
+            modifiers(c, parent, axis)
+        }
+    }
+}

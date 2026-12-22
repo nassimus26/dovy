@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>20. Debugging and observability · Dovy specification</title>
+<meta name="description" content="Debugging support from the first release is a Locked requirement. The details are Locked as well.">
+<link rel="canonical" href="https://dovy.cc/spec/20-debugging.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/20-debugging.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 20. Debugging and observability">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="20. Debugging and observability · Dovy specification">
+<meta property="og:description" content="Debugging support from the first release is a Locked requirement. The details are Locked as well.">
+<meta property="og:url" content="https://dovy.cc/spec/20-debugging.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "20. Debugging and observability",
+  "description": "Debugging support from the first release is a Locked requirement. The details are Locked as well.",
+  "url": "https://dovy.cc/spec/20-debugging.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "20. Debugging and observability", "item": "https://dovy.cc/spec/20-debugging.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html" aria-current="page">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>20. Debugging and observability</h1>
+<p class="hero-lead">Debugging support from the first release is a <strong>Locked</strong> requirement. The details are <strong>Locked</strong> as well.</p>
+</header>
+<h2 id="201-debug-information">20.1 Debug information</h2>
+<ul>
+<li>Every backend emits DWARF, so <code>lldb</code> and <code>gdb</code> work on Dovy binaries directly. Windows builds emit PDB.</li>
+<li>Dev builds are unoptimized: every variable is visible and every line can hold a breakpoint.</li>
+<li>Release builds can keep debug information (<code>debug = true</code>), stored in a separate file so the binary stays small. Optimized code may hide or merge some variables.</li>
+<li>Function and type names are shown as written in the source, not in a mangled form.</li>
+</ul>
+<h2 id="202-the-debugger">20.2 The debugger</h2>
+<p><code>dovy dap</code> implements the Debug Adapter Protocol for VS Code, IntelliJ and other editors.</p>
+<div class="table"><table>
+<tr><th>Feature</th><th></th></tr>
+<tr><td>Breakpoints</td><td>Line, conditional, hit count, log points, on function entry, on <code>fail</code></td></tr>
+<tr><td>Stepping</td><td>Over, into, out, to cursor; stepping skips runtime internals</td></tr>
+<tr><td>Data</td><td>Locals, fields, watches, expression evaluation, changing a variable</td></tr>
+<tr><td>Data breakpoints</td><td>Stop when a field or variable changes</td></tr>
+<tr><td>Readable values</td><td>Strings, collections, enums, nullable types, <code>Result</code>, <code>Decimal</code>, dates and tensors shown as values, not as raw memory</td></tr>
+<tr><td>Call stack</td><td>Per fiber; see 20.3</td></tr>
+<tr><td>Generated code</td><td>Step into what <code>@Derive</code> and wrapping annotations produced, shown as source</td></tr>
+<tr><td>Migrated code</td><td>Show and step through the original Java, Python, PHP or Rust lines</td></tr>
+<tr><td>Foreign code</td><td>Step from Dovy into C, and see Python frames in a mixed stack</td></tr>
+</table></div>
+<h2 id="203-fibers-in-the-debugger">20.3 Fibers in the debugger</h2>
+<p>With thousands of fibers, a list of OS threads is useless. The debugger works in terms of tasks:</p>
+<ul>
+<li>The task tree: each task, its parent, its children and its state (running, waiting on I/O, waiting on a lock, waiting on a channel, cancelled).</li>
+<li>The stack of any fiber, running or parked.</li>
+<li>For a waiting fiber, what it waits for and who holds it.</li>
+<li>The <strong>logical stack</strong>: the chain of <code>async</code> calls that led here, across fibers, so a failure in a child task shows where the task was started.</li>
+<li>Stepping stays on the current fiber. Other fibers keep running or are held, as chosen.</li>
+<li>Deadlock detection: when every fiber in a scope is waiting, the debugger and the runtime report the cycle of locks and channels.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: parked and ready fibers are shown as threads by <code>dovy dap</code>, named <code>fiber N</code>, beside the carriers' OS threads, each with its whole stack (Dovy frames, lines and variables); a parked fiber whose carrier, with nothing else to run, waits on its stack is that carrier's thread, with the same stack. The runtime keeps its live fibers in a list a debugger reads, <code>dovy_debug_fibers</code> (the field offsets, the stack size and the newest fiber), and <code>dovy dap</code> loads an lldb operating-system plugin that walks it when the program stops and gives each fiber off its carrier the registers its last switch saved, so lldb unwinds it with the program's own tables (x64 and Arm64; Windows waits for the PDB debugger). Not yet: the task tree, what a waiting fiber waits for, logical stacks, holding other fibers while stepping, and deadlock cycles in the debugger.</p>
+</details>
+<h2 id="204-stack-traces">20.4 Stack traces</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">failure: index 12 out of range for list of 10 elements
+  at orders.pricing.discount        src/orders/pricing.dovy:58
+  at orders.pricing.price           src/orders/pricing.dovy:31
+  at orders.api.checkout            src/orders/api.dovy:77
+  ── task started at ──
+  at orders.api.checkoutAll         src/orders/api.dovy:112
+  at main                           src/main.dovy:19</code></pre></div>
+<p>A failure prints the stack of its fiber followed by the stack where the task was started. Traces are symbolized from the debug file, so release binaries shipped without symbols can still be decoded afterwards.</p>
+<h2 id="205-repl-and-hot-reload">20.5 REPL and hot reload</h2>
+<ul>
+<li><code>dovy repl</code> can attach to a paused program and evaluate expressions in the current frame.</li>
+<li><code>dovy run --watch</code> replaces the code of changed functions in a running dev build. State is kept when the layout of types has not changed.</li>
+<li>Scripts that a shipped program loads at run time are reloaded when their files change, in release builds too (<a href="31-scripting.html#316-hot-reload">31.6</a>).</li>
+</ul>
+<h2 id="206-runtime-inspection">20.6 Runtime inspection</h2>
+<p>A running program can expose a local diagnostics endpoint (off by default):</p>
+<div class="table"><table>
+<tr><th>Query</th><th>Shows</th></tr>
+<tr><td>Tasks</td><td>Count by state, the longest waits, the task tree</td></tr>
+<tr><td>Memory</td><td>Live bytes by type, allocation rate, cycle-collector activity</td></tr>
+<tr><td>Scheduler</td><td>Carrier threads, run-queue length, time spent in foreign calls</td></tr>
+<tr><td>Dump</td><td>The stack of every fiber, written to a file</td></tr>
+</table></div>
+<p><code>SIGQUIT</code> (or the platform equivalent) prints every fiber's stack.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> planned, roadmap step 7.3; what the runtime measures for it is listed in <a href="#2010-runtime-metrics-and-monitoring">20.10</a>.</p>
+</details>
+<h2 id="207-post-mortem">20.7 Post-mortem</h2>
+<p>A crash writes a core file that <code>lldb</code>, <code>gdb</code> and <code>dovy dap</code> can open with the same views: fibers, readable values and logical stacks. <code>dovy debug core &lt;file&gt;</code> opens it directly.</p>
+<h2 id="208-sanitizers">20.8 Sanitizers</h2>
+<p>Dev builds accept <code>--sanitize address</code>, <code>--sanitize thread</code> and <code>--sanitize leak</code>. Safe Dovy code cannot trigger them; they exist to find errors in <code>unsafe</code> blocks and in foreign code.</p>
+<h2 id="209-profiling">20.9 Profiling</h2>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> planned, roadmap step 7.3 (<a href="#2010-runtime-metrics-and-monitoring">20.10</a> lists its parts).</p>
+<p>Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks. Nothing has to be rebuilt or restarted to profile a program. This section is <strong>Locked</strong>.</p>
+</details>
+<h3 id="flight-recorder">Flight recorder</h3>
+<p>Every program runs with a flight recorder on by default. It keeps the last stretch of the program's life in per-carrier ring buffers in memory:</p>
+<ul>
+<li>CPU samples at a low rate (20 Hz by default), with fiber-aware stacks.</li>
+<li>Sampled allocations (one sample per 512 KiB allocated by default), with the allocating stack and type.</li>
+<li>Fiber events: creation, blocking, waking, and waits longer than 10 ms with what they waited on.</li>
+<li>Lock and channel waits longer than 1 ms, with the holder's stack when known.</li>
+<li>Cycle-collector runs, their duration and the bytes they freed.</li>
+<li>Foreign calls longer than 1 ms, and the runtime's own counters (heap size, live fibers, run-queue length) once per second.</li>
+</ul>
+<p>Its cost is normative: <strong>under 1% of CPU time and under 8 MiB of memory</strong> on the benchmark suite of <a href="27-performance.html">chapter 27</a>, measured by the benchmark gates. A release that exceeds it is blocked like any other missed target.</p>
+<p>The recording is written to a <code>.dovyrec</code> file on demand (<code>dovy profile dump &lt;pid&gt;</code>, the diagnostics endpoint of 20.6, or <code>runtime.profile.dump()</code>), on an uncaught failure, and on a crash signal, where it is written next to the core file. <code>--flight-recorder off</code> and <code>[profile] flight-recorder = false</code> in <code>dovy.toml</code> turn it off; the size of the buffers and the rates are configurable there too.</p>
+<h3 id="cpu-profiler">CPU profiler</h3>
+<p><code>dovy profile cpu</code> samples at 99 Hz by default (configurable up to 10 kHz) using the platform's timer signal or performance counters. Each sample records:</p>
+<ul>
+<li>The stack of the running fiber, with inlined functions expanded from the debug information, and the logical stack of the task that spawned it (11, structured concurrency), so a sample inside a worker is attributed to the request that started it.</li>
+<li>The carrier thread, and whether the time was spent in Dovy code, foreign code, the runtime, reference counting or the cycle collector.</li>
+<li>Off-CPU time: a fiber that is parked records its wait as a sample of the wait's kind, so <code>dovy profile cpu --wall</code> shows where time goes, not only where the processor goes.</li>
+<li>Hardware counters where the platform exposes them: cycles, instructions, cache and branch misses (<code>--event cache-misses</code>).</li>
+</ul>
+<p>Output is a flame graph (interactive HTML, and the folded-stack text format), a top-functions table, and source lines annotated with their share of samples. <code>dovy profile diff a.dovyrec b.dovyrec</code> shows a differential flame graph.</p>
+<h3 id="allocation-and-heap-profiler">Allocation and heap profiler</h3>
+<p><code>dovy profile memory</code> records allocations by site, type and stack, sampled at a configurable rate or exact with <code>--all</code>. It reports:</p>
+<ul>
+<li>Allocation rate and bytes per site, and the live heap by type and by retaining path (which roots keep it alive).</li>
+<li>Reference-count traffic per site: retains and releases that the compiler could not remove, with the reason, linked to the <code>--explain</code> report of <a href="27-performance.html">chapter 27</a>.</li>
+<li><strong>Retain cycles.</strong> The cycle collector reports every cycle it frees, by the types and fields that form it and the stack that allocated it, so a leak that only the collector catches is visible and can be fixed with a <code>weak</code> field. <code>--cycles strict</code> makes such a cycle a warning at exit in dev builds.</li>
+<li>Leaks: objects still live at exit, with their allocating stacks.</li>
+<li>Heap snapshots (<code>dovy profile heap &lt;pid&gt;</code>), and the comparison of two snapshots by type and by site.</li>
+</ul>
+<h3 id="lock-and-contention-profiler">Lock and contention profiler</h3>
+<p><code>dovy profile locks</code> records every lock, <code>Atomic</code> retry loop, channel and <code>sync</code> collection (<a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a>) that made a fiber wait: the waiter's stack, the holder's stack, the wait time and the hold time. It reports the most contended locks, the longest holders, and fiber scheduling delay (time between becoming ready and running), per carrier.</p>
+<h3 id="live-and-remote-collection">Live and remote collection</h3>
+<ul>
+<li><code>dovy profile &lt;cpu|memory|locks|tasks&gt; &lt;pid&gt; --for 30s</code> attaches to a running program by process id, records and detaches. The program needs no flag, no restart and no agent: the runtime listens on a local, owner-only control socket (a named pipe on Windows) that is created on first use.</li>
+<li>The same requests work remotely through the diagnostics endpoint of 20.6 when it is enabled, authenticated with mutual TLS or a token, and through <code>dovy profile --remote &lt;url&gt;</code>.</li>
+<li>A program can drive its own profiler through <code>runtime.profile</code> (start, stop, dump, annotate the recording with spans), for example to record a single slow request.</li>
+<li>Continuous profiling: <code>[profile] export = "otlp://collector:4317"</code> streams the flight recorder's samples to a collector, so a fleet is profiled all the time at flight-recorder cost.</li>
+</ul>
+<h3 id="from-production-profiles-to-faster-builds">From production profiles to faster builds</h3>
+<p>A recording from production is a valid optimization profile. <code>dovy build --release --pgo prod.dovyrec</code> (or several recordings, merged and weighted by sample count) uses it for inlining, block layout, hot and cold splitting, devirtualization of <code>dyn</code> and trait calls by observed type, loop unrolling and the choice of <code>@MultiVersion</code> variants. This is how an ahead-of-time compiler gets the adaptive optimization of a runtime that recompiles hot code: the program is optimized for what it actually did, offline and repeatably. Recordings keep their build id; <code>dovy build</code> maps them onto changed sources by function and line, and reports how much of the profile still matched.</p>
+<h3 id="formats-and-integration">Formats and integration</h3>
+<ul>
+<li>Recordings are <code>.dovyrec</code>, a documented, versioned format. <code>dovy profile export</code> converts them to <strong>pprof</strong>, <strong>OTLP profiles</strong>, the folded-stack text format, the Chrome trace event format and speedscope.</li>
+<li><code>dovy profile</code> shows GPU kernel time beside CPU time and exports to the vendor profilers, as <a href="27-performance.html#277-gpu-programming">27.7</a> states.</li>
+<li>The debug adapter (<code>dovy dap</code>) exposes the profilers to editors: start and stop a recording, show the flame graph, and annotate source lines with time and allocations. The language server shows the same annotations inline from the last recording.</li>
+<li><code>dovy test --profile</code> and <code>dovy bench --profile</code> record while tests or benchmarks run, and a benchmark gate failure (<a href="27-performance.html#279-benchmark-gates">27.9</a>) attaches the differential flame graph against the last passing run.</li>
+<li>WebAssembly: on <code>wasi</code>, the CPU profiler samples with the host's support where it exists and falls back to instrumented function entry; on <code>web</code>, recordings export to the browser's performance tools.</li>
+</ul>
+<h2 id="2010-runtime-metrics-and-monitoring">20.10 Runtime metrics and monitoring</h2>
+<p>A Java service gets its numbers from two places: the JVM measures itself (memory pools, garbage collection, threads, JIT) and a client library such as the Prometheus client or Micrometer publishes those numbers with the application's own; VisualVM and Java Flight Recorder then show and record them. Dovy has no virtual machine, so the same capabilities are split between the runtime, which is the only place the numbers can be measured, and packages, which decide where they go.</p>
+<h3 id="what-the-runtime-measures">What the runtime measures</h3>
+<p>The runtime keeps these counters in every build, release builds included, always on. Each is a per-carrier counter added together when read, so measuring costs no lock and no shared cache line; together they cost under 1% of a busy program's time.</p>
+<div class="table"><table>
+<tr><th>Area</th><th>Counters</th></tr>
+<tr><td>Memory</td><td>Bytes and objects allocated (total and by size class), live bytes, bytes freed by reference counting and by the cycle collector, resident and virtual memory of the process, the allocator's own overhead, memory returned to the system</td></tr>
+<tr><td>Cycle collector</td><td>Runs, objects examined and freed, time spent, the longest pause</td></tr>
+<tr><td>Arenas and budgets</td><td>Live arenas and their bytes; the use and limit of each <code>memory.budget</code> (<a href="10-memory.html">10</a>)</td></tr>
+<tr><td>Tasks and fibers</td><td>Fibers created and finished, live fibers by state (running, ready, parked by wait kind), the longest current wait, stack bytes</td></tr>
+<tr><td>Scheduler</td><td>Carrier threads, run-queue length per carrier, steals, preemptions, time spent in foreign calls and in blocking system calls</td></tr>
+<tr><td>Locks and channels</td><td>Waits and time waited on locks, <code>Atomic</code> retry loops, channels and <code>sync</code> collections, by kind</td></tr>
+<tr><td>I/O</td><td>Open files and sockets, bytes read and written, reactor wake-ups</td></tr>
+<tr><td>Process</td><td>CPU time (user and system), start time, threads, context switches, page faults</td></tr>
+<tr><td>Build</td><td>The Dovy version, the target, the build profile and the release backend, as an info metric</td></tr>
+</table></div>
+<p><code>runtime.stats()</code> returns a snapshot of all of them as a value, for a program that reads its own state; the diagnostics endpoint of <a href="#206-runtime-inspection">20.6</a> serves the same snapshot, and the flight recorder of 20.9 samples it once a second, so a recording carries the memory and scheduler curves next to its stacks.</p>
+<h3 id="the-metrics-package-the-prometheus-client">The <code>metrics</code> package: the Prometheus client</h3>
+<p>The <code>metrics</code> package is Dovy's equivalent of the Prometheus client library and of Micrometer. It is a package of the standard library, written in Dovy and linked only when imported: a program that does not import it pays nothing beyond the runtime's counters.</p>
+<ul>
+<li><strong>Instruments:</strong> counters, gauges, histograms (fixed buckets and native exponential histograms), summaries with quantiles, and info and state-set metrics; labels; <code>@Timed</code>, <code>@Counted</code> (<a href="24-conveniences.html#248-observability">24.8</a>); a registry per program or per test.</li>
+<li><strong>Runtime metrics:</strong> <code>metrics.runtime()</code> registers a collector that reads <code>runtime.stats()</code> at each scrape and publishes it under Prometheus' names where one exists (<code>process_cpu_seconds_total</code>, <code>process_resident_memory_bytes</code>, <code>process_open_fds</code>, <code>process_start_time_seconds</code>) and under <code>dovy_</code> names otherwise (<code>dovy_memory_live_bytes</code>, <code>dovy_memory_allocated_bytes_total</code>, <code>dovy_cycle_collector_seconds_total</code>, <code>dovy_fibers{state}</code>, <code>dovy_scheduler_run_queue</code>, <code>dovy_foreign_call_seconds_total</code>, <code>dovy_lock_wait_seconds_total{kind}</code>, <code>dovy_build_info</code>). <code>Server(metrics = true)</code> registers it by default.</li>
+<li><strong>Formats:</strong> the Prometheus text format, OpenMetrics with exemplars that carry the trace id of the request that produced a sample (<a href="24-conveniences.html#248-observability"><code>trace</code></a>), and the protobuf format; a scrape endpoint on the application's server or on its own port; the Pushgateway for batch jobs; OTLP metrics through the <code>otel</code> package.</li>
+<li><strong>Dashboards:</strong> the package ships a Grafana dashboard for the runtime metrics and alert rules for the usual cases (memory growth, run-queue saturation, long cycle-collector pauses, blocked carriers).</li>
+</ul>
+<h3 id="works-with-grafana-and-the-usual-monitoring-tools">Works with Grafana and the usual monitoring tools</h3>
+<p>Everything a Dovy program measures leaves it in an open, standard format, so Grafana and the tools around it read it with no Dovy-specific plugin:</p>
+<div class="table"><table>
+<tr><th>What</th><th>Format</th><th>Read by</th></tr>
+<tr><td>Metrics</td><td>Prometheus at <code>/metrics</code>, OpenMetrics, OTLP metrics</td><td>Prometheus, Grafana Mimir, Grafana Cloud, VictoriaMetrics, Datadog, New Relic</td></tr>
+<tr><td>Logs</td><td>JSON lines on standard output, OTLP logs</td><td>Grafana Loki (through Alloy or Promtail), Elasticsearch, any OpenTelemetry collector</td></tr>
+<tr><td>Traces</td><td>OTLP traces, <code>traceparent</code> propagation</td><td>Grafana Tempo, Jaeger, Zipkin, Honeycomb</td></tr>
+<tr><td>Profiles</td><td>OTLP profiles, pprof</td><td>Grafana Pyroscope, Parca, <code>go tool pprof</code></td></tr>
+</table></div>
+<ul>
+<li>The shipped Grafana dashboard and alert rules import with one click; metric exemplars carry the trace id, so a slow point on a Grafana chart opens its trace in Tempo, and its logs in Loki.</li>
+<li><code>[observability] otlp = "http://collector:4318"</code> in configuration sends metrics, logs, traces and profiles to one OpenTelemetry collector or straight to Grafana Cloud; each signal can also be turned on alone.</li>
+<li><code>dovy monitor</code> is for one program, now, on a developer's screen; Grafana is for the fleet, over time. They read the same numbers.</li>
+</ul>
+<h3 id="in-tests">In tests</h3>
+<p>The same counters and profilers are available to tests: benchmarks with JMH's features, assertions on time, allocations, live memory and lock waits, and tests that record a profile and assert on it (<a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a>).</p>
+<h3 id="dovy-monitor-the-live-console"><code>dovy monitor</code>: the live console</h3>
+<p><code>dovy monitor &lt;pid&gt;</code> is Dovy's equivalent of VisualVM and JConsole. It attaches to a running program on the same machine through the runtime's diagnostics socket, with no flag, no restart and no agent, and shows, live:</p>
+<ul>
+<li><strong>Overview:</strong> CPU, resident memory and live bytes over time, allocation rate, cycle-collector activity, carriers and run queues, open files and sockets;</li>
+<li><strong>Memory:</strong> live bytes and objects by type, the largest allocation sites, a heap snapshot on request and the comparison of two;</li>
+<li><strong>Tasks:</strong> fibers by state, the longest waits with their stacks, the task tree, a dump of every fiber's stack;</li>
+<li><strong>Profiler:</strong> start and stop the CPU, memory, lock and task profilers of 20.9 and see the flame graph as it fills; save the recording as <code>.dovyrec</code>.</li>
+</ul>
+<p>It runs as a terminal interface by default and as a local web page with <code>--web</code>. <code>dovy monitor --remote &lt;url&gt;</code> connects through the diagnostics endpoint of 20.6 when the program enables it, authenticated with mutual TLS or a token. <code>dovy monitor</code> with no process lists the Dovy programs running on the machine, as <code>jps</code> does.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> the <code>metrics</code> package's counters, gauges and histograms, <code>timed</code>, <code>counted</code>, <code>@Timed</code> and the Prometheus text format are done (<a href="24-conveniences.html#248-observability">24.8</a>). The runtime's counters and <code>runtime.stats()</code> are done for the compiled runtime of both compilers: blocks and bytes allocated and freed by size class (counted by the allocator's inline paths in generated code too), the allocator's chunks, cycle-collector runs, candidates, objects freed, time and longest pause, fibers started, finished, ready and asleep and their stack bytes, carriers and their run queues, steals, switches, preemptions, blocking calls and their time, waits for <code>shared</code> locks and their time and condition waits, bytes read and written, reactor wake-ups, and the process's processor times, resident, virtual and peak memory, open files, threads, page faults and context switches (resident and virtual memory and threads on Linux and Windows, from <code>getrusage</code> elsewhere), and the build's version and target; measured with and without them on <code>bench/general</code> (instructions under cachegrind, one carrier), they cost nothing measurable on <code>pipeline</code>, 0.3% to 0.5% on <code>append</code> and <code>words</code>, and 2% on <code>binary_trees</code>, which does little but allocate and free: the three instructions the inline allocator adds to each allocation and each free. Waits for a lock are timed out of line, so <code>channels</code> lost no time. Left of the runtime's counters: memory returned to the system, live arenas, the time in foreign calls, <code>Atomic</code> retry loops and waits by kind, and the build's profile and backend. <code>metrics.runtime()</code> publishes these counters under Prometheus' standard <code>process_*</code> names (<code>process_cpu_seconds_total</code>, <code>process_resident_memory_bytes</code>, <code>process_virtual_memory_bytes</code>, <code>process_start_time_seconds</code>, <code>process_open_fds</code>) and <code>dovy_*</code> names for the rest (<code>dovy_memory_allocated_blocks_total</code>, <code>dovy_memory_class_allocated_blocks_total{size}</code>, <code>dovy_memory_budget_used_bytes{budget}</code>, <code>dovy_cycle_collector_longest_pause_seconds</code>, <code>dovy_scheduler_run_queue{carrier}</code>, <code>dovy_lock_wait_seconds_total</code>, <code>dovy_io_read_bytes_total</code>, <code>dovy_build_info{version,target}</code> and the others), and <code>Server(metrics = true)</code> registers it and serves <code>/metrics</code>; <code>tools/monitoring/</code> holds a Grafana dashboard and Prometheus alert rules over those names. OpenMetrics and exemplars, summaries and native histograms, the Pushgateway, the diagnostics socket, <code>dovy monitor</code>, the profilers of 20.9 and the performance tests of 19.14 are planned: roadmap Phase 7, step 7.3.</p>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="19-testing.html"><small>Previous</small>19. Testing</a><a class="next" href="21-implementation.html"><small>Next</small>21. Implementation architecture</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#201-debug-information">20.1 Debug information</a></li>
+<li><a href="#202-the-debugger">20.2 The debugger</a></li>
+<li><a href="#203-fibers-in-the-debugger">20.3 Fibers in the debugger</a></li>
+<li><a href="#204-stack-traces">20.4 Stack traces</a></li>
+<li><a href="#205-repl-and-hot-reload">20.5 REPL and hot reload</a></li>
+<li><a href="#206-runtime-inspection">20.6 Runtime inspection</a></li>
+<li><a href="#207-post-mortem">20.7 Post-mortem</a></li>
+<li><a href="#208-sanitizers">20.8 Sanitizers</a></li>
+<li><a href="#209-profiling">20.9 Profiling</a></li>
+<li><a href="#2010-runtime-metrics-and-monitoring">20.10 Runtime metrics and monitoring</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an `@Op`, its implementations and its derivative must be (27.7).
+
+import gpu.{Device}
+
+@Op
+fun norm(xs: List<f64>, eps: f64): f64 = eps
+
+@OpImpl(of = "norm", on = "Cuda")
+fun normCuda(xs: List<f64>): f64 = 0.0
+
+@OpImpl(of = "missing", on = "Cuda")
+fun lost(xs: List<f64>, eps: f64): f64 = 0.0
+
+@OpImpl(of = "norm", on = "Npu")
+fun normNpu(xs: List<f64>, eps: f64): f64 = 0.0
+
+@OpImpl(of = "norm", on = "Metal", minCapability = "sm_80")
+fun normMetal(xs: List<f64>, eps: f64): f64 = 0.0
+
+@OpGrad(of = "norm")
+fun normGrad(xs: List<f64>, eps: f64, dy: f64): List<f64> = xs
+
+@OpGrad(of = "norm")
+fun normBack(xs: List<f64>, eps: f64, dy: f64): (List<f64>, f64) = (xs, dy)
+
+@OpGrad(of = "norm")
+fun normBackAgain(xs: List<f64>, eps: f64, dy: f64): (List<f64>, f64) = (xs, dy)
+
+@Op
+fun nothing() {}
+
+@Op
+fun noArgs(): Int = 1
+
+@Op
+fun bump(n: inout Int): Int = n
+
+@Op
+fun pick<T>(x: T): T = x
+
+@BackendOnly(on = "Cuda")
+fun shuffle(x: f64): f64 = x
+
+@OpImpl(of = "norm", on = "Cuda", minCapability = "sm_90")
+fun normHopper(xs: List<f64>, eps: f64): f64 = shuffle(eps)
+
+@OpImpl(of = "norm", on = "Rocm")
+fun normRocm(xs: List<f64>, eps: f64): f64 = shuffle(eps)
+
+fun main() {
+    print(normOn([1.0], 0.5, on = Device.cpu()))
+}

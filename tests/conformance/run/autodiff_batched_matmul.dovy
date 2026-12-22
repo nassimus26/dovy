@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Gradients through `@` of batched matrices (27.8): the adjoints are
+// products over the last two axes, summed back over the batch axes an
+// operand was broadcast along; vectors on either side as `@` takes them.
+// Each gradient is checked against central differences.
+
+import math.diff.{grad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun batched(a: Tensor<f64>, b: Tensor<f64>): f64 = ((a @ b) * (a @ b)).sum().item()
+
+@Differentiable
+fun attention(q: Tensor<f64>, k: Tensor<f64>, v: Tensor<f64>): f64 =
+    ((q @ k.transposed(-2, -1)).softmax() @ v).tanh().sum().item()
+
+@Differentiable
+fun leftVector(a: Tensor<f64>, b: Tensor<f64>): f64 = (a @ b).exp().sum().item()
+
+fun counting(shape: List<Int>, scale: f64): Tensor<f64> {
+    var n = 1
+    for d in shape {
+        n *= d
+    }
+    var xs: List<f64> = []
+    for i in 0..<n {
+        xs.add(((f64(i) * 0.37 + 0.11) % 1.0 - 0.5) * scale)
+    }
+    return tensor(xs, shape)
+}
+
+// The largest difference between `g` and central differences of `f`
+// around `x`.
+fun check(f: (Tensor<f64>) -> f64, x: Tensor<f64>, g: Tensor<f64>): Bool {
+    let xs = x.toList()
+    let gs = g.toList()
+    if g.shape != x.shape {
+        print("shape ${g.shape} for ${x.shape}")
+        return false
+    }
+    var worst = 0.0
+    for i in 0..<xs.count {
+        var up = xs
+        var down = xs
+        up[i] = up[i] + 0.000001
+        down[i] = down[i] - 0.000001
+        let numeric = (f(tensor(up, x.shape)) - f(tensor(down, x.shape))) / 0.000002
+        worst = max(worst, (numeric - gs[i]).abs())
+    }
+    return worst < 0.00001
+}
+
+fun main() {
+    // [2, 3, 4] @ [2, 4, 5]: one product per batch.
+    let a = counting([2, 3, 4], 1.0)
+    let b = counting([2, 4, 5], 0.8)
+    let (ga, gb) = grad(batched)(a, b)
+    print("batched ${ga.shape} ${gb.shape} ${check({ x -> batched(x, b) }, a, ga)} ${check({ x -> batched(a, x) }, b, gb)}")
+
+    // [2, 3, 4] @ [4, 5]: the right side broadcast, its gradient summed
+    // over the batch.
+    let w = counting([4, 5], 1.2)
+    let (ga2, gw) = grad(batched)(a, w)
+    print("broadcast ${gw.shape} ${check({ x -> batched(a, x) }, w, gw)} ${check({ x -> batched(x, w) }, a, ga2)}")
+
+    // [3, 4] @ [2, 4, 5]: the left side broadcast.
+    let m = counting([3, 4], 0.9)
+    let (gm, gb2) = grad(batched)(m, b)
+    print("broadcast left ${gm.shape} ${check({ x -> batched(x, b) }, m, gm)} ${check({ x -> batched(m, x) }, b, gb2)}")
+
+    // Attention over a batch of 2 and 2 heads: [2, 2, 3, 4].
+    let q = counting([2, 2, 3, 4], 1.0)
+    let k = counting([2, 2, 3, 4], 0.7)
+    let v = counting([2, 2, 3, 4], 1.3)
+    let (gq, gk, gv) = grad(attention)(q, k, v)
+    print("attention ${check({ x -> attention(x, k, v) }, q, gq)} ${check({ x -> attention(q, x, v) }, k, gk)} ${check({ x -> attention(q, k, x) }, v, gv)}")
+
+    // A vector on the left of a batch: [4] @ [2, 4, 5].
+    let r = counting([4], 1.0)
+    let (gr, gb3) = grad(leftVector)(r, b)
+    print("vector ${gr.shape} ${check({ x -> leftVector(x, b) }, r, gr)} ${check({ x -> leftVector(r, x) }, b, gb3)}")
+}

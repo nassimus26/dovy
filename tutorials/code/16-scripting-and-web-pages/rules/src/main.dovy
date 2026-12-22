@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Scripting and web pages" (tutorials/16-scripting-and-web-pages.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: rules/src/main.dovy
+import script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, HostCall}
+
+// What the shop lets its scripts see and call.
+fun ordersOf(call: HostCall): Result<ScriptValue, String> {
+    let customer = call.string(0)?
+    let n = if customer == "ada" { 7 } else { 1 }
+    return Ok(ScriptValue.int(n))
+}
+
+fun order(customer: String, total: Int): ScriptValue =
+    ScriptValue.record("Order", ["customer": ScriptValue.text(customer), "total": ScriptValue.int(total)])
+
+fun main(): Result<Unit> {
+    let api = ScriptApi("shop", version = 1)
+        .record("Order", ["customer", "total"])
+        .function("ordersOf", ["customer: String"], result = "Int", call = ordersOf)
+    let host = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 100ms))
+
+    let rules = host.load("scripts/discount.dovy")?
+    for (who, total) in [("ada", 120), ("bob", 120), ("bob", 30)] {
+        let percent = rules.call("discount", [order(who, total)])?
+        print("$who, $total euros: $percent% off")
+    }
+
+    // A formula typed by a user, with named inputs.
+    print(host.eval("price * qty - 5", ["price": ScriptValue.int(12), "qty": ScriptValue.int(3)])?)
+
+    // A mistake is found when the script is loaded, before anything runs.
+    match host.compile("typo.dovy", "import shop\nprint(shop.orderOf(\"ada\"))") {
+        Ok(_) -> print("loaded")
+        Err(e) -> print(e.message)
+    }
+
+    // A runaway script stops at its limit; the program goes on.
+    let loop = host.compile("loop.dovy", "var n = 0\nwhile true {\n    n += 1\n}")?
+    match loop.run() {
+        Ok(_) -> print("finished")
+        Err(e) -> print("stopped: ${e.text}")
+    }
+    return Ok(())
+}

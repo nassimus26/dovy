@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy services: Spring Boot, Hibernate and MapStruct in one language</title>
+<meta name="description" content="What Spring Boot, Hibernate, Spring Data, MapStruct, Bean Validation and Resilience4j do for Java, built into Dovy and checked by the compiler: repositories, transactions, mappers, controllers, configuration and dependency injection in one native binary.">
+<meta property="og:title" content="Dovy services: Spring Boot, Hibernate and MapStruct in one language">
+<meta property="og:description" content="What Spring Boot, Hibernate, Spring Data, MapStruct, Bean Validation and Resilience4j do for Java, built into Dovy and checked by the compiler: repositories, transactions, mappers, controllers, configuration and dependency injection in one native binary.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/services.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="Dovy services: Spring Boot, Hibernate and MapStruct in one language">
+<meta name="twitter:description" content="What Spring Boot, Hibernate, Spring Data, MapStruct, Bean Validation and Resilience4j do for Java, built into Dovy and checked by the compiler: repositories, transactions, mappers, controllers, configuration and dependency injection in one native binary.">
+<link rel="canonical" href="https://dovy.cc/services.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy services: Spring Boot, Hibernate and MapStruct in one language",
+  "description": "What Spring Boot, Hibernate, Spring Data, MapStruct, Bean Validation and Resilience4j do for Java, built into Dovy and checked by the compiler: repositories, transactions, mappers, controllers, configuration and dependency injection in one native binary.",
+  "url": "https://dovy.cc/services.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Services", "item": "https://dovy.cc/services.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="band vsphp">
+    <div class="wrap narrow-doc">
+      <h1 class="as-h2">Services: Spring Boot, Hibernate and MapStruct in one language</h1>
+      <p class="section-lead">In Java, a business service is assembled from a dozen frameworks: Spring Boot for wiring and configuration, Hibernate and Spring Data for the database, MapStruct for DTOs, Bean Validation, Jackson, Resilience4j, Micrometer... In Dovy they are part of the language and its standard library, and the compiler checks all of them before the program runs.</p>
+
+      <h2>What you get</h2>
+      <div class="vs-list">
+        <article><h3>Mistakes caught at compile time</h3><p>A repository method whose name does not match a field, SQL that does not match your migrations, a missing dependency, a DTO field nothing fills, a wrong key in <code>application.yml</code>: each is a compile error with its line, not a crash at startup or in production.</p></article>
+        <article><h3>No reflection, no proxies, no scanning</h3><p>Repositories, mappers, controllers and the dependency graph are generated by the compiler as plain code you can open (<em>Show Generated Code</em> in the editor). Nothing is discovered at startup.</p></article>
+        <article><h3>One native binary</h3><p>The whole service, database drivers included, is one executable that starts in milliseconds: no JVM, no warm-up, small containers (<a href="docs/25-container-images.html">down to an empty image</a>).</p></article>
+        <article><h3>The habits you already have</h3><p>Same annotations, same ideas: <code>@Repository</code>, <code>@Transactional</code>, <code>@Controller</code>, <code>@Component</code>, derived query names, <code>application.yml</code> with profiles. A Spring team reads Dovy services on day one.</p></article>
+      </div>
+
+      <h2>What it looks like</h2>
+      <p>A repository, as in Spring Data. There is no implementation to write: the compiler generates <code>TodoRepoImpl</code>, and rejects a method name that does not match the fields of <code>Todo</code>.</p>
+<pre><code class="dovy">@Table("todos")
+value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false)
+
+@Repository
+trait TodoRepo : Crud&lt;Todo, Int&gt; {
+    @Query("update todos set done = true where id = :id")
+    fun complete(id: Int): Result&lt;Unit&gt;
+
+    fun findByDoneFalseOrderByTitleDesc(): Result&lt;List&lt;Todo&gt;&gt;
+    fun countByDone(done: Bool): Result&lt;Int&gt;
+}</code></pre>
+      <p>A mapper, as in MapStruct. If <code>OrderDto</code> gains a field and nothing fills it, the build stops and names it.</p>
+<pre><code class="dovy">@Mapper
+trait OrderMapper {
+    @Map("customerName = customer.name", "lineCount = countLines()")
+    fun toDto(o: Order): OrderDto
+
+    fun countLines(o: Order): Int = o.lines.count
+}</code></pre>
+      <p>A controller, as in Spring MVC. The body is validated before the method runs: an empty title answers 400 with the reason.</p>
+<pre><code class="dovy">value NewTodo(@Length(1..40) pub title: String)
+
+@Controller("/todos")
+shared class TodoApi(repo: any TodoRepo) {
+    @Get
+    fun open(): Result&lt;List&lt;Todo&gt;&gt; = repo.findByDoneFalseOrderByTitleDesc()
+
+    @Post
+    fun add(@Body todo: NewTodo): Result&lt;Created&lt;Todo&gt;&gt; = Ok(Created(repo.insert(Todo(0, todo.title))?))
+}</code></pre>
+
+      <h2>The Java stack, and its Dovy equivalent</h2>
+      <table class="vs-table vs-plain">
+        <thead><tr><th>In Java</th><th>In Dovy</th><th>Guide</th></tr></thead>
+        <tbody>
+          <tr><td>Spring dependency injection, <code>@Component</code>, profiles</td><td><code>@Component</code>, <code>@Provides</code>, <code>wire&lt;T&gt;()</code>, wired and checked by the compiler</td><td><a href="docs/11-application-services.html#dependency-injection">Dependency injection</a></td></tr>
+          <tr><td>Spring Boot configuration, <code>application.yml</code>, <code>@ConfigurationProperties</code></td><td><code>config.load&lt;T&gt;()</code> from TOML, YAML, JSON or properties, keys checked in the editor and by the build</td><td><a href="docs/11-application-services.html#configuration">Configuration</a></td></tr>
+          <tr><td>Spring Data JPA repositories, derived queries, <code>@Query</code></td><td><code>@Repository</code> traits: <code>findTop2ByPriorityOrderByIdDesc</code> and SQL checked against the schema</td><td><a href="docs/12-data-and-repositories.html#repositories">Repositories</a></td></tr>
+          <tr><td>Hibernate: relations, <code>@Version</code>, soft deletes, multi-tenancy, converters, auditing, caching</td><td>The same, generated at compile time</td><td><a href="docs/12-data-and-repositories.html#relations-and-optimistic-locking">Relations</a>, <a href="docs/12-data-and-repositories.html#versions-timestamps-soft-deletes-and-tenants">versions and tenants</a>, <a href="docs/12-data-and-repositories.html#converters-encrypted-columns-history-and-caching">converters and history</a></td></tr>
+          <tr><td>JPA Criteria, QueryDSL, jOOQ</td><td>Typed queries written as lambdas, turned into SQL</td><td><a href="docs/12-data-and-repositories.html#typed-queries">Typed queries</a></td></tr>
+          <tr><td><code>@Transactional</code></td><td><code>@Transactional</code>, with propagation, savepoints and read-only</td><td><a href="docs/12-data-and-repositories.html#transactions">Transactions</a></td></tr>
+          <tr><td>Flyway, Liquibase</td><td>Migrations, which the compiler also reads to check your SQL</td><td><a href="docs/12-data-and-repositories.html#migrations">Migrations</a></td></tr>
+          <tr><td>MapStruct</td><td><code>@Mapper</code> traits; a result field nothing fills is a compile error</td><td><a href="docs/12-data-and-repositories.html#mapping-to-dtos">Mapping to DTOs</a></td></tr>
+          <tr><td>Spring MVC and WebFlux controllers</td><td><code>@Controller</code> classes, parameters converted and validated</td><td><a href="docs/10-web-services.html#controllers">Controllers</a></td></tr>
+          <tr><td>OpenFeign, RestTemplate, WebClient</td><td><code>@HttpClient</code> traits</td><td><a href="docs/10-web-services.html#typed-http-clients">HTTP clients</a></td></tr>
+          <tr><td>springdoc OpenAPI, grpc-java, Spring for GraphQL</td><td>OpenAPI generated from controllers, gRPC from <code>.proto</code>, GraphQL from your types</td><td><a href="docs/10-web-services.html#openapi">OpenAPI</a>, <a href="docs/10-web-services.html#grpc">gRPC</a>, <a href="docs/10-web-services.html#graphql">GraphQL</a></td></tr>
+          <tr><td>Bean Validation (Hibernate Validator)</td><td><code>@Length</code>, <code>@Range</code> and the other constraints</td><td><a href="docs/11-application-services.html#validation">Validation</a></td></tr>
+          <tr><td>Jackson</td><td>JSON, YAML, TOML, XML and CSV from your types</td><td><a href="docs/11-application-services.html#serialization-json-yaml-toml-xml-csv">Serialization</a></td></tr>
+          <tr><td>Resilience4j</td><td>Retries, circuit breakers, timeouts, bulkheads, rate limits</td><td><a href="docs/11-application-services.html#resilience">Resilience</a></td></tr>
+          <tr><td><code>@Scheduled</code>, Quartz</td><td>Scheduled jobs and cron expressions</td><td><a href="docs/11-application-services.html#scheduling">Scheduling</a></td></tr>
+          <tr><td>Spring events</td><td>Events</td><td><a href="docs/11-application-services.html#events">Events</a></td></tr>
+          <tr><td>Spring Cache, Caffeine</td><td>Caches</td><td><a href="docs/11-application-services.html#caches">Caches</a></td></tr>
+          <tr><td>SLF4J, Micrometer, OpenTelemetry</td><td>Logs, metrics and traces</td><td><a href="docs/11-application-services.html#logs-metrics-and-traces">Observability</a></td></tr>
+        </tbody>
+      </table>
+      <p>A whole service in one file, with its configuration, an entity, its repository, a DTO mapper and a service the compiler wires, which you can run: <a href="docs/28-services.html">Services: Spring, Hibernate and MapStruct in the language</a>.</p>
+
+      <h2>Read more</h2>
+      <p><a href="docs/10-web-services.html">Web services and HTTP</a> · <a href="docs/11-application-services.html">Application services</a> · <a href="docs/12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a> · <a href="tutorials/index.html">Tutorials</a></p>
+    </div>
+  </section>
+</main>
+
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261218ex" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+</body>
+</html>

@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Network grants (31.5): a script reaches the network only through the
+// host. `Allow(connect = ["api.example.com", "data.example.com:8443"])`
+// names the hosts it may reach, and `ScriptHost(fetcher = Fetcher(f))`
+// the function that makes each request, so the host decides how
+// (its HTTP client, a proxy, a cache, recorded answers in tests). With
+// both, scripts may `import http` and call `http.get(url)`,
+// `http.post(url, body, contentType)` and
+// `http.send(method, url, headers, body)`; each gives
+// `Result<Response, String>`, an `Err` when the request failed. A request
+// to a host the grants do not name stops the script, as a file outside
+// its grants does. Listening is never granted.
+
+// A request a script makes, as the host's fetcher gets it.
+pub value FetchRequest(
+    pub method: String,
+    pub url: String,
+    pub headers: Map<String, String> = [:],
+    pub body: String = "",
+)
+
+// What the fetcher answers.
+pub value FetchResponse(
+    pub status: Int,
+    pub headers: Map<String, String> = [:],
+    pub body: String = "",
+)
+
+// The host's function that makes the requests of scripts.
+pub value Fetcher(internal fetch: shared (FetchRequest) -> Result<FetchResponse, String>)
+
+// The name scripts import the network with.
+pub const NET_API: String = "http"
+
+// `host:port` of an `http` or `https` URL, or why it is refused.
+internal fun urlAuthority(url: String): Result<String, String> {
+    let lower = url.lower()
+    let (rest, port) = if lower.startsWith("https://") {
+        (url.drop(8), 443)
+    } else if lower.startsWith("http://") {
+        (url.drop(7), 80)
+    } else {
+        return Err("a script may only fetch `http` and `https` URLs, not `$url`")
+    }
+    var end = rest.byteCount
+    for c in ["/", "?", "#"] {
+        let at = rest.indexOf(c)
+        if at != null and at.byte < end {
+            end = at.byte
+        }
+    }
+    let authority = rest.__slice(0, end).lower()
+    if authority.contains("@") or authority == "" {
+        return Err("a script may not fetch `$url`")
+    }
+    if authority.startsWith("[") {
+        return Err("a script may not fetch an address (`$url`): the host grants names")
+    }
+    return Ok(if authority.contains(":") { authority } else { "$authority:$port" })
+}
+
+// Whether `authority` (`host:port`) is one the grants name: a grant
+// without a port allows the default ports, 80 and 443.
+internal fun connectGranted(connect: List<String>, authority: String): Bool {
+    let colon = authority.lastIndexOf(":") ?? return false
+    let host = authority.__slice(0, colon.byte)
+    let port = authority.__slice(colon.byte + 1, authority.byteCount)
+    for g in connect {
+        let grant = g.lower().trim()
+        if grant == authority {
+            return true
+        }
+        if grant == host and (port == "80" or port == "443") {
+            return true
+        }
+    }
+    return false
+}
+
+// The `http` API of a host that grants the network, or null.
+internal fun netApi(connect: List<String>, fetcher: Fetcher?, memory: Int): ScriptApi? {
+    let f = fetcher ?? return null
+    if connect.isEmpty {
+        return null
+    }
+    var api = ScriptApi(NET_API, version = 1)
+    api = api.record("Response", ["status: Int", "headers: Map<String, String>", "body: String"])
+    api = api.function("get", ["url: String"], result = "Result<Response, String>") { call ->
+        fetchFor(connect, f, memory, FetchRequest("GET", argument<String>(call, 0)?))
+    }
+    api = api.function(
+        "post",
+        ["url: String", "body: String", "contentType: String"],
+        result = "Result<Response, String>",
+    ) { call ->
+        let headers: Map<String, String> = ["content-type": argument<String>(call, 2)?]
+        fetchFor(
+            connect,
+            f,
+            memory,
+            FetchRequest("POST", argument<String>(call, 0)?, headers, argument<String>(call, 1)?),
+        )
+    }
+    api = api.function(
+        "send",
+        ["method: String", "url: String", "headers: Map<String, String>", "body: String"],
+        result = "Result<Response, String>",
+    ) { call ->
+        let method = (argument<String>(call, 0)?).upper()
+        let headers = argument<Map<String, String>>(call, 2)?
+        fetchFor(
+            connect,
+            f,
+            memory,
+            FetchRequest(method, argument<String>(call, 1)?, headers, argument<String>(call, 3)?),
+        )
+    }
+    return api
+}
+
+// One request of a script: refused (the script stops) when its host is
+// not granted, else the fetcher's answer as an `Ok` or an `Err`.
+internal fun fetchFor(
+    connect: List<String>,
+    f: Fetcher,
+    memory: Int,
+    request: FetchRequest,
+): Result<ScriptValue, String> {
+    let authority = urlAuthority(request.url)?
+    if not connectGranted(connect, authority) {
+        return Err("the host does not let scripts connect to `$authority`")
+    }
+    return match f.fetch(request) {
+        Ok(r)  -> {
+            if r.body.byteCount > memory {
+                return Err(
+                    "the response from `$authority` is larger than the script's memory limit",
+                )
+            }
+            var headers: Map<String, ScriptValue> = [:]
+            for (k, v) in r.headers {
+                headers[k] = ScriptValue.text(v)
+            }
+            let fields: Map<String, ScriptValue> = [
+                "status": ScriptValue.int(r.status),
+                "headers": ScriptValue.map(headers),
+                "body": ScriptValue.text(r.body),
+            ]
+            Ok(ScriptValue.ok(ScriptValue.record("Response", fields)))
+        }
+        Err(e) -> Ok(ScriptValue.err(ScriptValue.text(e)))
+    }
+}

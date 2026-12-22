@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Calling Go" (tutorials/15-calling-go.md), licensed like the documentation (LICENSE-DOCS).
+
+import go "strings"
+import go "strconv"
+
+fun main() {
+    print(strings.ToUpper("héllo, go"))
+    print(strings.Fields("  one two   three "))
+    print(strconv.Quote("tab\there"))
+    match strconv.Atoi("x42") {
+        Ok(n) -> print(n)
+        Err(e) -> print("${e.message} (${e.type})")
+    }
+}

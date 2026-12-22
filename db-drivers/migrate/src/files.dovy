@@ -1,0 +1,334 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Migration files (24.6): what a file holds, read from its name and text.
+//
+//   migrations/0001_create_todos.sql    a versioned migration, applied once
+//   migrations/0007_backfill.dovy       a code migration, `fun up(db)`
+//   migrations/R_views.sql              repeatable, applied again when it changes
+//   migrations/postgres/0003_x.sql      the same migration for PostgreSQL only
+//
+// In a file, a line `-- down` starts the SQL that undoes it. Before it,
+// lines of the form `-- context: test, dev`, `-- precondition: <select>`,
+// `-- on-fail: halt|mark-ran|skip` and `-- transaction: none` tune it.
+
+import fs
+import sql.{DbError, DbErrorKind}
+
+// What kind of migration a step is.
+pub enum Kind {
+    // `NNNN_name.sql`: applied once, in version order.
+    Versioned
+    // `R_name.sql`: applied again whenever its checksum changes, after
+    // the versioned ones.
+    Repeatable
+    // `NNNN_name.dovy`: Dovy code, run in the version order.
+    Code
+    // The row `baseline` writes: everything up to its version is taken
+    // as applied.
+    Baseline
+
+    pub fun label(): String = match self {
+        Kind.Versioned -> "sql"
+        Kind.Repeatable -> "repeatable"
+        Kind.Code -> "code"
+        Kind.Baseline -> "baseline"
+    }
+}
+
+pub fun kindNamed(label: String): Kind = match label {
+    "repeatable" -> Kind.Repeatable
+    "code" -> Kind.Code
+    "baseline" -> Kind.Baseline
+    else -> Kind.Versioned
+}
+
+// One migration: its name (the file's), its version and description read
+// from the name, the SQL that applies it and the SQL that undoes it.
+pub value Step(
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub kind: Kind,
+    pub up: String,
+    pub down: String? = null,
+    pub checksum: String = "",
+    // Applied only when one of these contexts is active (`-- context:`);
+    // empty means always.
+    pub contexts: List<String> = [],
+    // A query whose first value must be true (or non-zero) for the step
+    // to run (`-- precondition:`).
+    pub precondition: String? = null,
+    // What a failed precondition does: "halt" (an error), "mark-ran"
+    // (recorded as applied, not run) or "skip" (left pending).
+    pub onFail: String = "halt",
+    // Whether the step runs in a transaction (`-- transaction: none` for
+    // statements that cannot, as PostgreSQL's `create index concurrently`).
+    pub transactional: Bool = true,
+)
+
+// The step a file holds, from its name and text.
+pub fun stepOf(name: String, text: String): Step {
+    let isCode = name.endsWith(".dovy")
+    let stem = withoutSuffix(withoutSuffix(name, ".dovy"), ".sql")
+    var kind = if isCode then Kind.Code else Kind.Versioned
+    var version = ""
+    var description = stem
+    if stem.startsWith("R_") or stem.startsWith("R__") {
+        kind = Kind.Repeatable
+        description = withoutPrefix(withoutPrefix(stem, "R_"), "_")
+    } else {
+        let parts = splitFirst(stem, "_")
+        if parts != null {
+            version = withoutPrefix(parts.0, "V")
+            description = withoutPrefix(parts.1, "_")
+        } else {
+            version = withoutPrefix(stem, "V")
+            description = ""
+        }
+    }
+    description = description.replace("_", " ")
+    let (up, down) = sections(text)
+    var contexts: List<String> = []
+    var precondition: String? = null
+    var onFail = "halt"
+    var transactional = true
+    for line in up.split("\n") {
+        let t = line.trim()
+        if not t.startsWith("--") {
+            continue
+        }
+        let body = withoutPrefix(t, "--").trim()
+        let colon = splitFirst(body, ":") ?? continue
+        let key = colon.0.trim().lower()
+        let rest = colon.1.trim()
+        match key {
+            "context" -> { contexts = rest.split(",").map { it.trim().lower() }.filter { it != "" } }
+            "precondition" -> { precondition = rest }
+            "on-fail" -> { onFail = rest.lower() }
+            "transaction" -> { transactional = rest.lower() != "none" }
+            else -> {}
+        }
+    }
+    return Step(name, version, description, kind, up, down, checksum(up), contexts, precondition, onFail, transactional)
+}
+
+// The text before a line `-- down`, and the text after it, if any.
+pub fun sections(text: String): (String, String?) {
+    let up = StringBuilder()
+    let down = StringBuilder()
+    var inDown = false
+    for line in text.split("\n") {
+        if not inDown and line.trim().lower() == "-- down" {
+            inDown = true
+            continue
+        }
+        if inDown {
+            down.append(line)
+            down.append("\n")
+        } else {
+            up.append(line)
+            up.append("\n")
+        }
+    }
+    let u = withoutSuffix(up.build(), "\n")
+    if not inDown {
+        return (u, null)
+    }
+    return (u, withoutSuffix(down.build(), "\n"))
+}
+
+// FNV-1a over the text, as hex: the checksum of a migration. `dovy db`'s
+// development ledger uses the same, so the two agree on a file.
+pub fun checksum(text: String): String {
+    var h = u64(0xcbf29ce484222325)
+    var i = 0
+    while i < text.byteCount {
+        h = (h ^ u64(text.byteAt(i))).wrappingMul(u64(0x100000001b3))
+        i += 1
+    }
+    return "${h:016x}"
+}
+
+// The parts of a version, `"0003"` or `"1.2"`, as numbers, to compare.
+pub fun versionParts(v: String): List<Int> = v.split(".").map { it.toInt() ?? 0 }
+
+// Whether version `a` comes before `b`.
+pub fun versionBefore(a: String, b: String): Bool {
+    let x = versionParts(a)
+    let y = versionParts(b)
+    var i = 0
+    while i < x.count or i < y.count {
+        let p = if i < x.count then x[i] else 0
+        let q = if i < y.count then y[i] else 0
+        if p != q {
+            return p < q
+        }
+        i += 1
+    }
+    return false
+}
+
+pub fun sameVersion(a: String, b: String): Bool = not versionBefore(a, b) and not versionBefore(b, a)
+
+// The steps of `dir` for `dialect`: the `.sql` and `.dovy` files of the
+// directory, each replaced by the file of the same name in `dir/<dialect>/`
+// when there is one, with that directory's other files added; versioned
+// and code steps by version, then the repeatable ones by name.
+pub fun read(dir: String, dialect: String): Result<List<Step>, DbError> {
+    if not fs.isDirectory(dir) {
+        return Ok([])
+    }
+    var files: Map<String, String> = Map()
+    for name in listed(dir)? {
+        if name.endsWith(".sql") or name.endsWith(".dovy") {
+            files[name] = fs.join(dir, name)
+        }
+    }
+    let own = fs.join(dir, dialect)
+    if dialect != "" and fs.isDirectory(own) {
+        for name in listed(own)? {
+            if name.endsWith(".sql") or name.endsWith(".dovy") {
+                files[name] = fs.join(own, name)
+            }
+        }
+    }
+    var steps: List<Step> = []
+    for (name, path) in files {
+        let text = match fs.readText(path) {
+            Ok(t) -> t
+            Err(e) -> return Err(DbError(DbErrorKind.Driver, "$path: ${e.message}"))
+        }
+        steps.add(stepOf(name, text))
+    }
+    return Ok(ordered(steps))
+}
+
+fun listed(dir: String): Result<List<String>, DbError> = match fs.list(dir) {
+    Ok(n) -> Ok(n)
+    Err(e) -> Err(DbError(DbErrorKind.Driver, "$dir: ${e.message}"))
+}
+
+// Versioned and code steps by version (then name), repeatable ones after,
+// by name.
+pub fun ordered(steps: List<Step>): List<Step> {
+    var versioned = steps.filter { it.kind != Kind.Repeatable }
+    versioned.sortWith { a, b ->
+        if versionBefore(a.version, b.version) {
+            -1
+        } else if versionBefore(b.version, a.version) {
+            1
+        } else {
+            a.name.compare(b.name)
+        }
+    }
+    let repeatable = steps.filter { it.kind == Kind.Repeatable }.sortedBy { it.name }
+    var out = versioned
+    for r in repeatable {
+        out.add(r)
+    }
+    return out
+}
+
+// The statements of a migration's SQL: split at `;` outside quotes
+// (`'...'`, `"..."`), PostgreSQL's dollar quotes (`$$...$$`, `$f$...$f$`)
+// and comments, which are left out.
+pub fun statements(text: String): List<String> {
+    var out: List<String> = []
+    let current = StringBuilder()
+    let cs = text.chars().toList()
+    var i = 0
+    let n = cs.count
+    while i < n {
+        let c = cs[i]
+        let next = if i + 1 < n then cs[i + 1] else ' '
+        if c == '-' and next == '-' {
+            while i < n and cs[i] != '\n' {
+                i += 1
+            }
+            continue
+        }
+        if c == '/' and next == '*' {
+            i += 2
+            while i + 1 < n and not (cs[i] == '*' and cs[i + 1] == '/') {
+                i += 1
+            }
+            i += 2
+            continue
+        }
+        if c == '\'' or c == '"' or c == '`' {
+            current.appendChar(c)
+            i += 1
+            while i < n {
+                current.appendChar(cs[i])
+                if cs[i] == c {
+                    if i + 1 < n and cs[i + 1] == c {
+                        current.appendChar(c)
+                        i += 2
+                        continue
+                    }
+                    break
+                }
+                i += 1
+            }
+            i += 1
+            continue
+        }
+        if c == '$' {
+            // A dollar quote: `$tag$` up to the same `$tag$`.
+            var j = i + 1
+            while j < n and (cs[j].isAlphanumeric or cs[j] == '_') {
+                j += 1
+            }
+            if j < n and cs[j] == '$' and not (j > i + 1 and cs[i + 1].isDigit) {
+                let tag = cs.slice(i, j + 1)
+                for t in tag {
+                    current.appendChar(t)
+                }
+                i = j + 1
+                while i < n {
+                    if cs[i] == '$' and i + tag.count <= n and cs.slice(i, i + tag.count) == tag {
+                        for t in tag {
+                            current.appendChar(t)
+                        }
+                        i += tag.count
+                        break
+                    }
+                    current.appendChar(cs[i])
+                    i += 1
+                }
+                continue
+            }
+        }
+        if c == ';' {
+            let s = current.build().trim()
+            if s != "" {
+                out.add(s)
+            }
+            current.clear()
+            i += 1
+            continue
+        }
+        current.appendChar(c)
+        i += 1
+    }
+    let last = current.build().trim()
+    if last != "" {
+        out.add(last)
+    }
+    return out
+}
+
+// `s` without `prefix` at its start, when it has it.
+pub fun withoutPrefix(s: String, prefix: String): String =
+    if s.startsWith(prefix) then s.slice(StrIndex(prefix.byteCount)) else s
+
+// `s` without `suffix` at its end, when it has it.
+pub fun withoutSuffix(s: String, suffix: String): String =
+    if s.endsWith(suffix) then s.slice(StrIndex(0), StrIndex(s.byteCount - suffix.byteCount)) else s
+
+// `s` cut at the first `sep`: before and after it.
+pub fun splitFirst(s: String, sep: String): (String, String)? {
+    let at = s.indexOf(sep) ?? return null
+    return (s.slice(StrIndex(0), at), s.slice(StrIndex(at.byte + sep.byteCount)))
+}

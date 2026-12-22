@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The in-process interpreter of the full engine (chapter 31.10, stage 2):
+// a script's functions whose code is `Int` and `Bool` arithmetic,
+// comparisons, branches and calls of such functions run in the host's
+// process, with no round trip to the worker. Each call here runs both
+// ways, in process and with `inProcess = false` in the worker, and must
+// give the same answer, failures and their frames included.
+
+import script.{ScriptHost, ScriptValue, Engine, Limits}
+
+fun main() {
+    let source = """
+        fun fib(n: Int): Int = if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+        fun sumTo(n: Int): Int {
+            var s = 0
+            var i = 0
+            while i < n {
+                s += i % 7
+                i += 1
+            }
+            return s
+        }
+
+        fun ranged(n: Int): Int {
+            var s = 0
+            for i in 0..<n {
+                if i % 3 == 0 and i % 5 != 0 {
+                    s -= i
+                } else {
+                    s += i * 2
+                }
+            }
+            return s
+        }
+
+        fun even(n: Int): Bool = if n == 0 then true else odd(n - 1)
+
+        fun odd(n: Int): Bool = if n == 0 then false else even(n - 1)
+
+        fun pick(flag: Bool, a: Int, b: Int): Int = if flag or a > b then a / b else -b
+
+        fun power(x: Int): Int = x * x * x * x * x
+
+        fun nested(n: Int): Int = 1 + power(n)
+
+        fun deep(n: Int): Int = if n == 0 then 0 else 1 + deep(n - 1)
+
+        fun spin(n: Int): Int {
+            var i = 0
+            while i >= 0 {
+                i = (i + 1) % 1000
+            }
+            return i
+        }
+
+        fun greet(n: Int): String = "n is \$n"
+        """
+    let limits = Limits(time = 20s, depth = 40)
+    let fast = ScriptHost(engine = Engine.Full, limits = limits)
+    let slow = ScriptHost(engine = Engine.Full, limits = limits, inProcess = false)
+    let a = fast.compile("numbers.dovy", source).ok() ?? fail("loads")
+    let b = slow.compile("numbers.dovy", source).ok() ?? fail("loads")
+    let calls: List<(String, List<ScriptValue>)> = [
+        ("fib", [ScriptValue.int(15)]),
+        ("sumTo", [ScriptValue.int(20000)]),
+        ("ranged", [ScriptValue.int(1000)]),
+        ("even", [ScriptValue.int(31)]),
+        ("odd", [ScriptValue.int(31)]),
+        ("pick", [ScriptValue.bool(true), ScriptValue.int(17), ScriptValue.int(5)]),
+        ("pick", [ScriptValue.bool(false), ScriptValue.int(1), ScriptValue.int(5)]),
+        ("pick", [ScriptValue.bool(true), ScriptValue.int(1), ScriptValue.int(0)]),
+        ("power", [ScriptValue.int(7)]),
+        ("nested", [ScriptValue.int(100000)]),
+        ("deep", [ScriptValue.int(20)]),
+        ("deep", [ScriptValue.int(100)]),
+        ("greet", [ScriptValue.int(3)]),
+    ]
+    print("in process: ${["fib", "sumTo", "ranged", "even", "odd", "pick", "power", "nested", "deep", "spin", "greet"].filter { a.runsInProcess(it) }.join(", ")}")
+    print("in the worker's host: ${b.runsInProcess("fib")}")
+    for (name, args) in calls {
+        let x = a.call(name, args)
+        let y = b.call(name, args)
+        let shown = match x {
+            Ok(v) -> v.show()
+            Err(e) -> e.message
+        }
+        let other = match y {
+            Ok(v) -> v.show()
+            Err(e) -> e.message
+        }
+        print("$name: $shown${if shown == other then "" else "   (the worker: $other)"}")
+    }
+    print("-- a loop that never ends stops at the time limit")
+    let brief = ScriptHost(engine = Engine.Full, limits = Limits(time = 100ms))
+    let c = brief.compile("numbers.dovy", source).ok() ?? fail("loads")
+    match c.call("spin", [ScriptValue.int(0)]) {
+        Ok(v) -> print("finished: ${v.show()}")
+        Err(e) -> print(e.message)
+    }
+}

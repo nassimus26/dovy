@@ -13,6 +13,9 @@ import {
   ServerOptions,
   TransportKind,
 } from "vscode-languageclient/node";
+import { DovyInspector } from "./inspector";
+import { InspectNode } from "./inspecttree";
+import { DovyPreviews, PreviewImage } from "./previews";
 import { DovyTests, TestSummary } from "./testing";
 
 let client: LanguageClient | undefined;
@@ -26,6 +29,18 @@ export interface DovyApi {
   serverError(): string | undefined;
   /** Runs every test in the workspace through the Test Explorer. */
   runTests(): Promise<TestSummary>;
+  /** Shows the `@Preview` functions of the active file's project. */
+  showPreviews(uri?: vscode.Uri): Promise<PreviewImage[]>;
+  /** The inspector's tree of the window last running, and its file. */
+  inspectorNodes(): InspectNode[];
+  inspectorFile(): string;
+}
+
+let inspector: DovyInspector | undefined;
+
+/** The variables of a program the extension runs: the inspector's file too. */
+function runEnv(): Record<string, string> {
+  return { ...extraEnv(), ...(inspector?.env() ?? {}) };
 }
 
 let lastError: string | undefined;
@@ -33,6 +48,15 @@ let lastError: string | undefined;
 export async function activate(context: vscode.ExtensionContext): Promise<DovyApi> {
   output = vscode.window.createOutputChannel("Dovy", { log: true });
   context.subscriptions.push(output);
+  const tree = new DovyInspector(context);
+  inspector = tree;
+  void vscode.commands.executeCommand("setContext", "dovy.active", true);
+  context.subscriptions.push(
+    tree,
+    vscode.window.registerTreeDataProvider("dovy.inspector", tree),
+    vscode.commands.registerCommand("dovy.inspectorRefresh", () => tree.reload()),
+    vscode.commands.registerCommand("dovy.inspectorSelect", (node: InspectNode) => tree.select(node)),
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("dovy.restartServer", async () => {
@@ -56,6 +80,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
 
   const tests = new DovyTests(dovyPath, extraEnv);
   context.subscriptions.push(tests);
+  const previews = new DovyPreviews(dovyPath, extraEnv, output);
+  context.subscriptions.push(
+    previews,
+    vscode.commands.registerCommand("dovy.showPreviews", (uri?: vscode.Uri) => previews.show(uri)),
+  );
   void tests.discover();
 
   await startServer(context);
@@ -63,6 +92,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     serverRunning: () => client?.isRunning() ?? false,
     serverError: () => lastError,
     runTests: () => tests.runAll(),
+    showPreviews: (uri?: vscode.Uri) => previews.show(uri),
+    inspectorNodes: () => tree.nodes(),
+    inspectorFile: () => tree.file,
   };
 }
 
@@ -265,7 +297,7 @@ async function debugFile(uri?: vscode.Uri): Promise<void> {
 class DovyDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
   createDebugAdapterDescriptor(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
     const cwd = session.configuration.cwd ?? session.workspaceFolder?.uri.fsPath;
-    return new vscode.DebugAdapterExecutable(dovyPath(), ["dap"], { cwd, env: extraEnv() });
+    return new vscode.DebugAdapterExecutable(dovyPath(), ["dap"], { cwd, env: runEnv() });
   }
 }
 
@@ -314,7 +346,7 @@ interface DovyTaskDefinition extends vscode.TaskDefinition {
 function makeTask(def: DovyTaskDefinition, scope: vscode.WorkspaceFolder | vscode.TaskScope): vscode.Task {
   const args = [def.command, ...(def.args ?? [])];
   const cwd = def.cwd ?? (typeof scope === "object" ? scope.uri.fsPath : undefined);
-  const execution = new vscode.ProcessExecution(dovyPath(), args, { cwd, env: extraEnv() });
+  const execution = new vscode.ProcessExecution(dovyPath(), args, { cwd, env: def.command === "run" ? runEnv() : extraEnv() });
   const task = new vscode.Task(def, scope, args.join(" "), "dovy", execution, ["$dovy"]);
   if (def.command === "build" || def.command === "check") {
     task.group = vscode.TaskGroup.Build;

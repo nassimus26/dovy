@@ -59,7 +59,14 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 - Ordering with `<` is by code point, which is also UTF-8 byte order, so it is fast and stable. `s.compare(other, locale)` is the locale-aware collation for text shown to people.
 - Case mapping, `upper()` and `lower()`, follows the Unicode default rules and never depends on the machine's locale; `upper(locale = tr)` is the explicit form. `reversed()` reverses grapheme clusters, so accents stay on their letters.
 
-**Status:** implemented in dev, release and mixed builds and the reference interpreter (`run/string_api.dovy`, `run/string_parse.dovy`, `run/string_builder.dovy`, `run/char_conversions.dovy`). The compiler provides four operations on bytes (read one, copy a range, search, make a string from checked bytes) and the prelude writes the rest of 17.4 in Dovy over them: the three measures, `chars()`, `bytes()`, `graphemes()`, `StrIndex` from `indexOf` and `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `take`, `drop`, `takeLast`, `dropLast`, `split`, `lines`, `trim`, `trimStart`, `trimEnd`, `upper`, `lower` and `caseFolded` with the full mappings (`ß` to `SS`, the final `Σ` to `ς`), `equalsIgnoringCase` by full case folding, `normalized` in the four forms of UAX #15 (`NormalForm.NFC` by default), grapheme clusters by every rule of UAX #29 including Indic conjuncts and emoji sequences, `padStart`, `padEnd`, `repeat`, `reversed`, `replace`, `toInt`, `toFloat`, `StringBuilder` and `bytes.decodeUtf8()` on a `List<u8>` (`run/unicode_text.dovy`). The Unicode tables are generated into the prelude by `tools/unicode/gen.py`, now from Unicode 15.1 (`unicodeVersion()`), and agree with that version's reference on case mapping, folding and the four forms. Slicing is written `s.slice(from, until)` until the `Index` trait gives `s[start..<end]`. Not yet: `compare(locale)`, `upper(locale = ...)`, `toDecimal`, `matches` and `find` with a `Regex`, and `prefix`.
+**Status.** Strings are done in every build and the reference interpreter. The compiler provides four byte operations, and the prelude writes the rest of 17.4 in Dovy over them.
+
+- Measures, `chars()`, `bytes()`, `graphemes()` (every rule of UAX #29, emoji included) and `StrIndex` from `indexOf`.
+- Search, slicing, `split`, `lines`, `trim`, padding, `repeat`, `reversed`, `replace`, `toInt`, `toFloat` and `StringBuilder`.
+- Full case mapping and folding (`ß` to `SS`) and the four normal forms of UAX #15, from Unicode 15.1 tables.
+- Slicing is `s.slice(from, until)` until the `Index` trait gives `s[start..<end]`.
+
+Not yet: `compare(locale)`, `upper(locale = ...)`, `toDecimal`, `matches` and `find` with a `Regex`, and `prefix`.
 
 ## 2.4 Value types *(Locked)*
 
@@ -141,7 +148,7 @@ enum Shape {
 - Variants are separated by line breaks or commas. A variant may carry fields, named (`Circle(radius: f64)`) or positional (`Number(Int)`).
 - A variant name can be written bare wherever the expected type is known, and as `Shape.Circle` elsewhere.
 - Enums have methods, properties and static members, and implement traits.
-- A recursive enum is allowed; the compiler boxes the recursive field.
+- A recursive enum is allowed; the compiler boxes the recursive field. A field of a variant is boxed when its type holds the enum again, stored in place: the enum itself (`Add(left: Expr, right: Expr)`), a nullable one (`next: Chain?`), or a value or another enum that holds it (`Two(pair: Pair)` with `value Pair(a: Shape, b: Shape)`). The box is a counted block made when the variant is built and shared by copies, which is safe because an enum's fields never change; the field keeps its type, so patterns, `==`, hashing and `show` read through the box unseen. A field that holds the enum through a list, a map or a class is already a pointer and is not boxed. A cycle of values with no enum on the way is still an error: a value is stored in place, so it would have no size. *Status: implemented in both compilers and the reference interpreter, generic enums and constants included (`run/recursive_enum.dovy`); dropping a long chain does not grow the stack (10.12).*
 
 An enum whose variants carry no fields may have a backing value:
 

@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Specification · Dovy specification</title>
+<meta name="description" content="The Dovy language specification: the tour, then every chapter from lexical structure and types to concurrency, distributed execution and user interfaces, the grammar and the semantics, with the design decisions and the roadmap. It is the authority on the language; the documentation teaches it.">
+<link rel="canonical" href="https://dovy.cc/spec/index.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, Specification">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Specification · Dovy specification">
+<meta property="og:description" content="The Dovy language specification: the tour, then every chapter from lexical structure and types to concurrency, distributed execution and user interfaces, the grammar and the semantics, with the design decisions and the roadmap. It is the authority on the language; the documentation teaches it.">
+<meta property="og:url" content="https://dovy.cc/spec/index.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "CollectionPage",
+  "headline": "Specification",
+  "description": "The Dovy language specification: the tour, then every chapter from lexical structure and types to concurrency, distributed execution and user interfaces, the grammar and the semantics, with the design decisions and the roadmap. It is the authority on the language; the documentation teaches it.",
+  "url": "https://dovy.cc/spec/index.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html" aria-current="page">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>Specification</h1>
+<p class="hero-lead">The Dovy language specification: the tour, then every chapter from lexical structure and types to concurrency, distributed execution and user interfaces, the grammar and the semantics, with the design decisions and the roadmap. It is the authority on the language; the <a href="../docs/index.html">documentation</a> teaches it.</p>
+</header>
+<h2 id="start-here">Start here</h2>
+<div class="cards">
+<a class="card" href="00-tour.html"><strong>A tour of Dovy</strong><span>This tour shows the language by example.</span></a>
+</div>
+<h2 id="chapters">Chapters</h2>
+<div class="cards">
+<a class="card" href="01-lexical.html"><strong>1. Lexical structure</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="02-types.html"><strong>2. Types</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="03-bindings-and-functions.html"><strong>3. Bindings and functions</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="04-type-members.html"><strong>4. Type members</strong><span>This chapter covers what goes inside value, class, enum and trait declarations: fields, construction, methods, properties, static members and nested types.</span></a>
+<a class="card" href="05-traits-and-inheritance.html"><strong>5. Traits and inheritance</strong><span>In many object-oriented languages, extends and implements do several jobs at once.</span></a>
+<a class="card" href="06-visibility.html"><strong>6. Visibility</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="07-expressions.html"><strong>7. Expressions and operators</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="08-control-flow.html"><strong>8. Control flow and pattern matching</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="09-errors.html"><strong>9. Null, errors and cleanup</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="10-memory.html"><strong>10. Memory model</strong><span>A guide that compares this model with ownership and borrowing, pattern by pattern, is in Memory without a garbage collector.</span></a>
+<a class="card" href="11-concurrency.html"><strong>11. Concurrency</strong><span>Fibers with async/await and no function colouring are Locked.</span></a>
+<a class="card" href="12-modules-and-packages.html"><strong>12. Modules, packages and projects</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="13-annotations-and-comptime.html"><strong>13. Annotations and compile-time code</strong><span>Everything in this chapter is Locked, including the names of the reflection API in 13.5.</span></a>
+<a class="card" href="14-numerics-and-ai.html"><strong>14. Numerics, mathematics and AI</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="15-interop.html"><strong>15. Interoperability</strong><span>Bindings to C, C++, Python, Rust and Go are a Locked requirement.</span></a>
+<a class="card" href="16-migration.html"><strong>16. Migration from Java, Python, PHP and Rust</strong><span>Automatic migration is a Locked requirement: it is how the language gets adopted.</span></a>
+<a class="card" href="17-standard-library.html"><strong>17. Standard library</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="18-tooling.html"><strong>18. Tooling</strong><span>One tool for everything is Locked.</span></a>
+<a class="card" href="19-testing.html"><strong>19. Testing</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="20-debugging.html"><strong>20. Debugging and observability</strong><span>Debugging support from the first release is a Locked requirement.</span></a>
+<a class="card" href="21-implementation.html"><strong>21. Implementation architecture</strong><span>The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the roadmap, keeping the architecture of this chapter: the Dovy-written compiler is in compiler/, is built by the Rust one </span></a>
+<a class="card" href="22-grammar.html"><strong>22. Grammar</strong><span>This grammar is Locked and normative for syntax (chapter 25).</span></a>
+<a class="card" href="23-targets-and-execution.html"><strong>23. Targets and execution model</strong><span>Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements.</span></a>
+<a class="card" href="24-conveniences.html"><strong>24. Built-in conveniences</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="25-semantics.html"><strong>25. Semantic rules and conformance</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="26-evolution.html"><strong>26. Versions, evolution and governance</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="27-performance.html"><strong>27. Performance goals and benchmark gates</strong><span>Everything in this chapter is Locked and normative.</span></a>
+<a class="card" href="28-collections-and-streams.html"><strong>28. Collections and streams</strong><span>Everything in this chapter is Locked.</span></a>
+<a class="card" href="29-distributed-execution.html"><strong>29. Distributed execution</strong><span>Running one program across many machines, with the fibers, channels, structured concurrency and supervision of chapter 11 working the same way across them, is Locked.</span></a>
+<a class="card" href="30-user-interfaces.html"><strong>30. User interfaces: Dovy-UI</strong><span>Dovy-UI is the ui package: one declarative toolkit that draws the same interface, pixel for pixel, on macOS, Windows, Linux, iOS, Android and the web, and adapts its layout to every screen size, from </span></a>
+<a class="card" href="31-scripting.html"><strong>31. Scripts in a running program</strong><span>A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted.</span></a>
+</div>
+<h2 id="design-and-status">Design and status</h2>
+<div class="cards">
+<a class="card" href="decisions.html"><strong>Decision log</strong><span>Decisions made by the project owner.</span></a>
+<a class="card" href="design-foundations.html"><strong>Design foundations</strong><span>These are the decisions that shape everything else.</span></a>
+<a class="card" href="roadmap.html"><strong>Roadmap</strong><span>These estimates are made with the whole specification in view, including the native AI stack and benchmark gates of chapter 27, the built-in conveniences of chapter 24, the native standard library of </span></a>
+</div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#start-here">Start here</a></li>
+<li><a href="#chapters">Chapters</a></li>
+<li><a href="#design-and-status">Design and status</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

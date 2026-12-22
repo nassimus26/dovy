@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>21. Implementation architecture · Dovy specification</title>
+<meta name="description" content="The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the roadmap, keeping the architecture of this chapter: the Dovy-written compiler is in compiler/, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust…">
+<link rel="canonical" href="https://dovy.cc/spec/21-implementation.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/21-implementation.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 21. Implementation architecture">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="21. Implementation architecture · Dovy specification">
+<meta property="og:description" content="The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the roadmap, keeping the architecture of this chapter: the Dovy-written compiler is in compiler/, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust…">
+<meta property="og:url" content="https://dovy.cc/spec/21-implementation.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "21. Implementation architecture",
+  "description": "The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the roadmap, keeping the architecture of this chapter: the Dovy-written compiler is in compiler/, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust…",
+  "url": "https://dovy.cc/spec/21-implementation.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "21. Implementation architecture", "item": "https://dovy.cc/spec/21-implementation.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html" aria-current="page">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>21. Implementation architecture</h1>
+<p class="hero-lead">The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the <a href="roadmap.html">roadmap</a>, keeping the architecture of this chapter: the Dovy-written compiler is in <code>compiler/</code>, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust compiler (the <code>selfhost</code> test compares their syntax trees). It is built with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is <strong>Locked</strong> as well. Why three, and what each must do, is in <a href="#218-three-backends-one-behaviour">21.8</a>.</p>
+</header>
+<h2 id="211-pipeline">21.1 Pipeline</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">source ─► lexer ─► parser ─► syntax tree ─► name resolution ─► type check ─► HIR
+                                                                             │
+                 ┌───────────────────────────────────────────────────────────┘
+                 ▼
+           compile-time evaluation (constants, annotations, reflection)
+                 │
+                 ▼
+           MIR: explicit control flow and ownership
+             · match compilation        · reference-count insertion and removal
+             · value layout             · generic specialization
+             · closure conversion       · devirtualization, inlining (release)
+                 │
+         ┌───────┴──────────┬─────────────────────────┐
+         ▼                  ▼                         ▼
+     Cranelift            LLVM                      MLIR
+     (dev, REPL, JIT)     (release, WebAssembly,    (tensor graphs, @Kernel:
+         │                 tier 3, embedded)         linalg ─► vector ─► LLVM IR for CPU;
+         │                  │                        gpu ─► PTX, AMDGPU, SPIR-V ─► MSL, WGSL)
+         └─────────┬────────┴─────────────────────────┘
+                   ▼
+     object files + embedded kernels + debug info ─► linker ─► one static binary (program + runtime)</code></pre></div>
+<h2 id="212-crates">21.2 Crates</h2>
+<div class="table"><table>
+<tr><th>Crate</th><th>Responsibility</th><th>Main dependency</th></tr>
+<tr><td><code>dovy_syntax</code></td><td>Lexer, hand-written parser with error recovery, lossless syntax tree</td><td><code>logos</code>, <code>rowan</code></td></tr>
+<tr><td><code>dovy_hir</code></td><td>Name resolution, type inference and checking, trait resolution, exhaustiveness, shareability</td><td><code>salsa</code></td></tr>
+<tr><td><code>dovy_comptime</code></td><td>Interpreter for compile-time code</td><td></td></tr>
+<tr><td><code>dovy_mir</code></td><td>Ownership IR and its passes</td><td></td></tr>
+<tr><td><code>dovy_codegen_cranelift</code></td><td>Dev backend and REPL JIT</td><td><code>cranelift</code></td></tr>
+<tr><td><code>dovy_codegen_llvm</code></td><td>Release backend; WebAssembly, tier-3 and embedded targets</td><td><code>inkwell</code></td></tr>
+<tr><td><code>dovy_codegen_mlir</code></td><td>Tensor graphs and <code>@Kernel</code> functions: the <code>dovy.tensor</code> and <code>dovy.kernel</code> dialects, fusion, tiling, GPU code</td><td><code>melior</code> (MLIR's C API)</td></tr>
+<tr><td><code>dovy_codegen</code></td><td>The backend interface all three implement, and the reference MIR interpreter</td><td></td></tr>
+<tr><td><code>dovy_runtime</code></td><td>Allocator, counts, cycle collector, fibers, scheduler, I/O</td><td></td></tr>
+<tr><td><code>dovy_std</code></td><td>Standard library, mostly written in Dovy</td><td></td></tr>
+<tr><td><code>dovy_pkg</code></td><td>Manifest, version resolution, Git fetching, the package cache and lock file</td><td><code>gix</code></td></tr>
+<tr><td><code>dovy_cli</code></td><td>The <code>dovy</code> command, build graph, cache</td><td></td></tr>
+<tr><td><code>dovy_fuzz</code></td><td>Coverage-guided fuzz targets for the front end and the MIR verifier</td><td><code>cargo-fuzz</code></td></tr>
+<tr><td><code>dovy_lsp</code>, <code>dovy_dap</code>, <code>dovy_fmt</code>, <code>dovy_doc</code></td><td>Editor and documentation tools</td><td><code>tower-lsp</code></td></tr>
+<tr><td><code>dovy_ffi_c</code>, <code>dovy_ffi_py</code>, <code>dovy_ffi_rust</code>, <code>dovy_ffi_java</code></td><td>Binding generators and bridges</td><td><code>libclang</code></td></tr>
+<tr><td><code>dovy_migrate_java</code>, <code>dovy_migrate_py</code>, <code>dovy_migrate_php</code>, <code>dovy_verify</code></td><td>Migrators and the verification harness</td><td></td></tr>
+</table></div>
+<p>The table is the layout at 1.0. A crate is split out when its part is built, not before. Status: <code>dovy_syntax</code>, <code>dovy_hir</code>, <code>dovy_mir</code>, <code>dovy_codegen</code>, <code>dovy_codegen_cranelift</code>, <code>dovy_codegen_llvm</code>, <code>dovy_runtime</code>, <code>dovy_pkg</code>, <code>dovy_cli</code> and <code>dovy_fuzz</code> exist, and the reference MIR interpreter is its own crate, <code>dovy_interp</code>, until it joins <code>dovy_codegen</code>. Until their crates exist, the compile-time interpreter lives in <code>dovy_hir</code>, the formatter, the debug adapter and C imports in <code>dovy_cli</code>, and the standard library's first part is the prelude in <code>dovy_hir</code>.</p>
+<h2 id="213-front-end">21.3 Front end</h2>
+<ul>
+<li><strong>Incremental from the first commit.</strong> Each fact (the signature of a function, the layout of a type, the body's type-check result) is a cached query, recomputed only when its inputs change. A change inside a function body re-checks that function alone.</li>
+<li><strong>One front end for the compiler and the editor.</strong> The language server runs the same queries, so the two cannot disagree.</li>
+<li><strong>Error-tolerant parsing.</strong> The parser always produces a tree, so the editor works on incomplete code.</li>
+<li><strong>Type checking</strong> is bidirectional and local to a function body. Parameter types and the return types of <code>pub</code> functions are written; an inferred return type is its own cached query, so once it is known, functions are checked independently and in parallel.</li>
+</ul>
+<h3 id="the-dependency-graph">The dependency graph</h3>
+<p>Incremental compilation is correct only if every query lists everything it reads. The queries and their inputs are fixed here, so the graph can be checked:</p>
+<div class="table"><table>
+<tr><th>Query</th><th>Reads</th><th>Recomputed when</th></tr>
+<tr><td><code>parse(file)</code></td><td>The file's text</td><td>The text changes</td></tr>
+<tr><td><code>items(file)</code></td><td><code>parse(file)</code></td><td>An item is added, removed or renamed, or a header changes</td></tr>
+<tr><td><code>signature(item)</code></td><td>The item's header; <code>resolve</code> of the names in it</td><td>The header changes, or a name in it resolves differently</td></tr>
+<tr><td><code>resolve(scope, name)</code></td><td><code>items</code> of the files in scope; imports</td><td>An item of that name appears or disappears in scope</td></tr>
+<tr><td><code>inferredReturn(fn)</code></td><td><code>check(fn)</code></td><td>Only for non-<code>pub</code> expression-bodied functions (<a href="02-types.html#217-type-inference">2.17</a>)</td></tr>
+<tr><td><code>check(fn)</code></td><td>The body; <code>signature</code> and <code>inferredReturn</code> of what it calls; <code>layout</code> of what it builds</td><td>Any of those changes</td></tr>
+<tr><td><code>effects(fn)</code></td><td><code>check(fn)</code>; <code>effects</code> of its callees</td><td>Whether it may park, for 11.6, changes</td></tr>
+<tr><td><code>lockOrder(program)</code></td><td><code>effects</code> and the calls made under each object lock</td><td>An edge appears or disappears</td></tr>
+<tr><td><code>layout(type)</code></td><td>The type's fields; <code>layout</code> of their types</td><td>A field changes</td></tr>
+<tr><td><code>mir(instance)</code></td><td><code>check(fn)</code>; <code>layout</code> of the type arguments</td><td>Either changes</td></tr>
+<tr><td><code>object(instance)</code></td><td><code>mir(instance)</code>; target and build profile</td><td>Either changes</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Early cut-off.</strong> A query whose result is unchanged after recomputation does not invalidate what reads it. Editing a body that keeps its signature, its inferred return type and its effects re-checks and recompiles that function alone.</li>
+<li><strong>Whole-program facts are queries too.</strong> <code>lockOrder</code> and devirtualization read only the summaries they need (edges and implementation lists), so a body edit that keeps them does not re-run them.</li>
+<li><strong>Checked dependencies.</strong> In the compiler's debug builds, each query records what it read, and a test rebuilds every project of the conformance suite from scratch after random edits and compares the result with the incremental build, byte for byte.</li>
+<li><strong>Status.</strong> Incremental checking is in the front end (<code>dovy_hir::incremental</code> and <code>dovy_hir::effects</code>).<ul><li><code>parse(file)</code> is cached by the file's text. <code>check(fn)</code> and <code>effects(fn)</code> are reused while what they read holds.</li><li><code>object(instance)</code>: in dev builds each function's machine code is kept on disk, keyed by the hash of its IR. Moving code to other lines reuses it, and stack traces still give the right lines. The cache stays under 512 MB. <code>DOVY_CACHE=0</code> turns it off.</li><li><code>signature(item)</code>, <code>resolve(item)</code> and <code>layout(item)</code>: changing a function's header, adding or renaming a function, or changing a type's fields re-checks only the bodies whose text names what changed.</li><li>A random-edit test compares every incremental result with a check from scratch.</li><li><code>build(program)</code>: a fingerprint of everything an executable is made from (sources, options, the compiler, C headers and libraries, embedded files). When nothing changed, <code>dovy build</code> and <code>dovy run</code> skip straight to running: 0.07 s instead of 1.2 s. <code>DOVY_FINGERPRINT=0</code> turns it off.</li><li><code>dovy build --timings</code> prints how long each phase took.</li><li>Not yet: <code>mir(instance)</code>. Lowering takes about 2% of a build today, so it waits (Phase 7). The next gain for dev builds is linking in process (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>).</li></ul></li>
+<li><strong>Determinism.</strong> Every query is a pure function of its inputs: no clock, environment or iteration order of a hash map leaks into a result. This is what makes builds reproducible (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>) and cache entries shareable between machines.</li>
+</ul>
+</details>
+<h2 id="214-middle-end">21.4 Middle end</h2>
+<p>MIR makes ownership explicit, which is what allows the reference-count optimizations of <a href="10-memory.html">chapter 10</a>:</p>
+<ol>
+<li>Lower <code>match</code> to decision trees and expressions to basic blocks.</li>
+<li>Insert <code>dup</code> and <code>drop</code> precisely, at last use.</li>
+<li>Infer borrowed parameters; cancel <code>dup</code>/<code>drop</code> pairs; specialize drops.</li>
+<li>Pair a <code>drop</code> of a unique object with a following allocation of the same size (reuse).</li>
+<li>Choose atomic or plain counts from shareability.</li>
+<li>Mark types that need the cycle collector.</li>
+</ol>
+<p>Release builds then specialize generics, devirtualize using whole-program knowledge of implementations, and inline.</p>
+<h3 id="the-mir-verifier">The MIR verifier</h3>
+<p>Every pass that changes MIR is followed, in the compiler's own debug builds and in its test suite, by a verifier that is independent of the passes and of every backend. It checks, on every control-flow path, including unwinding edges:</p>
+<ul>
+<li>every owned value is dropped or moved exactly once, and never used after;</li>
+<li>a borrowed value is used only while the value it borrows from is alive and unchanged;</li>
+<li>an <code>inout</code> place is reached only through its parameter for the duration of the call;</li>
+<li>a <code>dup</code> and <code>drop</code> pair removed by an optimization had no observable effect between them: no <code>close()</code> could have run, and no count could have been observed;</li>
+<li>a count is atomic exactly where the type is shareable;</li>
+<li>every operation that can fail (overflow, bounds, conversion) has its check or a recorded proof that it cannot fail.</li>
+</ul>
+<p>A pass that breaks an invariant is a compiler bug reported with the pass, the function and the path, before any code is generated. Release builds of the compiler can run it with <code>--verify-mir</code>.</p>
+<h3 id="a-formal-model">A formal model</h3>
+<p>The ownership rules of 10.11 and 10.12, the transfer of a task's result, trial deletion and the destruction order are written as a formal model, kept in the repository and model-checked on every change to it. The model is the reference: the runtime's stress tests replay the interleavings the model explores, and a disagreement is a bug in one of them.</p>
+<h2 id="215-generics">21.5 Generics</h2>
+<p>Generic code is specialized: each instance is compiled for its type arguments, so a <code>List&lt;f64&gt;</code> loop runs as fast as one written for <code>f64</code> (<a href="decisions.html#q10">Q10</a>). Specialization is controlled so that it cannot grow without bound:</p>
+<ul>
+<li><strong>Instances are shared by representation.</strong> Two instances whose bodies would compile to the same code share one body: type arguments that are both class references, or values of the same layout used only through their layout, give one instance. Drops and trait calls that differ go through the type's descriptor, so sharing never changes behaviour. This is decided on MIR, after the body is checked, and costs nothing at run time where the code was identical anyway.</li>
+<li><strong>A bound on depth.</strong> An instance whose type arguments nest more than 64 levels deep, which only polymorphic recursion can produce, is a compile error that shows the chain of instances. Such code is written with <code>any Trait</code> instead.</li>
+</ul>
+<ul>
+<li><strong>A report.</strong> <code>--explain</code> lists, per generic function, the number of instances, the size of each, and those shared. The size of the largest instances is a tracked metric of the benchmark suite (<a href="27-performance.html#279-benchmark-gates">27.9</a>).</li>
+<li><strong>Dev builds</strong> compile each instance once and cache it per instantiation, so a type used in many places costs one compilation. Release builds then inline and optimize each instance on its own.</li>
+<li><strong>Across a dynamic library</strong>, instances are compiled in the library for the types the library uses, and in the caller for the rest (<a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">23.9</a>).</li>
+</ul>
+<h2 id="216-representation">21.6 Representation</h2>
+<div class="table"><table>
+<tr><th>Thing</th><th>Representation</th></tr>
+<tr><td>Value</td><td>Its fields, inline</td></tr>
+<tr><td>Class reference</td><td>Pointer to a header (count, type descriptor) followed by fields; parent fields first</td></tr>
+<tr><td>Trait object</td><td>Pointer to the object plus pointer to the method table for that trait</td></tr>
+<tr><td><code>T?</code></td><td>Tag in spare bits, or a null pointer for references</td></tr>
+<tr><td>Enum</td><td>Tag plus the largest variant; spare bits used when available</td></tr>
+<tr><td><code>String</code></td><td>Pointer, length; short strings stored inline</td></tr>
+<tr><td><code>List&lt;T&gt;</code></td><td>Pointer to a counted buffer, length, capacity</td></tr>
+<tr><td><code>Map&lt;K, V&gt;</code></td><td>Open-addressing table over an insertion-ordered entry array</td></tr>
+<tr><td>Closure</td><td>Function pointer plus pointer to captured values</td></tr>
+<tr><td><code>Task&lt;T&gt;</code></td><td>Handle to the fiber's result slot</td></tr>
+</table></div>
+<p>The internal calling convention and layouts are not stable. The stable boundaries are the C ABI (<code>@Export</code>, <code>@Layout(C)</code>) and the package source format.</p>
+<h2 id="217-runtime">21.7 Runtime</h2>
+<ul>
+<li><strong>Scheduler.</strong> Work-stealing, with one carrier thread per core and one run queue per thread.</li>
+<li><strong>Fiber stacks.</strong> Each fiber gets a reserved virtual stack; physical memory is committed as it is used (<a href="decisions.html#q8">Q8</a>). On Linux and macOS compiled code tests the stack at the start of each function and stacks need no guard page (<a href="09-errors.html">9.6</a>, <a href="11-concurrency.html">11.1</a>); on Windows each has one.</li>
+<li><strong>I/O.</strong> <code>io_uring</code> on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with <code>epoll</code> and the I/O thread pool as the fallback for older kernels, <code>kqueue</code> on macOS, IOCP on Windows. Buffers are reference-counted <code>Bytes</code> slices, so data is not copied between the kernel, the parser and the handler (<a href="27-performance.html#2710-web-and-io">27.10</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Preemption.</strong> Fibers yield at I/O, at <code>await</code>, at lock and channel operations, and at a check on every loop back-edge and function entry (<a href="11-concurrency.html#how-fibers-are-scheduled">11.1</a>).</li>
+<li><strong>Timers.</strong> A hierarchical timer wheel per thread.</li>
+<li><strong>Foreign calls.</strong> On the carrier thread's own stack, with a replacement carrier started when a call runs long.</li>
+<li><strong>Allocator.</strong> Per-thread free lists with size classes; large objects from the OS, page-aligned, on huge pages when asked for (<a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>). Allocations charged to a <code>memory.Budget</code> are counted against it.</li>
+<li><strong>Cycle collector.</strong> Per fiber, trial deletion over candidate objects.</li>
+<li><strong>Failures.</strong> A failure is returned, not unwound. Every Dovy function uses the platform's C convention and returns its failure, or null, first, with its scalar result after it; after each call the caller tests the failure (one compare and a branch the code layout marks as unlikely) and goes to the handler that runs its cleanups, or returns the failure in turn. The same convention serves both backends, so code from Cranelift and LLVM calls each other directly (mixed builds, 21.8), and LLVM sees every path a failure takes and optimizes around it. No runtime unwinder exists, so no frame is resumed behind the optimizer's back and nothing is written per architecture. The runtime makes the failure and its stack trace where it happens, walking the frame pointers that compiled code keeps. Debuggers and profilers read the platform's unwind tables, which are emitted as well.</li>
+</ul>
+<p>The runtime is linked statically. An empty program is a few hundred kilobytes.</p>
+</details>
+<h2 id="218-three-backends-one-behaviour">21.8 Three backends, one behaviour</h2>
+<p>No single code generator serves every goal of Dovy. Cranelift compiles an order of magnitude faster than LLVM but optimizes far less (little auto-vectorization, no inlining across functions, no profile-guided optimization) and targets only x64, arm64, RISC-V and s390x. LLVM optimizes as well as any compiler and reaches WebAssembly, embedded chips and the GPU instruction sets, but is slow to run. Neither knows what a tensor is. Dovy therefore uses each where it is best, behind one interface, as Rust, Swift and Julia do in part:</p>
+<div class="table"><table>
+<tr><th>Backend</th><th>Used for</th><th>Why</th></tr>
+<tr><td><strong>Cranelift</strong></td><td>Dev builds of native tier-1 and tier-2 targets, <code>dovy run --watch</code>, the REPL, the JIT of hot reload, and compile-time code that runs often enough to be worth compiling (<a href="13-annotations-and-comptime.html">chapter 13</a>)</td><td>Build speed: the dev-build target of under a second for a one-function change (<a href="../spec/index.html#goals">goal 4</a>) is out of reach with LLVM</td></tr>
+<tr><td><strong>LLVM</strong></td><td>Release builds at full optimization with whole-program optimization and PGO (<a href="27-performance.html#273-the-release-backend">27.3</a>); every build of WebAssembly, tier-3 and embedded targets (<code>thumbv7em</code>, <code>riscv32</code>, the <code>freestanding</code> profile of <a href="23-targets-and-execution.html#238-running-without-the-runtime">23.8</a>); the last step of the MLIR path</td><td>Peak speed and reach</td></tr>
+<tr><td><strong>MLIR</strong></td><td>Tensor expressions and graphs (<a href="27-performance.html#276-tensors">27.6</a>), <code>@Kernel</code> functions (<a href="27-performance.html#277-gpu-programming">27.7</a>), automatic differentiation of tensor code (<a href="27-performance.html#278-automatic-differentiation">27.8</a>), and sharded tensors over many devices (<a href="29-distributed-execution.html#2910-data-parallel-work-on-a-cluster">29.10</a>)</td><td>Fusion, tiling and layout choices need a representation that still knows the operations are tensor operations; MLIR's <code>linalg</code>, <code>vector</code>, <code>gpu</code> and <code>spirv</code> dialects are that representation, shared with the rest of the ML compiler world</td></tr>
+</table></div>
+<h3 id="how-the-mlir-path-works">How the MLIR path works</h3>
+<ul>
+<li>MIR marks tensor operations and kernel bodies as regions. The MLIR backend receives those regions, already type-checked and with their ownership decided, in two dialects of Dovy's own: <code>dovy.tensor</code> (whole-tensor operations with their shapes, constant or symbolic) and <code>dovy.kernel</code> (the restricted kernel language of 27.7).</li>
+<li>They are lowered through <code>linalg</code> for fusion, tiling and layout selection, then to <code>vector</code> and <code>scf</code> for CPU code, which leaves through LLVM IR into the same object file as the rest of the program, or to <code>gpu</code> with <code>nvvm</code> (PTX for CUDA), <code>rocdl</code> (AMDGPU code for ROCm) and <code>spirv</code> (Vulkan; translated at build time to Metal Shading Language and WGSL for Metal and WebGPU).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Heavy operations still call the vendor libraries (27.6): the MLIR path decides around them, fusing the element-wise work before and after a matrix product into its epilogue where the library allows it.</li>
+<li>The same lowering serves graphs built at run time: their fused kernels are compiled ahead of time from the operation patterns the program can produce, so the shipped program generates no CPU code (<a href="23-targets-and-execution.html#where-compilation-at-run-time-does-appear">23.1</a>).</li>
+<li>Sharded tensors (29.10) are lowered with MLIR's sharding and mesh dialects, which insert the collectives.</li>
+<li><strong>Status.</strong> The first part of this path works for <code>@Fused</code> functions (27.6), in both compilers (<code>crates/dovy_hir/src/fused.rs</code>, <code>compiler/src/hir/fused.dovy</code>). Each function is read as a graph of <code>dovy.tensor</code> operations and written out in MLIR's generic form (<code>target/&lt;profile&gt;/mlir/&lt;symbol&gt;.tensor.mlir</code>). It is lowered to a <code>linalg.generic</code> over 1-D strided buffers, then compiled by <code>mlir-opt</code> (linalg to loops, then to the LLVM dialect), <code>mlir-translate</code> and <code>clang -O3 -ffp-contract=off</code> into an object the linker adds. The kernel calls the C library's math functions, as the prelude does. The tools are found in <code>DOVY_MLIR</code>, then as LLVM tools (the toolchain component or <code>PATH</code>), then beside clang; <code>DOVY_NO_MLIR</code> turns them off. Without them a stub object reports the kernel missing. The <code>dovy.kernel</code> dialect, <code>vector</code> lowering, GPU targets and the toolchain component's MLIR are not built yet.</li>
+<li>Export: a tensor function can be written out as StableHLO with <code>dovy build --emit stablehlo</code>, for accelerators whose toolchains take it (TPUs and other NPUs). Such targets are tier 3 until a vendor backend is maintained.</li>
+</ul>
+</details>
+<h3 id="the-backend-interface">The backend interface</h3>
+<p>Every backend implements one Rust trait in <code>dovy_codegen</code>. It receives MIR after the ownership passes and the MIR verifier, and must:</p>
+<ul>
+<li>keep every decision MIR already made: evaluation order, overflow and bounds checks, failure messages, reference-count operations, layout and calling convention. A backend may optimize only what is unobservable;</li>
+<li>use the one calling convention of 21.7, with failures returned first, emit the preemption points of <a href="11-concurrency.html#111-fibers">11.1</a>, keep frame pointers for stack traces, and emit debug information (DWARF or CodeView) for every function it compiles;</li>
+<li>produce object code that links with the code of the other backends, since one binary mixes them: Cranelift or LLVM for the program, MLIR for its kernels and fused loops;</li>
+<li>declare what it supports (targets, features such as <code>Simd</code> widths or tail calls), so that a build fails with a clear error, never with wrong code, when a backend is asked for something it lacks.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Backends implement the <code>Backend</code> trait of <code>dovy_codegen</code>. Cranelift and LLVM both do.</p>
+<ul>
+<li><code>--release</code> compiles with LLVM at <code>-O3</code>, through <code>clang</code> 15 or later (<code>DOVY_CLANG</code> or the <code>PATH</code>).</li>
+<li>Failures in release code are returned, not unwound, so LLVM can optimize around them.</li>
+<li>Stack traces match dev builds, inlined functions included.</li>
+<li>Both backends share one calling convention, so mixed builds call across directly.</li>
+<li>Large release builds are split into parts compiled at once, one per core (at most eight). <code>DOVY_UNITS</code> sets the limit. The regular-expression benchmark builds in 0.6 s instead of 1.8 s.</li>
+<li>The whole conformance suite runs in both modes and must print the same bytes, stack traces included.</li>
+</ul>
+<p>Not yet: the runtime split into components, and the WebAssembly and embedded targets.</p>
+</details>
+<h3 id="mixed-builds">Mixed builds</h3>
+<p>The cache is per function and per backend, so a dev build can mix them:</p>
+<ul>
+<li><strong>Optimized dependencies.</strong> <code>[profile.dev] deps = "release"</code> in <code>dovy.toml</code> compiles dependencies once with LLVM and caches them, and the project's own code with Cranelift: fast edits, fast libraries.</li>
+<li><strong>Hot functions.</strong> <code>@Optimize</code> on a function, or the functions a recorded profile marks hot, are compiled with LLVM even in dev builds, in the background, and swapped in by hot reload when ready.</li>
+<li>Tensor and kernel code always goes through MLIR, in both build modes, with fewer passes in dev builds.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> mixed builds work for native targets. <code>@Optimize</code> functions (with their lambdas) and, under <code>deps = "release"</code>, the functions of dependencies and of the standard library are compiled by LLVM; the rest by Cranelift; the two objects are combined into one and call each other directly, through the shared calling convention of 21.7. Data that must exist once (method tables, type information, <code>lazy let</code> cells) is defined by the Cranelift part and named for the other; each part has its own trace table, and the runtime reads the list of them, so a stack trace crosses the backends. The conformance suite runs a third time with the standard library compiled by LLVM, and must print the same bytes. Still to come: caching the dependencies' code between builds, the profile-driven choice of hot functions with swapping by hot reload, and Windows (which waits for the bundled toolchain); a build where <code>clang</code> is missing compiles everything with Cranelift.</p>
+</details>
+<h3 id="one-behaviour">One behaviour</h3>
+<p>All three consume the same MIR after the same ownership passes. Everything observable (overflow, bounds, evaluation order, failure messages) is decided before code generation. The test suite runs every test in both build modes and compares output byte for byte, a fuzzer generates programs and compares the builds, and the reference interpreter over MIR is the judge when they disagree. Tensor and kernel results are compared against the CPU reference within the tolerance their element type allows, which the conformance suite states per operation; integer and exact operations must agree exactly.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Two checks keep the build modes honest.</p>
+<ul>
+<li>The conformance suite runs in dev, release, and dev with the standard library compiled by LLVM, and must print the same bytes in each.</li>
+<li>A differential test generates random programs and requires dev and release builds to agree. <code>DOVY_DIFF_SEED</code> and <code>DOVY_DIFF_PROGRAMS</code> run more.</li>
+</ul>
+<p>The reference interpreter (<code>dovy_interp</code>, run by the hidden <code>dovy interpret</code>) runs MIR before optimization:</p>
+<ul>
+<li>Memory is kept as separate blocks, so an out-of-bounds or use-after-free read is a fault instead of garbage.</li>
+<li>It models the runtime from its specification: reference counts, destruction, the cycle collector, failures and stack traces.</li>
+<li>Fibers run one at a time on virtual time, so a program runs the same way every time. <code>DOVY_SCHEDULE_SEED</code> explores other interleavings and replays a failing one.</li>
+<li>It agrees with dev builds on 78 of the suite's 86 programs, byte for byte.</li>
+</ul>
+<p>Not yet: C calls, which it reports as unsupported.</p>
+</details>
+<h3 id="what-is-given-up">What is given up</h3>
+<ul>
+<li>The <code>dovy</code> tool stays one static binary with Cranelift and LLVM. MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component fetched the first time a project imports <code>tensor</code> or <code>gpu</code>, pinned to the compiler's version (<a href="18-tooling.html">18</a>).</li>
+<li>MLIR and LLVM are C++ projects that change their interfaces often. Dovy pins one version of each per compiler release, uses MLIR through its stable C API, and upgrades them together on the release cadence of <a href="26-evolution.html">26</a>, with the benchmark gates of 27 deciding whether an upgrade ships.</li>
+</ul>
+<h2 id="219-testing-the-compiler">21.9 Testing the compiler</h2>
+<div class="table"><table>
+<tr><th>Layer</th><th>Method</th></tr>
+<tr><td>Parser</td><td>Round-trip tests; every syntax error has a recorded message; fuzzing for termination, bounded recursion and bounded memory on malformed input</td></tr>
+<tr><td>Type checker</td><td>A corpus of accepted and rejected programs with expected diagnostics</td></tr>
+<tr><td>Code generation</td><td>Run-pass tests in both build modes, compared byte for byte; tensor and kernel results against the CPU reference within each operation's stated tolerance; differential fuzzing; a reference interpreter over MIR that every backend must agree with</td></tr>
+<tr><td>Memory model</td><td>Leak and count checks after every test; the MIR verifier after every pass; the formal model of 21.4; address and thread sanitizers on the runtime</td></tr>
+<tr><td>Concurrency</td><td>Schedule exploration; stress tests</td></tr>
+<tr><td>Whole system</td><td>The standard library's own tests; real migrated projects</td></tr>
+</table></div>
+<h2 id="2110-platforms">21.10 Platforms</h2>
+<p>Tier 1 (tested on every change) is every major native platform, macOS, Linux and Windows on x64 and arm64, plus <code>wasm32-wasi</code> and <code>wasm32-web</code>, as <a href="23-targets-and-execution.html#232-native-targets">chapter 23</a> requires. Musl and mobile targets follow. WebAssembly output goes through LLVM in both build modes, and GPU code through MLIR (21.8). The full list, the tiers and the WebAssembly design are in <a href="23-targets-and-execution.html">chapter 23</a>.</p>
+<h2 id="2111-self-hosting">21.11 Self-hosting</h2>
+<p>Rewriting the compiler in Dovy is not a goal before 1.0. The standard library, the test framework and the migrators' output are the proving ground for the language.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="20-debugging.html"><small>Previous</small>20. Debugging and observability</a><a class="next" href="22-grammar.html"><small>Next</small>22. Grammar</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#211-pipeline">21.1 Pipeline</a></li>
+<li><a href="#212-crates">21.2 Crates</a></li>
+<li><a href="#213-front-end">21.3 Front end</a></li>
+<li><a href="#214-middle-end">21.4 Middle end</a></li>
+<li><a href="#215-generics">21.5 Generics</a></li>
+<li><a href="#216-representation">21.6 Representation</a></li>
+<li><a href="#217-runtime">21.7 Runtime</a></li>
+<li><a href="#218-three-backends-one-behaviour">21.8 Three backends, one behaviour</a></li>
+<li><a href="#219-testing-the-compiler">21.9 Testing the compiler</a></li>
+<li><a href="#2110-platforms">21.10 Platforms</a></li>
+<li><a href="#2111-self-hosting">21.11 Self-hosting</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

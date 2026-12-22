@@ -1,0 +1,4 @@
+# The databases the tests' `@Published(to = [...])` types publish to: the
+# owner lists each, with the password its subscriber authenticates with.
+[subscribers.sync]
+password = "${env:SYNC_PASSWORD:sync-test}"

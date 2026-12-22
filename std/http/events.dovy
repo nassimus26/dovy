@@ -5,8 +5,7 @@
 // standard, chapter 17.5): a route that streams events to the client, over
 // HTTP/1.1 or on an HTTP/2 stream, and a client that reads them.
 
-import net.{TcpStream}
-import net.tls.{TlsStream, TlsConfig}
+import net.tls.{TlsConfig}
 
 // One event: its type (`message` unless the server named one), its data,
 // and the id the server gave it, if any.
@@ -68,28 +67,11 @@ pub class EventSource(internal conn: Connection, internal wire: Wire, internal c
     pub var lastId: String? = null
 
     // Open `url` and check that it answers with an event stream.
-    pub static fun open(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig()): Result<EventSource, HttpError> {
+    pub static fun open(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig(), proxy: Proxy = Proxy.fromEnvironment()): Result<EventSource, HttpError> {
         let u = Url.parse(url)?
-        let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
-        let tcp = match TcpStream.connect(host, u.port) {
-            Ok(c) -> c
-            Err(e) -> {
-                return Err(netFailure(e))
-            }
-        }
-        var secure: TlsStream? = null
-        if u.scheme == "https" {
-            match TlsStream.over(tcp, host, TlsConfig(tls.roots, ["http/1.1"], tls.verify)) {
-                Ok(t) -> {
-                    secure = t
-                }
-                Err(e) -> {
-                    return Err(tlsFailure(e))
-                }
-            }
-        }
-        let conn = Connection(tcp, secure)
-        conn.write(encodeRequest("GET", u, headers.with("Accept", "text/event-stream").with("Cache-Control", "no-cache"), Bytes.empty()))?
+        let d = dial(u, tls, ["http/1.1"], proxy)?
+        let conn = Connection(d.tcp, d.secure)
+        conn.write(encodeRequest("GET", u, headers.with("Accept", "text/event-stream").with("Cache-Control", "no-cache"), Bytes.empty(), absolute = d.absolute, proxyAuth = d.auth))?
         let wire = Wire(conn, 16777216)
         let line = wire.line()? ?? ""
         let parts = line.split(" ")

@@ -1,0 +1,3191 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// From PHP to Dovy pages (`dovy-serve --from-php PATH`, chapter 31.11):
+// writes `name.dovy` next to each `name.php`, translating what a PHP page
+// usually holds (HTML around code, `echo`, the request's arrays, sessions,
+// `include`, functions, loops, `switch`, string functions, `sprintf`,
+// `date`, `preg_*`, hashes, passwords, mail, PDO and mysqli), and lists
+// what it could not translate. Each such place also gets a
+// `// TODO(php):` line in the Dovy file. A converted page is a first
+// draft to read and test, not a finished one: PHP is dynamic where Dovy
+// is not, so a few things (references, objects, `eval`, variable
+// variables) need a person.
+
+import fs
+
+const K_HTML: Int = 0
+const K_VAR: Int = 1
+const K_ID: Int = 2
+const K_S1: Int = 3
+const K_S2: Int = 4
+const K_NUM: Int = 5
+const K_OP: Int = 6
+const K_ECHO: Int = 7
+const K_CLOSE: Int = 8
+const K_COMMENT: Int = 9
+const K_END: Int = 10
+
+value Tok(kind: Int, text: String, line: Int)
+
+// Something the converter could not translate, or that needs a look.
+pub value PhpNote(pub file: String, pub line: Int, pub text: String)
+
+// A converted file: its Dovy source and what needs a person.
+pub value PhpResult(pub dovy: String, pub notes: List<PhpNote>, pub free: List<String> = [])
+
+const OPS3: List<String> = ["<=>", "===", "!==", "**=", "...", "<<=", ">>=", "??=", "?->"]
+const OPS2: List<String> = [
+    "==", "!=", "<>", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", ".=", "%=", "->", "=>", "::", "??",
+    "**", "<<", ">>", "|=", "&=", "^=",
+]
+
+// Words Dovy keeps for itself: a PHP variable named so gets a `_`.
+const DOVY_WORDS: List<String> = [
+    "fun", "let", "var", "val", "match", "in", "is", "as", "type", "value", "class", "enum", "trait", "and", "or",
+    "not", "then", "else", "if", "for", "while", "return", "break", "continue", "true", "false", "null", "import",
+    "pub", "internal", "const", "lazy", "shared", "async", "await", "test", "extend", "static", "self", "it",
+    "print", "page", "db", "text", "time", "math", "json", "fs", "use", "yield", "seq", "where", "inout", "by",
+]
+
+fun isIdStart(c: Int): Bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c >= 128 or c == 92
+
+fun isIdChar(c: Int): Bool = isIdStart(c) or (c >= 48 and c <= 57)
+
+fun allDigits(s: String): Bool {
+    for c in s.bytes() {
+        if c < u8(48) or c > u8(57) {
+            return false
+        }
+    }
+    return not s.isEmpty
+}
+
+fun wholeNumber(s: String): Bool = allDigits(if s.startsWith("-") { s.drop(1) } else { s })
+
+fun floatLiteral(s: String): Bool {
+    let t = if s.startsWith("-") { s.drop(1) } else { s }
+    return not t.isEmpty and Int(t.bytes()[0]) >= 48 and Int(t.bytes()[0]) <= 57 and t.contains(".") and not t.contains("..")
+}
+
+fun countLines(s: String): Int {
+    var n = 0
+    for c in s.bytes() {
+        if c == u8(10) {
+            n += 1
+        }
+    }
+    return n
+}
+
+// ---- Tokens ----
+
+pub fun lexPhp(src: String): List<Tok> {
+    let b = src.bytes()
+    let n = b.count
+    fun at(i: Int): Int = if i >= 0 and i < n { Int(b[i]) } else { -1 }
+    fun word(i: Int, w: String): Bool = i + w.byteCount <= n and src.__slice(i, i + w.byteCount).lower() == w
+    var toks: List<Tok> = []
+    var i = 0
+    var line = 1
+    var code = false
+    while i < n {
+        if not code {
+            var j = i
+            while j < n and not (at(j) == 60 and at(j + 1) == 63) {
+                j += 1
+            }
+            if j > i {
+                let html = src.__slice(i, j)
+                toks.add(Tok(K_HTML, html, line))
+                line += countLines(html)
+            }
+            if j >= n {
+                break
+            }
+            if word(j, "<?php") {
+                i = j + 5
+            } else if word(j, "<?=") {
+                toks.add(Tok(K_ECHO, "", line))
+                i = j + 3
+            } else {
+                i = j + 2
+            }
+            code = true
+            continue
+        }
+        let c = at(i)
+        if c == 10 {
+            line += 1
+            i += 1
+            continue
+        }
+        if c == 32 or c == 9 or c == 13 {
+            i += 1
+            continue
+        }
+        if c == 63 and at(i + 1) == 62 {
+            toks.add(Tok(K_CLOSE, "", line))
+            i += 2
+            if at(i) == 13 and at(i + 1) == 10 {
+                i += 2
+                line += 1
+            } else if at(i) == 10 {
+                i += 1
+                line += 1
+            }
+            code = false
+            continue
+        }
+        if (c == 35 and at(i + 1) != 91) or (c == 47 and at(i + 1) == 47) {
+            var j = i + (if c == 35 { 1 } else { 2 })
+            while j < n and at(j) != 10 and not (at(j) == 63 and at(j + 1) == 62) {
+                j += 1
+            }
+            toks.add(Tok(K_COMMENT, src.__slice(i + (if c == 35 { 1 } else { 2 }), j).trim(), line))
+            i = j
+            continue
+        }
+        if c == 47 and at(i + 1) == 42 {
+            var j = i + 2
+            while j < n and not (at(j) == 42 and at(j + 1) == 47) {
+                j += 1
+            }
+            let body = src.__slice(i + 2, min(j, n))
+            var lines: List<String> = []
+            for l in body.lines() {
+                let t = l.trim()
+                let clean = if t.startsWith("*") { t.drop(1).trim() } else { t }
+                if clean != "" {
+                    lines.add(clean)
+                }
+            }
+            toks.add(Tok(K_COMMENT, lines.join(" "), line))
+            line += countLines(body)
+            i = min(j + 2, n)
+            continue
+        }
+        if c == 36 and isIdStart(at(i + 1)) {
+            var j = i + 1
+            while j < n and isIdChar(at(j)) {
+                j += 1
+            }
+            toks.add(Tok(K_VAR, src.__slice(i + 1, j), line))
+            i = j
+            continue
+        }
+        if isIdStart(c) {
+            var j = i
+            while j < n and isIdChar(at(j)) {
+                j += 1
+            }
+            toks.add(Tok(K_ID, src.__slice(i, j), line))
+            i = j
+            continue
+        }
+        if (c >= 48 and c <= 57) or (c == 46 and at(i + 1) >= 48 and at(i + 1) <= 57) {
+            var j = i
+            while j < n and (isIdChar(at(j)) or (at(j) == 46 and at(j + 1) >= 48 and at(j + 1) <= 57)) {
+                j += 1
+            }
+            toks.add(Tok(K_NUM, src.__slice(i, j).replace("_", ""), line))
+            i = j
+            continue
+        }
+        if c == 39 {
+            let sb = StringBuilder()
+            var j = i + 1
+            while j < n and at(j) != 39 {
+                if at(j) == 92 and (at(j + 1) == 39 or at(j + 1) == 92) {
+                    j += 1
+                }
+                if at(j) == 10 {
+                    line += 1
+                }
+                sb.append(src.__slice(j, j + 1))
+                j += 1
+            }
+            toks.add(Tok(K_S1, sb.build(), line))
+            i = j + 1
+            continue
+        }
+        if c == 34 {
+            var j = i + 1
+            while j < n and at(j) != 34 {
+                if at(j) == 92 {
+                    j += 1
+                }
+                j += 1
+            }
+            let raw = src.__slice(i + 1, min(j, n))
+            toks.add(Tok(K_S2, raw, line))
+            line += countLines(raw)
+            i = j + 1
+            continue
+        }
+        if c == 60 and at(i + 1) == 60 and at(i + 2) == 60 {
+            // Heredoc (`<<<END`) and nowdoc (`<<<'END'`).
+            var j = i + 3
+            while at(j) == 32 {
+                j += 1
+            }
+            let quoted = at(j) == 39 or at(j) == 34
+            let now = at(j) == 39
+            if quoted {
+                j += 1
+            }
+            var k = j
+            while isIdChar(at(k)) {
+                k += 1
+            }
+            let label = src.__slice(j, k)
+            if quoted {
+                k += 1
+            }
+            while k < n and at(k) != 10 {
+                k += 1
+            }
+            k += 1
+            line += 1
+            var bodyLines: List<String> = []
+            var indent = ""
+            var end = n
+            var p = k
+            while p < n {
+                var e = p
+                while e < n and at(e) != 10 {
+                    e += 1
+                }
+                let l = src.__slice(p, e)
+                let t = l.trimStart()
+                if t.startsWith(label) and not isIdChar(if t.byteCount > label.byteCount { Int(t.bytes()[label.byteCount]) } else { 32 }) {
+                    indent = l.take(l.byteCount - t.byteCount)
+                    end = p + l.byteCount - t.byteCount + label.byteCount
+                    break
+                }
+                bodyLines.add(l)
+                line += 1
+                p = e + 1
+                end = n
+            }
+            let stripped = bodyLines.map { l -> if indent != "" and l.startsWith(indent) { l.drop(indent.charCount()) } else { l } }
+            toks.add(Tok(if now { K_S1 } else { K_S2 }, stripped.join("\n"), line))
+            i = end
+            continue
+        }
+        if i + 3 <= n and OPS3.contains(src.__slice(i, i + 3)) {
+            toks.add(Tok(K_OP, src.__slice(i, i + 3), line))
+            i += 3
+            continue
+        }
+        if i + 2 <= n and OPS2.contains(src.__slice(i, i + 2)) {
+            toks.add(Tok(K_OP, src.__slice(i, i + 2), line))
+            i += 2
+            continue
+        }
+        // One byte, or one whole UTF-8 character.
+        var j = i + 1
+        while j < n and at(j) >= 128 and at(j) < 192 {
+            j += 1
+        }
+        toks.add(Tok(K_OP, src.__slice(i, j), line))
+        i = j
+    }
+    toks.add(Tok(K_END, "", line))
+    return toks
+}
+
+// ---- Expressions ----
+
+const P_IF: Int = 1
+const P_OR: Int = 2
+const P_AND: Int = 3
+const P_NOT: Int = 4
+const P_CMP: Int = 5
+const P_BIT: Int = 6
+const P_ADD: Int = 7
+const P_MUL: Int = 8
+const P_POW: Int = 9
+const P_COAL: Int = 10
+const P_UNARY: Int = 11
+const P_ATOM: Int = 13
+
+const LV_NONE: Int = 0
+const LV_VAR: Int = 1
+const LV_INDEX: Int = 2
+const LV_SESSION: Int = 3
+const LV_PUSH: Int = 4
+
+// A translated expression: its Dovy text, how tightly it binds, the
+// content of a string literal (`lit`), whether it is surely a Bool, the
+// PHP function it calls, and what it is when assigned to.
+value Ex(
+    text: String,
+    prec: Int = P_ATOM,
+    lit: String? = null,
+    bool: Bool = false,
+    call: String = "",
+    lv: Int = LV_NONE,
+    name: String = "",
+    index: String = "",
+    // A string built from pieces (`"a" . $b`, `"a $b"`): each piece, the
+    // text ones with `lit` set.
+    parts: List<Ex> = [],
+)
+
+// `s` inside a Dovy string literal.
+fun dovyText(s: String): String {
+    let sb = StringBuilder()
+    for c in s.chars() {
+        match c {
+            '\\' -> sb.append("\\\\")
+            '"'  -> sb.append("\\\"")
+            '$'  -> sb.append("\\\$")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            else -> sb.appendChar(c)
+        }
+    }
+    return sb.build()
+}
+
+fun quoted(s: String): String = "\"${dovyText(s)}\""
+
+fun wrap(e: Ex, least: Int): String = if e.prec < least { "(${e.text})" } else { e.text }
+
+// The Dovy name of a PHP variable.
+fun varName(php: String): String {
+    var name = php
+    if DOVY_WORDS.contains(name) {
+        name = "${name}_"
+    }
+    return name
+}
+
+// The name of the function an included file becomes.
+pub fun includeName(path: String): String {
+    let sb = StringBuilder()
+    sb.append("include_")
+    var base = path
+    if base.endsWith(".php") {
+        base = base.dropLast(4)
+    }
+    for c in base.chars() {
+        if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') {
+            sb.appendChar(c)
+        } else {
+            sb.append("_")
+        }
+    }
+    return sb.build()
+}
+
+// A PHP `date()` pattern in the letters `time.format` takes.
+pub fun datePattern(php: String): String? {
+    let sb = StringBuilder()
+    var quote = StringBuilder()
+    var escaped = false
+    fun flush() {
+        if quote.byteCount > 0 {
+            sb.append("'")
+            sb.append(quote.build().replace("'", "''"))
+            sb.append("'")
+            quote = StringBuilder()
+        }
+    }
+    for c in php.chars() {
+        if escaped {
+            quote.appendChar(c)
+            escaped = false
+            continue
+        }
+        let mapped = match c {
+            'd'  -> "dd"
+            'j'  -> "d"
+            'D'  -> "EEE"
+            'l'  -> "EEEE"
+            'm'  -> "MM"
+            'n'  -> "M"
+            'M'  -> "MMM"
+            'F'  -> "MMMM"
+            'Y'  -> "yyyy"
+            'y'  -> "yy"
+            'H'  -> "HH"
+            'G'  -> "H"
+            'h'  -> "hh"
+            'g'  -> "h"
+            'i'  -> "mm"
+            's'  -> "ss"
+            'A'  -> "a"
+            'a'  -> "a"
+            'T'  -> "zzz"
+            'e'  -> "VV"
+            'P'  -> "xxx"
+            'O'  -> "xx"
+            'v'  -> "SSS"
+            'z'  -> "D"
+            '\\' -> "\\"
+            else -> ""
+        }
+        if mapped == "\\" {
+            escaped = true
+            continue
+        }
+        if mapped == "" {
+            if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') {
+                // A letter `time.format` has no field for (`N`, `S`, `U`...).
+                if "NSwWtLoIUuBc".contains("$c") {
+                    return null
+                }
+            }
+            quote.appendChar(c)
+            continue
+        }
+        flush()
+        sb.append(mapped)
+    }
+    flush()
+    return sb.build()
+}
+
+// A PCRE pattern with its delimiters (`/a+/i`) as `text`'s patterns take
+// it, or null when its flags cannot be kept.
+pub fun pcrePattern(php: String): String? {
+    if php.byteCount < 2 {
+        return null
+    }
+    let open = php.take(1)
+    let close = match open {
+        "(" -> ")"
+        "{" -> "}"
+        "[" -> "]"
+        "<" -> ">"
+        else -> open
+    }
+    let end = php.lastIndexOf(close) ?? return null
+    if end.byte == 0 {
+        return null
+    }
+    let body = php.__slice(1, end.byte)
+    let flags = php.__slice(end.byte + 1, php.byteCount)
+    var prefix = ""
+    for f in flags.chars() {
+        match f {
+            'i'  -> {
+                prefix = "${prefix}i"
+            }
+            'm'  -> {
+                prefix = "${prefix}m"
+            }
+            's'  -> {
+                prefix = "${prefix}s"
+            }
+            'u'  -> {}
+            else -> return null
+        }
+    }
+    return if prefix == "" { body } else { "(?$prefix)$body" }
+}
+
+// What the converter does with a page's file.
+class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: Map<String, List<String>>) {
+    var pos = 0
+    var body = StringBuilder()
+    var indent = 0
+    pub var notes: List<PhpNote> = []
+    var pending: List<String> = []
+    var declared: Set<String> = Set()
+    var hoisted: List<String> = []
+    var functions = StringBuilder()
+    var imports: Set<String> = Set()
+    var fileImports: List<String> = []
+    var helpers: Set<String> = Set()
+    // PDO statements: the variable, the SQL it was prepared with.
+    var prepared: Map<String, Ex> = [:]
+    // Variables holding the rows of a query (`mysqli_query`, `->query`).
+    var rowsVars: Set<String> = Set()
+    // Variables set to a map literal (`['a' => 1]`).
+    var mapVars: Set<String> = Set()
+    // Variables a computed number is added to (`$total += $price`): one
+    // that starts as a whole number starts as an `f64`, since PHP mixes
+    // integers and floats and Dovy does not (a whole f64 prints as `3`).
+    var sums: Set<String> = Set()
+    var inFunction = false
+    var returnsValue = false
+    // Inside a `function` declaration.
+    var inDecl = false
+    // The variables the file's own code reads, in order: those it never
+    // sets come from the file that includes it.
+    pub var reads: List<String> = []
+    // Included files that become template parts (`_name.dhtml`): included
+    // in place, they see this page's variables as PHP's did.
+    pub var partials: Set<String> = Set()
+
+    pub fun isDeclared(name: String): Bool = declared.contains(name)
+
+    pub fun note(line: Int, text: String) {
+        notes.add(PhpNote(file, line, text))
+        pending.add(text)
+    }
+
+    fun emit(text: String) {
+        for p in pending {
+            body.append("    ".repeat(indent))
+            body.append("// TODO(php): $p\n")
+        }
+        pending = []
+        body.append("    ".repeat(indent))
+        body.append(text)
+        body.append("\n")
+    }
+
+    fun raw(): Tok = toks[min(pos, toks.count - 1)]
+
+    fun peek(): Tok {
+        while pos < toks.count - 1 and toks[pos].kind == K_COMMENT {
+            pos += 1
+        }
+        return toks[min(pos, toks.count - 1)]
+    }
+
+    fun peekAt(k: Int): Tok {
+        _ = peek()
+        var p = pos
+        var left = k
+        while p < toks.count - 1 {
+            if toks[p].kind != K_COMMENT {
+                if left == 0 {
+                    return toks[p]
+                }
+                left -= 1
+            }
+            p += 1
+        }
+        return toks[toks.count - 1]
+    }
+
+    fun next(): Tok {
+        let t = peek()
+        if pos < toks.count - 1 {
+            pos += 1
+        }
+        return t
+    }
+
+    fun isOp(text: String): Bool {
+        let t = peek()
+        return t.kind == K_OP and t.text == text
+    }
+
+    fun isKw(word: String): Bool {
+        let t = peek()
+        return t.kind == K_ID and t.text.lower() == word
+    }
+
+    fun eat(text: String): Bool {
+        if isOp(text) {
+            pos += 1
+            return true
+        }
+        return false
+    }
+
+    fun expect(text: String) {
+        if not eat(text) {
+            let t = peek()
+            note(t.line, "expected `$text` here, found `${t.text}`")
+        }
+    }
+
+    fun use(pkg: String) {
+        imports.add(pkg)
+    }
+
+    // ---- Statements ----
+
+    pub fun convertFile(asInclude: Bool): String {
+        for i in 0..<toks.count - 2 {
+            let t = toks[i]
+            let op = toks[i + 1]
+            if t.kind == K_VAR and op.kind == K_OP and (op.text == "+=" or op.text == "-=") and not (toks[i + 2].kind == K_NUM and allDigits(toks[i + 2].text)) {
+                sums.add(varName(t.text))
+            }
+        }
+        if asInclude {
+            inFunction = true
+            indent = 1
+        }
+        while peek().kind != K_END or raw().kind == K_COMMENT {
+            if raw().kind == K_END {
+                break
+            }
+            statement()
+        }
+        let out = StringBuilder()
+        var pkgs: List<String> = []
+        for p in imports {
+            pkgs.add(p)
+        }
+        let sorted = pkgs.sorted()
+        for pkg in sorted {
+            out.append("import $pkg\n")
+        }
+        for f in fileImports {
+            out.append("import \"$f\"\n")
+        }
+        if not sorted.isEmpty or not fileImports.isEmpty {
+            out.append("\n")
+        }
+        if helpers.contains("valuesOf") {
+            out.append("// The values of a PHP array: a map's values, or the list itself.\n")
+            out.append("fun valuesOf(v: Any?): Any? = if v is Map then v.values else v\n\n")
+        }
+        if helpers.contains("entriesOf") {
+            out.append("// The keys and values of a PHP array: a map's, or a list's indices and items.\n")
+            out.append("fun entriesOf(v: Any?): Any? = if v is Map then v else v.indices.map { [it, v[it]] }\n\n")
+        }
+        if helpers.contains("truthy") {
+            out.append("// What PHP counts as true: not null, false, 0, \"\", \"0\" or an empty array.\n")
+            out.append("fun truthy(v: Any?): Bool = v != null and v != false and v != 0 and v != 0.0 and v != \"\" and v != \"0\" and v != [] and v != [:]\n\n")
+        }
+        out.append(functions.build())
+        if asInclude {
+            out.append("// What `include \"${file}\"` wrote and did, as a function.\n")
+            let free = reads.filter({ not declared.contains(it) })
+            if not free.isEmpty {
+                out.append("// The variables PHP shared with the including page come as parameters;\n// a change to them stays inside.\n")
+            }
+            out.append("pub fun ${includeName(file)}(${free.map({ "$it: Any? = null" }).join(", ")}) {\n")
+            for h in hoisted {
+                out.append("    var $h = null\n")
+            }
+            out.append(body.build())
+            out.append("}\n")
+        } else {
+            for h in hoisted {
+                out.append("var $h = null\n")
+            }
+            out.append(body.build())
+        }
+        return out.build()
+    }
+
+    fun statement() {
+        let start = pos
+        let t = raw()
+        match t.kind {
+            K_COMMENT -> {
+                pos += 1
+                if t.text != "" {
+                    emit("// ${t.text}")
+                }
+                return
+            }
+            K_HTML    -> {
+                pos += 1
+                if t.text.trim() != "" {
+                    use("page")
+                    // One `page.write` a line: the HTML as it was, readable.
+                    let lines = t.text.split("\n")
+                    for k in 0..<lines.count {
+                        let last = k == lines.count - 1
+                        if last and lines[k] == "" {
+                            continue
+                        }
+                        emit("page.write(${quoted(if last { lines[k] } else { lines[k] + "\n" })})")
+                    }
+                }
+                return
+            }
+            K_ECHO    -> {
+                pos += 1
+                let e = expr()
+                use("page")
+                emit("page.write(${asText(e)})")
+                _ = eat(";")
+                return
+            }
+            K_CLOSE   -> {
+                pos += 1
+                return
+            }
+            else      -> {}
+        }
+        let p = peek()
+        if p.kind == K_END {
+            return
+        }
+        if p.kind == K_OP {
+            if p.text == ";" {
+                pos += 1
+                return
+            }
+            if p.text == "{" {
+                pos += 1
+                blockUntilBrace()
+                return
+            }
+        }
+        if p.kind == K_ID {
+            if keyword(p.text.lower(), p) {
+                guard(start)
+                return
+            }
+        }
+        expressionStatement()
+        guard(start)
+    }
+
+    // Moves on when a statement took nothing, so a construct the converter
+    // does not know cannot stop it.
+    fun guard(start: Int) {
+        if pos == start {
+            let t = peek()
+            note(t.line, "could not convert `${t.text}`")
+            pos += 1
+        }
+    }
+
+    fun blockUntilBrace() {
+        while not isOp("}") and peek().kind != K_END {
+            statement()
+        }
+        _ = eat("}")
+    }
+
+    // A body: `{ ... }`, `: ... endX;` or one statement. `ends` are the
+    // words that close the `:` form; the one found is returned.
+    fun part(ends: List<String>): String {
+        if eat("{") {
+            blockUntilBrace()
+            return ""
+        }
+        if eat(":") {
+            while peek().kind != K_END {
+                let t = peek()
+                if t.kind == K_ID and ends.contains(t.text.lower()) {
+                    return t.text.lower()
+                }
+                statement()
+            }
+            return ""
+        }
+        statement()
+        return ""
+    }
+
+    fun endAlt(word: String) {
+        if isKw(word) {
+            pos += 1
+            _ = eat(";")
+        }
+    }
+
+    fun keyword(word: String, t: Tok): Bool {
+        match word {
+            "echo" | "print" -> {
+                pos += 1
+                use("page")
+                var parts: List<String> = [asText(expr())]
+                while eat(",") {
+                    parts.add(asText(expr()))
+                }
+                for part in parts {
+                    emit("page.write($part)")
+                }
+                _ = eat(";")
+                return true
+            }
+            "if" -> {
+                pos += 1
+                ifChain()
+                return true
+            }
+            "while" -> {
+                pos += 1
+                let rows = fetchLoop()
+                if rows != null {
+                    emit("for ${rows.0} in ${rows.1} {")
+                    declared.add(rows.0)
+                    indent += 1
+                    let end = part(["endwhile"])
+                    indent -= 1
+                    emit("}")
+                    if end != "" {
+                        endAlt("endwhile")
+                    }
+                    return true
+                }
+                let c = condition(parenExpr())
+                // `while ($row = mysqli_fetch_assoc($r))`: a loop over rows.
+                emit("while $c {")
+                indent += 1
+                let end = part(["endwhile"])
+                indent -= 1
+                emit("}")
+                if end != "" {
+                    endAlt("endwhile")
+                }
+                return true
+            }
+            "do" -> {
+                pos += 1
+                emit("while true {")
+                indent += 1
+                _ = part([])
+                if isKw("while") {
+                    pos += 1
+                    let c = condition(parenExpr())
+                    emit("if not ($c) {")
+                    emit("    break")
+                    emit("}")
+                }
+                _ = eat(";")
+                indent -= 1
+                emit("}")
+                return true
+            }
+            "for" -> {
+                pos += 1
+                forLoop()
+                return true
+            }
+            "foreach" -> {
+                pos += 1
+                foreachLoop()
+                return true
+            }
+            "switch" -> {
+                pos += 1
+                switchStatement()
+                return true
+            }
+            "function" -> {
+                if peekAt(1).kind == K_ID {
+                    pos += 1
+                    functionDecl()
+                    return true
+                }
+                return false
+            }
+            "return" -> {
+                pos += 1
+                if isOp(";") or peek().kind == K_CLOSE or peek().kind == K_END {
+                    _ = eat(";")
+                    emit("return")
+                } else {
+                    let e = expr()
+                    _ = eat(";")
+                    if inFunction {
+                        returnsValue = true
+                        emit("return ${e.text}")
+                    } else {
+                        note(t.line, "a file's `return` value is lost: Dovy pages return nothing")
+                        emit("return")
+                    }
+                }
+                return true
+            }
+            "break" | "continue" -> {
+                pos += 1
+                if peek().kind == K_NUM {
+                    note(t.line, "`$word ${peek().text}` leaves several loops: Dovy's `$word` leaves one")
+                    pos += 1
+                }
+                _ = eat(";")
+                emit(word)
+                return true
+            }
+            "include" | "include_once" | "require" | "require_once" -> {
+                pos += 1
+                let e = expr()
+                _ = eat(";")
+                let path = e.lit
+                if path == null or not path.endsWith(".php") {
+                    note(t.line, "`$word` of a path computed at run time: import the file it names with `import \"file.dovy\"`")
+                    return true
+                }
+                if partials.contains(path) and not inFunction and not inDecl {
+                    emit("__include__(\"${partialName(path)}\")")
+                    return true
+                }
+                let target = path.dropLast(4) + ".dovy"
+                if not fileImports.contains(target) {
+                    fileImports.add(target)
+                }
+                if includes.contains(path) or includes.isEmpty {
+                    // The variables the included file reads, passed when
+                    // this page has them.
+                    var given: List<String> = []
+                    for v in includeParams[path] ?? [] {
+                        if declared.contains(v) {
+                            given.add("$v = $v")
+                        }
+                    }
+                    emit("${includeName(path)}(${given.join(", ")})")
+                }
+                return true
+            }
+            "unset" -> {
+                pos += 1
+                expect("(")
+                var first = true
+                while first or eat(",") {
+                    first = false
+                    let e = postfix()
+                    match e.lv {
+                        LV_SESSION -> {
+                            use("page")
+                            emit("page.removeSession(${e.index})")
+                        }
+                        LV_INDEX   -> emit("_ = ${e.name}.remove(${e.index})")
+                        LV_VAR     -> emit("${e.text} = null")
+                        else       -> note(t.line, "`unset` of `${e.text}`")
+                    }
+                }
+                expect(")")
+                _ = eat(";")
+                return true
+            }
+            "global" -> {
+                pos += 1
+                var names: List<String> = []
+                while peek().kind == K_VAR {
+                    names.add(next().text)
+                    _ = eat(",")
+                }
+                _ = eat(";")
+                note(t.line, "`global ${names.join(", ")}`: a Dovy function sees no page variables; pass them as parameters")
+                return true
+            }
+            "static" -> {
+                if peekAt(1).kind == K_VAR {
+                    pos += 1
+                    note(t.line, "a `static` variable keeps nothing between requests in Dovy either; between calls, keep it in a top-level `var`")
+                    expressionStatement()
+                    return true
+                }
+                return false
+            }
+            "exit" | "die" -> {
+                pos += 1
+                if eat("(") {
+                    if not isOp(")") {
+                        let e = expr()
+                        use("page")
+                        emit("page.write(${asText(e)})")
+                    }
+                    expect(")")
+                }
+                _ = eat(";")
+                emit("return")
+                if inFunction {
+                    note(t.line, "`$word` in a function returns from that function only: the page goes on")
+                }
+                return true
+            }
+            "namespace" | "use" | "declare" -> {
+                while not isOp(";") and not isOp("{") and peek().kind != K_END {
+                    pos += 1
+                }
+                _ = eat(";")
+                if word != "declare" {
+                    note(t.line, "`$word`: Dovy pages are files without namespaces")
+                }
+                return true
+            }
+            "class" | "interface" | "trait" | "abstract" | "final" | "enum" -> {
+                note(t.line, "a `$word` declaration: write it as a Dovy `value` or `class` by hand")
+                skipDeclaration()
+                return true
+            }
+            "try" -> {
+                pos += 1
+                note(t.line, "`try`/`catch`: Dovy has no exceptions; the functions that can fail give a `Result` (`db.tryExecute`) or stop the page")
+                _ = part([])
+                while isKw("catch") or isKw("finally") {
+                    let w = next().text.lower()
+                    if w == "catch" {
+                        _ = parenRaw()
+                        emit("if false {")
+                    } else {
+                        emit("if true {")
+                    }
+                    indent += 1
+                    _ = part([])
+                    indent -= 1
+                    emit("}")
+                }
+                return true
+            }
+            "const" -> {
+                pos += 1
+                let name = next().text
+                expect("=")
+                let e = expr()
+                _ = eat(";")
+                emit("let $name = ${e.text}")
+                return true
+            }
+            "session_start" -> {
+                pos += 1
+                _ = parenRaw()
+                _ = eat(";")
+                emit("// session_start(): sessions start by themselves (page.session)")
+                return true
+            }
+            else -> return false
+        }
+    }
+
+    // `while ($row = mysqli_fetch_assoc($result))` or `while ($row =
+    // $stmt->fetch())`: the row's name and the rows, which `db.query` gave
+    // all at once.
+    fun fetchLoop(): (String, String)? {
+        let fetches = ["mysqli_fetch_assoc", "mysqli_fetch_array", "mysqli_fetch_object", "mysql_fetch_assoc", "mysql_fetch_array"]
+        let t0 = peekAt(0)
+        let t1 = peekAt(1)
+        let t2 = peekAt(2)
+        let t3 = peekAt(3)
+        if t0.text != "(" or t1.kind != K_VAR or t2.text != "=" {
+            return null
+        }
+        let row = varName(t1.text)
+        if t3.kind == K_ID and fetches.contains(t3.text.lower()) and peekAt(4).text == "(" and peekAt(5).kind == K_VAR and peekAt(6).text == ")" and peekAt(7).text == ")" {
+            let source = varName(peekAt(5).text)
+            for _ in 0..<8 {
+                _ = next()
+            }
+            return (row, source)
+        }
+        if t3.kind == K_VAR and peekAt(4).text == "->" and ["fetch", "fetch_assoc", "fetchobject", "fetch_object", "fetch_array"].contains(peekAt(5).text.lower()) {
+            var k = 6
+            if peekAt(k).text == "(" {
+                k += 1
+                while peekAt(k).text != ")" and peekAt(k).kind != K_END {
+                    k += 1
+                }
+                k += 1
+            }
+            if peekAt(k).text != ")" {
+                return null
+            }
+            let v = varName(t3.text)
+            let source = if prepared[v] != null { "${v}_rows" } else { v }
+            for _ in 0..<(k + 1) {
+                _ = next()
+            }
+            return (row, source)
+        }
+        return null
+    }
+
+    // Skips a declaration's head and its braces.
+    fun skipDeclaration() {
+        while not isOp("{") and peek().kind != K_END {
+            pos += 1
+        }
+        var depth = 0
+        while peek().kind != K_END {
+            let t = next()
+            if t.kind == K_OP and t.text == "{" {
+                depth += 1
+            } else if t.kind == K_OP and t.text == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return
+                }
+            }
+        }
+    }
+
+    // The tokens between parentheses, skipped.
+    fun parenRaw(): Bool {
+        if not eat("(") {
+            return false
+        }
+        var depth = 1
+        while depth > 0 and peek().kind != K_END {
+            let t = next()
+            if t.kind == K_OP and t.text == "(" {
+                depth += 1
+            } else if t.kind == K_OP and t.text == ")" {
+                depth -= 1
+            }
+        }
+        return true
+    }
+
+    fun parenExpr(): Ex {
+        expect("(")
+        let e = assignExpr()
+        expect(")")
+        return e
+    }
+
+    // A condition as Dovy needs it: a Bool.
+    fun condition(e: Ex): String {
+        if e.bool {
+            return e.text
+        }
+        helpers.add("truthy")
+        return "truthy(${e.text})"
+    }
+
+    fun ifChain() {
+        let c = condition(parenExpr())
+        emit("if $c {")
+        indent += 1
+        var end = part(["elseif", "else", "endif"])
+        indent -= 1
+        while true {
+            if end == "" {
+                if isKw("elseif") or (isKw("else") and peekAt(1).kind == K_ID and peekAt(1).text.lower() == "if") {
+                    if isKw("else") {
+                        pos += 1
+                    }
+                    pos += 1
+                    let c2 = condition(parenExpr())
+                    emit("} else if $c2 {")
+                    indent += 1
+                    end = part(["elseif", "else", "endif"])
+                    indent -= 1
+                    continue
+                }
+                if isKw("else") {
+                    pos += 1
+                    emit("} else {")
+                    indent += 1
+                    end = part(["endif"])
+                    indent -= 1
+                    if end == "" {
+                        break
+                    }
+                    continue
+                }
+                break
+            }
+            match end {
+                "elseif" -> {
+                    pos += 1
+                    let c2 = condition(parenExpr())
+                    emit("} else if $c2 {")
+                    indent += 1
+                    end = part(["elseif", "else", "endif"])
+                    indent -= 1
+                }
+                "else"   -> {
+                    pos += 1
+                    if isKw("if") {
+                        pos += 1
+                        let c2 = condition(parenExpr())
+                        emit("} else if $c2 {")
+                    } else {
+                        emit("} else {")
+                    }
+                    indent += 1
+                    end = part(["elseif", "else", "endif"])
+                    indent -= 1
+                }
+                else     -> {
+                    endAlt("endif")
+                    break
+                }
+            }
+        }
+        emit("}")
+    }
+
+    fun forLoop() {
+        let line = peek().line
+        expect("(")
+        // `for ($i = A; $i < B; $i++)`: a range.
+        let save = pos
+        if peek().kind == K_VAR and peekAt(1).kind == K_OP and peekAt(1).text == "=" {
+            let v = next().text
+            pos += 1
+            let from = expr()
+            if eat(";") and peek().kind == K_VAR and peek().text == v {
+                pos += 1
+                let cmp = next()
+                if cmp.kind == K_OP and (cmp.text == "<" or cmp.text == "<=") {
+                    let to = expr()
+                    if eat(";") and peek().kind == K_VAR and peek().text == v and (peekAt(1).text == "++") {
+                        pos += 2
+                        if eat(")") {
+                            let range = if cmp.text == "<" { ".." + "<" } else { ".." }
+                            emit("for ${varName(v)} in ${wrap(from, P_ADD)}$range${wrap(to, P_ADD)} {")
+                            indent += 1
+                            let end = part(["endfor"])
+                            indent -= 1
+                            emit("}")
+                            if end != "" {
+                                endAlt("endfor")
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        pos = save
+        // Any other `for`: its parts around a `while`.
+        while not isOp(";") and peek().kind != K_END {
+            expressionStatementNoSemi()
+            _ = eat(",")
+        }
+        expect(";")
+        let c = if isOp(";") { "true" } else { condition(assignExpr()) }
+        expect(";")
+        let stepStart = pos
+        var depth = 0
+        while peek().kind != K_END {
+            if isOp("(") {
+                depth += 1
+            }
+            if isOp(")") {
+                if depth == 0 {
+                    break
+                }
+                depth -= 1
+            }
+            pos += 1
+        }
+        let stepEnd = pos
+        expect(")")
+        emit("while $c {")
+        indent += 1
+        let end = part(["endfor"])
+        if end != "" {
+            endAlt("endfor")
+        }
+        let after = pos
+        pos = stepStart
+        while pos < stepEnd {
+            expressionStatementNoSemi()
+            _ = eat(",")
+        }
+        pos = after
+        indent -= 1
+        emit("}")
+        note(line, "a `for` loop became a `while`: a `continue` in it skips the step at its end")
+    }
+
+    fun foreachLoop() {
+        let line = peek().line
+        expect("(")
+        let subject = expr()
+        if not isKw("as") {
+            note(line, "a `foreach` without `as`")
+        } else {
+            pos += 1
+        }
+        if eat("&") {
+            note(line, "`foreach` by reference: change the list through its index instead")
+        }
+        let first = postfix()
+        // PHP's arrays are lists and maps at once: a loop over values or
+        // over keys and values works on both through a helper, unless the
+        // converter knows which it is.
+        let isMap = mapVars.contains(subject.text) or subject.call == "map"
+        let isList = rowsVars.contains(subject.text) or subject.call == "rows"
+        var head = if isList { "for ${first.text} in ${subject.text}" } else if isMap { "for ${first.text} in ${wrap(subject, P_ATOM)}.values" } else { "for ${first.text} in valuesOf(${subject.text})" }
+        if not isList and not isMap {
+            helpers.add("valuesOf")
+        }
+        if eat("=>") {
+            if eat("&") {
+                note(line, "`foreach` by reference: change the list through its index instead")
+            }
+            let second = postfix()
+            declared.add(second.text)
+            if isMap {
+                head = "for (${first.text}, ${second.text}) in ${subject.text}"
+            } else {
+                helpers.add("entriesOf")
+                head = "for (${first.text}, ${second.text}) in entriesOf(${subject.text})"
+            }
+        }
+        declared.add(first.text)
+        expect(")")
+        emit("$head {")
+        indent += 1
+        let end = part(["endforeach"])
+        indent -= 1
+        emit("}")
+        if end != "" {
+            endAlt("endforeach")
+        }
+    }
+
+    fun switchStatement() {
+        let line = peek().line
+        let subject = parenExpr()
+        emit("match ${subject.text} {")
+        indent += 1
+        let alt = not isOp("{")
+        if not eat("{") {
+            expect(":")
+        }
+        var hasDefault = false
+        var labels: List<String> = []
+        while peek().kind != K_END and not isOp("}") and not isKw("endswitch") {
+            if isKw("case") {
+                pos += 1
+                let v = expr()
+                if v.lit == null and v.prec != P_ATOM {
+                    note(line, "a `case` that is not a constant: write this `match` arm as a condition")
+                }
+                labels.add(v.text)
+                if not eat(":") {
+                    expect(";")
+                }
+                continue
+            }
+            if isKw("default") {
+                pos += 1
+                if not eat(":") {
+                    expect(";")
+                }
+                hasDefault = true
+                labels.add("else")
+                continue
+            }
+            // The statements of the labels just read, up to the next label.
+            let head = if labels.contains("else") { "else" } else { labels.join(" | ") }
+            labels = []
+            emit("$head -> {")
+            indent += 1
+            var ended = false
+            while peek().kind != K_END and not isOp("}") and not isKw("case") and not isKw("default") and not isKw("endswitch") {
+                if isKw("break") {
+                    pos += 1
+                    _ = eat(";")
+                    ended = true
+                    continue
+                }
+                if ended {
+                    statement()
+                    continue
+                }
+                statement()
+            }
+            indent -= 1
+            emit("}")
+        }
+        if not labels.isEmpty {
+            let head = if labels.contains("else") { "else" } else { labels.join(" | ") }
+            emit("$head -> {}")
+        }
+        if not hasDefault {
+            emit("else -> {}")
+        }
+        if alt {
+            endAlt("endswitch")
+        } else {
+            _ = eat("}")
+        }
+        indent -= 1
+        emit("}")
+    }
+
+    fun typeOf(php: String): String? {
+        let nullable = php.startsWith("?")
+        let base = (if nullable { php.drop(1) } else { php }).lower()
+        let t = match base {
+            "int"    -> "Int"
+            "string" -> "String"
+            "bool"   -> "Bool"
+            "float"  -> "f64"
+            "void"   -> ""
+            else     -> "Any"
+        }
+        if t == "" {
+            return null
+        }
+        return if nullable or t == "Any" { "$t?" } else { t }
+    }
+
+    fun functionDecl() {
+        let name = next().text
+        let line = peek().line
+        expect("(")
+        var params: List<String> = []
+        let outerDeclared = declared
+        let outerHoisted = hoisted
+        let outerBody = body
+        let outerIndent = indent
+        let outerIn = inFunction
+        let outerReturns = returnsValue
+        let outerDecl = inDecl
+        inDecl = true
+        declared = Set()
+        hoisted = []
+        body = StringBuilder()
+        indent = 1
+        inFunction = true
+        returnsValue = false
+        while not isOp(")") and peek().kind != K_END {
+            var type = "Any?"
+            if peek().kind == K_ID or isOp("?") {
+                var tname = ""
+                if eat("?") {
+                    tname = "?"
+                }
+                tname = tname + next().text
+                type = typeOf(tname) ?? "Any?"
+            }
+            if eat("&") {
+                note(line, "the parameter passed by reference in `$name`: return the new value instead")
+            }
+            _ = eat("...")
+            let v = next()
+            let pname = varName(v.text)
+            declared.add(pname)
+            if eat("=") {
+                let d = expr()
+                params.add("$pname: $type = ${d.text}")
+            } else {
+                params.add("$pname: $type")
+            }
+            _ = eat(",")
+        }
+        expect(")")
+        var ret: String? = "Any?"
+        if eat(":") {
+            var tname = ""
+            if eat("?") {
+                tname = "?"
+            }
+            tname = tname + next().text
+            ret = typeOf(tname)
+        }
+        expect("{")
+        blockUntilBrace()
+        let inner = body.build()
+        let innerHoisted = hoisted
+        let returns = returnsValue
+        declared = outerDeclared
+        hoisted = outerHoisted
+        body = outerBody
+        indent = outerIndent
+        inFunction = outerIn
+        returnsValue = outerReturns
+        inDecl = outerDecl
+        let r = if returns and ret != null { ": $ret" } else { "" }
+        functions.append("fun ${varName(name)}(${params.join(", ")})$r {\n")
+        for h in innerHoisted {
+            functions.append("    var $h = null\n")
+        }
+        functions.append(inner)
+        functions.append("}\n\n")
+    }
+
+    // ---- Assignments and expression statements ----
+
+    fun expressionStatement() {
+        expressionStatementNoSemi()
+        if not eat(";") {
+            let t = peek()
+            if t.kind != K_CLOSE and t.kind != K_END and t.kind != K_HTML {
+                note(t.line, "expected `;` here, found `${t.text}`")
+            }
+        }
+    }
+
+    fun expressionStatementNoSemi() {
+        let line = peek().line
+        // `$x++`, `$x--`
+        if peek().kind == K_VAR and (peekAt(1).text == "++" or peekAt(1).text == "--") and peekAt(1).kind == K_OP {
+            let v = varName(next().text)
+            let op = next().text
+            emit("$v ${if op == "++" { "+=" } else { "-=" }} 1")
+            return
+        }
+        if isOp("++") or isOp("--") {
+            let op = next().text
+            let target = postfix()
+            emit("${target.text} ${if op == "++" { "+=" } else { "-=" }} 1")
+            return
+        }
+        // `list($a, $b) = ...` and `[$a, $b] = ...`
+        if (isKw("list") and peekAt(1).text == "(") or (isOp("[") and destructuring()) {
+            let t = peek()
+            note(t.line, "a `list(...)` assignment: read each item by its index")
+            while not isOp(";") and peek().kind != K_END {
+                pos += 1
+            }
+            return
+        }
+        let left = assignExpr()
+        if left.text != "" and not left.text.startsWith("=") {
+            if left.call == "=" {
+                emit(left.text.drop(0))
+                return
+            }
+            if left.text.startsWith("\u{0}") {
+                emit(left.text.drop(1))
+                return
+            }
+            emit(if left.text.startsWith("page.") or left.text.startsWith("db.") or left.text.contains("(") { left.text } else { "_ = ${left.text}" })
+        }
+        _ = line
+    }
+
+    fun destructuring(): Bool {
+        var depth = 0
+        var p = pos
+        while p < toks.count - 1 {
+            let t = toks[p]
+            if t.kind == K_OP and t.text == "[" {
+                depth += 1
+            }
+            if t.kind == K_OP and t.text == "]" {
+                depth -= 1
+                if depth == 0 {
+                    let n = toks[p + 1]
+                    return n.kind == K_OP and n.text == "="
+                }
+            }
+            p += 1
+        }
+        return false
+    }
+
+    // An expression, with assignment: an assignment comes back as a whole
+    // statement in `text`, marked by `call == "="`.
+    fun assignExpr(): Ex {
+        let start = pos
+        let left = ternary()
+        let t = peek()
+        if t.kind != K_OP {
+            return left
+        }
+        let op = t.text
+        if not ["=", "+=", "-=", "*=", "/=", ".=", "%=", "??=", "**="].contains(op) {
+            return left
+        }
+        pos += 1
+        if eat("&") {
+            note(t.line, "assignment by reference: Dovy copies lists and maps, and shares class instances")
+        }
+        // PDO and mysqli first: they set what later statements read.
+        let right = assignExpr()
+        _ = start
+        return Ex(assignment(left, op, right, t.line), call = "=")
+    }
+
+    fun assignment(left: Ex, op: String, right: Ex, line: Int): String {
+        let value = match op {
+            "="   -> right.text
+            ".="  -> "${left.text} + ${asText(right)}"
+            "??=" -> "${left.text} ?? ${wrap(right, P_COAL + 1)}"
+            else  -> "${wrap(left, P_MUL + 1)} ${op.dropLast(1)} ${wrap(right, P_MUL + 1)}"
+        }
+        match left.lv {
+            LV_VAR     -> {
+                let name = left.text
+                if right.call == "prepare" {
+                    prepared[name] = right.parts[0]
+                    return "// ${name}: the statement prepared here runs at its `execute`"
+                }
+                if right.call == "connect" {
+                    return "// ${name}: the connection is `[database]` in site.toml"
+                }
+                if right.call == "rows" {
+                    rowsVars.add(name)
+                }
+                if right.call == "map" {
+                    mapVars.add(name)
+                }
+                if declared.contains(name) {
+                    return if op == ".=" { "$name += ${asText(right)}" } else { "$name = $value" }
+                }
+                declared.add(name)
+                let start = if sums.contains(name) and op == "=" and wholeNumber(value) { "$value.0" } else { value }
+                if indent > (if inFunction { 1 } else { 0 }) {
+                    hoisted.add(name)
+                    return "$name = $start"
+                }
+                return "var $name = $start"
+            }
+            LV_SESSION -> {
+                use("page")
+                let v = if op == "=" { right.text } else { value }
+                return "page.setSession(${left.index}, $v)"
+            }
+            LV_PUSH    -> {
+                let base = left.name
+                if not declared.contains(base) {
+                    declared.add(base)
+                    if indent > (if inFunction { 1 } else { 0 }) {
+                        hoisted.add("$base: Any? = []")
+                        return "${base}.add(${right.text})"
+                    }
+                    return "var $base = [${right.text}]"
+                }
+                return "${base}.add(${right.text})"
+            }
+            LV_INDEX   -> {
+                let base = left.name
+                if base != "" and not declared.contains(base) and not base.contains(".") and not base.contains("[") {
+                    declared.add(base)
+                    let init = "var $base = [:]"
+                    if indent > (if inFunction { 1 } else { 0 }) {
+                        hoisted.add("$base: Any? = [:]")
+                    } else {
+                        return "$init\n${"    ".repeat(indent)}${left.text} = $value"
+                    }
+                }
+                return "${left.text} = $value"
+            }
+            else       -> {
+                note(line, "an assignment to `${left.text}`")
+                return "${left.text} = $value"
+            }
+        }
+    }
+
+    // ---- Expression levels ----
+
+    fun expr(): Ex {
+        let e = assignExpr()
+        if e.call == "=" {
+            note(peek().line, "an assignment inside an expression: do it on its own line before")
+            return Ex(e.text.replace("var ", ""), prec = P_IF)
+        }
+        return e
+    }
+
+    fun ternary(): Ex {
+        let c = coalesce()
+        if isOp("?") {
+            pos += 1
+            if eat(":") {
+                let other = ternary()
+                return Ex("${wrap(c, P_COAL + 1)} ?? ${wrap(other, P_COAL + 1)}", prec = P_COAL)
+            }
+            let a = assignExpr()
+            expect(":")
+            let b = ternary()
+            return Ex("if ${condition(c)} then ${a.text} else ${b.text}", prec = P_IF, bool = a.bool and b.bool)
+        }
+        return c
+    }
+
+    fun coalesce(): Ex {
+        let a = orExpr()
+        if isOp("??") {
+            pos += 1
+            let b = coalesce()
+            return Ex("${wrap(a, P_COAL + 1)} ?? ${wrap(b, P_COAL)}", prec = P_COAL)
+        }
+        return a
+    }
+
+    fun boolOf(e: Ex, least: Int): String = if e.bool { wrap(e, least) } else { condition(e) }
+
+    fun orExpr(): Ex {
+        var a = andExpr()
+        while isOp("||") or isKw("or") or isKw("xor") {
+            let w = next().text.lower()
+            let b = andExpr()
+            if w == "xor" {
+                a = Ex("${boolOf(a, P_CMP + 1)} != ${boolOf(b, P_CMP + 1)}", prec = P_CMP, bool = true)
+            } else {
+                a = Ex("${boolOf(a, P_OR)} or ${boolOf(b, P_OR + 1)}", prec = P_OR, bool = true)
+            }
+        }
+        return a
+    }
+
+    fun andExpr(): Ex {
+        var a = bitExpr()
+        while isOp("&&") or isKw("and") {
+            pos += 1
+            let b = bitExpr()
+            a = Ex("${boolOf(a, P_AND)} and ${boolOf(b, P_AND + 1)}", prec = P_AND, bool = true)
+        }
+        return a
+    }
+
+    fun bitExpr(): Ex {
+        var a = equality()
+        while (isOp("|") or isOp("&") or isOp("^")) and not (isOp("&") and peekAt(1).kind == K_VAR and false) {
+            let op = next().text
+            let b = equality()
+            a = Ex("${wrap(a, P_BIT)} $op ${wrap(b, P_BIT + 1)}", prec = P_BIT)
+        }
+        return a
+    }
+
+    fun equality(): Ex {
+        var a = comparison()
+        while isOp("==") or isOp("===") or isOp("!=") or isOp("!==") or isOp("<>") or isOp("<=>") {
+            let op = next().text
+            let b = comparison()
+            if op == "<=>" {
+                a = Ex("compare(${a.text}, ${b.text})")
+                note(peek().line, "`<=>`: compare the two values with `<` and `>`")
+                continue
+            }
+            let dop = if op.startsWith("=") { "==" } else { "!=" }
+            // `strpos(...) !== false`: Dovy's `indexOf` gives null.
+            let findLike = ["strpos", "stripos", "array_search", "strrpos", "mb_strpos"]
+            var l = a.text
+            var r = b.text
+            if b.text == "false" and findLike.contains(a.call) {
+                r = "null"
+            } else if a.text == "false" and findLike.contains(b.call) {
+                l = "null"
+            }
+            a = Ex("${if l == a.text { wrap(a, P_CMP + 1) } else { l }} $dop ${if r == b.text { wrap(b, P_CMP + 1) } else { r }}", prec = P_CMP, bool = true)
+        }
+        return a
+    }
+
+    fun comparison(): Ex {
+        var a = concat()
+        while isOp("<") or isOp(">") or isOp("<=") or isOp(">=") {
+            let op = next().text
+            let b = concat()
+            a = Ex("${wrap(a, P_CMP + 1)} $op ${wrap(b, P_CMP + 1)}", prec = P_CMP, bool = true)
+        }
+        return a
+    }
+
+    // `.` joins: one Dovy string with each part in it.
+    fun concat(): Ex {
+        let first = shift()
+        if not isOp(".") {
+            return first
+        }
+        var pieces: List<Ex> = [first]
+        while isOp(".") {
+            pos += 1
+            pieces.add(shift())
+        }
+        // `"a $b" . $c`: one string of every piece.
+        var parts: List<Ex> = []
+        for p in pieces {
+            if p.parts.isEmpty {
+                parts.add(p)
+            } else {
+                parts.addAll(p.parts)
+            }
+        }
+        let sb = StringBuilder()
+        var allLit = true
+        for i in 0..<parts.count {
+            let p = parts[i]
+            let lit = p.lit
+            if lit != null {
+                sb.append(dovyText(lit))
+                continue
+            }
+            allLit = false
+            let nextLit = if i + 1 < parts.count { parts[i + 1].lit } else { null }
+            let simple = isSimpleName(p.text) and (nextLit == null or nextLit == "" or not isIdChar(Int(nextLit.bytes()[0])))
+            sb.append(if simple { "\$" + p.text } else { "\${" + p.text + "}" })
+        }
+        let text = sb.build()
+        if allLit {
+            var whole = ""
+            for p in parts {
+                whole = whole + (p.lit ?? "")
+            }
+            return Ex(quoted(whole), lit = whole)
+        }
+        return Ex("\"$text\"", parts = parts)
+    }
+
+    fun shift(): Ex {
+        var a = additive()
+        while isOp("<<") or isOp(">>") {
+            let op = next().text
+            let b = additive()
+            a = Ex("${wrap(a, P_BIT)} $op ${wrap(b, P_BIT + 1)}", prec = P_BIT)
+        }
+        return a
+    }
+
+    fun additive(): Ex {
+        var a = multiplicative()
+        while isOp("+") or isOp("-") {
+            let op = next().text
+            let b = multiplicative()
+            a = Ex("${wrap(a, P_ADD)} $op ${wrap(b, P_ADD + 1)}", prec = P_ADD)
+        }
+        return a
+    }
+
+    fun multiplicative(): Ex {
+        var a = unary()
+        while isOp("*") or isOp("/") or isOp("%") {
+            let op = next().text
+            let b = unary()
+            if op == "/" {
+                note(peek().line, "PHP's `/` of two integers can give a float; Dovy's gives an Int: write `f64(a) / b` where a fraction is meant")
+            }
+            a = Ex("${wrap(a, P_MUL)} $op ${wrap(b, P_MUL + 1)}", prec = P_MUL)
+        }
+        return a
+    }
+
+    fun unary(): Ex {
+        let t = peek()
+        if t.kind == K_OP {
+            match t.text {
+                "!"  -> {
+                    pos += 1
+                    let e = unary()
+                    return Ex("not ${boolOf(e, P_NOT)}", prec = P_NOT, bool = true)
+                }
+                "-"  -> {
+                    pos += 1
+                    let e = unary()
+                    return Ex("-${wrap(e, P_UNARY)}", prec = P_UNARY)
+                }
+                "+"  -> {
+                    pos += 1
+                    return unary()
+                }
+                "@"  -> {
+                    pos += 1
+                    note(t.line, "`@` hid this expression's warnings: Dovy has none to hide, check what it gives instead")
+                    return unary()
+                }
+                "~"  -> {
+                    pos += 1
+                    let e = unary()
+                    return Ex("${wrap(e, P_UNARY)}.not()", prec = P_UNARY)
+                }
+                "++" | "--" -> {
+                    pos += 1
+                    let e = unary()
+                    note(t.line, "`${t.text}` inside an expression: change the variable on its own line")
+                    return e
+                }
+                "("  -> {
+                    let castT = peekAt(1)
+                    let close = peekAt(2)
+                    if castT.kind == K_ID and close.kind == K_OP and close.text == ")" {
+                        let kind = castT.text.lower()
+                        if ["int", "integer", "float", "double", "string", "bool", "boolean", "array", "object"].contains(kind) {
+                            pos += 3
+                            let e = unary()
+                            return cast(kind, e, t.line)
+                        }
+                    }
+                }
+                else -> {}
+            }
+        }
+        return power()
+    }
+
+    fun cast(kind: String, e: Ex, line: Int): Ex = match kind {
+        "int" | "integer"   -> Ex("(\"\${${e.text}}\".trim().toInt() ?? 0)")
+        "float" | "double"  -> Ex("(\"\${${e.text}}\".trim().toFloat() ?? 0.0)")
+        "string"            -> Ex(asText(e))
+        "bool" | "boolean"  -> {
+            helpers.add("truthy")
+            Ex("truthy(${e.text})", bool = true)
+        }
+        else                -> {
+            note(line, "the cast `($kind)`")
+            e
+        }
+    }
+
+    fun power(): Ex {
+        let a = postfix()
+        if isOp("**") {
+            pos += 1
+            let b = unary()
+            return Ex("${wrap(a, P_POW + 1)} ** ${wrap(b, P_POW)}", prec = P_POW)
+        }
+        return a
+    }
+
+    fun isSimpleName(s: String): Bool {
+        if s.isEmpty {
+            return false
+        }
+        for c in s.bytes() {
+            if not isIdChar(Int(c)) {
+                return false
+            }
+        }
+        return not (s.bytes()[0] >= u8(48) and s.bytes()[0] <= u8(57))
+    }
+
+    fun postfix(): Ex {
+        var e = primary()
+        while true {
+            let t = peek()
+            if t.kind != K_OP {
+                break
+            }
+            if t.text == "[" {
+                pos += 1
+                if eat("]") {
+                    e = Ex(e.text, lv = LV_PUSH, name = e.text)
+                    continue
+                }
+                let k = expr()
+                expect("]")
+                e = Ex("${e.text}[${k.text}]", lv = LV_INDEX, name = if e.lv == LV_VAR { e.text } else { e.name }, index = k.text)
+                continue
+            }
+            if t.text == "{" and e.lv == LV_VAR and false {
+                break
+            }
+            if t.text == "->" or t.text == "?->" {
+                pos += 1
+                let m = next()
+                if isOp("(") {
+                    let args = callArgs()
+                    e = method(e, m.text, args, t.line)
+                } else {
+                    note(t.line, "the property `->${m.text}` of an object: Dovy pages read maps (`${e.text}[\"${m.text}\"]`) or values")
+                    e = Ex("${e.text}${if t.text == "?->" { "?." } else { "." }}${m.text}")
+                }
+                continue
+            }
+            if t.text == "::" {
+                pos += 1
+                let m = next()
+                // PDO's settings: Dovy's `db` has one way of working.
+                if e.text == "PDO" or e.text == "MYSQLI" {
+                    e = Ex("null")
+                    continue
+                }
+                note(t.line, "the static member `${e.text}::${m.text}`")
+                if isOp("(") {
+                    let args = callArgs()
+                    e = Ex("${e.text}.${m.text}(${args.map { it.text }.join(", ")})")
+                } else {
+                    e = Ex("${e.text}.${m.text}")
+                }
+                continue
+            }
+            if t.text == "(" and e.lv == LV_VAR {
+                note(t.line, "a call through the variable `${e.text}`")
+                let args = callArgs()
+                e = Ex("${e.text}(${args.map { it.text }.join(", ")})")
+                continue
+            }
+            break
+        }
+        return e
+    }
+
+    fun callArgs(): List<Ex> {
+        expect("(")
+        var args: List<Ex> = []
+        while not isOp(")") and peek().kind != K_END {
+            if peek().kind == K_ID and peekAt(1).kind == K_OP and peekAt(1).text == ":" and peekAt(2).text != ":" {
+                // A named argument: Dovy names them the same way, with `=`.
+                let n = next().text
+                pos += 1
+                let v = expr()
+                args.add(Ex("$n = ${v.text}", lit = v.lit, call = v.call, bool = v.bool))
+            } else {
+                _ = eat("...")
+                args.add(expr())
+            }
+            if not eat(",") {
+                break
+            }
+        }
+        expect(")")
+        return args
+    }
+
+    fun primary(): Ex {
+        let t = next()
+        match t.kind {
+            K_VAR -> return variable(t)
+            K_S1  -> return Ex(quoted(t.text), lit = t.text)
+            K_S2  -> return doubleQuoted(t.text, t.line)
+            K_NUM -> {
+                let num = t.text
+                if num.startsWith("0") and num.byteCount > 1 and allDigits(num) {
+                    note(t.line, "the octal number `$num`: write `0o${num.drop(1)}`")
+                }
+                return Ex(num)
+            }
+            K_ID  -> return identifier(t)
+            K_OP  -> {
+                match t.text {
+                    "(" -> {
+                        let e = assignExpr()
+                        expect(")")
+                        return Ex(e.text, prec = e.prec, lit = e.lit, bool = e.bool, call = e.call)
+                    }
+                    "[" -> return arrayLiteral("]", t.line)
+                    "&" -> {
+                        note(t.line, "a reference `&`")
+                        return primary()
+                    }
+                    else -> {}
+                }
+            }
+            else  -> {}
+        }
+        note(t.line, "could not convert `${t.text}`")
+        return Ex("null")
+    }
+
+    fun arrayLiteral(close: String, line: Int): Ex {
+        var keys: List<String?> = []
+        var values: List<String> = []
+        var keyed = false
+        while not isOp(close) and peek().kind != K_END {
+            _ = eat("...")
+            let a = expr()
+            if eat("=>") {
+                keyed = true
+                let v = expr()
+                keys.add(a.text)
+                values.add(v.text)
+            } else {
+                keys.add(null)
+                values.add(a.text)
+            }
+            if not eat(",") {
+                break
+            }
+        }
+        expect(close)
+        // Whole numbers next to fractions become fractions: PHP adds them
+        // together, Dovy only adds numbers of one type.
+        if values.any({ floatLiteral(it) }) {
+            values = values.map({ if wholeNumber(it) { "$it.0" } else { it } })
+        }
+        var items: List<String> = []
+        for k in 0..<values.count {
+            let key = keys[k]
+            items.add(if key == null { values[k] } else { "$key: ${values[k]}" })
+        }
+        if items.isEmpty {
+            return Ex("[]")
+        }
+        if keyed and items.any({ not it.contains(": ") }) {
+            note(line, "an array mixing keys and plain items: give every item a key")
+        }
+        return Ex("[${items.join(", ")}]", call = if keyed { "map" } else { "" })
+    }
+
+    // `"Hello $name, {$user['name']}"`
+    fun doubleQuoted(raw: String, line: Int): Ex {
+        let b = raw.bytes()
+        let n = b.count
+        fun at(i: Int): Int = if i >= 0 and i < n { Int(b[i]) } else { -1 }
+        let sb = StringBuilder()
+        let plain = StringBuilder()
+        var hasCode = false
+        var pieces: List<Ex> = []
+        var litStart = StringBuilder()
+        fun flushLit() {
+            if litStart.byteCount > 0 {
+                let l = litStart.build()
+                pieces.add(Ex(quoted(l), lit = l))
+                litStart = StringBuilder()
+            }
+        }
+        var i = 0
+        while i < n {
+            let c = at(i)
+            if c == 92 and i + 1 < n {
+                let e = at(i + 1)
+                let s = match e {
+                    110 -> "\n"
+                    116 -> "\t"
+                    114 -> "\r"
+                    92  -> "\\"
+                    36  -> "\$"
+                    34  -> "\""
+                    48  -> "\u{0}"
+                    101 -> "\u{1b}"
+                    else -> ""
+                }
+                if s != "" {
+                    sb.append(dovyText(s))
+                    plain.append(s)
+                    litStart.append(s)
+                    i += 2
+                    continue
+                }
+                if e == 120 or e == 117 {
+                    note(line, "a `\\${raw.__slice(i + 1, i + 2)}` escape in a string")
+                }
+                sb.append("\\\\")
+                plain.append("\\")
+                litStart.append("\\")
+                i += 1
+                continue
+            }
+            if c == 123 and at(i + 1) == 36 {
+                // `{$expr}`
+                var depth = 1
+                var j = i + 1
+                while j < n and depth > 0 {
+                    if at(j) == 123 {
+                        depth += 1
+                    } else if at(j) == 125 {
+                        depth -= 1
+                    }
+                    j += 1
+                }
+                let inner = raw.__slice(i + 1, j - 1)
+                let code = subExpr(inner, line)
+                flushLit()
+                pieces.add(Ex(code))
+                sb.append("\${" + code + "}")
+                hasCode = true
+                i = j
+                continue
+            }
+            if c == 36 and isIdStart(at(i + 1)) {
+                var j = i + 1
+                while j < n and isIdChar(at(j)) {
+                    j += 1
+                }
+                var code = raw.__slice(i, j)
+                // `$a[key]` and `$a->b` inside a string.
+                if at(j) == 91 {
+                    var k = j + 1
+                    while k < n and at(k) != 93 {
+                        k += 1
+                    }
+                    let key = raw.__slice(j + 1, k)
+                    let keyCode = if key.byteCount > 0 and (key.startsWith("\$") or allDigits(key)) { key } else { "'${key.replace("'", "")}'" }
+                    code = "$code[$keyCode]"
+                    j = k + 1
+                } else if at(j) == 45 and at(j + 1) == 62 and isIdStart(at(j + 2)) {
+                    var k = j + 2
+                    while k < n and isIdChar(at(k)) {
+                        k += 1
+                    }
+                    code = raw.__slice(i, k)
+                    j = k
+                }
+                let ex = subExpr(code, line)
+                flushLit()
+                pieces.add(Ex(ex))
+                let follows = at(j)
+                if isSimpleName(ex) and not isIdChar(follows) {
+                    sb.append("\$" + ex)
+                } else {
+                    sb.append("\${" + ex + "}")
+                }
+                hasCode = true
+                i = j
+                continue
+            }
+            // One character, copied.
+            var j = i + 1
+            while j < n and at(j) >= 128 and at(j) < 192 {
+                j += 1
+            }
+            let ch = raw.__slice(i, j)
+            sb.append(dovyText(ch))
+            plain.append(ch)
+            litStart.append(ch)
+            i = j
+        }
+        if not hasCode {
+            return Ex("\"${sb.build()}\"", lit = plain.build())
+        }
+        flushLit()
+        return Ex("\"${sb.build()}\"", parts = pieces)
+    }
+
+    // A piece of PHP code inside a string, converted on its own.
+    fun subExpr(code: String, line: Int): String {
+        let inner = Conv(lexPhp("<?php $code;"), file, includes, includeParams)
+        inner.inDecl = inDecl
+        inner.declared = declared
+        let e = inner.expr()
+        for nt in inner.notes {
+            notes.add(PhpNote(file, line, nt.text))
+            pending.add(nt.text)
+        }
+        for pkg in inner.imports {
+            imports.add(pkg)
+        }
+        for h in inner.helpers {
+            helpers.add(h)
+        }
+        for r in inner.reads {
+            if not reads.contains(r) and not declared.contains(r) {
+                reads.add(r)
+            }
+        }
+        return e.text
+    }
+
+    // A value written into a page or a string: text.
+    fun asText(e: Ex): String {
+        if e.lit != null or e.text.startsWith("\"") {
+            return e.text
+        }
+        if isSimpleName(e.text) {
+            return "\"\$" + e.text + "\""
+        }
+        return "\"\${" + e.text + "}\""
+    }
+
+    // ---- Variables and the request's arrays ----
+
+    fun superKey(): Ex? {
+        if not isOp("[") {
+            return null
+        }
+        pos += 1
+        let k = expr()
+        expect("]")
+        return k
+    }
+
+    fun variable(t: Tok): Ex {
+        let name = t.text
+        match name {
+            "_GET" | "_POST" | "_REQUEST" | "_COOKIE" | "_SESSION" | "_SERVER" | "_FILES" | "_ENV" -> {
+                use("page")
+                let k = superKey()
+                if k == null {
+                    let whole = match name {
+                        "_GET"     -> "page.params()"
+                        "_SESSION" -> "page.session"
+                        else       -> "page"
+                    }
+                    note(t.line, "`\$$name` as a whole: read one entry at a time (`page.param(\"name\")`)")
+                    return Ex(whole)
+                }
+                let key = k.text
+                return match name {
+                    "_GET"     -> Ex("page.query($key)")
+                    "_POST"    -> Ex("page.form($key)")
+                    "_REQUEST" -> Ex("page.param($key)")
+                    "_COOKIE"  -> Ex("page.cookie($key)")
+                    "_SESSION" -> Ex("page.session($key)", lv = LV_SESSION, index = key)
+                    "_FILES"   -> {
+                        note(t.line, "`\$_FILES[$key]`: `page.upload($key)` gives the file's name, type, size; `page.saveUpload($key, path)` keeps it")
+                        Ex("page.upload($key)")
+                    }
+                    "_ENV"     -> {
+                        note(t.line, "`\$_ENV`: pages do not read the server's environment; put the setting in a file the page reads")
+                        Ex("null")
+                    }
+                    else       -> server(k.lit ?? "", key, t.line)
+                }
+            }
+            "this" -> {
+                note(t.line, "`\$this`: classes are converted by hand")
+                return Ex("self")
+            }
+            "GLOBALS" -> {
+                note(t.line, "`\$GLOBALS`")
+                return Ex("null")
+            }
+            else -> {
+                let v = varName(name)
+                if not inDecl and not reads.contains(v) and not declared.contains(v) {
+                    reads.add(v)
+                }
+                return Ex(v, lv = LV_VAR)
+            }
+        }
+    }
+
+    fun server(key: String, code: String, line: Int): Ex {
+        match key {
+            "REQUEST_METHOD"  -> return Ex("page.method()")
+            "REQUEST_URI"     -> return Ex("page.path()")
+            "SCRIPT_NAME" | "PHP_SELF" | "SCRIPT_URL" -> return Ex("page.path()")
+            "HTTP_HOST" | "SERVER_NAME" -> return Ex("page.host()")
+            "REMOTE_ADDR"     -> return Ex("page.remoteAddress()")
+            "HTTPS"           -> return Ex("(if page.isHttps() then \"on\" else null)")
+            "QUERY_STRING"    -> return Ex("page.url().split(\"?\").drop(1).join(\"?\")")
+            else              -> {}
+        }
+        if key.startsWith("HTTP_") {
+            let words = key.drop(5).lower().split("_").map { w -> if w.isEmpty { w } else { w.take(1).upper() + w.drop(1) } }
+            return Ex("page.header(\"${words.join("-")}\")")
+        }
+        note(line, "`\$_SERVER[$code]`")
+        return Ex("null")
+    }
+
+    // ---- Functions ----
+
+    fun identifier(t: Tok): Ex {
+        let word = t.text.lower()
+        match word {
+            "true"  -> return Ex("true", bool = true)
+            "false" -> return Ex("false", bool = true)
+            "null"  -> return Ex("null")
+            "php_eol" -> return Ex("\"\\n\"", lit = "\n")
+            "array" -> {
+                if isOp("(") {
+                    pos += 1
+                    return arrayLiteral(")", t.line)
+                }
+            }
+            "isset" -> {
+                let args = callArgs()
+                return Ex(args.map { "${wrap(it, P_CMP + 1)} != null" }.join(" and "), prec = if args.count > 1 { P_AND } else { P_CMP }, bool = true)
+            }
+            "empty" -> {
+                let args = callArgs()
+                helpers.add("truthy")
+                return Ex("not truthy(${args.map { it.text }.join(", ")})", prec = P_NOT, bool = true)
+            }
+            "function" | "fn" -> {
+                note(t.line, "an anonymous function: write it as a Dovy lambda `{ a, b -> ... }`")
+                _ = parenRaw()
+                if isKw("use") {
+                    pos += 1
+                    _ = parenRaw()
+                }
+                if eat(":") {
+                    pos += 1
+                }
+                if eat("=>") {
+                    _ = expr()
+                } else {
+                    skipBraces()
+                }
+                return Ex("null")
+            }
+            "new" -> {
+                let cls = next()
+                var args: List<Ex> = []
+                if isOp("(") {
+                    args = callArgs()
+                }
+                if cls.text == "PDO" or cls.text == "mysqli" {
+                    return Ex("", call = "connect")
+                }
+                if cls.text == "DateTime" or cls.text == "DateTimeImmutable" {
+                    use("time")
+                    note(t.line, "`new ${cls.text}`: dates are milliseconds in pages (`time.nowMillis()`, `time.parse`, `time.format`)")
+                    return Ex("time.nowMillis()")
+                }
+                note(t.line, "`new ${cls.text}(...)`: objects are converted by hand")
+                return Ex("${cls.text}(${args.map { it.text }.join(", ")})")
+            }
+            "print" -> {
+                let e = expr()
+                use("page")
+                return Ex("page.write(${asText(e)})")
+            }
+            "list" -> {}
+            else -> {}
+        }
+        if isOp("(") {
+            let args = callArgs()
+            return call(t.text, args, t.line)
+        }
+        // A constant.
+        return Ex(t.text)
+    }
+
+    fun skipBraces() {
+        if not isOp("{") {
+            return
+        }
+        var depth = 0
+        while peek().kind != K_END {
+            let x = next()
+            if x.kind == K_OP and x.text == "{" {
+                depth += 1
+            } else if x.kind == K_OP and x.text == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return
+                }
+            }
+        }
+    }
+
+    fun arg(args: List<Ex>, i: Int): String = if i < args.count { args[i].text } else { "null" }
+
+    fun argW(args: List<Ex>, i: Int): String = if i < args.count { wrap(args[i], P_ATOM) } else { "null" }
+
+    // A PHP function's call, as Dovy writes it.
+    fun call(name: String, args: List<Ex>, line: Int): Ex {
+        let lower = name.lower()
+        let a0 = arg(args, 0)
+        let a1 = arg(args, 1)
+        let a2 = arg(args, 2)
+        let w0 = argW(args, 0)
+        let w1 = argW(args, 1)
+        let w2 = argW(args, 2)
+        let all = args.map { it.text }.join(", ")
+        match lower {
+            "htmlspecialchars" | "htmlentities" | "esc_html" -> {
+                use("page")
+                return Ex("page.escape(${asText(args[0])})")
+            }
+            "strlen"           -> return Ex("$w0.byteCount")
+            "mb_strlen"        -> return Ex("$w0.charCount()")
+            "strtoupper" | "mb_strtoupper" -> return Ex("$w0.upper()")
+            "strtolower" | "mb_strtolower" -> return Ex("$w0.lower()")
+            "ucfirst"          -> return Ex("($w0.take(1).upper() + $w0.drop(1))")
+            "lcfirst"          -> return Ex("($w0.take(1).lower() + $w0.drop(1))")
+            "trim"             -> return trimCall(args, "trim", line)
+            "ltrim"            -> return trimCall(args, "trimStart", line)
+            "rtrim" | "chop"   -> return trimCall(args, "trimEnd", line)
+            "str_replace"      -> return Ex("$w2.replace($a0, $a1)")
+            "str_contains"     -> return Ex("$w0.contains($a1)", bool = true)
+            "str_starts_with"  -> return Ex("$w0.startsWith($a1)", bool = true)
+            "str_ends_with"    -> return Ex("$w0.endsWith($a1)", bool = true)
+            "strpos" | "mb_strpos" -> return Ex("$w0.indexOf($a1)", call = lower)
+            "stripos"          -> return Ex("$w0.lower().indexOf($w1.lower())", call = lower)
+            "str_repeat"       -> return Ex("$w0.repeat($a1)")
+            "substr" | "mb_substr" -> {
+                if args.count >= 2 and args[1].text.startsWith("-") and args.count == 2 {
+                    return Ex("$w0.takeLast(${args[1].text.drop(1)})")
+                }
+                if args.count >= 2 and args[1].text.startsWith("-") {
+                    note(line, "`substr` from the end with a length")
+                }
+                let dropped = if a1 == "0" { w0 } else { "$w0.drop($a1)" }
+                if args.count >= 3 {
+                    if args[2].text.startsWith("-") {
+                        return Ex("$dropped.dropLast(${args[2].text.drop(1)})")
+                    }
+                    return Ex("$dropped.take($a2)")
+                }
+                return Ex(dropped)
+            }
+            "explode"          -> return Ex("$w1.split($a0)")
+            "implode" | "join" -> {
+                if args.count == 1 {
+                    return Ex("$w0.join(\"\")")
+                }
+                return Ex("$w1.join($a0)")
+            }
+            "str_pad"          -> {
+                let left = args.count > 3 and args[3].text.contains("LEFT")
+                if args.count > 2 and args[2].lit != " " {
+                    note(line, "`str_pad` with `${args[2].text}`: Dovy pads with spaces; `.replace(\" \", ${args[2].text})` after it if the text has no spaces")
+                }
+                return Ex("$w0.${if left { "padStart" } else { "padEnd" }}($a1)")
+            }
+            "nl2br"            -> return pkg("text", "text.newlinesToBr($a0)")
+            "strip_tags"       -> return pkg("text", "text.stripTags($a0)")
+            "urlencode" | "rawurlencode" -> return pkg("text", "text.urlEncode($a0)")
+            "urldecode" | "rawurldecode" -> return pkg("text", "text.urlDecode($a0)")
+            "sprintf"          -> return pkg("text", "text.format($all)")
+            "printf"           -> {
+                use("page")
+                return pkg("text", "page.write(text.format($all))")
+            }
+            "number_format"    -> return pkg("text", "text.formatNumber($all)")
+            "md5"              -> return pkg("text", "text.md5($a0)")
+            "sha1"             -> return pkg("text", "text.sha1($a0)")
+            "hash"             -> {
+                if args.count >= 2 and args[0].lit != null {
+                    match (args[0].lit ?? "").lower() {
+                        "sha256" -> return pkg("text", "text.sha256($a1)")
+                        "sha1"   -> return pkg("text", "text.sha1($a1)")
+                        "md5"    -> return pkg("text", "text.md5($a1)")
+                        else     -> {}
+                    }
+                }
+                note(line, "`hash($a0, ...)`: pages have md5, sha1 and sha256")
+                return Ex("null")
+            }
+            "hash_hmac"        -> {
+                if args.count >= 3 and (args[0].lit ?? "").lower() == "sha256" {
+                    return pkg("text", "text.hmacSha256($a1, $a2)")
+                }
+                note(line, "`hash_hmac` other than sha256")
+                return Ex("null")
+            }
+            "base64_encode"    -> return pkg("text", "text.base64Encode($a0)")
+            "base64_decode"    -> return pkg("text", "text.base64Decode($a0)")
+            "bin2hex"          -> {
+                if args.count == 1 and args[0].call == "random_bytes" {
+                    return pkg("text", "text.randomToken(${args[0].index})")
+                }
+                note(line, "`bin2hex`")
+                return Ex("null")
+            }
+            "random_bytes"     -> return Ex("null", call = "random_bytes", index = a0)
+            "uniqid"           -> return pkg("text", "text.randomToken(8)")
+            "preg_match"       -> {
+                let p = pattern(args, line)
+                if args.count > 2 {
+                    let m = args[2].text
+                    note(line, "`preg_match` fills `$m`: `var $m = text.search($a1, $p)` gives the match and its groups (null when none)")
+                }
+                return pkg("text", "(text.search($a1, $p) != null)", bool = true)
+            }
+            "preg_match_all"   -> {
+                let p = pattern(args, line)
+                note(line, "`preg_match_all`: `text.searchAll($a1, $p)` gives each match with its groups")
+                return pkg("text", "text.searchAll($a1, $p).count")
+            }
+            "preg_replace"     -> {
+                let p = pattern(args, line)
+                let r = if args.count > 1 and args[1].lit != null { quoted(replacement(args[1].lit ?? "")) } else { a1 }
+                return pkg("text", "text.replacePattern($a2, $p, $r)")
+            }
+            "preg_split"       -> return pkg("text", "text.splitPattern($a1, ${pattern(args, line)})")
+            "preg_quote"       -> {
+                note(line, "`preg_quote`")
+                return Ex(a0)
+            }
+            "json_encode"      -> return pkg("json", "json.encode($a0)")
+            "json_decode"      -> return pkg("json", "json.parse($a0)")
+            "count" | "sizeof" -> return Ex("$w0.count")
+            "in_array"         -> return Ex("$w1.contains($a0)", bool = true)
+            "array_key_exists" -> return Ex("$w1.containsKey($a0)", bool = true)
+            "array_keys"       -> return Ex("$w0.keys")
+            "array_values"     -> return Ex("$w0.values")
+            "array_sum"        -> return Ex("$w0.sum()")
+            "array_reverse"    -> return Ex("$w0.reversed()")
+            "array_unique"     -> return Ex("$w0.distinct()")
+            "array_slice"      -> {
+                if args.count >= 3 {
+                    return Ex("$w0.drop($a1).take($a2)")
+                }
+                return Ex("$w0.drop($a1)")
+            }
+            "array_search"     -> return Ex("$w1.indexOf($a0)", call = lower)
+            "array_push"       -> {
+                if args.count == 2 {
+                    return Ex("\u{0}$w0.add($a1)")
+                }
+            }
+            "array_pop"        -> return Ex("$w0.removeLast()")
+            "array_merge"      -> {
+                note(line, "`array_merge`: for lists `a + b` keeps both; for maps, copy the entries of one into the other")
+                return Ex(args.map { wrap(it, P_ADD + 1) }.join(" + "), prec = P_ADD)
+            }
+            "array_map"        -> {
+                note(line, "`array_map`: write `list.map { it -> ... }`")
+                return Ex("$w1.map($a0)")
+            }
+            "array_filter"     -> {
+                note(line, "`array_filter`: write `list.filter { it -> ... }`")
+                return Ex("$w0.filter($a1)")
+            }
+            "range"            -> return Ex("($w0..$w1).toList()")
+            "sort"             -> return Ex("\u{0}$a0 = $w0.sorted()")
+            "rsort"            -> return Ex("\u{0}$a0 = $w0.sortedDescending()")
+            "is_array"         -> {
+                note(line, "`is_array`: Dovy knows what each value is; check for the type the code expects")
+                return Ex("($a0 != null)", bool = true)
+            }
+            "is_numeric"       -> return Ex("(\"\${$a0}\".trim().toFloat() != null)", bool = true)
+            "is_null"          -> return Ex("${wrap(args[0], P_CMP + 1)} == null", prec = P_CMP, bool = true)
+            "intval"           -> return cast("int", args[0], line)
+            "floatval"         -> return cast("float", args[0], line)
+            "strval"           -> return Ex(asText(args[0]))
+            "boolval"          -> return cast("bool", args[0], line)
+            "abs" | "floor" | "ceil" | "sqrt" -> return pkg("math", "math.$lower($a0)")
+            "round"            -> {
+                if args.count > 1 {
+                    use("text")
+                    return pkg("math", "(\"\${text.formatNumber($a0, $a1, \".\", \"\")}\".toFloat() ?? 0.0)")
+                }
+                return pkg("math", "math.round($a0)")
+            }
+            "pow"              -> return Ex("${wrap(args[0], P_POW + 1)} ** ${wrap(args[1], P_POW)}", prec = P_POW)
+            "max" | "min"      -> {
+                if args.count == 1 {
+                    return Ex("$w0.$lower()")
+                }
+                var e = args[0].text
+                for i in 1..<args.count {
+                    e = "$lower($e, ${args[i].text})"
+                }
+                return Ex(e)
+            }
+            "rand" | "mt_rand" | "random_int" -> {
+                if args.count == 2 {
+                    return pkg("math", "math.randomInt($a0, $a1)")
+                }
+                return pkg("math", "math.randomInt(0, 2147483647)")
+            }
+            "time"             -> return pkg("time", "(time.nowMillis() / 1000)")
+            "microtime"        -> return pkg("time", "(f64(time.nowMillis()) / 1000.0)")
+            "date"             -> {
+                let when = if args.count > 1 { "${wrap(args[1], P_MUL)} * 1000" } else { "time.nowMillis()" }
+                let lit = args[0].lit
+                let pat = if lit == null { null } else { datePattern(lit) }
+                if pat == null {
+                    note(line, "`date($a0)`: write the pattern in `time.format`'s letters (`yyyy-MM-dd HH:mm`)")
+                    return pkg("time", "time.format($when, $a0)")
+                }
+                return pkg("time", "time.format($when, ${quoted(pat)})")
+            }
+            "strtotime"        -> {
+                note(line, "`strtotime`: `time.parse(text, pattern)` reads a date written in a known pattern (milliseconds)")
+                return pkg("time", "time.parse($a0, \"yyyy-MM-dd HH:mm:ss\")")
+            }
+            "checkdate"        -> return Ex("true", bool = true)
+            "header"           -> return header(args, line)
+            "http_response_code" -> {
+                use("page")
+                return Ex("page.status($a0)")
+            }
+            "setcookie"        -> {
+                use("page")
+                note(line, "`setcookie`: `page.setCookie(name, value, maxAgeSeconds)` makes it HttpOnly, SameSite=Lax and Secure under HTTPS")
+                return Ex("page.setCookie($a0, $a1, ${if args.count > 2 { "86400" } else { "0" }})")
+            }
+            "session_start"    -> return Ex("\u{0}// session_start(): sessions start by themselves (page.session)")
+            "session_destroy"  -> {
+                use("page")
+                return Ex("page.endSession()")
+            }
+            "session_regenerate_id" -> {
+                use("page")
+                return Ex("page.renewSession()")
+            }
+            "session_unset"    -> {
+                use("page")
+                return Ex("page.endSession()")
+            }
+            "password_hash"    -> {
+                use("page")
+                return Ex("page.hashPassword($a0)")
+            }
+            "password_needs_rehash" -> {
+                use("page")
+                return Ex("page.passwordNeedsRehash($a0)", bool = true)
+            }
+            "password_verify"  -> {
+                use("page")
+                return Ex("page.verifyPassword($a0, $a1)", bool = true)
+            }
+            "mail"             -> {
+                use("page")
+                if args.count > 3 {
+                    note(line, "`mail` headers: the sender is `from` in `[mail]` of site.toml")
+                }
+                return Ex("page.mail($a0, $a1, $a2)")
+            }
+            "error_log"        -> {
+                use("page")
+                return Ex("page.log(${asText(args[0])})")
+            }
+            "var_dump" | "print_r" | "var_export" -> {
+                use("page")
+                return Ex("page.write(\"<pre>\${page.escape(\"\${$a0}\")}</pre>\")")
+            }
+            "file_get_contents" -> {
+                if (args[0].lit ?? "").startsWith("http") {
+                    note(line, "`file_get_contents` of a URL: pages do not fetch other sites")
+                    return Ex("null")
+                }
+                return pkg("fs", "fs.readText($a0).ok()")
+            }
+            "file_put_contents" -> {
+                note(line, "`file_put_contents`: pages write only into the folders `[allow] write` in site.toml names")
+                if args.count > 2 {
+                    return pkg("fs", "fs.appendText($a0, $a1)")
+                }
+                return pkg("fs", "fs.writeText($a0, $a1)")
+            }
+            "file_exists" | "is_file" -> return pkg("fs", "fs.exists($a0)", bool = true)
+            "unlink"           -> return pkg("fs", "fs.remove($a0)")
+            "move_uploaded_file" -> {
+                use("page")
+                note(line, "`move_uploaded_file`: `page.saveUpload(field, path)` saves the upload named by its form field")
+                return Ex("page.saveUpload(\"file\", $a1)")
+            }
+            "filter_var"       -> {
+                let f = if args.count > 1 { args[1].text } else { "" }
+                if f.contains("EMAIL") {
+                    return pkg("text", "text.isMatch($a0, \"[^@\\\\s]+@[^@\\\\s]+\\\\.[^@\\\\s]+\")", bool = true)
+                }
+                if f.contains("INT") {
+                    return Ex("\"\${$a0}\".trim().toInt()")
+                }
+                note(line, "`filter_var` with `$f`")
+                return Ex(a0)
+            }
+            "filter_input"     -> {
+                use("page")
+                let source = if a0.contains("POST") { "form" } else { "query" }
+                return Ex("page.$source($a1)")
+            }
+            "define"           -> return Ex("\u{0}let ${args[0].lit ?? a0} = $a1")
+            "defined"          -> return Ex("true", bool = true)
+            "function_exists"  -> return Ex("true", bool = true)
+            "ob_start" | "ob_end_flush" | "ob_get_clean" | "flush" -> {
+                note(line, "`$lower`: a page's output is kept until it ends; headers can be set at any time")
+                return Ex("null")
+            }
+            // mysqli
+            "mysqli_connect" | "mysql_connect" -> return Ex("", call = "connect")
+            "mysqli_select_db" | "mysqli_set_charset" | "mysqli_close" -> return Ex("\u{0}// $lower(): the connection is `[database]` in site.toml")
+            "mysqli_query"     -> return query(args[1], "[]", line)
+            "mysqli_fetch_assoc" | "mysqli_fetch_array" | "mysqli_fetch_row" | "mysqli_fetch_object" -> {
+                note(line, "`$lower`: `db.query` gives every row; loop with `for row in rows`")
+                return Ex("$w0.first")
+            }
+            "mysqli_fetch_all" -> return Ex(a0)
+            "mysqli_num_rows"  -> return Ex("$w0.count")
+            "mysqli_insert_id" -> {
+                use("db")
+                return Ex("db.lastInsertId()")
+            }
+            "mysqli_real_escape_string" | "addslashes" -> {
+                note(line, "`$lower`: put the value in the query's parameters (`?`) instead")
+                return Ex(if lower == "addslashes" { a0 } else { a1 })
+            }
+            "mysqli_error"     -> return Ex("\"\"")
+            else               -> {}
+        }
+        // A function of the page's own.
+        return Ex("${varName(name)}($all)", call = lower)
+    }
+
+    fun pkg(p: String, text: String, bool: Bool = false): Ex {
+        use(p)
+        return Ex(text, bool = bool)
+    }
+
+    fun trimCall(args: List<Ex>, method: String, line: Int): Ex {
+        if args.count > 1 {
+            note(line, "`trim` of other characters than spaces")
+        }
+        return Ex("${argW(args, 0)}.$method()")
+    }
+
+    fun pattern(args: List<Ex>, line: Int): String {
+        let lit = if args.isEmpty { null } else { args[0].lit }
+        if lit == null {
+            note(line, "a pattern computed at run time: remove its delimiters (`/.../`)")
+            return arg(args, 0)
+        }
+        let p = pcrePattern(lit)
+        if p == null {
+            note(line, "the pattern `$lit` has flags the converter cannot keep")
+            return quoted(lit)
+        }
+        return quoted(p)
+    }
+
+    // `\1` in a PHP replacement is `$1` in Dovy's.
+    fun replacement(php: String): String {
+        let sb = StringBuilder()
+        let cs = php.chars().toList()
+        var i = 0
+        while i < cs.count {
+            if cs[i] == '\\' and i + 1 < cs.count and cs[i + 1] >= '0' and cs[i + 1] <= '9' {
+                sb.append("\$")
+                sb.appendChar(cs[i + 1])
+                i += 2
+                continue
+            }
+            sb.appendChar(cs[i])
+            i += 1
+        }
+        return sb.build()
+    }
+
+    fun header(args: List<Ex>, line: Int): Ex {
+        use("page")
+        let lit = if args.isEmpty { null } else { args[0].lit }
+        if lit != null {
+            let colon = lit.indexOf(":")
+            if colon != null {
+                let k = lit.__slice(0, colon.byte).trim()
+                let v = lit.__slice(colon.byte + 1, lit.byteCount).trim()
+                if k.lower() == "location" {
+                    return Ex("page.redirect(${quoted(v)})")
+                }
+                return Ex("page.setHeader(${quoted(k)}, ${quoted(v)})")
+            }
+        }
+        // `header("Location: " . $url)`
+        let text = if args.isEmpty { "" } else { args[0].text }
+        if text.startsWith("\"Location: ") or text.startsWith("\"location: ") {
+            return Ex("page.redirect(\"${text.drop(11)})")
+        }
+        note(line, "`header(...)` computed at run time: `page.setHeader(name, value)` or `page.redirect(url)`")
+        return Ex("page.setHeader(\"X-Php-Header\", ${arg(args, 0)})")
+    }
+
+    // A query. SQL built from values (`"... id = " . $id`, `"... name =
+    // '$name'"`) gets `?` in their place and the values as parameters, so
+    // a visitor cannot change it.
+    fun query(sqlEx: Ex, given: String, line: Int): Ex {
+        use("db")
+        var sql = sqlEx.text
+        var params = given
+        if not sqlEx.parts.isEmpty and given == "[]" {
+            let moved = parameters(sqlEx.parts)
+            if moved != null {
+                sql = quoted(moved.0)
+                params = "[${moved.1.join(", ")}]"
+            } else {
+                note(line, "this SQL is built from values: write `?` in their place and pass them as the list of parameters, or a visitor can change the query")
+            }
+        }
+        let s = sql.trim().lower()
+        if s.startsWith("\"select") or s.startsWith("\"show") or s.startsWith("\"with") or s.startsWith("\"(select") {
+            return Ex("db.query($sql, $params)", call = "rows")
+        }
+        if s.startsWith("\"") {
+            return Ex("db.execute($sql, $params)")
+        }
+        return Ex("db.query($sql, $params)", call = "rows")
+    }
+
+    // The SQL with `?` for each value, and the values; null when a value
+    // sits somewhere a parameter cannot (a table's name, half a word).
+    fun parameters(parts: List<Ex>): (String, List<String>)? {
+        let sb = StringBuilder()
+        var values: List<String> = []
+        var k = 0
+        var skipQuote = false
+        while k < parts.count {
+            let p = parts[k]
+            let raw = p.lit
+            if raw != null {
+                var lit = raw
+                if skipQuote {
+                    lit = lit.drop(1)
+                    skipQuote = false
+                }
+                sb.append(lit)
+                k += 1
+                continue
+            }
+            let before = sb.build()
+            let after = if k + 1 < parts.count { parts[k + 1].lit ?? "" } else { "" }
+            if before.endsWith("'%") and after.startsWith("%'") {
+                // `LIKE '%$x%'`
+                sb.clear()
+                sb.append(before.dropLast(2))
+                sb.append("?")
+                values.add("\"%\${" + p.text + "}%\"")
+                skipQuote = false
+                k += 1
+                if k < parts.count {
+                    let l = parts[k].lit ?? ""
+                    sb.append(l.drop(2))
+                    k += 1
+                }
+                continue
+            }
+            if before.endsWith("'") and after.startsWith("'") {
+                sb.clear()
+                sb.append(before.dropLast(1))
+                sb.append("?")
+                values.add(p.text)
+                skipQuote = true
+                k += 1
+                continue
+            }
+            let head = before.trimEnd().lower()
+            let valueGoes = ["=", "<", ">", "(", ",", " in", " like", " limit", " offset", " values", " between"].any({ head.endsWith(it) })
+            if valueGoes and not after.startsWith("'") and not after.startsWith("%") and not after.startsWith("\"") {
+                sb.append("?")
+                values.add(p.text)
+                k += 1
+                continue
+            }
+            return null
+        }
+        return (sb.build(), values)
+    }
+
+    // `$pdo->prepare(...)`, `$stmt->execute([...])`, `$stmt->fetchAll()`...
+    fun method(target: Ex, name: String, args: List<Ex>, line: Int): Ex {
+        let lower = name.lower()
+        let a0 = arg(args, 0)
+        match lower {
+            "prepare"          -> return Ex("", call = "prepare", index = a0, parts = [args[0]])
+            "query"            -> return query(args[0], "[]", line)
+            "exec"             -> {
+                use("db")
+                return Ex("db.execute($a0, [])")
+            }
+            "execute"          -> {
+                let sql = prepared[target.text]
+                if sql != null {
+                    let params = if args.isEmpty { "[]" } else { a0 }
+                    let q = query(sql, params, line)
+                    _ = q.call
+                    if q.call == "rows" {
+                        declared.add("${target.text}_rows")
+                        rowsVars.add("${target.text}_rows")
+                        return Ex("\u{0}var ${target.text}_rows = ${q.text}")
+                    }
+                    return Ex("\u{0}${q.text}")
+                }
+                note(line, "`->execute` of a statement prepared elsewhere")
+                return Ex("${target.text}.execute($a0)")
+            }
+            "fetchall" | "fetch_all" -> {
+                if prepared[target.text] != null {
+                    return Ex("${target.text}_rows", call = "rows")
+                }
+                return Ex(target.text, call = "rows")
+            }
+            "fetch" | "fetch_assoc" | "fetchobject" | "fetch_object" | "fetch_array" -> {
+                let rows = if prepared[target.text] != null { "${target.text}_rows" } else { target.text }
+                return Ex("$rows.first")
+            }
+            "fetchcolumn"      -> {
+                let rows = if prepared[target.text] != null { "${target.text}_rows" } else { target.text }
+                note(line, "`->fetchColumn()`: `db.queryValue(sql, params)` gives the first column of the first row")
+                return Ex("$rows.first")
+            }
+            "rowcount" | "num_rows" -> {
+                let rows = if prepared[target.text] != null { "${target.text}_rows" } else { target.text }
+                return Ex("$rows.count")
+            }
+            "lastinsertid" | "insert_id" -> {
+                use("db")
+                return Ex("db.lastInsertId()")
+            }
+            "begintransaction" | "begin_transaction" -> {
+                use("db")
+                return Ex("db.begin()")
+            }
+            "commit"           -> {
+                use("db")
+                return Ex("db.commit()")
+            }
+            "rollback"         -> {
+                use("db")
+                return Ex("db.rollback()")
+            }
+            "bindparam" | "bindvalue" | "bind_param" -> {
+                note(line, "`->$name`: pass the values as the list given to `execute`")
+                return Ex("\u{0}// $name(...)")
+            }
+            "setattribute" | "set_charset" | "close" -> return Ex("\u{0}// ->$name(): nothing to do in Dovy")
+            "format"           -> {
+                use("time")
+                note(line, "`->format` of a date: `time.format(millis, pattern)`")
+                return Ex("time.format(${target.text}, $a0)")
+            }
+            else               -> {}
+        }
+        note(line, "the method `->$name()` of an object")
+        return Ex("${target.text}.$name(${args.map { it.text }.join(", ")})")
+    }
+}
+
+// Converts one PHP file. `asInclude`: the file is included by others, so
+// its code becomes a function they call. `includes`: the files included
+// anywhere in the site (empty when converting one file).
+pub fun convertPhp(
+    src: String,
+    file: String,
+    asInclude: Bool = false,
+    includes: Set<String> = Set(),
+    includeParams: Map<String, List<String>> = [:],
+    partials: Set<String> = Set(),
+    template: Bool = false,
+): PhpResult {
+    let c = Conv(lexPhp(src), file, includes, includeParams)
+    c.partials = partials
+    let out = c.convertFile(asInclude)
+    let free = c.reads.filter({ not c.isDeclared(it) })
+    let header = "// Converted from $file by `dovy-serve --from-php`: read it, test it, then\n// remove the TODO(php) lines once each is handled.\n\n"
+    let code = header + tidy(out)
+    return PhpResult(if template { dovyToTemplate(code) } else { code }, c.notes, if asInclude { free } else { [] })
+}
+
+// The template part an included PHP file becomes: `inc/head.php` is
+// `inc/_head.dhtml`.
+pub fun partialName(path: String): String {
+    let slash = path.lastIndexOf("/")
+    let base = path.dropLast(4)
+    return if slash == null { "_$base.dhtml" } else { "${base.__slice(0, slash.byte + 1)}_${base.__slice(slash.byte + 1, base.byteCount)}.dhtml" }
+}
+
+// An included file that can be a template part: it writes HTML and
+// declares no function or class, which a template's code could not hold
+// once in place.
+pub fun partialFile(src: String): Bool {
+    let toks = lexPhp(src)
+    var html = false
+    for t in toks {
+        if t.kind == K_HTML and t.text.trim() != "" {
+            html = true
+        }
+        if t.kind == K_ID and ["function", "class", "interface", "trait", "return", "namespace", "use"].contains(t.text.lower()) {
+            return false
+        }
+    }
+    return html
+}
+
+// The `\u{0}` that marks a statement given as an expression, removed,
+// and no more than one blank line in a row.
+fun tidy(s: String): String {
+    var out: List<String> = []
+    var blank = false
+    for l in s.lines() {
+        let line = l.replace("_ = \u{0}", "").replace("\u{0}", "")
+        if line.trim() == "" {
+            if blank {
+                continue
+            }
+            blank = true
+        } else {
+            blank = false
+        }
+        out.add(line)
+    }
+    return out.join("\n") + "\n"
+}
+
+// The files a PHP file includes, as written (relative to it).
+pub fun phpIncludes(src: String): List<String> {
+    let toks = lexPhp(src)
+    var out: List<String> = []
+    for i in 0..<toks.count {
+        let t = toks[i]
+        if t.kind == K_ID and ["include", "include_once", "require", "require_once"].contains(t.text.lower()) {
+            var j = i + 1
+            if j < toks.count and toks[j].kind == K_OP and toks[j].text == "(" {
+                j += 1
+            }
+            if j < toks.count and (toks[j].kind == K_S1 or toks[j].kind == K_S2) and toks[j].text.endsWith(".php") {
+                out.add(toks[j].text)
+            }
+        }
+    }
+    return out
+}
+
+// What `--from-php` did: the files written, those left alone, and the
+// notes.
+pub value PhpReport(pub written: List<String>, pub skipped: List<String>, pub notes: List<PhpNote>)
+
+// Converts `path`, a PHP file or a folder of them, writing each
+// next to its `name.php` a template `name.dhtml` for a page, a template
+// part `_name.dhtml` for an included file that writes HTML, or `name.dovy`
+// for one that declares functions; each unless it exists (or `force`).
+pub fun convertPhpTree(path: String, force: Bool = false): Result<PhpReport, String> {
+    var files: List<String> = []
+    var root = path
+    if fs.isDirectory(path) {
+        collectPhp(path, "", &files)
+    } else {
+        let slash = path.lastIndexOf("/")
+        root = if slash == null { "." } else { path.__slice(0, slash.byte) }
+        files = [if slash == null { path } else { path.__slice(slash.byte + 1, path.byteCount) }]
+    }
+    // Which files are included by others: they become functions.
+    var included: Set<String> = Set()
+    for f in files {
+        let src = fs.readText(fs.join(root, f)).ok() ?? continue
+        let dir = if f.contains("/") { f.__slice(0, (f.lastIndexOf("/") ?? fail("")).byte + 1) } else { "" }
+        for inc in phpIncludes(src) {
+            included.add(normal(dir + inc.trimStart()))
+            included.add(inc)
+        }
+    }
+    var written: List<String> = []
+    var skipped: List<String> = []
+    var notes: List<PhpNote> = []
+    // Included files first: the variables each reads become its parameters.
+    var params: Map<String, List<String>> = [:]
+    var ordered: List<String> = files.filter({ included.contains(it) })
+    for f in files {
+        if not included.contains(f) {
+            ordered.add(f)
+        }
+    }
+    // Included files that write HTML become template parts, the others
+    // functions; pages become templates.
+    var partials: Set<String> = Set()
+    for f in files {
+        if not included.contains(f) {
+            continue
+        }
+        let src = fs.readText(fs.join(root, f)).ok() ?? continue
+        if partialFile(src) {
+            partials.add(f)
+            let base = if f.contains("/") { f.__slice((f.lastIndexOf("/") ?? fail("")).byte + 1, f.byteCount) } else { f }
+            for inc in included {
+                if inc == base or inc.endsWith("/$base") or normal(inc) == f {
+                    partials.add(inc)
+                }
+            }
+        }
+    }
+    for f in ordered {
+        let src = match fs.readText(fs.join(root, f)) {
+            Ok(s)  -> s
+            Err(e) -> return Err("cannot read ${fs.join(root, f)}: ${e.message}")
+        }
+        let isPart = partials.contains(f)
+        let asFunction = included.contains(f) and not isPart
+        let target = if isPart { partialName(f) } else if asFunction { f.dropLast(4) + ".dovy" } else { f.dropLast(4) + ".dhtml" }
+        let full = fs.join(root, target)
+        let r = convertPhp(src, f, asInclude = asFunction, includes = included, includeParams = params, partials = partials, template = not asFunction)
+        if not r.free.isEmpty {
+            params[f] = r.free
+            // As the including files name it, relative to themselves.
+            let base = if f.contains("/") { f.__slice((f.lastIndexOf("/") ?? fail("")).byte + 1, f.byteCount) } else { f }
+            params[base] = params[base] ?? r.free
+        }
+        if fs.exists(full) and not force {
+            skipped.add(target)
+            continue
+        }
+        match fs.writeText(full, r.dovy) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write $full: ${e.message}")
+        }
+        written.add(target)
+        for n in r.notes {
+            notes.add(n)
+        }
+    }
+    return Ok(PhpReport(written, skipped, notes))
+}
+
+fun normal(path: String): String {
+    var parts: List<String> = []
+    for p in path.split("/") {
+        if p == "" or p == "." {
+            continue
+        }
+        if p == ".." {
+            if not parts.isEmpty {
+                _ = parts.removeLast()
+            }
+            continue
+        }
+        parts.add(p)
+    }
+    return parts.join("/")
+}
+
+fun collectPhp(root: String, rel: String, out: inout List<String>) {
+    let here = if rel == "" { root } else { fs.join(root, rel) }
+    let entries = fs.list(here).ok() ?? return
+    for e in entries.sorted() {
+        if e.startsWith(".") or e == "vendor" or e == "node_modules" {
+            continue
+        }
+        let r = if rel == "" { e } else { "$rel/$e" }
+        if fs.isDirectory(fs.join(root, r)) {
+            collectPhp(root, r, &out)
+        } else if e.endsWith(".php") {
+            out.add(r)
+        }
+    }
+}

@@ -1,0 +1,758 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Differentiable` functions of value types made of differentiable
+// fields (27.8), by flattening. For `@Differentiable fun f(p: Params,
+// x: Tensor<f32>)` with `value Params(w: Tensor<f32>, b: f32)`, the file
+// gets `f__flat(p__w: Tensor<f32>, p__b: f32, x: Tensor<f32>)`, the same
+// body with `p.w` read as `p__w`, which the rest of the transform
+// differentiates like any other function; `f` itself is no longer marked,
+// and `f__vjp`, `f__grad` and `f__valueAndGrad` call those of `f__flat`
+// and give the gradient of `p` as a `Params`. A value type's fields may
+// be value types too. In the body a value parameter is read through its
+// fields, or passed whole (or one of its value fields, or a constructor
+// call `Params(...)`) to another such function.
+//
+// The annotation of `f` is replaced by spaces and the new functions are
+// written after the file's text, so every position in the file stays
+// where it was; an error in a `__flat` function is told at `f`'s name.
+// It follows crates/dovy_hir/src/diff/values.rs and writes the same text.
+
+import syntax.{Tree, Kind, parse, parseSnippet}
+
+// A field of a value type: its name and the text of its type.
+internal value DField(name: String, ty: String)
+
+// A parameter of a flattened function: as written, and its leaves (one
+// for a parameter that is not a value). `value` is the value type's
+// name, or "".
+internal value DFParam(name: String, ty: String, value: String, leafNames: List<String>, leafTys: List<DTy>)
+
+// A function whose derivatives go through its `__flat` twin, declared in
+// file `file`.
+internal value DWrapped(params: List<DFParam>, ret: DTy, vis: String, file: Int)
+
+// The range of a twin in its file, and that of its function's name.
+internal value DTwinSpan(from: Int, to: Int, start: Int, end: Int)
+
+// The files with value parameters flattened.
+internal class DFlattened(internal var files: List<Tree>, internal var values: Map<String, List<DField>>) {
+    internal var wrapped: Map<String, DWrapped> = [:]
+    // The names of `wrapped`, in the order of the files.
+    internal var order: List<String> = []
+    // Per file: its twins.
+    internal var spans: List<List<DTwinSpan>> = []
+
+    // The errors found in a twin, told at its function's name.
+    internal fun place(sink: DiffErrors) {
+        for i in 0..<sink.errors.count {
+            let e = sink.errors[i]
+            let f = sink.files[i]
+            if f >= spans.count {
+                continue
+            }
+            for s in spans[f] {
+                if e.start >= s.from and e.start < s.to {
+                    sink.errors[i] = GenError(s.start, s.end, e.message)
+                    break
+                }
+            }
+        }
+    }
+}
+
+// Its parameters as `callSites` sees them: a value parameter is a type
+// named after it, with a gradient of that type.
+internal fun dWrappedTys(w: DWrapped): List<DTy> {
+    var out: List<DTy> = []
+    for p in w.params {
+        out.add(if p.value != "" then DTy(p.value, false) else p.leafTys[0])
+    }
+    return out
+}
+
+// The positions of the twin's parameters each of `picked` stands for.
+internal fun dFlatWrt(w: DWrapped, picked: List<Int>): List<Int> {
+    var out: List<Int> = []
+    var at = 0
+    for i in 0..<w.params.count {
+        let n = w.params[i].leafNames.count
+        if picked.contains(i) {
+            for k in at..<at + n {
+                out.add(k)
+            }
+        }
+        at += n
+    }
+    return out
+}
+
+fun dSqueezed(text: String): String {
+    var t = StringBuilder()
+    for c in text.chars() {
+        if not c.isWhitespace {
+            t.appendChar(c)
+        }
+    }
+    return t.build()
+}
+
+fun dFieldTypeOk(t: String, kept: Map<String, List<DField>>): Bool {
+    let d = dtyParse(t)
+    if d != null and not dtyConstant(d) and d.mesh == "" {
+        return true
+    }
+    return kept.containsKey(t)
+}
+
+// The value types of the files whose fields are all differentiable.
+fun dValueTypes(files: List<Tree>): Map<String, List<DField>> {
+    var all: Map<String, List<DField>> = [:]
+    var names: List<String> = []
+    for tree in files {
+        for v in tree.nodes(0) {
+            if tree.kinds[v] != Kind.VALUE_DECL {
+                continue
+            }
+            let name = nameOf(tree, v) ?? continue
+            let header = tree.child(v, Kind.HEADER)
+            if header < 0 {
+                continue
+            }
+            var fields: List<DField> = []
+            for f in tree.nodes(header) {
+                if tree.kinds[f] != Kind.FIELD {
+                    continue
+                }
+                let n = tree.child(f, Kind.NAME)
+                let t = tree.child(f, Kind.PATH_TYPE)
+                fields.add(DField(if n >= 0 then tree.textOf(n) else "", dSqueezed(if t >= 0 then tree.textOf(t) else "")))
+            }
+            if fields.count > 0 {
+                if not all.containsKey(name) {
+                    names.add(name)
+                }
+                all[name] = fields
+            }
+        }
+    }
+    var kept: Map<String, List<DField>> = [:]
+    while true {
+        let before = kept.count
+        for name in names {
+            if kept.containsKey(name) {
+                continue
+            }
+            let fields = all[name] ?? continue
+            var ok = true
+            for f in fields {
+                ok = ok and dFieldTypeOk(f.ty, kept)
+            }
+            if ok {
+                kept[name] = fields
+            }
+        }
+        if kept.count == before {
+            return kept
+        }
+    }
+    return kept
+}
+
+// The leaves of `prefix`, of value type `ty`: `p__w` and so on.
+fun dAddLeaves(prefix: String, ty: String, values: Map<String, List<DField>>, names: inout List<String>, tys: inout List<DTy>) {
+    for f in values[ty] ?? [] {
+        let name = "${prefix}__${f.name}"
+        if values.containsKey(f.ty) {
+            dAddLeaves(name, f.ty, values, &names, &tys)
+        } else {
+            let t = dtyParse(f.ty)
+            if t != null {
+                names.add(name)
+                tys.add(t)
+            }
+        }
+    }
+}
+
+fun dLeafNames(prefix: String, ty: String, values: Map<String, List<DField>>): List<String> {
+    var names: List<String> = []
+    var tys: List<DTy> = []
+    dAddLeaves(prefix, ty, values, &names, &tys)
+    return names
+}
+
+// `Ty(a, Inner(b, c))` of value type `ty`, from its leaves' texts in
+// order, from `at`.
+fun dPacked(ty: String, values: Map<String, List<DField>>, parts: List<String>, at: inout Int): String {
+    var args: List<String> = []
+    for f in values[ty] ?? [] {
+        if values.containsKey(f.ty) {
+            args.add(dPacked(f.ty, values, parts, &at))
+        } else {
+            args.add(if at < parts.count then parts[at] else "")
+            at += 1
+        }
+    }
+    return "$ty(${args.join(", ")})"
+}
+
+// What an expression of a twin's body is, read through a value
+// parameter: a leaf (kind 1, the twin's parameter that holds it), a
+// value (kind 2, its type and the prefix of its leaves), or neither.
+internal value DReading(kind: Int, ty: String, name: String)
+
+// `p`, `p.a` or `p.a.b`: the names, when the node is such a path.
+fun dPathOf(tree: Tree, n: Int): List<String>? {
+    if tree.kinds[n] == Kind.PATH_EXPR {
+        let t = tree.textOf(n).trim()
+        return if not t.contains(".") and t != "" then [t] else null
+    }
+    if tree.kinds[n] == Kind.FIELD_EXPR {
+        let first = tree.firstNode(n)
+        if first < 0 {
+            return null
+        }
+        var out = dPathOf(tree, first) ?? return null
+        var last = -1
+        for c in tree.nodes(n) {
+            if tree.kinds[c] == Kind.NAME_REF {
+                last = c
+            }
+        }
+        if last < 0 {
+            return null
+        }
+        out.add(tree.textOf(last))
+        return out
+    }
+    return null
+}
+
+// The rewriting of one function's body; `error` is set at the first
+// read it cannot dFlatten.
+internal class DRewriter(
+    let tree: Tree,
+    let values: Map<String, List<DField>>,
+    let params: Map<String, String>,
+    let kinds: Map<String, List<String>>,
+) {
+    internal var error: String = ""
+    internal var start: Int = 0
+    internal var end: Int = 0
+
+    fun fail(n: Int, message: String) {
+        if error == "" {
+            error = message
+            start = tree.starts[n]
+            end = tree.ends[n]
+        }
+    }
+
+    fun reading(n: Int): DReading {
+        let path = dPathOf(tree, n) ?? return DReading(0, "", "")
+        var ty = params[path[0]] ?? return DReading(0, "", "")
+        var prefix = path[0]
+        for k in 1..<path.count {
+            let field = path[k]
+            var fty = ""
+            var found = false
+            for f in values[ty] ?? [] {
+                if not found and f.name == field {
+                    fty = f.ty
+                    found = true
+                }
+            }
+            if not found {
+                return DReading(0, "", "")
+            }
+            prefix = "${prefix}__$field"
+            if values.containsKey(fty) {
+                ty = fty
+            } else {
+                return if k == path.count - 1 then DReading(1, "", prefix) else DReading(0, "", "")
+            }
+        }
+        return DReading(2, ty, prefix)
+    }
+
+    // The text of `n` with reads of value parameters flattened.
+    internal fun text(n: Int): String {
+        if error != "" {
+            return ""
+        }
+        let r = reading(n)
+        if r.kind == 1 {
+            return r.name
+        }
+        if r.kind == 2 {
+            fail(n, "`${tree.textOf(n)}` is a `${r.ty}`: in a @Differentiable function, read a value parameter through its fields, or pass it whole to another @Differentiable function")
+            return ""
+        }
+        if tree.kinds[n] == Kind.CALL_EXPR {
+            let callee = tree.firstNode(n)
+            if callee >= 0 and tree.kinds[callee] == Kind.PATH_EXPR {
+                let ks = kinds[tree.textOf(callee).trim()]
+                if ks != null {
+                    return call(n, tree.textOf(callee), ks)
+                }
+            }
+        }
+        return joined(n)
+    }
+
+    // The text of `n` with the text of each node inside rewritten.
+    fun joined(n: Int): String {
+        var out = StringBuilder()
+        var at = tree.starts[n]
+        for c in tree.nodes(n) {
+            out.append(tree.text.__slice(at, tree.starts[c]))
+            out.append(text(c))
+            at = tree.ends[c]
+        }
+        out.append(tree.text.__slice(at, tree.ends[n]))
+        return out.build()
+    }
+
+    fun argsOf(n: Int): List<Int> {
+        var out: List<Int> = []
+        let list = tree.child(n, Kind.ARG_LIST)
+        if list < 0 {
+            return out
+        }
+        for a in tree.nodes(list) {
+            if tree.kinds[a] == Kind.ARG {
+                out.add(a)
+            }
+        }
+        return out
+    }
+
+    fun anyNamed(args: List<Int>): Bool {
+        for a in args {
+            if tree.child(a, Kind.NAME) >= 0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    // A call to a flattened function: its twin, each value argument
+    // spread into its leaves.
+    fun call(n: Int, callee0: String, ks: List<String>): String {
+        let args = argsOf(n)
+        let callee = callee0.trim()
+        if args.count != ks.count or anyNamed(args) {
+            fail(n, "`$callee` takes a value type: in a @Differentiable function, pass each of its arguments by position")
+            return ""
+        }
+        var parts: List<String> = []
+        for i in 0..<args.count {
+            let e = tree.firstNode(args[i])
+            if e < 0 {
+                continue
+            }
+            if ks[i] != "" {
+                spread(e, ks[i], &parts)
+            } else {
+                parts.add(text(e))
+            }
+        }
+        return "${callee}__flat(${parts.join(", ")})"
+    }
+
+    // The leaves of `e`, a value of type `ty`: a value parameter or one
+    // of its value fields, or a constructor call.
+    fun spread(e: Int, ty: String, parts: inout List<String>) {
+        let r = reading(e)
+        if r.kind == 2 and r.ty == ty {
+            for l in dLeafNames(r.name, ty, values) {
+                parts.add(l)
+            }
+            return
+        }
+        if tree.kinds[e] == Kind.CALL_EXPR {
+            let c = tree.firstNode(e)
+            if c >= 0 and tree.kinds[c] == Kind.PATH_EXPR and tree.textOf(c) == ty {
+                let args = argsOf(e)
+                let fields = values[ty] ?? []
+                if args.count == fields.count and not anyNamed(args) {
+                    for i in 0..<args.count {
+                        let x = tree.firstNode(args[i])
+                        if x < 0 {
+                            continue
+                        }
+                        if values.containsKey(fields[i].ty) {
+                            spread(x, fields[i].ty, &parts)
+                        } else {
+                            parts.add(text(x))
+                        }
+                    }
+                    return
+                }
+            }
+        }
+        fail(e, "a `$ty` passed to a @Differentiable function must be a value parameter, one of its fields, or `$ty(...)` with every field by position")
+    }
+}
+
+// The derivatives of `name`, through those of its twin, for `picked`
+// parameters (null: all that have one).
+internal fun dWrappers(name: String, w: DWrapped, picked: List<Int>?, values: Map<String, List<DField>>, jvp: Bool): String {
+    var chosen: List<Int> = []
+    if picked != null {
+        chosen = picked
+    } else {
+        for i in 0..<w.params.count {
+            var allConstant = true
+            for t in w.params[i].leafTys {
+                allConstant = allConstant and dtyConstant(t)
+            }
+            if not allConstant {
+                chosen.add(i)
+            }
+        }
+    }
+    var flatTys: List<DTy> = []
+    for p in w.params {
+        for t in p.leafTys {
+            flatTys.add(t)
+        }
+    }
+    var flatDiff: List<Int> = []
+    for i in dFlatWrt(w, chosen) {
+        if not dtyConstant(flatTys[i]) {
+            flatDiff.add(i)
+        }
+    }
+    let so = if picked != null then wrtSuffix(picked) else ""
+    let sf = if picked != null then wrtSuffix(flatDiff) else ""
+    var sigParts: List<String> = []
+    var argParts: List<String> = []
+    for p in w.params {
+        sigParts.add("${p.name}: ${p.ty}")
+        if p.value != "" {
+            for l in p.leafNames {
+                // `p__a__b` is read as `p.a.b`.
+                argParts.add(p.name + l.drop(p.name.byteCount).replace("__", "."))
+            }
+        } else {
+            argParts.add(p.name)
+        }
+    }
+    let sig = sigParts.join(", ")
+    let args = argParts.join(", ")
+    var k = 0
+    var grads: List<String> = []
+    var tys: List<String> = []
+    for i in chosen {
+        let p = w.params[i]
+        if p.value != "" {
+            var parts: List<String> = []
+            for _ in p.leafNames {
+                parts.add(if flatDiff.count == 1 then "__d" else "__d.$k")
+                k += 1
+            }
+            var at = 0
+            grads.add(dPacked(p.value, values, parts, &at))
+            tys.add(p.value)
+        } else {
+            grads.add(if flatDiff.count == 1 then "__d" else "__d.$k")
+            k += 1
+            tys.add(dtyText(p.leafTys[0]))
+        }
+    }
+    let g = if grads.count == 1 then grads[0] else "(${grads.join(", ")})"
+    let gradsTy = if tys.count == 1 then tys[0] else "(${tys.join(", ")})"
+    let ret = dtyText(w.ret)
+    let vis = w.vis
+    var out = StringBuilder()
+    out.append("\n$vis fun ${name}__vjp$so($sig): ($ret, ($ret) -> $gradsTy) {\n    let (__y, __pb) = ${name}__flat__vjp$sf($args)\n    return (__y, { __g ->\n        let __d = __pb(__g)\n        $g\n    })\n}\n")
+    if not w.ret.tensor {
+        out.append("\n$vis fun ${name}__grad$so($sig): $gradsTy {\n    let __d = ${name}__flat__grad$sf($args)\n    return $g\n}\n")
+        out.append("\n$vis fun ${name}__valueAndGrad$so($sig): ($ret, $gradsTy) {\n    let (__y, __d) = ${name}__flat__valueAndGrad$sf($args)\n    return (__y, $g)\n}\n")
+    }
+    if picked != null {
+        return out.build()
+    }
+    // Forward mode: the tangent of a value is a value of its type.
+    if jvp {
+        var sigT = [sig]
+        var argsT = [args]
+        for p in w.params {
+            var allConstant = true
+            for t in p.leafTys {
+                allConstant = allConstant and dtyConstant(t)
+            }
+            if allConstant {
+                continue
+            }
+            var bare = p.name
+            while bare.startsWith("__") {
+                bare = bare.drop(2)
+            }
+            let d = "__d$bare"
+            sigT.add("$d: ${p.ty}")
+            if p.value != "" {
+                for l in p.leafNames {
+                    argsT.add(d + l.drop(p.name.byteCount).replace("__", "."))
+                }
+            } else {
+                argsT.add(d)
+            }
+        }
+        out.append("\n$vis fun ${name}__jvp(${sigT.join(", ")}): ($ret, $ret) {\n    return ${name}__flat__jvp(${argsT.join(", ")})\n}\n")
+    }
+    // `jacobian` of a function of one value: a value of its type, each
+    // field the jacobian of the result by that field.
+    if chosen.count == 1 and w.params[chosen[0]].value != "" {
+        let p = w.params[chosen[0]]
+        let v = p.value
+        if not w.ret.tensor or dAllTensors(values).contains(v) {
+            let n = p.leafNames.count
+            var parts: List<String> = []
+            for j in 0..<n {
+                parts.add(if w.ret.tensor then "__y.stacked(__r$j)" else if flatDiff.count == 1 then "__d" else "__d.$j")
+            }
+            var at = 0
+            let jac = dPacked(v, values, parts, &at)
+            out.append("\n$vis fun ${name}__jacobian($sig): $v {\n    let (__y, __pb) = ${name}__flat__vjp($args)\n")
+            if w.ret.tensor {
+                for j in 0..<n {
+                    out.append("    var __r$j: List<${dtyText(p.leafTys[j])}> = []\n")
+                }
+                out.append("    for __i in 0..<__y.count {\n        let __d = __pb(__y.basis(__i))\n")
+                for j in 0..<n {
+                    let e = if flatDiff.count == 1 then "__d" else "__d.$j"
+                    out.append("        __r$j.add($e)\n")
+                }
+                out.append("    }\n")
+            } else {
+                out.append("    let __d = __pb(1.0)\n")
+            }
+            out.append("    return $jac\n}\n")
+        }
+    }
+    return out.build()
+}
+
+// The twin's parameter positions for `wanted`, its own differentiable
+// leaves only.
+internal fun dFlatWanted(w: DWrapped, wanted: List<Int>): List<Int> {
+    var flatTys: List<DTy> = []
+    for p in w.params {
+        for t in p.leafTys {
+            flatTys.add(t)
+        }
+    }
+    var out: List<Int> = []
+    for i in dFlatWrt(w, wanted) {
+        if not dtyConstant(flatTys[i]) {
+            out.add(i)
+        }
+    }
+    return out
+}
+
+// `valueAndStep(f, opt)` of a function of value types: through the
+// twin's, the optimizer given the leaves in order.
+internal fun dStepper(name: String, w: DWrapped, suffix: String, wanted: List<Int>): String {
+    let flat = dFlatWanted(w, wanted)
+    let sf = if suffix == "" then "" else wrtSuffix(flat)
+    var sigParts: List<String> = []
+    var types: List<String> = []
+    var argParts: List<String> = []
+    for p in w.params {
+        sigParts.add("${p.name}: ${p.ty}")
+        types.add(p.ty)
+        if p.value != "" {
+            for l in p.leafNames {
+                argParts.add(p.name + l.drop(p.name.byteCount).replace("__", "."))
+            }
+        } else {
+            argParts.add(p.name)
+        }
+    }
+    let vis = w.vis
+    let ret = dtyText(w.ret)
+    return "\n$vis fun ${name}__valueAndStep$suffix(__opt: any ParameterUpdater<Tensor<${w.ret.elem}>>): (${types.join(", ")}) -> $ret {\n    let __step = ${name}__flat__valueAndStep$sf(__opt)\n    return { ${sigParts.join(", ")} -> __step(${argParts.join(", ")}) }\n}\n"
+}
+
+// The value types whose leaves are all tensors.
+internal fun dAllTensors(values: Map<String, List<DField>>): Set<String> {
+    var out = Set<String>()
+    for (v, _) in values {
+        var names: List<String> = []
+        var tys: List<DTy> = []
+        dAddLeaves("x", v, values, &names, &tys)
+        var all = true
+        for t in tys {
+            all = all and t.tensor and t.mesh == ""
+        }
+        if all {
+            out.add(v)
+        }
+    }
+    return out
+}
+
+// A found function: its file and node.
+internal value DFound(file: Int, node: Int)
+
+// Flatten the value parameters of the files' `@Differentiable` functions.
+internal fun dFlatten(files: List<Tree>, sink: DiffErrors): DFlattened {
+    let values = dValueTypes(files)
+    let out = DFlattened(files, values)
+    for _ in files {
+        out.spans.add([])
+    }
+    var kinds: Map<String, List<String>> = [:]
+    var found: List<DFound> = []
+    if values.count > 0 {
+        var fi = 0
+        for tree in files {
+            for f in funsOf(tree) {
+                if not isDifferentiable(tree, f) {
+                    continue
+                }
+                let ps = dparamsOf(tree, f)
+                var anyValue = false
+                for p in ps {
+                    anyValue = anyValue or values.containsKey(dSqueezed(p.ty))
+                }
+                if not anyValue {
+                    continue
+                }
+                let ret = dtyParse(retOf(tree, f)) ?? continue
+                if dtyConstant(ret) {
+                    continue
+                }
+                let name = nameOf(tree, f) ?? continue
+                var params: List<DFParam> = []
+                var ks: List<String> = []
+                for p in ps {
+                    let t = dSqueezed(p.ty)
+                    if values.containsKey(t) {
+                        var names: List<String> = []
+                        var tys: List<DTy> = []
+                        dAddLeaves(p.name, t, values, &names, &tys)
+                        params.add(DFParam(p.name, t, t, names, tys))
+                        ks.add(t)
+                    } else {
+                        // Not differentiable: the twin's own check tells it.
+                        let leaf = dtyParse(t) ?? DTy(t, false)
+                        params.add(DFParam(p.name, t, "", [p.name], [leaf]))
+                        ks.add("")
+                    }
+                }
+                kinds[name] = ks
+                out.wrapped[name] = DWrapped(params, ret, if isPublicFun(tree, f) then "pub" else "internal", fi)
+                found.add(DFound(fi, f))
+            }
+            fi += 1
+        }
+    }
+    if found.count == 0 {
+        return out
+    }
+    var fi = 0
+    for tree in files {
+        var mine: List<Int> = []
+        for ff in found {
+            if ff.file == fi {
+                mine.add(ff.node)
+            }
+        }
+        if mine.count == 0 {
+            fi += 1
+            continue
+        }
+        // The functions themselves are no longer differentiated.
+        var blanks: List<Int> = []
+        for f in mine {
+            for a in tree.nodes(f) {
+                if tree.kinds[a] == Kind.ANNOTATION and tree.textOf(a).trim() == "@Differentiable" {
+                    blanks.add(a)
+                }
+            }
+        }
+        var text = StringBuilder()
+        var at = 0
+        for a in blanks {
+            text.append(tree.text.__slice(at, tree.starts[a]))
+            for c in tree.textOf(a).chars() {
+                text.append(if c == '\n' then "\n" else " ")
+            }
+            at = tree.ends[a]
+        }
+        text.append(tree.text.__slice(at, tree.text.byteCount))
+        var base = text.build()
+        var twins = StringBuilder()
+        var twinsLength = 0
+        for f in mine {
+            let name = nameOf(tree, f) ?? ""
+            let w = out.wrapped[name] ?? continue
+            var ps: Map<String, String> = [:]
+            for p in w.params {
+                if p.value != "" {
+                    ps[p.name] = p.value
+                }
+            }
+            let rw = DRewriter(tree, values, ps, kinds)
+            let nameNode = tree.child(f, Kind.NAME)
+            let nameStart = if nameNode >= 0 then tree.starts[nameNode] else tree.starts[f]
+            let nameEnd = if nameNode >= 0 then tree.ends[nameNode] else tree.ends[f]
+            var twin = StringBuilder()
+            var pos = tree.starts[f]
+            for c in tree.nodes(f) {
+                twin.append(tree.text.__slice(pos, tree.starts[c]))
+                pos = tree.ends[c]
+                if tree.kinds[c] == Kind.NAME {
+                    twin.append("${name}__flat")
+                } else if tree.kinds[c] == Kind.PARAM_LIST {
+                    var flat: List<String> = []
+                    for p in w.params {
+                        if p.value != "" {
+                            for i in 0..<p.leafNames.count {
+                                flat.add("${p.leafNames[i]}: ${dtyText(p.leafTys[i])}")
+                            }
+                        } else {
+                            flat.add("${p.name}: ${p.ty}")
+                        }
+                    }
+                    twin.append("(${flat.join(", ")})")
+                } else if tree.kinds[c] == Kind.FUN_BODY {
+                    twin.append(rw.text(c))
+                    if rw.error != "" {
+                        break
+                    }
+                } else {
+                    twin.append(tree.textOf(c))
+                }
+            }
+            if rw.error != "" {
+                sink.add(fi, rw.start, rw.end, rw.error)
+                out.wrapped.remove(name)
+                continue
+            }
+            out.order.add(name)
+            twin.append(tree.text.__slice(pos, tree.ends[f]))
+            let made = twin.build()
+            let from = base.byteCount + twinsLength + 2
+            twins.append("\n\n")
+            twins.append(made)
+            twins.append("\n")
+            twinsLength += made.byteCount + 3
+            var mySpans = out.spans[fi]
+            mySpans.add(DTwinSpan(from, base.byteCount + twinsLength, nameStart, nameEnd))
+            out.spans[fi] = mySpans
+        }
+        let whole = base + twins.build()
+        let full = parse(whole)
+        var newFiles = out.files
+        newFiles[fi] = if full.errors.count == 0 then full else parseSnippet(whole)
+        out.files = newFiles
+        fi += 1
+    }
+    return out
+}

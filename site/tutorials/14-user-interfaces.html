@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>User interfaces with Dovy-UI · Dovy tutorials</title>
-<meta name="description" content="Level 14 · Advanced. One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.">
+<meta name="description" content="Level 14 · Advanced. Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.">
 <link rel="canonical" href="https://dovy.cc/tutorials/14-user-interfaces.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/tutorials/14-user-interfaces.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,17 +12,22 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="User interfaces with Dovy-UI · Dovy tutorials">
-<meta property="og:description" content="Level 14 · Advanced. One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.">
+<meta property="og:description" content="Level 14 · Advanced. Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.">
 <meta property="og:url" content="https://dovy.cc/tutorials/14-user-interfaces.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@graph": [{
   "@type": "TechArticle",
   "headline": "User interfaces with Dovy-UI",
-  "description": "Level 14 · Advanced. One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.",
+  "description": "Level 14 · Advanced. Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.",
   "url": "https://dovy.cc/tutorials/14-user-interfaces.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -56,7 +61,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -91,6 +96,8 @@
 <li><a href="12-multithreading.html">Multithreading</a></li>
 <li><a href="13-artificial-intelligence.html">Artificial intelligence</a></li>
 <li><a href="14-user-interfaces.html" aria-current="page">User interfaces with Dovy-UI</a></li>
+<li><a href="15-calling-go.html">Calling Go</a></li>
+<li><a href="16-scripting-and-web-pages.html">Scripting and web pages</a></li>
 </ul>
 </details>
 </aside>
@@ -98,74 +105,153 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Tutorials</a></p>
 <h1>User interfaces with Dovy-UI</h1>
-<p class="hero-lead"><strong>Level 14 · Advanced.</strong> One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.</p>
+<p class="hero-lead"><strong>Level 14 · Advanced.</strong> Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.</p>
 </header>
-<div class="note"><strong>Under development.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30</a>) and scheduled for Phase 5 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet. The page will become a series of tutorials, one per kind of device, as the toolkit lands.</div>
-<p>Dovy-UI is the <code>ui</code> package. It lays out and draws the interface itself, on the GPU (Metal, Direct3D 12, Vulkan, WebGPU), so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input, the clipboard, menus, accessibility, dark mode and text size.</p>
+<p>Dovy-UI is the <code>ui</code> package (<a href="../spec/30-user-interfaces.html">chapter 30</a>). It lays out and draws the interface itself, with its own fonts and design system, so an application looks and behaves the same everywhere, while text input, the clipboard, the keyboard and the screen's scale come from the system. The shells for Linux (X11) and Windows run today; macOS, the web, iOS and Android are next. Everything on this page runs: the documentation's tests build it and run its tests.</p>
+<h2 id="a-project-that-uses-dovy-ui">A project that uses Dovy-UI</h2>
+<p>Until the package registry carries it, Dovy-UI comes from the Dovy repository. Clone it next to your project:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy
+dovy new hotel</code></pre></div>
+<p>and name the <code>ui</code> package in the project's <code>dovy.toml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/dovy.toml</em></div><pre><code class="sh">[package]
+name = "hotel"
+version = "0.1.0"
+edition = "2027"
+
+[dependencies]
+ui = { path = "../dovy/ui/core" }</code></pre></div>
 <h2 id="a-component">A component</h2>
 <p>A component is a function marked <code>@View</code>. It describes what to show, and Dovy-UI calls it again when the state it read changes.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/main.dovy</em></div><pre><code class="dovy">import ui.*
+import fs
 
 @View
 fun Counter(start: Int = 0) {
     let count = state(start)
     Row(gap = 8.dp, align = Align.Center) {
         Button("−", enabled = count.value &gt; 0) { count.value -= 1 }
-        Text("${count.value}", style = Type.title)
+        Text("${count.value}", style = Type.Title)
         Button("+") { count.value += 1 }
     }
 }
 
-fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
+test "the counter counts, and never below zero" {
+    let screen = render(width = 240, height = 80) { Counter() }
+    expect(screen.find(byLabel("−"))).toBeDisabled()
+    screen.find(byLabel("+")).click()
+    screen.find(byLabel("+")).click()
+    expect(screen.find(byText("2"))).toFindOne()
+    screen.find(byLabel("−")).click()
+    expect(screen.find(byText("1"))).toFindOne()
+    expect(screen.find(byType&lt;Counter&gt;())).toFindOne()
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let screen = render(width = 240, height = 80) { Counter(start = 3) }
+    fs.writeBytes("counter.png", screen.image().png())?
+    print("wrote counter.png")
+    return Ok(())
+}</code></pre></div>
 <ul>
-<li><code>state(start)</code> keeps a value at this place in the interface; changing <code>count.value</code> redraws only what reads it. There is no virtual tree to diff.</li>
-<li><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code> and <code>Split</code> lay components out, much as flexbox and CSS grid do.</li>
-<li>Lengths are in <code>dp</code>, independent of the screen's density, and text sizes in <code>sp</code>, which follow the user's text size setting.</li>
+<li><code>state(start)</code> keeps a value at this place in the interface; changing <code>count.value</code> runs again only the components that read it. There is no virtual tree to diff.</li>
+<li><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code> and <code>Split</code> lay components out, as flexbox and CSS grid do. Lengths are in <code>dp</code>, independent of the screen's density.</li>
+<li><code>render { }</code> builds the interface without a window, at the size given. The test finds elements as a user would, by their label or text, and acts on them; <code>byType&lt;Counter&gt;()</code> finds a component by its name, checked by the compiler, since every <code>@View</code> function is also a type.</li>
 </ul>
-<h2 id="every-device-responsive-layout">Every device: responsive layout</h2>
-<p>A layout adapts to the space its component is given, not to the screen, so the same component works full-screen on a phone, in a side panel or in a split view. <code>Adaptive</code> chooses a layout by size class: <code>Compact</code> (under 600 dp), <code>Medium</code> (600 to 840) or <code>Expanded</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@View
-fun Mail(model: Inbox) = Adaptive { size -&gt;
-    match size.width {
-        SizeClass.Compact  -&gt; Stack { MessageList(model) }        // phone: one pane
-        SizeClass.Medium   -&gt; Row {                               // tablet: a navigation rail
-            NavRail()
-            MessageList(model)
+<div class="code-card"><div class="code-out"><span class="prompt">hotel $ dovy test</span>
+test result: ok. 1 passed, 0 failed; 0.01 s</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">hotel $ dovy run</span>
+wrote counter.png</div></div>
+<p><code>main</code> draws the counter into an image, the same pixels on every system. A test compares such images with <code>expect(screen).toMatchGolden("counter.png")</code>; <code>dovy test --update-goldens</code> writes them.</p>
+<h2 id="a-form">A form</h2>
+<p>The standard components cover what applications need: text fields, selects, date pickers, switches, chips, menus, tables, navigation rails, dialogs, tooltips and toasts. Each carries its role and label for screen readers and answers the keys of its platform.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/booking.dovy</em></div><pre><code class="dovy">import ui.*
+import time.{Date}
+
+internal value Booking(name: String, room: Int, arrival: Date?, breakfast: Bool) {}
+
+internal const ROOMS: List&lt;String&gt; = ["Single", "Double", "Suite"]
+
+@View
+internal fun BookingForm(onBook: (Booking) -&gt; Unit) {
+    let name = state("")
+    let room = state(0)
+    let arrival = state&lt;Date?&gt;(null)
+    let breakfast = state(false)
+    Card(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+        Text("Book a room", style = Type.Title)
+        TextField(name, label = "Name", modifier = Modifier.fillWidth())
+        Row(gap = 8.dp) {
+            Select(room, ROOMS, label = "Room")
+            DatePicker(arrival, label = "Arrival")
         }
-        SizeClass.Expanded -&gt; Row {                               // desktop: three panes
-            NavDrawer()
-            MessageList(model)
-            Reader(model)
+        Switch(breakfast, label = "Breakfast")
+        Button("Book", enabled = not name.value.isEmpty and arrival.value != null) {
+            onBook(Booking(name.peek(), room.peek(), arrival.peek(), breakfast.peek()))
         }
     }
 }</code></pre></div>
-<p>The standard components adapt by themselves too: navigation shows as a bottom bar, a rail or a drawer; dialogs become full-screen sheets on narrow screens; touch targets grow to 48 dp under touch; right-to-left languages mirror the layout.</p>
-<h2 id="building-for-each-device">Building for each device</h2>
-<div class="table"><table>
-<tr><th>Device</th><th>Target</th><th>How it draws</th></tr>
-<tr><td>macOS, Windows, Linux</td><td>the native targets (<code>dovy build</code>)</td><td>Metal, Direct3D 12, Vulkan</td></tr>
-<tr><td>The web</td><td><code>dovy build --target wasm32-web</code></td><td>WebGPU in a canvas, with a hidden HTML layer for screen readers, find and text input; <code>--prerender</code> writes the first frame as HTML for search engines</td></tr>
-<tr><td>iOS</td><td>the iOS application target</td><td>Metal</td></tr>
-<tr><td>Android</td><td>the Gradle plugin, from Android Studio</td><td>Vulkan</td></tr>
-</table></div>
-<h2 id="work-in-the-background">Work in the background</h2>
-<p>Components run on the platform's UI thread. Other fibers load and save data and change what the interface shows through a <code>shared class</code> model or a channel, and the compiler's shareability checks make a race with the interface a compile error. <code>task { }</code> inside a component starts a fiber that is cancelled when the component leaves the screen, so a closed screen stops what it started.</p>
-<h2 id="tools">Tools</h2>
-<p>Live reload swaps changed components into the running application and keeps its state; <code>@Preview</code> shows a component in the IDE at several sizes, themes and text sizes side by side; and <code>ui.test</code> drives components headlessly in <code>dovy test</code>, with golden images that are the same pixels on every platform and accessibility checks on labels, contrast and target sizes.</p>
+<p><code>TextField</code>, <code>Select</code>, <code>DatePicker</code> and <code>Switch</code> are bound two ways to their state: what the user does writes it, and what the program writes shows. <code>peek()</code> reads a state without making the component depend on it, as an action does.</p>
+<p>The test drives the form with the pointer and the keys. Its clock and time zone are the test's own, so the calendar opens on the same day on every machine:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/booking_test.dovy</em></div><pre><code class="dovy">import ui.*
+import time.{Date}
+
+test "a booking needs a name and a day" {
+    // Today is 1 January 2026 at noon, in UTC.
+    test.clock.advance(12h)
+    test.env.set("TZ", "UTC")
+    var booked: List&lt;Booking&gt; = []
+    let screen = render(width = 440, height = 560) {
+        BookingForm { booked.add(it) }
+    }
+    expect(screen.find(byLabel("Book"))).toBeDisabled()
+    screen.find(byLabel("Name")).type("Ada")
+    screen.find(byLabel("Room")).click()
+    screen.find(byLabel("Suite")).click()
+    screen.find(byLabel("Arrival")).click()
+    expect(screen.find(byText("January 2026"))).toFindOne()
+    screen.press(Key.PageDown)
+    screen.press(Key.Enter)
+    expect(screen.find(byLabel("Arrival"))).toHaveText("Feb 1, 2026")
+    screen.find(byLabel("Breakfast")).click()
+    screen.find(byLabel("Book")).click()
+    assert(booked == [Booking("Ada", 2, Date(2026, 2, 1), true)])
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">hotel $ dovy test</span>
+test result: ok. 2 passed, 0 failed; 0.01 s</div></div>
+<p>In the calendar the arrows move by a day and a week, Page Up and Page Down by a month, Enter chooses and Escape closes; every day is named by its full date, so <code>byLabel("Sunday, February 1, 2026")</code> finds it too.</p>
+<h2 id="in-a-window">In a window</h2>
+<p>A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to <code>dovy.toml</code>, <code>uishell = { path = "../dovy/ui/shell-linux" }</code> on Linux or <code>uishell = { path = "../dovy/ui/shell-windows" }</code> on Windows; both are the package <code>uishell</code>, with the same API. Then <code>main</code> opens the form:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">// hotel/src/main.dovy
+import ui.*
+import uishell
+
+fun main(): Result&lt;Unit&gt; {
+    uishell.run("Hotel", width = 440, height = 330) {
+        BookingForm { print("booked $it") }
+    }?
+    return Ok(())
+}</code></pre></div>
+<p><code>dovy run</code> opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do (<code>ui/shell-linux/src/shell_test.dovy</code>).</p>
+<h2 id="where-next">Where next</h2>
+<ul>
+<li>The Dovy-UI guides, from components and state to focus, layout, styling and testing: <a href="../dovy-ui/index.html">ui/docs</a>.</li>
+<li>A complete application, a task board with a menu, a table, avatars and tooltips: <a href="https://github.com/nassimus26/dovy/blob/main/ui/examples/tasks/README.md">ui/examples/tasks</a>.</li>
+<li>What is done and what is next: <a href="../dovy-ui/status.html">ui/docs/status.md</a>.</li>
+</ul>
 <p>Previous: <a href="13-artificial-intelligence.html">Artificial intelligence</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="13-artificial-intelligence.html"><small>Previous</small>Artificial intelligence</a></nav>
+<nav class="pager"><a class="prev" href="13-artificial-intelligence.html"><small>Previous</small>Artificial intelligence</a><a class="next" href="15-calling-go.html"><small>Next</small>Calling Go</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#a-project-that-uses-dovy-ui">A project that uses Dovy-UI</a></li>
 <li><a href="#a-component">A component</a></li>
-<li><a href="#every-device-responsive-layout">Every device: responsive layout</a></li>
-<li><a href="#building-for-each-device">Building for each device</a></li>
-<li><a href="#work-in-the-background">Work in the background</a></li>
-<li><a href="#tools">Tools</a></li>
+<li><a href="#a-form">A form</a></li>
+<li><a href="#in-a-window">In a window</a></li>
+<li><a href="#where-next">Where next</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
@@ -174,12 +260,12 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

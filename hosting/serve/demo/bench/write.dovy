@@ -1,0 +1,15 @@
+// Benchmark page: read, change and write a JSON file (like a guestbook).
+import page
+import fs
+import json
+
+const FILE: String = "data/bench-dovy.json"
+
+var all: List<Map<String, Int>> = []
+let text = fs.readText(FILE).ok() ?? "[]"
+for e in json.parse(text).ok() ?? [] {
+    all.add(e)
+}
+all.add(["n": all.count, "at": 0])
+_ = fs.writeText(FILE, json.encode(all.drop(max(0, all.count - 50))))
+print("<!doctype html><title>Write</title><p>${min(all.count, 50)} entries</p>")

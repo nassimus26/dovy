@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster.DataParallel(zero = ...)` (29.10): the run's state sharded
+// across the workers, ZeRO stages 1 to 3, on a simulated cluster of four
+// nodes. Each worker keeps the optimizer's state of its piece of the
+// model only (stage 1), frees its gradients once they are summed (stage
+// 2) and keeps its piece of the parameters only (stage 3, FSDP-style),
+// with a copy of each piece on the next worker. Adam steps every piece
+// as one flat parameter, so the sharded runs take the unsharded run's
+// steps to the bit, buffers (the running statistics of SyncBatchNorm2d,
+// which keeps a step the same however the batch is split) included.
+// A stage-3 run loses a node while the pieces step and another once
+// they have, and goes on; a checkpoint of it resumes at stage 2.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml
+import ml.{Layer, Loss, Sequential, Linear, ReLU, Conv2d, Flatten, Adam, mse}
+import ml.{WorkerResult}
+import ml.cluster.{DataParallel, Job, SyncBatchNorm2d, runJob}
+import fs
+import os
+
+fun makeNet(): any Layer = Sequential([Conv2d(1, 3, 3, seed = 1), ReLU(), SyncBatchNorm2d(3), Flatten(), Linear(48, 4, seed = 2), ReLU(), Linear(4, 1, seed = 3)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun stateOf(model: any Layer): List<Tensor<f32>> = ml.stateTensorsOf(model).map { it.1 }
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+// The largest difference between the parameters and buffers of `a` and `b`.
+fun apart(a: any Layer, b: any Layer): f32 {
+    let xs = stateOf(a)
+    let ys = stateOf(b)
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = gap(xs[i], ys[i])
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+fun sameState(a: List<(String, Tensor<f32>)>, b: List<(String, Tensor<f32>)>): Bool {
+    var ok = a.count == b.count
+    for i in 0..<a.count {
+        ok = ok and a[i].0 == b[i].0 and a[i].1.toList() == b[i].1.toList()
+    }
+    return ok
+}
+
+fun inputs(step: Int): Tensor<f32> = randn<f32>([12, 1, 6, 6], seed = 10 + step)
+
+fun targets(x: Tensor<f32>): Tensor<f32> = x.sum(3).sum(2).map({ v -> v * f32(0.1) })
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let main = sim.at(0) ?? fail("main")
+
+    // The unsharded run and one run at each stage, side by side.
+    var nets: List<any Layer> = []
+    var opts: List<Adam> = []
+    var trainers: List<DataParallel> = []
+    for stage in 0..<4 {
+        let net = makeNet()
+        let opt = Adam(net.parameters(), rate = f32(0.01))
+        nets.add(net)
+        opts.add(opt)
+        trainers.add(DataParallel(main, net, opt, zero = stage))
+    }
+    var same = true
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<5 {
+        if step == 3 {
+            for opt in opts {
+                opt.rate = f32(0.005)
+            }
+        }
+        let x = inputs(step)
+        let y = targets(x)
+        var losses: List<f32> = []
+        for t in trainers {
+            losses.add(t.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step ${step}"))
+        }
+        same = same and losses.all { it == losses[0] }
+        if step == 0 {
+            first = losses[0]
+        }
+        last = losses[0]
+    }
+    print("same losses at every stage: ${same}")
+    print("learns: ${last < first}")
+    print("pieces at stages 1, 2, 3: ${trainers[1].layout.count}, ${trainers[2].layout.count}, ${trainers[3].layout.count}")
+    let size = ml.stateTensorsOf(nets[0]).fold(0) { n, t -> n + t.1.count }
+    print("elements of parameters and buffers: ${size}")
+    for stage in 0..<4 {
+        let kept = trainers[stage].kept()
+        print("stage ${stage}, elements each node keeps: ${kept}")
+    }
+    for t in trainers {
+        t.pull().ok() ?? fail("pull")
+    }
+    var bitwise = true
+    var optimizerSame = true
+    for stage in 1..<4 {
+        bitwise = bitwise and apart(nets[stage], nets[0]) == f32(0)
+        optimizerSame = optimizerSame and sameState(opts[stage].stateTensors(), opts[0].stateTensors())
+    }
+    print("same parameters and buffers, to the bit: ${bitwise}")
+    print("same optimizer state: ${optimizerSame}")
+
+    // Stage 3 losing nodes: one while the pieces step, one after.
+    let lossy = trainers[3]
+    lossy.onPhase = { phase, step ->
+        if phase == "apply" and step == 6 {
+            sim.crash(2)
+        }
+        if phase == "settle" and step == 7 {
+            sim.crash(3)
+        }
+    }
+    var close = true
+    var retried: List<Int> = []
+    var counts: List<Int> = []
+    for step in 5..<11 {
+        if step == 9 {
+            sim.restart(2).ok() ?? fail("restart")
+            sim.restart(3).ok() ?? fail("restart")
+            waitFor(sim, 4)
+        }
+        let x = inputs(step)
+        let y = targets(x)
+        let a = trainers[0].step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step ${step}")
+        let b = lossy.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("lossy step ${step}")
+        close = close and a - b < f32(0.0001) and b - a < f32(0.0001)
+        retried.add(if lossy.lastRetried > 0 { 1 } else { 0 })
+        counts.add(lossy.lastWorkers.count)
+    }
+    print("losing nodes, same losses: ${close}")
+    print("steps taken again: ${retried}")
+    print("workers by step: ${counts}")
+    trainers[0].pull().ok() ?? fail("pull")
+    lossy.pull().ok() ?? fail("pull")
+    print("same parameters after losing nodes: ${apart(nets[3], nets[0]) < f32(0.0001)}")
+
+    // A checkpoint of the stage-3 run, resumed at stage 2.
+    let path = "${os.tempDir()}/zero-checkpoint.safetensors"
+    lossy.save(path).ok() ?? fail("save")
+    let again = makeNet()
+    let againOpt = Adam(again.parameters(), rate = f32(0.005))
+    let resumed = DataParallel(main, again, againOpt, zero = 2)
+    resumed.resume(path).ok() ?? fail("resume")
+    var resumedSame = true
+    for step in 11..<14 {
+        let x = inputs(step)
+        let y = targets(x)
+        let a = lossy.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step ${step}")
+        let b = resumed.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("resumed step ${step}")
+        resumedSame = resumedSame and a == b
+    }
+    lossy.pull().ok() ?? fail("pull")
+    resumed.pull().ok() ?? fail("pull")
+    print("resumed at stage 2, same steps: ${resumedSame}, ${apart(again, nets[3]) == f32(0)}")
+    print("steps: ${resumed.steps}")
+    for t in trainers {
+        t.release()
+    }
+    resumed.release()
+    fs.remove(path).ok()
+    print("pieces after release: ${lossy.layout.count}")
+    sim.close()
+}

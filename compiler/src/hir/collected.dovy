@@ -680,10 +680,15 @@ pub class Collected(c: Collector) {
         return if at < 0 then at else at + c.program.adts[adt].name.byteCount
     }
 
-    // Where what asked for the type `adt` is written: its own name, or
-    // for a `@Builder` type the name of the type it builds (where that
-    // name ends, with `end`); -1 when unknown.
+    // Where what asked for the type `adt` is written: its own name, for
+    // a `@Builder` type the name of the type it builds, and for a view's
+    // handle type the name of its `@View` function (where that name
+    // ends, with `end`); -1 when unknown.
     pub fun askedAt(adt: Int, end: Bool): Int {
+        let view = c.viewAts[adt]
+        if view != null {
+            return if end then (c.viewEnds[adt] ?? view) else view
+        }
         var of = adt
         for b in c.builders {
             if b.builder == adt {
@@ -1034,6 +1039,11 @@ pub class Collected(c: Collector) {
     // Whether the body being checked is one the compiler wrote.
     pub var inGenerated = false
 
+    // Whether the body being checked was written by the compiler, or made
+    // for code it wrote: style lints such as large tuples are not the
+    // program's.
+    pub var inGeneratedCode = false
+
     // Whether the body being checked is a `test` block.
     pub var inTestBody = false
 
@@ -1211,6 +1221,18 @@ pub class Collected(c: Collector) {
     // The package of `file`, by its number.
     pub fun pkgOf(file: Int): Int = c.pkgs.pkgOf(file)
 
+    // Whether `file` is the runner `dovy test` generates.
+    pub fun isRunner(file: Int): Bool = c.layout.runner >= 0 and file == c.layout.runner
+
+    // The files of the annotations' `apply` blocks (13.6, 13.9).
+    pub fun applyFiles(): List<Int> {
+        var out: List<Int> = []
+        for a in c.applies {
+            out.add(a.file)
+        }
+        return out
+    }
+
     // The package `adt` is declared in.
     pub fun adtPkg(adt: Int): Int = c.pkgs.pkgOf(fileOfAdt(adt))
 
@@ -1237,7 +1259,11 @@ pub class Collected(c: Collector) {
     }
 
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
-    pub fun lintTuple(file: Int, start: Int, end: Int, n: Int): Unit = c.lintTuple(file, start, end, n)
+    pub fun lintTuple(file: Int, start: Int, end: Int, n: Int) {
+        if not inGeneratedCode {
+            c.lintTuple(file, start, end, n)
+        }
+    }
 
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.
@@ -1265,6 +1291,36 @@ pub class Collected(c: Collector) {
         let index = if field >= 0 then field else if variant >= 0 then variant else 0
         for u in c.program.annotations {
             if u.on == on and u.id == adt and u.ann == ann and (on == ON_ADT or u.index == index) {
+                return u.args
+            }
+        }
+        return null
+    }
+
+    // Whether `f` is made from the block of an `apply` that checks a type
+    // (13.9); the function computing the argument `name` of the use of
+    // such a check on `adt`, or -1.
+    pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
+    pub fun checkArg(template: Int, adt: Int, name: String): Int {
+        let found = c.checkArgs["$template:$adt"] ?? return -1
+        var i = 0
+        while i < found.names.count {
+            if found.names[i] == name {
+                return if i < found.funcs.count then found.funcs[i] else -1
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // The arguments of the annotation `ann` written on a declaration:
+    // `on` is one of the `ON_` constants, `id` the function, type or trait
+    // it is on, and `index` the field, variant or parameter; null when the
+    // declaration does not have it.
+    pub fun annotationArgsOn(on: Int, id: Int, index: Int, ann: Int): List<Int>? {
+        let whole = on == ON_ADT or on == ON_FUNC or on == ON_TRAIT
+        for u in c.program.annotations {
+            if u.on == on and u.id == id and u.ann == ann and (whole or u.index == index) {
                 return u.args
             }
         }
@@ -1478,7 +1534,7 @@ pub class Collected(c: Collector) {
             while k < c.pkgs.imports.count {
                 let i = c.pkgs.imports[k]
                 k += 1
-                if i.file != file or i.public or c.pkgs.used.contains(k - 1) {
+                if i.file != file or i.public or c.pkgs.used.contains(k - 1) or i.bind == GPU_ALIAS {
                     continue
                 }
                 // Calls of these name a `@Differentiable` function and were

@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# XGBoost through its C API (roadmap 5.4, the data science libraries): a
+# model trained or loaded here runs in a Dovy binary with no Python.
+[package]
+name = "xgboost"
+version = "0.1.0"
+description = "Typed XGBoost bindings: training, early stopping, predictions and importances"
+keywords = ["ml", "xgboost", "gradient-boosting"]
+license = "MIT OR Apache-2.0"
+
+[c-dependencies]
+xgboost = { system = "xgboost", install = { brew = "xgboost", apt = "libxgboost-dev", dnf = "xgboost-devel" } }

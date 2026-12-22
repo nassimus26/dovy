@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `List<Tensor>` parameter of a @Differentiable function (27.8): its
+// gradient is a list of the same length, whether the function loops over
+// it, reads it by index or passes it whole to another such function.
+
+import tensor.{Tensor, tensor}
+
+// The weights of a chain of layers as one list.
+@Differentiable
+fun chain(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 {
+    var h = x
+    for w in ws {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+@Differentiable
+fun pair(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 = (x @ ws[0]).sum().item() * (x @ ws[1]).mean().item()
+
+@Differentiable
+fun outer(ws: List<Tensor<f64>>, x: Tensor<f64>, s: f64): f64 = chain(ws, x) * s + pair(ws, x)
+
+@Differentiable
+fun indexed(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 {
+    var t = 0.0
+    for i in 0..<ws.count {
+        t = t + (x @ ws[i]).sum().item()
+    }
+    return t
+}
+
+fun numeric(f: (List<Tensor<f64>>) -> f64, ws: List<Tensor<f64>>, k: Int, j: Int): f64 {
+    let h = 1e-6
+    var up = ws
+    var down = ws
+    var u = ws[k].toList()
+    var d = ws[k].toList()
+    u[j] = u[j] + h
+    d[j] = d[j] - h
+    up[k] = tensor(u, ws[k].shape)
+    down[k] = tensor(d, ws[k].shape)
+    return (f(up) - f(down)) / (2.0 * h)
+}
+
+fun check(name: String, f: (List<Tensor<f64>>) -> f64, g: List<Tensor<f64>>, ws: List<Tensor<f64>>) {
+    var worst = 0.0
+    for k in 0..<ws.count {
+        let gk = g[k].toList()
+        for j in 0..<gk.count {
+            worst = max(worst, (gk[j] - numeric(f, ws, k, j)).abs())
+        }
+    }
+    print("$name: ${g.count} gradients, within 1e-6: ${worst < 0.000001}")
+}
+
+fun main() {
+    let ws = [tensor([0.1, -0.2, 0.3, 0.4], [2, 2]), tensor([0.5, 0.1, -0.3, 0.2], [2, 2]), tensor([0.2, 0.2, -0.1, 0.3], [2, 2])]
+    let x = tensor([1.0, -0.5, 0.25, 2.0], [2, 2])
+    let (g, _) = grad(chain)(ws, x)
+    check("chain", { chain(it, x) }, g, ws)
+    let (gp, _) = grad(pair)(ws, x)
+    check("pair", { pair(it, x) }, gp, ws)
+    print(gp[2].toList())
+    let (v, (go, _, gs)) = valueAndGrad(outer)(ws, x, 2.0)
+    check("outer", { outer(it, x, 2.0) }, go, ws)
+    print("${(v * 1000.0).round() / 1000.0} ${(gs * 1000.0).round() / 1000.0}")
+    let gi = grad(indexed, wrt = 0)(ws, x)
+    check("indexed", { indexed(it, x) }, gi, ws)
+}

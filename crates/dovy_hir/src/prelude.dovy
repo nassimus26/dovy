@@ -9,6 +9,10 @@ pub trait Error {
     get message: String
     get cause: any Error? = null
     get isTransient: Bool = false
+    /// The kind of error, by name, for `@Retry(on = [...])` (24.7): the
+    /// variant of a `kind` field such as `DbErrorKind.Conflict` gives
+    /// "Conflict". Empty when the error has no kinds.
+    get kindName: String = ""
 }
 
 /// Operator traits (chapter 2.14): a type gets an operator by implementing
@@ -91,6 +95,12 @@ pub trait Closeable {
     fun close()
 }
 
+/// A type whose memory is the same in C and in Dovy (chapter 25.8):
+/// numbers, `Bool`, `Char`, pointers and `@Layout(C)` values, which have
+/// it without saying so. As a bound, `T: CLayout`, it lets generic code
+/// read and write a `Ptr<T>`, as `gpu.GpuSlice<T>` does.
+pub trait CLayout {}
+
 /// A growable array (chapter 28.3). A list is a value: copies share their
 /// elements until one of them changes, so passing or storing a list costs
 /// nothing. The members whose body is `intrinsic()` are built into the
@@ -98,6 +108,17 @@ pub trait Closeable {
 pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
+
+    /// `count` elements, the one at `i` being `element(i)`, made in order:
+    /// `List.generate(4) { it * it }` is `[0, 1, 4, 9]`.
+    pub static fun generate(count: Int, element: (Int) -> T): List<T> {
+        var out = List<T>()
+        out.reserve(count)
+        for i in 0..<count {
+            out.add(element(i))
+        }
+        return out
+    }
 
     /// Appends `element`: the list's `Buildable` member, `add` by another
     /// name.
@@ -131,6 +152,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
 
     /// `list[index]`. Fails when the index is out of range.
     pub fun get(index: Int): T = intrinsic()
+
+    /// `list[index]` with nothing checked: the caller proves `0 <= index <
+    /// count`, as the inner loops of `std/tensor` do once before the loop
+    /// (10.8). Outside the range it reads whatever memory is there.
+    pub unsafe fun getUnchecked(index: Int): T = intrinsic()
 
     /// `list[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
@@ -175,6 +201,12 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// On a `List<u8>`: its CRC-32C, continuing from `seed`.
     pub fun __crc32c(seed: Int): Int = intrinsic()
 
+    /// A hint that element `index` will be read soon: its cache line is
+    /// fetched into the nearest cache. Nothing is read and nothing can
+    /// fail, whatever `index` is; where the machine has no such hint it
+    /// does nothing.
+    pub fun __prefetch(index: Int): Unit = intrinsic()
+
     /// For a list of `Int` as long as `keys`: the places of the keys in
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
     pub mut fun __orderByStrings(keys: List<String>): Unit = intrinsic()
@@ -213,6 +245,49 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         reserve(n)
         for i in 0..<n {
             add(element)
+        }
+    }
+
+    // `n` elements at the end whose values are whatever the memory held:
+    // one reservation and no store. For numbers only (`__addUnset`).
+    internal mut fun appendUnset(n: Int): Unit = intrinsic()
+
+    /// `n` numbers at the end that the caller overwrites before reading:
+    /// no fill of memory, as the tensors of `std/tensor` need for buffers
+    /// they write whole. Their values are unspecified until written; for
+    /// a type other than a number or `Bool`, `n` copies of `filler`.
+    pub mut fun __addUnset(n: Int, filler: T) {
+        if n <= 0 {
+            return
+        }
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+            appendUnset(n)
+            return
+        }
+        __addCopies(filler, n)
+    }
+
+    // The `n` elements of `from` from `start` over the elements from `at`,
+    // in one copy of memory. For numbers only, in range (`__setRun`).
+    internal mut fun copyRunRaw(at: Int, from: List<T>, start: Int, n: Int): Unit = intrinsic()
+
+    /// The elements `at..<at + n` replaced by those of `from` from
+    /// `start`, in order: one copy of memory for numbers and `Bool`, as
+    /// the tensors of `std/tensor` need to put parts together. Fails
+    /// unless all of them exist on both sides.
+    pub mut fun __setRun(at: Int, from: List<T>, start: Int, n: Int) {
+        if n <= 0 {
+            return
+        }
+        if at < 0 or start < 0 or at + n > count or start + n > from.count {
+            fail("__setRun: elements ${at}..<${at + n} of ${count} from ${start}..<${start + n} of ${from.count}")
+        }
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+            copyRunRaw(at, from, start, n)
+            return
+        }
+        for i in 0..<n {
+            set(at + i, from.get(start + i))
         }
     }
 
@@ -1219,6 +1294,9 @@ pub fun Map<K, V>.collect<K: Hash, V, C: Buildable<(K, V)>>(into: C): C {
 
 pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSortOrd(self)
 
+/// The distinct elements, in the order they first appear: `Set.of(xs)`.
+pub fun List<T>.toSet<T: Hash>(): Set<T> = Set.of(self)
+
 /// A copy sorted from the largest to the smallest.
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
 
@@ -1968,6 +2046,19 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// `N` elements of `list` from `start`. Fails unless all are there.
     pub static fun load(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
+    /// `load` with nothing checked: the caller proves the `N` elements are
+    /// all in the list (10.8).
+    pub unsafe static fun loadUnchecked(list: List<T>, start: Int): Simd<T, N> = intrinsic()
+
+    /// `N` elements from the address `p` on, which need not be aligned:
+    /// nothing is checked, the caller proves the `N` elements are there
+    /// (10.8).
+    pub unsafe static fun loadPtr(p: Ptr<T>): Simd<T, N> = intrinsic()
+
+    /// The lanes written to the `N` elements from the address `p` on,
+    /// which need not be aligned: nothing is checked (10.8).
+    pub unsafe fun storePtr(p: Ptr<T>): Unit = intrinsic()
+
     /// The elements of `list` from `start` that exist, up to `N`; the
     /// lanes past its end are zero. Reads nothing beyond the list.
     pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
@@ -1986,6 +2077,12 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// Every lane converted to `U`, as `U(x)` converts one number: fails
     /// if a lane loses its value.
     pub fun convert<U>(): Simd<U, N> = intrinsic()
+
+    /// Each lane's bits read as a `U` of the same size, unchanged:
+    /// `x.bits<i32>()` gives an `f32`'s representation, and
+    /// `n.shl(23).bits<f32>()` builds a power of two from its exponent.
+    /// Fails when `U` and `T` differ in size.
+    pub fun bits<U>(): Simd<U, N> = intrinsic()
 
     pub fun add(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
@@ -2044,6 +2141,11 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     pub fun max(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
     pub fun abs(): Simd<T, N> = intrinsic()
+
+    /// The square root of each lane, correctly rounded (IEEE 754): one
+    /// vector instruction where the target has it. An integer lane's root
+    /// is its `f64` root, truncated; a negative integer lane fails.
+    pub fun sqrt(): Simd<T, N> = intrinsic()
 
     /// The sum of the lanes, added in a fixed order.
     pub fun sum(): T = intrinsic()
@@ -2594,6 +2696,9 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildabl
     /// The number of elements, in O(1).
     pub get count: Int = map.count
 
+    /// The elements in a list, in insertion order.
+    pub fun toList(): List<T> = map.keys
+
     /// Whether there are no elements.
     pub get isEmpty: Bool = map.isEmpty
 
@@ -2669,6 +2774,11 @@ fun __errorTrace(): String = intrinsic()
 pub fun printError(text: String) {
     __printError(text)
 }
+
+/// The box a field of an enum variant is stored in when its type holds
+/// the enum again (`Add(left: Expr, right: Expr)`, chapter 2.6): the
+/// compiler makes and reads it; the field keeps its declared type.
+class __Indirect<T>(let value: T)
 
 /// The argument of a `lazy` parameter (chapter 3.4): the call passes the
 /// argument's code, and the first read of the parameter runs it, once.
@@ -2959,7 +3069,7 @@ fun __secondsText(ns: Int): String {
 /// Parks the current fiber for `duration`; other fibers run meanwhile.
 /// Under a `TestClock`, it waits until the test moves the clock past it.
 pub fun sleep(duration: Duration) {
-    match __testClock.get() {
+    match __clockInPlace() {
         null -> match __clockDrift.get() {
             null -> __sleepFor(duration)
             // The node's clock counts `duration` in less true time when
@@ -3032,18 +3142,38 @@ shared class ContextIds() {
 
 lazy let __contextIds: ContextIds = ContextIds()
 
+// One context value, held by a shared object so that its count, and the
+// count of the map buffer holding it, change atomically: fibers on other
+// threads put and remove their own values in the same map, and a plain
+// buffer there would be walked by one fiber's cycle collector while
+// another changed it (chapter 10.12). The value may be a plain object of
+// the fiber that set it, counted without atomics: `clear` lets it go on
+// that fiber when its frame is forgotten, since the map keeps a removed
+// entry until a later change, made by any fiber, rebuilds it. The value
+// is the cell's only field: a constructor parameter would be one more,
+// holding the value after `clear`.
+shared class ContextCell<T>(var value: T?) {
+    internal fun read(): T? = value
+
+    internal fun clear() {
+        value = null
+    }
+}
+
 // The values of one key, by frame.
 shared class ContextValues<T>() {
-    var values: Map<Int, T> = [:]
+    var values: Map<Int, ContextCell<T>> = [:]
 
     internal fun put(frame: Int, value: T) {
-        values[frame] = value
+        values[frame] = ContextCell(value)
     }
 
-    internal fun find(frame: Int): T? = values[frame]
+    internal fun find(frame: Int): T? = values[frame]?.read()
+
+    internal fun any(): Bool = values.count > 0
 
     internal fun forget(frame: Int) {
-        let _ = values.remove(frame)
+        values.remove(frame)?.clear()
     }
 }
 
@@ -3061,8 +3191,25 @@ class ContextRestore(saved: ContextFrame?) : Closeable {
 pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
     let id: Int = __contextIds.next()
     let store: ContextValues<T> = ContextValues<T>()
+    // Values set for the rest of a test, by the frame of its fakes.
+    let perTest: ContextValues<T> = ContextValues<T>()
 
     internal fun keyNumber(): Int = id
+
+    /// Sets this key to `value` for the rest of the running test, in it and
+    /// the tasks it starts (19.7): how a package gives a test a fake of its
+    /// own, as `test.fs` does. A `with` inside the test still hides it;
+    /// null takes it away. It fails outside `dovy test`.
+    pub fun setForTest(value: T?) {
+        let frame = __testFrame() ?? fail("`setForTest` sets a context value for a test: it is for code that `dovy test` runs")
+        let values = perTest
+        if value == null {
+            values.forget(frame)
+        } else {
+            values.put(frame, value)
+            __fakesOfTest().onEnd({ values.forget(frame) })
+        }
+    }
 
     // The value set by the `with` that made frame `frame`.
     internal fun frameValue(frame: Int): T? = store.find(frame)
@@ -3090,6 +3237,12 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
             let f = cur ?? return null
             if f.keyId() == id {
                 return store.find(f.frameId())
+            }
+            if perTest.any() and f.keyId() == __testFakes.keyNumber() {
+                let v = perTest.find(f.frameId())
+                if v != null {
+                    return v
+                }
             }
             let t = travel
             if t != null {
@@ -3142,6 +3295,62 @@ shared class TravelKeys() {
 }
 
 lazy let __travelKeys: TravelKeys = TravelKeys()
+
+/// What a user-interface component publishes about itself (30.2): each
+/// `@View` function `F` declares a handle type `F`, a class implementing
+/// `ViewHandle` and `ViewType`, whose members are what the component's
+/// `expose { }` block declares. A toolkit keeps the last one each
+/// component made, and gives it back typed through `ViewType`.
+pub trait ViewHandle {}
+
+/// The handle type of a component: `T.fromHandle(h)` is `h` when it is a
+/// `T`, else null.
+pub trait ViewType {
+    static fun fromHandle(h: any ViewHandle): Self?
+}
+
+/// Where the code a component's `expose { }` block becomes leaves the
+/// handle it makes: the toolkit sets `__exposing` around the component's
+/// body and reads the box after it.
+pub class __ExposeBox(pub var handle: (any ViewHandle)? = null) {}
+
+pub lazy let __exposing: ContextKey<__ExposeBox> = ContextKey<__ExposeBox>()
+
+/// Called by the code of an `expose { }` block, with the handle it made.
+pub fun __expose(h: any ViewHandle) {
+    let box = __exposing.get() ?? return
+    box.handle = h
+}
+
+/// What a component's `modifier` parameter holds (30.2): every component
+/// takes one without declaring it, and a toolkit's modifier type
+/// implements this.
+pub trait ViewModifier {}
+
+/// What a component's `ref` parameter holds (30.2): the identity it gives
+/// the component's root, and the name of the component type it is for.
+pub trait ViewRef {
+    fun viewKey(): String
+    fun viewTypeName(): String
+}
+
+/// The `modifier`, `key` and `ref` a component was called with, read by
+/// its `@View` wrap.
+pub class __ViewArgs(pub let modifier: (any ViewModifier)?, pub let key: (any Hash)?, pub let ref: (any ViewRef)?) {}
+
+pub lazy let __viewArgs: ContextKey<__ViewArgs> = ContextKey<__ViewArgs>()
+
+/// Runs a component's wrap with the arguments it did not declare.
+pub fun __withView<R>(
+    modifier: (any ViewModifier)?,
+    key: (any Hash)?,
+    ref: (any ViewRef)?,
+    body: () -> R,
+): R = __viewArgs.with(__ViewArgs(modifier, key, ref), body)
+
+pub fun __noViewModifier(): (any ViewModifier)? = null
+pub fun __noViewKey(): (any Hash)? = null
+pub fun __noViewRef(): (any ViewRef)? = null
 
 // The context values that came with the remote task running here, by
 // name, for the keys of this node to read.
@@ -3400,7 +3609,7 @@ pub fun checkCancelled(): Unit = intrinsic()
 /// Runs `body`, cancelling it once `limit` has passed; null if it was.
 /// Under a `TestClock`, the limit is on that clock.
 pub fun timeout<T>(limit: Duration, body: () -> T): T? {
-    let clock = __testClock.get()
+    let clock = __clockInPlace()
     if clock != null {
         return __timeoutOnClock(clock, limit, body)
     }
@@ -3514,7 +3723,10 @@ fun nowNanos(): Int = intrinsic()
 /// The time on a clock that only goes forward, in nanoseconds, for the
 /// packages that measure durations and wait (`resilience`, `schedule`,
 /// `cache`, `metrics`, `trace`); the test clock's when one is set.
-pub fun __monotonicNanos(): Int = match __testClock.get() {
+pub fun __monotonicNanos(): Int = if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+
+// With context frames on the fiber: a test clock or a drifting clock may be set.
+fun __monotonicInContext(): Int = match __clockInPlace() {
     null -> match __clockDrift.get() {
         null -> nowNanos()
         d -> d.anchor + __drifted(nowNanos() - d.anchor, d.ppm)
@@ -3552,7 +3764,9 @@ pub fun __cpuNanos(): Int = intrinsic()
 
 /// `__wallNanos()`, or the test clock's when one is set: what
 /// `Instant.now()` reads.
-pub fun __clockWallNanos(): Int = match __testClock.get() {
+pub fun __clockWallNanos(): Int = if __contextGet() == null { __wallNanos() } else { __wallInContext() }
+
+fun __wallInContext(): Int = match __clockInPlace() {
     null -> __wallNanos()
     c -> c.wallBase + c.now
 }
@@ -3886,6 +4100,8 @@ pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
     /// Runs `body` with this clock in place of the real one.
     pub fun run<R>(body: () -> R): R = __testClock.with(state, body)
 
+    internal get clockState: ClockState = state
+
     /// The monotonic time, in nanoseconds.
     pub get nanos: Int = state.now
 
@@ -3993,6 +4209,472 @@ shared class ClockState(start: Int, base: Int) {
 
 lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
 
+/// The clock time is read from: a `TestClock` run around the code, or the
+/// one a test took with `test.clock`; null for the real clock.
+pub fun __clockInPlace(): ClockState? {
+    let run = __testClock.get()
+    if run != null {
+        return run
+    }
+    return __testFakes.get()?.inPlace()
+}
+
+/// The fakes of one test (19.7), made when the test first asks for each:
+/// `dovy test` gives every test a fresh set.
+pub shared class TestFakes() {
+    var clock: TestClock? = null
+    var real = false
+    var env: TestEnv? = null
+    var seeded = false
+    var cryptoToo = false
+    var randomState: u64 = u64(0)
+
+    internal fun envSet(): TestEnv? = env
+
+    var network: TestNetwork? = null
+    var http: TestHttp? = null
+    var cleanups: List<shared () -> Unit> = []
+
+    internal fun onEnd(f: shared () -> Unit) {
+        cleanups.add(f)
+    }
+
+    internal fun ended(): List<shared () -> Unit> {
+        let out = cleanups
+        cleanups = []
+        return out
+    }
+
+    internal fun networkSet(): TestNetwork? = network
+
+    internal fun networkOf(): TestNetwork {
+        let n = network
+        if n != null {
+            return n
+        }
+        let made = TestNetwork()
+        network = made
+        return made
+    }
+
+    internal fun httpSet(): TestHttp? = http
+
+    internal fun httpOf(): TestHttp {
+        let h = http
+        if h != null {
+            return h
+        }
+        let made = TestHttp()
+        http = made
+        return made
+    }
+
+    internal fun envOf(): TestEnv {
+        let e = env
+        if e != null {
+            return e
+        }
+        let made = TestEnv()
+        env = made
+        return made
+    }
+
+    internal fun seed(seed: Int, crypto: Bool) {
+        seeded = true
+        cryptoToo = crypto
+        randomState = __u64Bits(seed) ^ u64(0x6a09e667f3bcc909)
+    }
+
+    // The next number of the test's seeded sequence (SplitMix64), or null
+    // when the test took no `test.random`.
+    internal fun nextRandom(): u64? {
+        if not seeded {
+            return null
+        }
+        randomState = randomState.wrappingAdd(u64(0x9e3779b97f4a7c15))
+        var z = randomState
+        z = (z ^ (z >> u64(30))).wrappingMul(u64(0xbf58476d1ce4e5b9))
+        z = (z ^ (z >> u64(27))).wrappingMul(u64(0x94d049bb133111eb))
+        return z ^ (z >> u64(31))
+    }
+
+    internal fun randomBytes(count: Int, forCrypto: Bool): Bytes? {
+        if not seeded or (forCrypto and not cryptoToo) {
+            return null
+        }
+        var out: List<u8> = []
+        out.reserve(count)
+        var word = u64(0)
+        for i in 0..<count {
+            if i % 8 == 0 {
+                word = nextRandom() ?? u64(0)
+            }
+            out.add(u8(Int(word & u64(255))))
+            word = word >> u64(8)
+        }
+        return Bytes(out)
+    }
+
+    internal fun clockOf(): TestClock {
+        let c = clock
+        if c != null {
+            return c
+        }
+        let made = TestClock()
+        clock = made
+        real = false
+        return made
+    }
+
+    internal fun useReal() {
+        real = true
+    }
+
+    // The clock in place: the test's, once it took one, until it asks for
+    // the real one again.
+    internal fun inPlace(): ClockState? = if real then null else clock?.clockState
+}
+
+lazy let __testFakes: ContextKey<TestFakes> = ContextKey<TestFakes>()
+
+/// Runs `body` with a fresh set of fakes: what `dovy test` does around
+/// each test.
+pub fun __withTestFakes<R>(body: () -> R): R {
+    let fakes = TestFakes()
+    use _ends = TestEnd(fakes)
+    return __testFakes.with(fakes, body)
+}
+
+// Forgets what the test set with `setForTest` when it ends.
+class TestEnd(fakes: TestFakes) : Closeable {
+    pub fun close() {
+        for f in fakes.ended() {
+            f()
+        }
+    }
+}
+
+// The frame of the running test's fakes, or null outside a test.
+fun __testFrame(): Int? {
+    let key = __testFakes.keyNumber()
+    var cur = __contextGet()
+    while true {
+        let f = cur ?? return null
+        if f.keyId() == key {
+            return f.frameId()
+        }
+        cur = f.outer()
+    }
+}
+
+/// What a test drives the outside world with (chapter 19.7), written
+/// `test.clock`, `test.realClock()` and, from other packages,
+/// `test.database()` (`sql`). Each test has its own: two tests running
+/// together never share a fake.
+pub value TestKit() {
+    /// The test's clock, virtual from the first time it is asked for:
+    /// `sleep`, `timeout`, `Instant.now()` and the clocks of `cache`,
+    /// `resilience` and `schedule` follow it, and `test.clock.advance(d)`
+    /// moves it.
+    pub get clock: TestClock = __fakesOfTest().clockOf()
+
+    /// Back to the real clock for the rest of the test.
+    pub fun realClock() {
+        __fakesOfTest().useReal()
+    }
+
+    /// The test's environment variables: what `os.env` and the
+    /// configuration sources read once the test changes one.
+    pub get env: TestEnv = __fakesOfTest().envOf()
+
+    /// The test's network: outgoing connections to other machines are
+    /// refused unless `test.network.allow(...)` lets them through, and
+    /// `refuse` closes one more, loopback included.
+    pub get network: TestNetwork = __fakesOfTest().networkOf()
+
+    /// The test's HTTP: answers given with `test.http.on(method, url)`
+    /// take the place of the server for `http.send`, `get`, `post` and
+    /// `http.Client`, and `test.http.requests` lists what was sent.
+    pub get http: TestHttp = __fakesOfTest().httpOf()
+
+    /// Makes the test's randomness repeat: from here on, generators made
+    /// without a seed (`math.Random()`) and `Uuid.v4()` draw from one
+    /// sequence started by `seed`, and with `crypto = true`
+    /// `crypto.random` too. The same seed gives the same numbers.
+    pub fun random(seed: Int, crypto: Bool = false) {
+        __fakesOfTest().seed(seed, crypto)
+    }
+}
+
+/// The environment of one test (`test.env`, 19.7): variables set or
+/// removed here hide the process's own, for this test alone; the rest
+/// are read from the process until `clear()`.
+pub shared class TestEnv() {
+    var given: Map<String, String> = Map<String, String>()
+    var hidden: Map<String, Bool> = Map<String, Bool>()
+    var cleared = false
+
+    /// Sets `name` to `value` for the rest of the test.
+    pub fun set(name: String, value: String) {
+        given[name] = value
+        hidden.remove(name)
+    }
+
+    /// Makes `name` unset for the rest of the test.
+    pub fun remove(name: String) {
+        given.remove(name)
+        hidden[name] = true
+    }
+
+    /// Makes every variable the test did not set unset.
+    pub fun clear() {
+        given = Map<String, String>()
+        hidden = Map<String, Bool>()
+        cleared = true
+    }
+
+    internal fun has(name: String): Bool = cleared or given.containsKey(name) or hidden.containsKey(name)
+
+    internal fun read(name: String): String? = given.get(name)
+
+    internal fun isCleared(): Bool = cleared
+
+    // What a child process must be told: each name set, and each removed
+    // as null.
+    internal fun changes(): Map<String, String?> {
+        var out: Map<String, String?> = [:]
+        for (name, value) in given {
+            out[name] = value
+        }
+        for (name, _) in hidden {
+            out[name] = null
+        }
+        return out
+    }
+}
+
+/// The environment changes a program started by `os.run` or `os.start`
+/// gets: the running test's `test.env`, then `env` on top.
+pub fun __childEnv(env: Map<String, String?>): Map<String, String?> {
+    let faked = __testFakes.get()?.envSet()
+    if faked == null {
+        return env
+    }
+    var out = faked.changes()
+    for (name, value) in env {
+        out[name] = value
+    }
+    return out
+}
+
+/// Whether a started program begins with an empty environment: asked
+/// for, or the running test's `test.env.clear()`.
+pub fun __childEnvCleared(clearEnv: Bool): Bool = clearEnv or (__testFakes.get()?.envSet()?.isCleared() ?? false)
+
+/// Where a test may connect (`test.network`, 19.7). By default the
+/// test's own machine (loopback addresses, `localhost`, Unix sockets) and
+/// nothing else, so a test never reaches a production service by
+/// accident.
+pub shared class TestNetwork() {
+    var allowed: List<String> = []
+    var refused: List<String> = []
+
+    /// Lets connections to `target` through: `"host:port"`, `"host"` for
+    /// any port, or `"*"` for every machine.
+    pub fun allow(target: String) {
+        allowed.add(target)
+        refused = refused.filter { it != target }
+    }
+
+    /// Refuses connections to `target` (as for `allow`), the test's own
+    /// machine included: for testing what happens when a service is down.
+    pub fun refuse(target: String) {
+        refused.add(target)
+        allowed = allowed.filter { it != target }
+    }
+
+    internal fun verdict(host: String, port: Int): Bool {
+        for t in refused {
+            if __targetMatches(t, host, port) {
+                return false
+            }
+        }
+        if __isLoopback(host) {
+            return true
+        }
+        for t in allowed {
+            if __targetMatches(t, host, port) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+fun __targetMatches(target: String, host: String, port: Int): Bool {
+    if target == "*" {
+        return true
+    }
+    let h = if host.contains(":") and not host.startsWith("[") { "[$host]" } else { host }
+    return target == host or target == h or target == "$h:$port" or target == "*:$port"
+}
+
+/// Whether `host` names the machine the program runs on.
+pub fun __isLoopback(host: String): Bool {
+    let h = if host.startsWith("[") and host.endsWith("]") { host.drop(1).take(host.charCount() - 2) } else { host }
+    return h == "localhost" or h.endsWith(".localhost") or h.startsWith("127.") or h == "::1" or h == "0.0.0.0" or h == "::" or h == ""
+}
+
+/// Null when a connection to `host` and `port` may go out, else why not:
+/// the running test's `test.network` refuses it. Outside a test,
+/// everything may go out. `port` is -1 for a name being resolved.
+pub fun __networkRefusal(host: String, port: Int): String? {
+    let fakes = __testFakes.get()
+    if fakes == null {
+        return null
+    }
+    let net = fakes.networkSet()
+    let ok = if net != null { net.verdict(host, port) } else { __isLoopback(host) }
+    if ok {
+        return null
+    }
+    let shown = if port < 0 { host } else if host.contains(":") { "[$host]:$port" } else { "$host:$port" }
+    return "$shown, refused in a test (`test.network.allow(\"${if port < 0 { host } else { shown }}\")` lets it through)"
+}
+
+/// One answer of `test.http`: what a request matching `method` and `url`
+/// gets back.
+pub shared class TestHttpRule(internal method: String, internal url: String) {
+    var answerStatus = 200
+    var answerHeaders: List<(String, String)> = []
+    var answerBody = Bytes.empty()
+    var failure: String? = null
+    var used = 0
+
+    /// Answer with `status` and `body` (text), and these headers.
+    pub fun returns(status: Int, body: String = "", headers: Map<String, String> = [:]) {
+        returnsBytes(status, body.bytes(), headers)
+    }
+
+    /// Answer with `status` and `body`, and these headers.
+    pub fun returnsBytes(status: Int, body: Bytes, headers: Map<String, String> = [:]) {
+        answerStatus = status
+        answerBody = body
+        var hs: List<(String, String)> = []
+        for (name, value) in headers {
+            hs.add((name, value))
+        }
+        answerHeaders = hs
+        failure = null
+    }
+
+    /// Fail the request as the network would, with `message`.
+    pub fun fails(message: String = "connection reset") {
+        failure = message
+    }
+
+    /// How many requests it answered.
+    pub get calls: Int = used
+
+    internal fun matches(m: String, u: String): Bool {
+        if method != "*" and method.upper() != m.upper() {
+            return false
+        }
+        if url.endsWith("*") {
+            return u.startsWith(url.take(url.charCount() - 1))
+        }
+        return u == url
+    }
+
+    internal fun answer(): TestHttpAnswer {
+        used += 1
+        return TestHttpAnswer(answerStatus, answerHeaders, answerBody, failure)
+    }
+}
+
+/// What a faked request gets back, for the `http` package.
+pub value TestHttpAnswer(pub status: Int, pub headers: List<(String, String)>, pub body: Bytes, pub failure: String?)
+
+/// A request a test sent through `test.http`.
+pub value TestHttpRequest(pub method: String, pub url: String, pub headers: List<(String, String)>, pub body: Bytes) {
+    /// The body as text.
+    pub get text: String = body.decodeUtf8() ?? ""
+}
+
+/// The HTTP of one test (`test.http`, 19.7): requests that a rule
+/// matches are answered here and never reach the network; the others go
+/// out under `test.network`'s rules.
+pub shared class TestHttp() {
+    var rules: List<TestHttpRule> = []
+    var sent: List<TestHttpRequest> = []
+
+    /// The rule for `method` (`"GET"`, ..., or `"*"`) and `url` (exact,
+    /// or a prefix ending in `*`); the last rule that matches answers.
+    pub fun on(method: String, url: String): TestHttpRule {
+        let rule = TestHttpRule(method, url)
+        rules.add(rule)
+        return rule
+    }
+
+    /// Every request a rule answered, in order.
+    pub get requests: List<TestHttpRequest> = sent
+
+    internal fun answer(method: String, url: String, headers: List<(String, String)>, body: Bytes): TestHttpAnswer? {
+        var i = rules.count - 1
+        while i >= 0 {
+            let rule = rules[i]
+            if rule.matches(method, url) {
+                sent.add(TestHttpRequest(method.upper(), url, headers, body))
+                return rule.answer()
+            }
+            i -= 1
+        }
+        return null
+    }
+}
+
+/// The running test's answer to a request, or null when no `test.http`
+/// rule matches it (or no test runs).
+pub fun __httpOfTest(method: String, url: String, headers: List<(String, String)>, body: Bytes): TestHttpAnswer? =
+    __testFakes.get()?.httpSet()?.answer(method, url, headers, body)
+
+/// The environment variable `name` (`os.env`), as the test running sees
+/// it under `test.env`, or the process's own.
+pub fun __envVar(name: String): String? {
+    let fakes = __testFakes.get()
+    if fakes != null {
+        let env = fakes.envSet()
+        if env != null and env.has(name) {
+            return env.read(name)
+        }
+    }
+    let v = __fs(21, name, "")
+    return if __fsStatus() == 0 { v } else { null }
+}
+
+/// The 64 bits of `x`, two's complement, as a `u64`.
+pub fun __u64Bits(x: Int): u64 = if x >= 0 { u64(x) } else { u64((x + 0x7fffffffffffffff) + 1) | (u64(1) << u64(63)) }
+
+/// The `Int` whose two's complement bits are `v`.
+pub fun __intBits(v: u64): Int = if v < (u64(1) << u64(63)) { Int(v) } else { Int(v & u64(0x7fffffffffffffff)) - 0x7fffffffffffffff - 1 }
+
+/// A seed from the test's `test.random`, or null: what an unseeded
+/// generator starts from in a test that asked for repeatable numbers.
+pub fun __seedOfTest(): Int? {
+    let n = __testFakes.get()?.nextRandom()
+    return if n == null { null } else { __intBits(n) }
+}
+
+/// `count` bytes from the test's `test.random`, or null; `crypto` for
+/// `crypto.random`, which follows it only when the test asked.
+pub fun __randomOfTest(count: Int, crypto: Bool): Bytes? = __testFakes.get()?.randomBytes(count, crypto)
+
+/// The fakes of the test running, or a failure outside a test.
+pub fun __fakesOfTest(): TestFakes = __testFakes.get() ?? fail("`test` drives the fakes of a test: it is for code that `dovy test` runs")
+
+/// The fakes of the test running (chapter 19.7).
+pub lazy let test: TestKit = TestKit()
+
 /// A file operation for the `fs` package (17.2): `op` names it, `a` is a
 /// path, `b` a second path or the text to write. The text result is
 /// returned and the status kept for `__fsStatus`.
@@ -4001,7 +4683,7 @@ pub fun __fs(op: Int, a: String, b: String): String = intrinsic()
 /// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
 pub fun __fsStatus(): Int = intrinsic()
 
-pub shared class Channel<T>(capacity: Int = 0) {
+pub shared class Channel<T>(pub let capacity: Int = 0) {
     var items: List<T> = []
     // Items before `head` have been received.
     var head = 0
@@ -4228,6 +4910,8 @@ unsafe fun __f64Pow(x: f64, y: f64): f64
 unsafe fun __f64Atan2(x: f64, y: f64): f64
 @Foreign("hypot")
 unsafe fun __f64Hypot(x: f64, y: f64): f64
+@Foreign("fabsf")
+unsafe fun __f32Abs(x: f32): f32
 @Foreign("expf")
 unsafe fun __f32Exp(x: f32): f32
 @Foreign("exp2f")
@@ -4884,7 +5568,7 @@ extend f32 {
 
     /// The absolute value; a NaN stays NaN.
     // Through `f64`, exactly: Windows' C library has no `fabsf` to link.
-    pub fun abs(): f32 = f32(unsafe { __f64Abs(f64(self)) })
+    pub fun abs(): f32 = unsafe { __f32Abs(self) }
 
     /// `self ** exponent`: this number raised to a power.
     pub fun pow(exponent: f32): f32 = unsafe { __f32Pow(self, exponent) }
@@ -5119,6 +5803,10 @@ pub(read) value Ptr<T>() {
     pub unsafe fun offset(count: Int): Ptr<T> = intrinsic()
     /// The same address, read as holding a `U`.
     pub unsafe fun cast<U>(): Ptr<U> = intrinsic()
+    /// A hint that the bytes at the address will be read soon: the cache
+    /// line holding them is fetched ahead where the processor can, and
+    /// nothing happens elsewhere. Never fails, even on an invalid address.
+    pub unsafe fun prefetch(): Unit = intrinsic()
     pub get address: Int = intrinsic()
     pub fun show(): String = "Ptr(0x${__hex(address)})"
 }
@@ -5187,6 +5875,13 @@ pub annotation Hidden on Field, Parameter
 /// built (13.2). User interfaces use it to give each call its identity
 /// (30.2).
 pub annotation CallSite on Parameter
+
+/// A `String` parameter, with a default, that a call leaving it out fills
+/// with the qualified name of the function its previous argument names,
+/// as a wrapping annotation sees it (`target.qualifiedName`, 13.6):
+/// `cache.invalidate(exchangeRate)` finds the cache `@Cached` made for
+/// `exchangeRate`. That argument must name a top-level function (13.2).
+pub annotation FunctionName on Parameter
 
 /// What a wrapping annotation (chapter 13.6) knows of the function it
 /// wraps, when the program runs: `target.name` inside `target.wrap { }`.
@@ -5309,7 +6004,7 @@ pub value Feature() {
 }
 
 pub value Target() {
-    /// `linux`, `macos`, `windows`, `wasi` or `web`.
+    /// `linux`, `macos`, `ios`, `android`, `windows`, `wasi` or `web`.
     pub static fun os(): String = intrinsic()
 
     /// `x64`, `arm64` or `wasm32`.
@@ -5579,8 +6274,11 @@ pub value ReplicatedTable(pub subscription: String, pub table: String, pub maxLa
 
 /// A type whose fields are the columns of a publication of this database
 /// (24.6), the rows of `query`, or of the type's `@Table` when there is
-/// no query.
-pub annotation Published(name: String, version: Int = 1, query: String = "") on Type
+/// no query. `to` names the databases that may copy it, each listed in
+/// the owner's configuration (`[subscribers.<name>]`, with the password
+/// it authenticates with); a database left out cannot subscribe, and one
+/// removed is cut off at its next batch.
+pub annotation Published(name: String, version: Int = 1, query: String = "", to: List<String> = []) on Type
 
 /// A field of a `@Replicated` row type computed from the publication's
 /// columns, in SQL: `@Computed("lower(email)")`.
@@ -5653,6 +6351,10 @@ pub annotation Encrypted(deterministic: Bool = false) on Field
 /// period it held and who wrote it (24.6): `history(id)` and `asOf(time)`.
 pub annotation History on Type
 
+/// A field that is a row's business key besides its `@Id`, unique (24.6):
+/// the repository gets `findByNaturalId` and `getByNaturalId`.
+pub annotation NaturalId on Field
+
 /// A named condition every read of a row type's repository adds, written
 /// in SQL over its columns (24.6): `@Filter("active", "status <> 'closed'")`.
 /// `db.without("active") { ... }` reads without it.
@@ -5677,6 +6379,21 @@ pub annotation BeforeWrite on Function
 /// the compiler writes `<Trait>Impl()`, and a field nothing maps is an
 /// error. `strict` makes a source field nothing reads an error too.
 pub annotation Mapper(strict: Bool = false) on Type
+
+/// A trait scripts may call (31.3): the compiler writes
+/// `<name>ScriptApi(impl)`, the `script.ScriptApi` of the trait's
+/// methods and of the value and enum types they name. `name` is what
+/// scripts import, the trait's name with a lower first letter by default.
+pub annotation ScriptApi(name: String = "", version: Int = 1) on Type
+
+/// A trait plugins and scripts implement (23.9, 31.4). The compiler writes
+/// `<Trait>FromScript(source)`, which `ScriptHost.loadAs<any Trait>` uses
+/// to make a loaded script implement the trait. Native plugins are not
+/// built yet.
+pub annotation PluginInterface(version: Int = 1) on Type
+
+/// Marks the class the compiler writes for a `@PluginInterface` trait.
+pub annotation ScriptAdapter on Type
 
 /// Rules of a mapping method, each `"field = path"` (a path into the
 /// source, `customer.name`) or `"field = method()"` (a method of the
@@ -5742,6 +6459,38 @@ pub annotation Cold on Function
 /// Warn about every check, count and allocation the optimizer leaves in
 /// its loops: the lint `perf-hot-loop` (chapter 27.4).
 pub annotation Hot on Function
+
+/// A function that runs on a GPU (chapter 27.7): its first parameter is
+/// the `gpu.Thread` it runs as, and the compiler declares
+/// `launchName(..., on, threads, block)` next to it. With `variantOf`,
+/// another kernel of the file with the same parameters, the function is
+/// that kernel's code on the backend `on` (`"Cuda"`, `"Metal"`...), of
+/// the capability `minCapability` (`"sm_90"`) or a later one, which the
+/// other kernel's launcher runs there.
+pub annotation Kernel(variantOf: String = "", on: String = "", minCapability: String = "") on Function
+
+/// A function that only one backend runs, such as one using its own
+/// instructions: callable only from a `@Kernel` variant `on` that
+/// backend, or another `@BackendOnly` function of it (chapter 27.7).
+pub annotation BackendOnly(on: String) on Function
+
+/// A tensor operation, or any function, with implementations per
+/// backend (chapter 27.7): the function is its reference, which runs
+/// where no implementation is registered and which tests compare them
+/// with. The compiler declares `nameOn(params..., on)`, which runs the
+/// most specific implementation the device has, and `nameOp()`, the
+/// operation as a `gpu.Op` (for `chosen`, `verify` and `backward`).
+pub annotation Op on Function
+
+/// An implementation of the `@Op` named `of` of the same file, with its
+/// parameters and result, for the backend `on` (`"Cuda"`, `"Metal"`...)
+/// and, on CUDA, from the capability `minCapability` (`"sm_80"`).
+pub annotation OpImpl(of: String, on: String, minCapability: String = "") on Function
+
+/// The derivative of the `@Op` named `of` of the same file: its
+/// parameters and the cotangent of its result, giving the cotangents of
+/// its parameters.
+pub annotation OpGrad(of: String) on Function
 
 /// Compile with the release backend even in dev builds (chapter 21.8).
 pub annotation Optimize on Function
@@ -6674,6 +7423,67 @@ fun __ucdFind(t: String, width: Int, key: Int): Int {
 // The value of the run that holds `c`, in a table of (start, value) runs.
 fun __ucdRun(t: String, c: Int): Int = __ucdNumber(t, __ucdFind(t, 8, c) * 8 + 4)
 
+// The General_Category values, two letters each, in the order of the
+// table's indices.
+const __CATEGORY_NAMES: String = "LuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCoCn"
+
+// The index of `c`'s General_Category in `__CATEGORY_NAMES`.
+fun __category(c: Int): Int {
+    if c < 0x80 {
+        // ASCII without the table.
+        return if c >= 0x41 and c <= 0x5A {
+            0
+        } else if c >= 0x61 and c <= 0x7A {
+            1
+        } else if c >= 0x30 and c <= 0x39 {
+            8
+        } else if c == 0x20 {
+            22
+        } else if c < 0x20 or c == 0x7F {
+            25
+        } else {
+            __ucdRun(__ucdCategory(), c)
+        }
+    }
+    return __ucdRun(__ucdCategory(), c)
+}
+
+// The ranges of `\p{name}` (17.4): a General_Category (`Lu`), a group of
+// them by its first letter (`L`), `LC` (cased letters) or `Any`; null for
+// any other name.
+fun __unicodeClass(name: String): List<Int>? {
+    if name == "Any" {
+        return [0, 0x10FFFF]
+    }
+    var wanted = List<Bool>()
+    var any = false
+    for k in 0..<30 {
+        let cat = __CATEGORY_NAMES.__slice(k * 2, k * 2 + 2)
+        let yes = cat == name or cat.__slice(0, 1) == name or (name == "LC" and k <= 2) or (name == "L&" and k <= 2)
+        wanted.add(yes)
+        any = any or yes
+    }
+    if not any {
+        return null
+    }
+    let t = __ucdCategory()
+    let n = t.byteCount / 8
+    var out = List<Int>()
+    for i in 0..<n {
+        if wanted[__ucdNumber(t, i * 8 + 4)] {
+            let start = __ucdNumber(t, i * 8)
+            let end = if i + 1 < n { __ucdNumber(t, (i + 1) * 8) - 1 } else { 0x10FFFF }
+            if out.count > 0 and out[out.count - 1] == start - 1 {
+                out[out.count - 1] = end
+            } else {
+                out.add(start)
+                out.add(end)
+            }
+        }
+    }
+    return out
+}
+
 // The index of the entry whose first number is `c`, or -1.
 fun __ucdExact(t: String, width: Int, c: Int): Int {
     let i = __ucdFind(t, width, c)
@@ -7046,6 +7856,42 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
             out.add(c)
         }
         return out
+    }
+
+    /// The rest of them, each with its position counted in characters
+    /// from here: `for (i, c) in s.chars().indexed()`.
+    pub fun indexed(): List<(Int, Char)> {
+        var rest = self
+        var out = List<(Int, Char)>()
+        var i = 0
+        while true {
+            let c = rest.next() ?? break
+            out.add((i, c))
+            i += 1
+        }
+        return out
+    }
+
+    /// The next `n` of them, or all that are left when there are fewer.
+    pub fun take(n: Int): List<Char> {
+        var rest = self
+        var out = List<Char>()
+        while out.count < n {
+            let c = rest.next() ?? break
+            out.add(c)
+        }
+        return out
+    }
+
+    /// What is left after the next `n` of them.
+    pub fun drop(n: Int): Chars {
+        var rest = self
+        var i = 0
+        while i < n {
+            _ = rest.next() ?? break
+            i += 1
+        }
+        return rest
     }
 }
 
@@ -8255,6 +9101,40 @@ extend Char {
     /// An ASCII digit, 0 to 9.
     pub get isDigit: Bool = self >= '0' and self <= '9'
 
+    /// A letter: General_Category `L` (`Lu`, `Ll`, `Lt`, `Lm`, `Lo`).
+    pub get isLetter: Bool = __category(Int(self)) <= 4
+
+    /// A number: General_Category `N` (`Nd`, `Nl`, `No`), so `'٣'` and
+    /// `'½'` too; `isDigit` is ASCII only.
+    pub get isNumeric: Bool {
+        let k = __category(Int(self))
+        return k >= 8 and k <= 10
+    }
+
+    /// A letter or a number.
+    pub get isAlphanumeric: Bool {
+        let k = __category(Int(self))
+        return k <= 4 or (k >= 8 and k <= 10)
+    }
+
+    /// An upper-case letter (`Lu`).
+    pub get isUpperCase: Bool = __category(Int(self)) == 0
+
+    /// A lower-case letter (`Ll`).
+    pub get isLowerCase: Bool = __category(Int(self)) == 1
+
+    /// The Unicode General_Category, as its two-letter abbreviation:
+    /// `Lu`, `Ll`, `Nd`, `Po`, `Zs`..., and `Cn` for an unassigned code
+    /// point.
+    pub get generalCategory: String {
+        let k = __category(Int(self))
+        return __CATEGORY_NAMES.__slice(k * 2, k * 2 + 2)
+    }
+
+    /// The Canonical_Combining_Class: 0 for a base character, 230 for an
+    /// accent above (`U+0301`), and so on.
+    pub get combiningClass: Int = __combiningClass(Int(self))
+
     /// The simple, one-character case mappings.
     pub fun upper(): Char {
         let c = Int(self)
@@ -8278,10 +9158,13 @@ extend Char {
 // linear in the text, whatever the pattern. A pattern written as a literal
 // is checked when the program is built.
 
-/// A regular expression. Compiled on first use; a pattern that is not valid
-/// fails there, unless it is a literal, which the compiler checks.
-pub class Regex(pub pattern: String) {
-    var code: __RegexCode? = null
+/// A regular expression, compiled once when it is made; a pattern that is
+/// not valid fails where it is first used, unless it is a literal, which
+/// the compiler checks. Nothing in it changes after it is made, so one
+/// `Regex` serves any number of fibers at once without a lock: a `const`
+/// or a `lazy let` holds it for the whole program (11.6).
+pub shared class Regex(pub pattern: String) {
+    let built: __RegexBuilt = __regexBuild(pattern)
 
     /// Why `pattern` is not a valid regular expression, or null if it is.
     pub static fun problem(pattern: String): String? {
@@ -8292,31 +9175,20 @@ pub class Regex(pub pattern: String) {
 
     /// The expression, or the reason it is not valid.
     pub static fun parse(pattern: String): Result<Regex, RegexError> {
-        let p = __RegexParser(pattern)
-        let root = p.parse()
-        let problem = p.error
+        let r = Regex(pattern)
+        let problem = r.built.error
         if problem != null {
             return Result.Err(RegexError(pattern, problem))
         }
-        let r = Regex(pattern)
-        r.code = __regexCompile(p, root)
         return Result.Ok(r)
     }
 
+    // The code for one search: the compiled program, with the automaton
+    // the search builds as it reads (its own, so searches share nothing
+    // that changes).
     internal fun compiled(): __RegexCode {
-        let have = code
-        if have != null {
-            return have
-        }
-        let p = __RegexParser(pattern)
-        let root = p.parse()
-        let problem = p.error
-        if problem != null {
-            fail("invalid regular expression `$pattern`: $problem")
-        }
-        let made = __regexCompile(p, root)
-        code = made
-        return made
+        let program = built.program ?? fail("invalid regular expression `$pattern`: ${built.error ?? ""}")
+        return __regexCodeOf(program)
     }
 
     /// Whether the whole of `text` matches.
@@ -8674,6 +9546,10 @@ class __RegexParser(source: String) {
         if peek0() == 0x3F {
             at += 1
             let c = peek0()
+            let behind = c == 0x3C and at + 1 < source.byteCount and (source.__byte(at + 1) == 0x3D or source.__byte(at + 1) == 0x21)
+            if c == 0x3D or c == 0x21 or behind {
+                return look()
+            }
             if c == 0x3A {
                 at += 1
             } else if c == 0x3C or (c == 0x50 and at + 1 < source.byteCount and source.__byte(at + 1) == 0x3C) {
@@ -8742,6 +9618,38 @@ class __RegexParser(source: String) {
         return node(5, capture, 0, 0, child)
     }
 
+    // `(?=...)`, `(?!...)`, `(?<=...)` and `(?<!...)`, after the `(?`: a
+    // look-around (node 9: its kind, 0 ahead, 1 not ahead, 2 behind, 3
+    // not behind, and the width of a look-behind in characters).
+    internal fun look(): Int {
+        let start = at - 2
+        var behind = false
+        if peek0() == 0x3C {
+            behind = true
+            at += 1
+        }
+        let negative = peek0() == 0x21
+        at += 1
+        let saved = (caseless, multiline, dotAll)
+        let inner = alternatives()
+        (caseless, multiline, dotAll) = saved
+        if not more() or peek0() != 0x29 {
+            return problem("a look-around that is not closed")
+        }
+        at += 1
+        var width = 0
+        if behind {
+            width = __regexWidth(self, inner)
+            if width < 0 {
+                at = start
+                return problem("a look-behind whose width is not fixed")
+            }
+        }
+        var child = List<Int>()
+        child.add(inner)
+        return node(9, (if behind { 2 } else { 0 }) + (if negative { 1 } else { 0 }), width, 0, child)
+    }
+
     // An escape outside a class.
     internal fun escape(): Int {
         if not more() {
@@ -8763,9 +9671,12 @@ class __RegexParser(source: String) {
         return literal(v)
     }
 
-    // `\d`, `\w`, `\s` and their negations, or null.
+    // `\d`, `\w`, `\s`, `\p{L}` and their negations, or null.
     internal fun shorthand(): List<Int>? {
         let c = peek()
+        if c == 0x70 or c == 0x50 {
+            return unicodeClass(c == 0x50)
+        }
         var set: List<Int> = if c == 0x64 or c == 0x44 {
             [0x30, 0x39]
         } else if c == 0x77 or c == 0x57 {
@@ -8777,6 +9688,37 @@ class __RegexParser(source: String) {
         }
         at += 1
         return if c == 0x44 or c == 0x57 or c == 0x53 { __regexComplement(set) } else { set }
+    }
+
+    // `\p{L}`, `\pL`, `\p{^L}` and `\P{L}`: a Unicode General_Category
+    // or a group of them, after the `\`.
+    internal fun unicodeClass(negated: Bool): List<Int>? {
+        at += 1
+        var name = ""
+        var flip = negated
+        if peek0() == 0x7B {
+            let close = source.__find("}", at)
+            if close < 0 {
+                problem("a Unicode class without `}`")
+                return List<Int>()
+            }
+            name = source.__slice(at + 1, close)
+            at = close + 1
+            if name.byteCount > 0 and name.__byte(0) == 0x5E {
+                name = name.__slice(1, name.byteCount)
+                flip = not flip
+            }
+        } else if more() {
+            name = source.__slice(at, at + __utf8Width(source.__byte(at)))
+            at += name.byteCount
+        }
+        let set = __unicodeClass(name)
+        if set == null {
+            at -= 1
+            problem("an unknown Unicode class `$name`")
+            return List<Int>()
+        }
+        return if flip { __regexComplement(set) } else { set }
     }
 
     // The character an escape stands for, after the `\`; -1 after a
@@ -9082,8 +10024,56 @@ fun __posixClass(name: String): List<Int>? = match name {
     else -> null
 }
 
+// A pattern compiled, or why it is not valid.
+value __RegexBuilt(program: __RegexProgram?, error: String?)
+
+fun __regexBuild(pattern: String): __RegexBuilt {
+    let p = __RegexParser(pattern)
+    let root = p.parse()
+    let problem = p.error
+    if problem != null {
+        return __RegexBuilt(null, problem)
+    }
+    return __RegexBuilt(__regexCompile(p, root).program(), null)
+}
+
+// The instructions of a compiled pattern and what `finish` worked out
+// from them, with its look-arounds'.
+value __RegexProgram(
+    classes: List<List<Int>>,
+    slots: Int,
+    names: List<String>,
+    nameGroups: List<Int>,
+    ops: List<Int>,
+    first: List<Int>,
+    second: List<Int>,
+    ascii: List<Int>,
+    firsts: List<Int>,
+    leaps: Bool,
+    looks: List<__RegexProgram>,
+    lookWidths: List<Int>,
+)
+
+// The code for one search of `p`.
+fun __regexCodeOf(p: __RegexProgram): __RegexCode {
+    let code = __RegexCode(p.classes, p.slots, p.names, p.nameGroups)
+    code.ops = p.ops
+    code.first = p.first
+    code.second = p.second
+    code.ascii = p.ascii
+    code.firsts = p.firsts
+    code.leaps = p.leaps
+    code.lookWidths = p.lookWidths
+    for sub in p.looks {
+        code.looks.add(__regexCodeOf(sub))
+    }
+    code.start()
+    return code
+}
+
 // A compiled pattern: instructions (0 character, 1 any, 2 class, 3 split,
-// 4 jump, 5 save, 6 match, 7 assertion) with two numbers each.
+// 4 jump, 5 save, 6 match, 7 assertion, 8 look-around) with two numbers
+// each.
 class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, internal names: List<String>, internal nameGroups: List<Int>) {
     internal var ops = List<Int>()
     internal var first = List<Int>()
@@ -9097,6 +10087,10 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     internal var firsts = List<Int>()
     internal var leaps: Bool = false
     internal var seen = List<Int>()
+    // The code of each look-around (instruction 8) and the width of each
+    // look-behind.
+    internal var looks = List<__RegexCode>()
+    internal var lookWidths = List<Int>()
 
     internal fun finish() {
         for r in classes {
@@ -9117,11 +10111,30 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
             k += 1
         }
         leaps = begins(0)
+    }
+
+    // Ready for a search: the scout's first state.
+    internal fun start() {
+        seen.clear()
+        var k = 0
+        while k < ops.count {
+            seen.add(0)
+            k += 1
+        }
         if leaps {
             stamp = 2
             reach(0)
             scouting = state(false) == 0
         }
+    }
+
+    // What does not change once compiled, as a value that fibers share.
+    internal fun program(): __RegexProgram {
+        var subs = List<__RegexProgram>()
+        for sub in looks {
+            subs.add(sub.program())
+        }
+        return __RegexProgram(classes, slots, names, nameGroups, ops, first, second, ascii, firsts, leaps, subs, lookWidths)
     }
 
     // Marks the bytes the code at `pc` can read first; false when it can
@@ -9143,7 +10156,7 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
             let other = begins(second[pc])
             return one and other
         }
-        if op == 5 or op == 7 {
+        if op == 5 or op == 7 or op == 8 {
             return begins(pc + 1)
         }
         var from = 256
@@ -9205,7 +10218,7 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         } else if op == 3 {
             reach(first[pc])
             reach(second[pc])
-        } else if op == 5 or op == 7 {
+        } else if op == 5 or op == 7 or op == 8 {
             reach(pc + 1)
         } else {
             work.add(pc)
@@ -9399,6 +10412,47 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     internal fun inClass(index: Int, c: Int): Bool = __regexIn(classes[index], c)
 }
 
+// The characters a node always matches, or -1 when that varies.
+fun __regexWidth(p: __RegexParser, n: Int): Int {
+    let kind = p.kinds[n]
+    if kind == 1 or kind == 2 or kind == 3 {
+        return 1
+    }
+    if kind == 5 {
+        return __regexWidth(p, p.kids[n][0])
+    }
+    if kind == 6 {
+        var total = 0
+        for child in p.kids[n] {
+            let w = __regexWidth(p, child)
+            if w < 0 {
+                return -1
+            }
+            total += w
+        }
+        return total
+    }
+    if kind == 7 {
+        var width = -2
+        for child in p.kids[n] {
+            let w = __regexWidth(p, child)
+            if w < 0 or (width >= 0 and w != width) {
+                return -1
+            }
+            width = w
+        }
+        return width
+    }
+    if kind == 8 {
+        if p.first[n] != p.second[n] {
+            return -1
+        }
+        let w = __regexWidth(p, p.kids[n][0])
+        return if w < 0 { -1 } else { w * p.first[n] }
+    }
+    return 0
+}
+
 // Whether `c` is in the sorted ranges `r`.
 fun __regexIn(r: List<Int>, c: Int): Bool {
     var lo = 0
@@ -9438,6 +10492,19 @@ fun __regexEmit(p: __RegexParser, code: __RegexCode, n: Int) {
         code.emit(2, p.first[n], 0)
     } else if kind == 4 {
         code.emit(7, p.first[n], 0)
+    } else if kind == 9 {
+        // Its own code, run where the look-around is met: a look-behind
+        // starts its width before and must end there (assertion 8).
+        let sub = __RegexCode(p.classes, code.slots, code.names, code.nameGroups)
+        __regexEmit(p, sub, p.kids[n][0])
+        if p.first[n] >= 2 {
+            sub.emit(7, 8, 0)
+        }
+        sub.emit(6, 0, 0)
+        sub.finish()
+        code.looks.add(sub)
+        code.lookWidths.add(p.second[n])
+        code.emit(8, code.looks.count - 1, p.first[n])
     } else if kind == 5 {
         code.emit(5, 2 * p.first[n], 0)
         __regexEmit(p, code, p.kids[n][0])
@@ -9516,6 +10583,51 @@ class __RegexVM(code: __RegexCode, text: String) {
     internal var tried = List<Int>()
     internal var trial: Int = 0
     internal var jobs = List<Int>()
+    // Where a look-behind's code must end (assertion 8), and what each
+    // look-around gave at each place: 0 not asked yet, 1 holds, 2 not.
+    internal var limit: Int = -1
+    internal var lookMemo = List<Int>()
+    internal var lookMachines = List<__RegexVM>()
+
+    // Whether look-around `index` of kind `kind` holds at `pos`; each is
+    // run once per place.
+    internal fun looks(index: Int, kind: Int, pos: Int): Bool {
+        let n = text.byteCount
+        let cell = index * (n + 1) + pos
+        while lookMemo.count <= cell {
+            lookMemo.add(0)
+        }
+        if lookMemo[cell] != 0 {
+            return lookMemo[cell] == 1
+        }
+        while lookMachines.count < code.looks.count {
+            lookMachines.add(__RegexVM(code.looks[lookMachines.count], text))
+        }
+        let machine = lookMachines[index]
+        var found = false
+        if kind < 2 {
+            machine.limit = -1
+            found = machine.run(pos, true, false) != null
+        } else {
+            let width = code.lookWidths[index]
+            var start = pos
+            var k = 0
+            while k < width and start > 0 {
+                start -= 1
+                while start > 0 and text.__byte(start) >= 0x80 and text.__byte(start) < 0xC0 {
+                    start -= 1
+                }
+                k += 1
+            }
+            if k == width {
+                machine.limit = pos
+                found = machine.run(start, true, false) != null
+            }
+        }
+        let holds = found != (kind % 2 == 1)
+        lookMemo[cell] = if holds { 1 } else { 2 }
+        return holds
+    }
 
     internal fun add(pc: Int, pos: Int) {
         if marks[pc] == generation {
@@ -9536,6 +10648,10 @@ class __RegexVM(code: __RegexCode, text: String) {
             cur[slot] = before
         } else if op == 7 {
             if holds(code.first[pc], pos) {
+                add(pc + 1, pos)
+            }
+        } else if op == 8 {
+            if looks(code.first[pc], code.second[pc], pos) {
                 add(pc + 1, pos)
             }
         } else {
@@ -9591,6 +10707,8 @@ class __RegexVM(code: __RegexCode, text: String) {
             wordAt(pos - 1) != wordAt(pos)
         } else if kind == 5 {
             wordAt(pos - 1) == wordAt(pos)
+        } else if kind == 8 {
+            pos == limit
         } else if kind == 6 {
             pos == 0 or text.__byte(pos - 1) == 0x0A
         } else {
@@ -9700,6 +10818,12 @@ class __RegexVM(code: __RegexCode, text: String) {
                     pc += 1
                 } else if op == 7 {
                     if holds(a, pos) {
+                        pc += 1
+                    } else {
+                        going = false
+                    }
+                } else if op == 8 {
+                    if looks(a, code.second[pc], pos) {
                         pc += 1
                     } else {
                         going = false

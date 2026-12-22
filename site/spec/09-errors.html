@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>9. Null, errors and cleanup · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked.">
+<link rel="canonical" href="https://dovy.cc/spec/09-errors.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/09-errors.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 9. Null, errors and cleanup">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="9. Null, errors and cleanup · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:url" content="https://dovy.cc/spec/09-errors.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "9. Null, errors and cleanup",
+  "description": "Everything in this chapter is Locked.",
+  "url": "https://dovy.cc/spec/09-errors.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "9. Null, errors and cleanup", "item": "https://dovy.cc/spec/09-errors.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html" aria-current="page">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>9. Null, errors and cleanup</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+</header>
+<h2 id="91-three-kinds-of-it-did-not-work">9.1 Three kinds of "it did not work"</h2>
+<div class="table"><table>
+<tr><th>Situation</th><th>Representation</th><th>Example</th></tr>
+<tr><td>A value may be absent</td><td><code>T?</code></td><td><code>map["key"]</code>, <code>list.first</code></td></tr>
+<tr><td>An operation may fail in an expected way</td><td><code>Result&lt;T, E&gt;</code></td><td>Reading a file, parsing input, calling a service</td></tr>
+<tr><td>The program has a bug</td><td><code>fail(...)</code></td><td>Broken invariant, impossible state</td></tr>
+</table></div>
+<p>There are no exceptions. A function's signature says whether it can fail and how.</p>
+<h2 id="92-null-operators-locked">9.2 Null operators *(Locked)*</h2>
+<div class="table"><table>
+<tr><th>Need</th><th>Dovy</th></tr>
+<tr><td>Default if null</td><td><code>a ?? "x"</code></td></tr>
+<tr><td>Assign default if null</td><td><code>a ??= "x"</code></td></tr>
+<tr><td>Call only if not null</td><td><code>a?.method()</code></td></tr>
+<tr><td>Chain safely</td><td><code>user?.address?.city ?? "?"</code></td></tr>
+<tr><td>Safe index</td><td><code>list?[0]</code></td></tr>
+<tr><td>Leave early if null</td><td><code>let x = a ?? return</code></td></tr>
+<tr><td>Fail if null</td><td><code>let x = a ?? fail("msg")</code></td></tr>
+<tr><td>Run a block if not null</td><td><code>if a != null { use(a) }</code></td></tr>
+</table></div>
+<p><code>??</code> binds tighter than every other binary operator, arithmetic and comparison included: <code>print(a ?? "none" + suffix)</code> means <code>(a ?? "none") + suffix</code>, and <code>if count ?? 0 &gt; 3</code> means <code>if (count ?? 0) &gt; 3</code> (<a href="07-expressions.html#72-precedence">chapter 7</a>).</p>
+<h2 id="93-result">9.3 <code>Result</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Result&lt;T, E = any Error&gt; {
+    Ok(value: T)
+    Err(error: E)
+}</code></pre></div>
+<p><code>Result&lt;T&gt;</code> is short for <code>Result&lt;T, any Error&gt;</code>, where <code>any Error</code> holds any error type. Application code usually uses the short form; libraries name their error type.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun parsePort(text: String): Result&lt;Int, ConfigError&gt; {
+    let n = text.toInt() ?? return Err(InvalidNumber(text))
+    if n not in 1..65535 then return Err(OutOfRange(n))
+    Ok(n)
+}</code></pre></div>
+<h3 id="handling-a-result">Handling a result</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match parsePort(input) {
+    Ok(port)            -&gt; listen(port)
+    Err(OutOfRange(n))  -&gt; print("port $n is out of range")
+    Err(e)              -&gt; print("bad port: ${e.message}")
+}
+
+let port = parsePort(input)?                        // pass the failure to my caller
+let port = parsePort(input).ok() ?? 8080            // drop the error on purpose, then default
+let port = parsePort(input).orElse { e -&gt; fallbackPort(e) }   // compute a value from the error
+let port = parsePort(input).orFail("bad config")    // treat failure as a bug; the message includes the error</code></pre></div>
+<p><code>??</code> works on <code>T?</code> only. A <code>Result</code> never loses its error without a word in the source that says so: <code>.ok()</code>, <code>orElse</code>, <code>orFail</code> or a <code>match</code>. This is the same rule that makes <code>?</code> on a <code>Result</code> inside a function returning <code>T?</code> an error (9.4), applied to <code>??</code> as well, so the two operators agree.</p>
+<div class="table"><table>
+<tr><th>Method</th><th>Gives</th></tr>
+<tr><td><code>r.ok()</code></td><td><code>T?</code>, dropping the error</td></tr>
+<tr><td><code>r.err()</code></td><td><code>E?</code></td></tr>
+<tr><td><code>r.isOk()</code> / <code>r.isErr()</code></td><td>Whether it holds a value or an error, dropping neither</td></tr>
+<tr><td><code>r.map { ... }</code> / <code>r.mapErr { ... }</code></td><td>A result with the value or the error transformed</td></tr>
+<tr><td><code>r.orElse { e -&gt; ... }</code></td><td>The value, or the result of the lambda</td></tr>
+<tr><td><code>r.orFail("message")</code></td><td>The value, or a failure whose message is the given text followed by the error's message and cause chain</td></tr>
+<tr><td><code>r.context("reading config")</code></td><td>The same result, with a message added to the error</td></tr>
+<tr><td><code>results.allOk()</code> on a <code>List&lt;Result&lt;T, E&gt;&gt;</code></td><td><code>Ok</code> of every value, or <code>Err(Errors&lt;E&gt;)</code> with every error and its index</td></tr>
+<tr><td><code>results.oks()</code> / <code>results.errs()</code></td><td>The values, or the errors, in order, dropping the others (partial results)</td></tr>
+</table></div>
+<p>An unused <code>Result</code> is a compile error. Assign it to <code>_</code> to ignore it on purpose.</p>
+<h2 id="94-postfix">9.4 Postfix <code>?</code></h2>
+<p>Postfix <code>?</code> has one meaning: <strong>leave the function early with the absence or the failure.</strong></p>
+<div class="table"><table>
+<tr><th>Applied to</th><th>In a function returning</th><th>Effect</th></tr>
+<tr><td><code>T?</code></td><td><code>U?</code></td><td>Returns null if the value is null</td></tr>
+<tr><td><code>Result&lt;T, E&gt;</code></td><td><code>Result&lt;U, F&gt;</code></td><td>Returns the <code>Err</code>, converted to <code>F</code></td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun loadUser(id: Int): Result&lt;User&gt; {
+    let row = db.queryOne("select * from users where id = ?", id)?
+    let user = User.fromRow(row)?
+    Ok(user)
+}</code></pre></div>
+<ul>
+<li>The error is converted with <code>From</code>: if <code>F</code> implements <code>From&lt;E&gt;</code>, or <code>F</code> is <code>any Error</code>, the conversion is automatic.</li>
+<li><code>?</code> on a <code>Result</code> inside a function returning <code>T?</code> is rejected, because it would discard the error silently. Write <code>r.ok()?</code>.</li>
+<li><code>?</code> on a <code>T?</code> inside a function returning <code>Result</code> is rejected. Write <code>a ?? return Err(...)</code>, which says what the error is.</li>
+<li>"The function" is the innermost enclosing function or lambda, as for <code>return</code> (<a href="08-control-flow.html#84-return">8.4</a>): inside a lambda, <code>?</code> leaves the lambda, whose result type must then be nullable or a <code>Result</code>. A <code>test</code> body and a <code>main</code> that returns <code>Result&lt;Unit&gt;</code> count as functions returning <code>Result</code>.</li>
+<li>In a <code>seq</code> block, <code>?</code> on a <code>Result</code> ends the sequence with that error instead (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>).</li>
+<li>On a fallible sequence <code>rows: Seq&lt;T, E&gt;</code>, <code>?</code> is allowed in one place only: as the sequence of a <code>for</code> loop, <code>for row in rows? { ... }</code>. The loop pulls each element with <code>next()</code>, and an <code>Err</code> from it leaves the function there, at the loop, like <code>?</code> on any <code>Result</code>: the loop's own <code>use</code> bindings and locals are cleaned up as for a <code>return</code>, then the sequence's sources are closed. <code>rows?</code> anywhere else (stored, returned, passed to a function, captured) is a compile error, <code>fallible-seq-escapes</code>, with the fix: consume it with a terminal operation, which returns a <code>Result</code> (<code>rows.toList()?</code>), or keep it a <code>Seq&lt;T, E&gt;</code>. So <code>?</code> never leaves a function that has already returned, never runs on another fiber, and never adds a hidden return to a helper's stack. <code>break</code> out of such a loop closes the sources and is not an error.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p><strong>What <code>?</code> cleans up.</strong> Leaving early through <code>?</code> is an ordinary <code>return</code>, with the same cleanup at every point of a chain such as <code>a()?.b()?.c()?</code>:</p>
+<ol>
+<li>The temporaries of the current statement that are already built (the results of <code>a()</code> and <code>b()</code> when <code>c()</code> fails) are released, in reverse order of creation.</li>
+<li>The <code>use</code> bindings of every block being left are closed, innermost block first and in reverse order within a block; a <code>Finish</code> among them is abandoned, not finished (<a href="#97-deterministic-cleanup">9.7</a>).</li>
+<li>The function's other locals are released, in reverse order of declaration.</li>
+</ol>
+<p>Nothing that was built is leaked, and nothing that was not built is released. The same order applies to <code>return</code>, <code>break</code>, a failure and cancellation.</p>
+</details>
+<h3 id="error-return-traces">Error return traces</h3>
+<p>An error says what went wrong; its <strong>error return trace</strong> says which way it came. Making an <code>Err</code> starts the current fiber's trace with the site where it was made, and each <code>?</code> that passes an <code>Err</code> on adds its own site. When <code>main</code> ends with an <code>Err</code>, and when a <code>test</code> body does, the trace is printed under the message, innermost site first, each with its function:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: not a digit: x
+  at digit  parse.dovy:12
+  at total  parse.dovy:20
+  at main   parse.dovy:45</code></pre></div>
+<ul>
+<li>The trace is recorded in every build mode, so dev and release builds print the same output. It costs nothing while no error happens: only the code that makes an <code>Err</code> and the branch of <code>?</code> that passes one on touch it.</li>
+<li>It belongs to the fiber, beside its failure state, so concurrent fibers never mix their traces. An error handled without being passed on is forgotten: the next <code>Err</code> made starts a new trace.</li>
+<li>An <code>Err</code> returned as a value (<code>return r</code>, <code>return other()</code>) adds no site: only <code>?</code> does. An <code>Err</code> made again from another (<code>mapErr</code>, a <code>match</code> that wraps it) starts a new trace where it is made.</li>
+<li>Sites in the prelude are left out, as in failure traces (<a href="20-debugging.html#204-stack-traces">20.4</a>). A trace keeps its first 16 sites and counts the rest: <code>... 7 more</code>.</li>
+</ul>
+<h2 id="95-error-types">9.5 Error types</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Error {
+    get message: String
+    get cause: any Error? = null
+    get isTransient: Bool = false      // worth retrying: a timeout, a dropped connection
+    get kindName: String = ""          // the kind by name, for `@Retry(on = [...])`
+}
+
+enum ConfigError : Error {
+    Missing(key: String)
+    InvalidNumber(text: String)
+    OutOfRange(value: Int)
+
+    get message = match self {
+        Missing(key)        -&gt; "missing setting '$key'"
+        InvalidNumber(text) -&gt; "'$text' is not a number"
+        OutOfRange(value)   -&gt; "$value is out of range"
+    }
+}</code></pre></div>
+<ul>
+<li>An error is any type that implements <code>Error</code>. Enums are the usual choice, since <code>match</code> can then handle each case.</li>
+<li><code>any Error</code> holds any error; <code>any Error?</code> means <code>(any Error)?</code>, as for every <code>any</code> type. In dev builds it records a stack trace at the point where the concrete error was converted.</li>
+<li><code>e.cause</code> chains errors. <code>r.context("...")</code> wraps an error with a message and keeps the original as the cause.</li>
+<li><code>e is ConfigError</code> and <code>e as? ConfigError</code> recover the concrete type from an <code>any Error</code>.</li>
+</ul>
+<h3 id="several-errors-at-once">Several errors at once</h3>
+<p>Work run at once can end with more than one error. <code>Errors&lt;E&gt;</code> keeps them together: <code>errors</code> (in index order), <code>indexes</code> (the element or body each came from) and <code>total</code> (how many there were). It is an <code>Error</code>: its message says how many failed and gives the first (<code>"2 of 9 failed; the first, at 2: item 3: not found"</code>), its <code>cause</code> is the first error, and it is transient only when every error is. It is what <code>allOk()</code> and <code>raceOk</code> give (<a href="11-concurrency.html#errors-from-work-run-at-once">11.3</a>), and the counterpart of Python's <code>ExceptionGroup</code> and Dart's <code>ParallelWaitError</code>, as a value: a <code>match</code> on <code>errors.errors</code> replaces <code>except*</code>.</p>
+<h2 id="96-bugs-fail-require-assert">9.6 Bugs: <code>fail</code>, <code>require</code>, <code>assert</code></h2>
+<div class="table"><table>
+<tr><th>Form</th><th>Use</th><th>Checked in</th></tr>
+<tr><td><code>fail("message")</code></td><td>An impossible state was reached</td><td>All builds</td></tr>
+<tr><td><code>require(cond, "message")</code></td><td>A caller broke the contract of this function</td><td>All builds</td></tr>
+<tr><td><code>check(cond, "message", field = "x")</code></td><td>A validation rule in an <code>init</code> block: collected into <code>ValidationErrors</code> when the value is built through <code>checked</code> or a decoder, a failure like <code>require</code> otherwise (<a href="24-conveniences.html#241-validation">chapter 24</a>)</td><td>All builds</td></tr>
+<tr><td><code>assert cond</code></td><td>An internal invariant; the failure message shows the values involved</td><td>All builds</td></tr>
+<tr><td><code>debugAssert(cond)</code></td><td>An expensive check</td><td>Dev builds</td></tr>
+<tr><td><code>todo()</code></td><td>Not written yet; type <code>Never</code></td><td>All builds</td></tr>
+<tr><td><code>unreachable()</code></td><td>The compiler cannot see that this point is never reached</td><td>All builds</td></tr>
+</table></div>
+<p>A failure is not a return value. It:</p>
+<ol>
+<li>unwinds the current fiber, running every pending <code>use</code> cleanup;</li>
+<li>marks the fiber's task as failed, with the message and stack trace;</li>
+<li>cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached (<a href="11-concurrency.html#113-structured-concurrency">11.3</a>).</li>
+</ol>
+<details class="deep"><summary>More details</summary>
+<p>In <code>main</code>, an unhandled failure prints <code>failure: </code> with the message, then the stack trace (<a href="20-debugging.html#204-stack-traces">20.4</a>), and exits with status 70. An <code>Err</code> returned from <code>main</code> is not a failure: it prints <code>error: </code> with the error's message and its error return trace (<a href="#error-return-traces">9.4</a>) and exits with status 1 (<a href="03-bindings-and-functions.html#39-program-entry">3.9</a>). Failures that are always bugs include an index out of range, an integer overflow, a failed <code>as</code>, and division by zero.</p>
+<p>A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match catchFailure({ handle(request) }) {
+    Ok(response) -&gt; send(response)
+    Err(failure) -&gt; send(Response.error(500))        // failure.message, failure.trace
+}</code></pre></div>
+<p><code>catchFailure</code> runs the block in the current fiber and turns a failure into an <code>Err</code>: the failure unwinds only the frames inside the block, running their cleanups. It is for boundaries, not for control flow.</p>
+<p><strong>Stack overflow.</strong> Calls nested until the stack of the fiber is full (a recursion that does not end) end the whole program: it prints <code>failure: stack overflow</code> with the 16 innermost calls and exits with status 70. Nothing can be unwound from a full stack, so <code>catchFailure</code> does not catch it, no cleanup runs and the other fibers end with the program. Recursion over data whose depth an input decides (a parser, a tree walk) therefore bounds its depth with <code>require</code>, or uses a list as its stack. On Linux and macOS the test is in the compiled code: every stack is 8 MB at a multiple of 8 MB, so the low bits of the frame pointer are the bytes left under a frame, and a function whose frame would leave fewer than 64 KB (kept for the runtime's own functions) reports the overflow instead of running; a frame of 4 KB or more counts itself in. The first thread's <code>fun main</code> runs on such a stack too, whatever the system's limit for the thread's own. On Windows the system's guard page finds the overflow.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system still ends the program without the message.</p>
+</details>
+<h2 id="97-deterministic-cleanup">9.7 Deterministic cleanup</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Closeable {
+    fun close()                        // release: cannot fail
+}
+
+trait Finish : Closeable {
+    fun finish(): Result&lt;Unit&gt;         // complete the work: may fail
+}
+
+fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
+    use input = File.open(from)?
+    use output = File.create(to)?
+    output.write(input.readAll()?)?
+    Ok(Unit)
+}           // success: output is finished, then input closed. Any error: output is abandoned</code></pre></div>
+<ul>
+<li><code>use</code> binds a <code>Closeable</code> and calls <code>close()</code> when the block ends: on normal exit, on <code>return</code>, on <code>?</code>, on <code>break</code>, on a failure and on cancellation.</li>
+<li>Several <code>use</code> bindings close in reverse order.</li>
+<li>Only a class can implement <code>Closeable</code>: a value is copied and has no last reference, so there is no one moment to close it.</li>
+<li><code>close()</code> runs at most once per object, whichever of <code>use</code>, an explicit call or the last release reaches it first; later calls do nothing.</li>
+<li>If <code>close()</code> fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in <a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>A <code>Closeable</code> that is not bound with <code>use</code> is closed when its last reference goes away, which reference counting makes prompt. <code>use</code> guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.</li>
+</ul>
+<p><strong>Releasing cannot fail; completing can.</strong> Closing a lock, a reader or a socket that is being read releases it and has nothing to report. Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error. Dovy separates the two:</p>
+<ul>
+<li><code>Closeable.close()</code> releases and cannot fail.</li>
+<li><code>Finish.finish()</code> completes the work and returns a <code>Result</code>. Writers, transactions and encoders implement <code>Finish</code>.</li>
+<li><code>use</code> on a <code>Finish</code> calls <code>finish()</code> when the block ends normally: at its end, on <code>break</code> and <code>continue</code>, and on a <code>return</code> whose value is not an <code>Err</code>. If <code>finish()</code> fails, its error leaves the function as <code>?</code> would, and the bindings still pending are closed, not finished. So <code>use</code> of a <code>Finish</code> requires a function that returns <code>Result</code>; elsewhere, call <code>finish()</code> yourself and handle its result.</li>
+<li>When the block is left by an <code>Err</code> (through <code>?</code> or <code>return</code>), a failure or cancellation, <code>use</code> calls only <code>close()</code>, which abandons the work: a transaction rolls back, and a file from <code>File.create</code> is never put in place, because it is written beside its target and renamed over it only by <code>finish()</code>. A failed copy never leaves a half-written file.</li>
+<li>A <code>Finish</code> value released without <code>finish()</code> having been called is abandoned, never completed silently. A lint reports one that is not bound with <code>use</code> and not finished on every path.</li>
+</ul>
+<p><strong>The life of a <code>Finish</code>.</strong> Every <code>Finish</code> object is in one of six states, kept by the runtime in the object, and each call moves it as the table says. <code>close()</code> keeps its rule of at most once.</p>
+<div class="table"><table>
+<tr><th>State</th><th><code>finish()</code></th><th><code>close()</code></th><th>Reached by</th></tr>
+<tr><td><code>open</code></td><td>runs it: <code>finishing</code>, then <code>finished</code> on <code>Ok</code> or <code>failed</code> on <code>Err</code></td><td>abandons: <code>abandoned</code>, then <code>closed</code></td><td>creation</td></tr>
+<tr><td><code>finishing</code></td><td>another fiber: parks until the first call ends and returns its result; the same fiber (re-entry from inside <code>finish()</code>): a bug failure</td><td>waits for <code>finish()</code> to end, then closes</td><td>a <code>finish()</code> under way</td></tr>
+<tr><td><code>finished</code></td><td><code>Ok(Unit)</code>, doing nothing</td><td>releases: <code>closed</code></td><td><code>finish()</code> returned <code>Ok</code></td></tr>
+<tr><td><code>failed</code></td><td>returns the same error again, doing nothing</td><td>abandons what is left: <code>closed</code></td><td><code>finish()</code> returned <code>Err</code></td></tr>
+<tr><td><code>abandoned</code></td><td><code>Err(Abandoned)</code></td><td>does nothing</td><td><code>close()</code> before any successful <code>finish()</code></td></tr>
+<tr><td><code>closed</code></td><td><code>Ok(Unit)</code> if it had finished, else <code>Err(Abandoned)</code></td><td>does nothing</td><td><code>close()</code></td></tr>
+</table></div>
+<ul>
+<li><strong>Explicit and automatic.</strong> An explicit <code>finish()</code> inside a <code>use</code> block that succeeded makes the automatic one at the end a no-op; then <code>close()</code> releases. So a <code>Finish</code> is finished at most once and closed exactly once, whoever asks.</li>
+<li><strong>Aliases.</strong> Two <code>use</code> bindings of one object (<code>use a = w; use b = w</code>) are one object with one state: the inner block's end finishes it, the outer finds it <code>finished</code> or <code>closed</code> and does nothing more. A lint reports the second <code>use</code>.</li>
+<li><strong>Returning the resource.</strong> <code>use</code> takes the object for the block: returning it, storing it, or passing it to a function that keeps it is a compile error (<code>use-escapes</code>). To hand a resource on, bind it with <code>let</code> and let the receiver <code>use</code> it.</li>
+<li><strong>Several resources are not a transaction.</strong> Each <code>Finish</code> completes on its own, in reverse order of the bindings. If the second <code>finish()</code> fails after the first one committed, the first stays committed, the rest are abandoned, and the function returns the second error. Atomic completion across resources is the job of a transaction that spans them (<a href="24-conveniences.html#246-databases">24.6</a>).</li>
+<li><strong>Which outcome wins.</strong> When several things end a block at once, the function's result is decided in this order: (1) a bug failure or a cancellation goes on unwinding, and every <code>Err</code> met during cleanup is attached to it as suppressed; (2) otherwise an <code>Err</code> already being returned is kept, and a <code>finish()</code> is not even attempted (the resources are abandoned); (3) otherwise the first <code>finish()</code> that fails gives the result, and the value that would have been returned is released. <code>close()</code> cannot fail, so it never changes the outcome.</li>
+<li><strong>Cancellation during <code>finish()</code>.</strong> A <code>finish()</code> that has started runs to its end: cancellation is checked before it starts and after it returns, never inside, so a commit is never torn in half by a cancel; its result then follows rule (1) or (3).</li>
+</ul>
+<p>This replaces <code>finally</code>, try-with-resources, context managers and Go's <code>defer</code>.</p>
+</details>
+<h2 id="98-migration-mapping-for-exceptions">9.8 Migration mapping for exceptions</h2>
+<div class="table"><table>
+<tr><th>Source</th><th>Dovy</th></tr>
+<tr><td><code>throw new NotFound(id)</code></td><td><code>return Err(NotFound(id))</code></td></tr>
+<tr><td><code>throws IOException</code></td><td><code>: Result&lt;T, IoError&gt;</code></td></tr>
+<tr><td><code>try { ... } catch (E e) { ... }</code></td><td><code>match</code>, <code>orElse</code>, <code>.ok() ??</code></td></tr>
+<tr><td>Rethrow</td><td><code>?</code></td></tr>
+<tr><td><code>finally</code>, try-with-resources, <code>with</code></td><td><code>use</code></td></tr>
+<tr><td><code>NullPointerException</code></td><td>Cannot happen: <code>T</code> is never null</td></tr>
+<tr><td><code>IllegalArgumentException</code></td><td><code>require(...)</code></td></tr>
+<tr><td><code>IllegalStateException</code>, <code>AssertionError</code></td><td><code>fail(...)</code>, <code>assert</code></td></tr>
+<tr><td>A catch-all at the top of a request handler</td><td><code>catchFailure { ... }</code></td></tr>
+</table></div>
+<p>Migrated code that depends on exception semantics uses the compatibility library first; see <a href="16-migration.html">chapter 16</a>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="08-control-flow.html"><small>Previous</small>8. Control flow and pattern matching</a><a class="next" href="10-memory.html"><small>Next</small>10. Memory model</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#91-three-kinds-of-it-did-not-work">9.1 Three kinds of "it did not work"</a></li>
+<li><a href="#92-null-operators-locked">9.2 Null operators *(Locked)*</a></li>
+<li><a href="#93-result">9.3 Result</a></li>
+<li><a href="#94-postfix">9.4 Postfix ?</a></li>
+<li><a href="#95-error-types">9.5 Error types</a></li>
+<li><a href="#96-bugs-fail-require-assert">9.6 Bugs: fail, require, assert</a></li>
+<li><a href="#97-deterministic-cleanup">9.7 Deterministic cleanup</a></li>
+<li><a href="#98-migration-mapping-for-exceptions">9.8 Migration mapping for exceptions</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The shipping service: it keeps its own copy of the customers of the
+// accounts service, under its own table name, with only what it needs.
+
+import config
+import dovydb.*
+import dovydb_sql.*
+import dovydb_replicate.{Replications, replicationHealth}
+
+/// Where a source database is, and where this database's password for it
+/// comes from (`env:NAME` or `file:PATH`).
+value Source(pub url: String, pub passwordFrom: String)
+
+@Derive(Config)
+value Settings(pub data: String = "target/data/shipping", pub sources: Map<String, Source> = [:], pub seconds: Int = 10)
+
+/// Step 3 of 3: the consumer names the source (`from`), the publication,
+/// and where it keeps the copy: its own table, `recipients`.
+@Table("recipients")
+@Replicated(from = "accounts", publication = "customers", version = 1, filter = "city is not null", maxLag = 5s)
+value Recipient(@Id id: Int, name: String, city: String?)
+
+fun text(d: Datum): String = match d {
+    Datum.Null -> "-"
+    Datum.B(v) -> "$v"
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> v
+}
+
+fun show(s: Session): String = match s.execute("select id, name, city from recipients order by id") {
+    Ok(rs) -> rs.rows.map { r -> r.map(text).join(" ") }.join(", ")
+    Err(_) -> ""  // before the first copy: no table yet
+}
+
+fun main() {
+    let cfg = match config.load<Settings>() {
+        Ok(c) -> c
+        Err(e) -> fail("configuration: $e")
+    }
+    let accounts = cfg.sources["accounts"] ?? fail("no [sources.accounts] in config/app.toml")
+    let db = match Database.open(cfg.data) {
+        Ok(d) -> d
+        Err(e) -> fail(e.detail)
+    }
+    let s = Session(db)
+    // At every start: the subscription equals the type.
+    let sql = recipientSubscription(accounts.url, "password_from = '${accounts.passwordFrom}'")
+    match s.execute(sql) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    let running = match Replications.start(db) {
+        Ok(r) -> r
+        Err(e) -> fail(e.message)
+    }
+    var last = ""
+    var left = cfg.seconds * 10
+    while left > 0 {
+        let now = show(s)
+        if now != last and now != "" {
+            print("shipping: recipients = [$now]")
+            last = now
+        }
+        sleep(100ms)
+        left -= 1
+    }
+    match replicationHealth(db, recipientReplication()) {
+        Ok(_) -> print("shipping: copy healthy")
+        Err(e) -> print("shipping: ${e.message}")
+    }
+    running.close()
+    db.close()
+}

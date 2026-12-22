@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in db/ on GitHub.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/index.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -87,6 +92,7 @@
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="operations.html">Operations</a></li>
@@ -104,12 +110,13 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Dovy-DB documentation</h1>
 <p class="hero-lead">Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in <a href="https://github.com/nassimus26/dovy/tree/main/db">db/</a> on GitHub.</p>
 </header>
@@ -132,6 +139,7 @@
 <a class="card" href="backup-and-restore.html"><strong>Backup and restore</strong><span>Backups are taken while the database runs, without stopping writers.</span></a>
 <a class="card" href="security.html"><strong>Security: encryption at rest</strong><span>Blind indexes.</span></a>
 <a class="card" href="replication.html"><strong>Replication and distribution</strong><span>How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority hol</span></a>
+<a class="card" href="sharing-tables-between-services.html"><strong>Sharing a table between services</strong><span>One service owns a table.</span></a>
 <a class="card" href="cross-database-replication.html"><strong>Replicating between databases</strong><span>A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue ser</span></a>
 <a class="card" href="clusters.html"><strong>Clusters</strong><span>A Dovy-DB cluster keeps one database on several nodes.</span></a>
 <a class="card" href="operations.html"><strong>Operations</strong><span>What there is to set, watch and plan for when Dovy-DB runs for real, on one node or a cluster.</span></a>
@@ -141,7 +149,7 @@
 <a class="card" href="sql-reference.html"><strong>SQL reference</strong><span>Dovy-DB speaks a subset of PostgreSQL's SQL, through Session(db).execute(sql, params) when embedded and through the PostgreSQL wire protocol when run as a server.</span></a>
 <a class="card" href="api-reference.html"><strong>API reference</strong><span>The types and calls a Dovy program uses to work with Dovy-DB, package by package.</span></a>
 <a class="card" href="testing.html"><strong>Testing</strong><span>A database is trusted for what it never does.</span></a>
-<a class="card" href="status.html"><strong>Status</strong><span>Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-16).</span></a>
+<a class="card" href="status.html"><strong>Status</strong><span>Dovy-DB, step 5.1 of the roadmap, is done (checked on 2026-12-18).</span></a>
 </div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -162,12 +170,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

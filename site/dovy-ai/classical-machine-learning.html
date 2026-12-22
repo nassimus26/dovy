@@ -15,7 +15,12 @@
 <meta property="og:description" content="The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same estimators with the same parameters, fit and predict, transformers, Pipeline, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it ships i…">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/classical-machine-learning.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -76,6 +81,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
 </ul>
@@ -99,12 +106,13 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Classical machine learning</h1>
 <p class="hero-lead">The <code>learn</code> package is classical machine learning for scikit-learn users, written in Dovy over <code>tensor</code>: the same estimators with the same parameters, <code>fit</code> and <code>predict</code>, transformers, <code>Pipeline</code>, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it ships in the program's binary. Each estimator is checked against scikit-learn 1.10's results on the same data by a conformance test.</p>
 </header>
@@ -142,7 +150,8 @@ fun main() {
 <h2 id="speed">Speed</h2>
 <p><code>bench/ai/learn/</code> fits the same models on the same data with both libraries, on one thread and on every core; the results are in the <a href="https://github.com/nassimus26/dovy/blob/main/bench/README.md">benchmarks</a> and on the website's benchmark page.</p>
 <p>For code that keeps scikit-learn itself, the typed <a href="../docs/23-data-science-libraries.html#scikit-learn"><code>python.sklearn</code></a> binding makes its estimators with the same camelCase parameters, checked by the compiler, with arrays lent without a copy.</p>
-<div class="note"><strong>Planned.</strong> <code>import py "sklearn"</code> binding <code>learn</code>'s facade with scikit-learn's own names (<a href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md#1510-native-dovy-libraries-first">15.10</a>).</div>
+<div class="note"><p><strong>Planned.</strong> <code>import py "sklearn"</code> binding <code>learn</code>'s facade with scikit-learn's own names (<a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>).</p>
+</div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -163,12 +172,12 @@ fun main() {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

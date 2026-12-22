@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every pl…">
 <meta property="og:url" content="https://dovy.cc/docs/20-cross-platform.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html" aria-current="page">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -200,14 +210,14 @@ true
 <li><strong>The file system.</strong> Windows paths are case-insensitive and some names are reserved (<code>CON</code>, <code>NUL</code>); macOS is case-insensitive by default too. Do not rely on two names that differ only by case.</li>
 <li><strong>Environment and processes.</strong> <code>os.env("HOME")</code> exists on Unix, not on Windows. Read settings through <code>config.load</code>, which reads files, environment and arguments the same way everywhere.</li>
 <li><strong>Line endings in files you write.</strong> <code>fs.writeText</code> writes what you give it; write <code>\n</code> unless a Windows tool reading the file insists on <code>\r\n</code>.</li>
-<li><strong>Running programs.</strong> <code>os.run(program, args)</code> passes each argument as it is, with no shell, so quoting never differs; but the program itself is the system's own (<code>sh</code> or <code>cmd</code>), and its output on Windows ends lines with <code>\r\n</code>. <code>out</code> and <code>err</code> send each of its two outputs where you want it on every system: collected (the default), to your program's own stream (<code>os.Redirect.Inherit</code>), or to a file another fiber can read while the program runs (<code>os.Redirect.File(path)</code>). A killed program has <code>signal</code> set on Unix; on Windows it simply exits with status 1. Prefer the standard library over shelling out (<code>fs.walk</code>, not <code>find</code>). See <a href="https://github.com/nassimus26/dovy/blob/main/spec/17-standard-library.md#1712-running-programs">17.12</a>.</li>
+<li><strong>Running programs.</strong> <code>os.run(program, args)</code> passes each argument as it is, with no shell, so quoting never differs; but the program itself is the system's own (<code>sh</code> or <code>cmd</code>), and its output on Windows ends lines with <code>\r\n</code>. <code>out</code> and <code>err</code> send each of its two outputs where you want it on every system: collected (the default), to your program's own stream (<code>os.Redirect.Inherit</code>), or to a file another fiber can read while the program runs (<code>os.Redirect.File(path)</code>). A killed program has <code>signal</code> set on Unix; on Windows it simply exits with status 1. Prefer the standard library over shelling out (<code>fs.walk</code>, not <code>find</code>). See <a href="../spec/17-standard-library.html#1712-running-programs">17.12</a>.</li>
 <li><strong>Programs that keep running.</strong> <code>os.start</code> gives a <code>Process</code> whose pipes, <code>wait</code>, <code>kill</code> and <code>close</code> work alike everywhere. <code>signal(15)</code> is Unix only (<code>Unsupported</code> on Windows, where <code>kill()</code> is the one way to end a program), a killed program's status is minus the signal on Unix and 1 on Windows, and ending a shell does not end what the shell started: start the program itself, or pass <code>group = true</code>, which ends a program and everything it started on every system.</li>
 <li><strong>Being asked to end.</strong> <code>os.awaitShutdown()</code> answers <code>Interrupt</code> for Ctrl-C and <code>Terminate</code> for <code>SIGTERM</code> on Unix; on Windows <code>Interrupt</code> is Ctrl-C or Ctrl-Break and <code>Terminate</code> the console closing, logoff or shutdown, after which the system gives the program a few seconds. Write the shutdown once against the two cases, not against signal numbers.</li>
 <li><strong>Signals as events.</strong> <code>os.signals(Signal.Hangup)</code>, <code>Signal.User1</code> and <code>Signal.User2</code> exist on Unix only. On Windows the call works and no arrival ever comes, so a program that reloads on <code>SIGHUP</code> needs another way to be told there, such as a request on a local socket.</li>
-<li><strong>Links and permissions.</strong> <code>fs.symlink</code> needs administrator rights or developer mode on Windows, so handle <code>PermissionDenied</code> and fall back to a copy. <code>fs.setMode(path, 0o755)</code> marks a file executable on Unix; Windows has no such bit and keeps only read-only (a mode without <code>0o200</code>). See <a href="https://github.com/nassimus26/dovy/blob/main/spec/17-standard-library.md#1710-files-bytes-and-memory-for-systems-software">17.10</a>.</li>
-<li><strong>File locks.</strong> <code>file.lock()</code>, <code>tryLock()</code> and <code>unlock()</code> behave alike everywhere: advisory, owned by the open file, given back when it closes or the program ends. Make a shared lock exclusive by unlocking first, which is what Windows requires. Do not rely on them over a network file system. See <a href="https://github.com/nassimus26/dovy/blob/main/spec/17-standard-library.md#1710-files-bytes-and-memory-for-systems-software">17.10</a>.</li>
-<li><strong>Archives.</strong> Do not run <code>tar</code>: it is missing or different on some systems. <code>archive.unpackTar(compress.gunzip(bytes)?, dest, strip = 1)</code> unpacks a <code>.tar.gz</code> the same way everywhere and writes nothing outside <code>dest</code>. See <a href="https://github.com/nassimus26/dovy/blob/main/spec/17-standard-library.md#1713-archives">17.13</a>.</li>
-<li><strong>The standard streams.</strong> <code>fs.stdin()</code>, <code>fs.stdout()</code> and <code>fs.stderr()</code> are your program's input and outputs as files on every system, with bytes as they are: Windows does not turn <code>\n</code> into <code>\r\n</code> in them. Use them instead of opening <code>/dev/stdin</code> or <code>/dev/stdout</code>, which exist only on Unix. See <a href="https://github.com/nassimus26/dovy/blob/main/spec/17-standard-library.md#1710-files-bytes-and-memory-for-systems-software">17.10</a>.</li>
+<li><strong>Links and permissions.</strong> <code>fs.symlink</code> needs administrator rights or developer mode on Windows, so handle <code>PermissionDenied</code> and fall back to a copy. <code>fs.setMode(path, 0o755)</code> marks a file executable on Unix; Windows has no such bit and keeps only read-only (a mode without <code>0o200</code>). See <a href="../spec/17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>.</li>
+<li><strong>File locks.</strong> <code>file.lock()</code>, <code>tryLock()</code> and <code>unlock()</code> behave alike everywhere: advisory, owned by the open file, given back when it closes or the program ends. Make a shared lock exclusive by unlocking first, which is what Windows requires. Do not rely on them over a network file system. See <a href="../spec/17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>.</li>
+<li><strong>Archives.</strong> Do not run <code>tar</code>: it is missing or different on some systems. <code>archive.unpackTar(compress.gunzip(bytes)?, dest, strip = 1)</code> unpacks a <code>.tar.gz</code> the same way everywhere and writes nothing outside <code>dest</code>. See <a href="../spec/17-standard-library.html#1713-archives">17.13</a>.</li>
+<li><strong>The standard streams.</strong> <code>fs.stdin()</code>, <code>fs.stdout()</code> and <code>fs.stderr()</code> are your program's input and outputs as files on every system, with bytes as they are: Windows does not turn <code>\n</code> into <code>\r\n</code> in them. Use them instead of opening <code>/dev/stdin</code> or <code>/dev/stdout</code>, which exist only on Unix. See <a href="../spec/17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>.</li>
 <li><strong>Code that must differ by platform</strong>, such as a C library that exists on one system only, goes in its own package with a <code>[c-dependencies]</code> entry limited to the targets that have it (<code>targets = ["linux-x64"]</code>).</li>
 <li><strong>A function that differs by platform</strong> is declared once per platform under <code>@When</code>. Only the declaration whose condition holds is compiled, so the others may call what exists only on their own system:</li>
 </ul>
@@ -223,7 +233,7 @@ fun main() {
     print(configDir().byteCount &gt; 0)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 true</div></div>
-<p><code>@When</code> also tests the architecture (<code>arch = "arm64"</code>), the profile (<code>profile = "release"</code>), a feature (<code>feature = "tracing"</code>) and whether tests are compiled (<code>@When(test)</code>), combined with <code>and</code>, <code>or</code> and <code>not</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md#127-features-and-conditional-compilation">12.7</a>). A misspelt system, <code>os = "linx"</code>, is a compile error.</p>
+<p><code>@When</code> also tests the architecture (<code>arch = "arm64"</code>), the profile (<code>profile = "release"</code>), a feature (<code>feature = "tracing"</code>) and whether tests are compiled (<code>@When(test)</code>), combined with <code>and</code>, <code>or</code> and <code>not</code> (<a href="../spec/12-modules-and-packages.html#127-features-and-conditional-compilation">12.7</a>). A misspelt system, <code>os = "linx"</code>, is a compile error.</p>
 <h2 id="one-file-to-ship">One file to ship</h2>
 <p>A build is one executable that starts in milliseconds and needs nothing installed: no runtime, no virtual machine, and, for programs that use Python, the pinned interpreter and packages shipped next to it. Release builds carry their bill of materials, and can be signed (<a href="17-security.html">Security</a>). The fully static <code>linux-*-musl</code> targets run on any Linux distribution, which makes container images as small as the program.</p>
 <h2 id="testing-on-several-platforms">Testing on several platforms</h2>
@@ -245,7 +255,7 @@ runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="24-tools-and-plugins.html"><small>Previous</small>Tools and plugins</a><a class="next" href="08-language-guide.html"><small>Next</small>Language guide</a></nav>
+<nav class="pager"><a class="prev" href="25-container-images.html"><small>Previous</small>Container images</a><a class="next" href="08-language-guide.html"><small>Next</small>Language guide</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
@@ -264,12 +274,12 @@ runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

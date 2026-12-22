@@ -7,14 +7,13 @@
 // connection at once, each on a stream of its own. A `Client` belongs to
 // the fiber that made it; a fiber that wants its own pool makes its own.
 
-import net.{TcpStream}
-import net.tls.{TlsStream, TlsConfig}
+import net.tls.{TlsConfig}
 
 // A request to send: its method, URL, body and headers.
 pub value ClientRequest(pub method: String, pub url: String, pub body: Bytes = Bytes.empty(), pub headers: Headers = Headers())
 
 // An open connection to one origin, and how it speaks.
-internal class Pooled(internal origin: String, internal conn: Connection, internal wire: Wire, internal h2: H2Conn?)
+internal class Pooled(internal origin: String, internal conn: Connection, internal wire: Wire, internal h2: H2Conn?, internal absolute: Bool = false, internal proxyAuth: String = "")
 
 pub class Client(
     pub tls: TlsConfig = TlsConfig(),
@@ -24,7 +23,11 @@ pub class Client(
     pub maxIdle: Int = 16,
     // Speak HTTP/2 to `http` URLs too, without asking first (prior
     // knowledge), as gRPC does.
-    pub priorKnowledge: Bool = false
+    pub priorKnowledge: Bool = false,
+    // The proxies requests go through: by default those the environment
+    // names (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`); `Proxy.none()` for
+    // none.
+    pub proxy: Proxy = Proxy.fromEnvironment()
 ) : Closeable {
     internal var idle: List<Pooled> = []
     // How many connections it opened, to show that they are reused.
@@ -46,6 +49,30 @@ pub class Client(
     pub fun sendAll(requests: List<ClientRequest>): Result<List<Response>, HttpError> {
         if requests.isEmpty {
             return Ok([])
+        }
+        // Requests that the running test's `test.http` answers never
+        // reach a connection (19.7).
+        var answers: List<Result<Response, HttpError>?> = []
+        var anyFaked = false
+        for r in requests {
+            let f = fakedResponse(r.method, r.url, r.headers, r.body)
+            if f != null {
+                anyFaked = true
+            }
+            answers.add(f)
+        }
+        if anyFaked {
+            var out: List<Response> = []
+            for (i, r) in requests.indexed() {
+                let f = answers[i]
+                if f != null {
+                    out.add(f?)
+                } else {
+                    let one = sendAll([r])?
+                    out.add(one[0])
+                }
+            }
+            return Ok(out)
         }
         let u = Url.parse(requests[0].url)?
         let origin = originOf(u)
@@ -132,27 +159,10 @@ pub class Client(
     }
 
     internal fun connect(u: Url): Result<Pooled, HttpError> {
-        let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
-        let tcp = match TcpStream.connect(host, u.port) {
-            Ok(c) -> c
-            Err(e) -> {
-                return Err(netFailure(e))
-            }
-        }
-        var secure: TlsStream? = null
-        if u.scheme == "https" {
-            let config = TlsConfig(tls.roots, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, tls.verify)
-            match TlsStream.over(tcp, host, config) {
-                Ok(t) -> {
-                    secure = t
-                }
-                Err(e) -> {
-                    return Err(tlsFailure(e))
-                }
-            }
-        }
+        let d = dial(u, tls, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, proxy, tunnel = priorKnowledge)?
+        let secure = d.secure
         opened += 1
-        let conn = Connection(tcp, secure)
+        let conn = Connection(d.tcp, secure)
         let wire = Wire(conn, maxBody)
         if (secure?.alpn ?? "") == "h2" or (priorKnowledge and secure == null) {
             let h2 = H2Conn(conn, wire, false, maxBody)
@@ -165,7 +175,7 @@ pub class Client(
             }
             return Ok(Pooled(originOf(u), conn, wire, h2))
         }
-        return Ok(Pooled(originOf(u), conn, wire, null))
+        return Ok(Pooled(originOf(u), conn, wire, null, d.absolute, d.auth))
     }
 
     internal fun exchange(p: Pooled, origin: Url, requests: List<ClientRequest>): Result<List<Response>, HttpError> {
@@ -193,7 +203,7 @@ pub class Client(
                 return Ok(responses)
             }
             let u = Url.parse(r.url)?
-            p.conn.write(encodeRequest(r.method, u, r.headers, r.body, true))?
+            p.conn.write(encodeRequest(r.method, u, r.headers, r.body, true, p.absolute, p.proxyAuth))?
             let response = readResponse(p.wire, r.method == "HEAD")?
             responses.add(response)
             open = (response.headers.get("connection") ?? "").lower() != "close"

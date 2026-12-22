@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Interleaved 1F1B with `ml.cluster.PipelineParallel(chunks = ...)`
+// (29.10): a model cut into four stages kept on two nodes, two model
+// chunks (virtual stages) each, node 0 holding stages 0 and 2 and node 1
+// stages 1 and 3, run in the interleaved order of Megatron-LM. It trains
+// step by step as the whole model does on one machine, alone and as two
+// pipelines (data parallelism on top), loses a node and moves its chunks
+// to the copy's node, and resumes from a checkpoint. The schedule's
+// timeline shows why: the pipeline fills and drains in passes of half a
+// stage, so it stands idle half as long as 1F1B with whole stages.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, Tanh, Adam, mse}
+import ml.cluster.{PipelineParallel, PartJob, PartResult, Schedule, runStage, adam}
+import fs
+import os
+
+fun makeStage(i: Int): any Layer = match i {
+    0 -> Sequential([Linear(4, 12, seed = 1), Tanh()])
+    1 -> Sequential([Linear(12, 12, seed = 2), Tanh()])
+    2 -> Sequential([Linear(12, 12, seed = 3), Tanh()])
+    else -> Linear(12, 1, seed = 4)
+}
+
+fun wholeNet(): any Layer = Sequential([Linear(4, 12, seed = 1), Tanh(), Linear(12, 12, seed = 2), Tanh(), Linear(12, 12, seed = 3), Tanh(), Linear(12, 1, seed = 4)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun inputs(batch: Int): Tensor<f32> = randn<f32>([8, 4], seed = 40 + batch)
+
+fun targets(x: Tensor<f32>): Tensor<f32> = x.sum(1, keep = true).map({ v -> v * f32(0.3) })
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+fun agrees(trainer: PipelineParallel, twin: any Layer): Bool {
+    let whole = trainer.state().ok() ?? fail("state")
+    let theirs = twin.parameters()
+    var ok = whole.count == theirs.count
+    for i in 0..<whole.count {
+        ok = ok and whole[i].shape == theirs[i].value.shape and gap(whole[i], theirs[i].value) < f32(0.001)
+    }
+    return ok
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let main = sim.at(0) ?? fail("main")
+
+    // The schedules' timelines, in passes of one stage over a micro-batch.
+    let whole = PipelineParallel(main, 2, adam(), micro = 4)
+    let gpipe = PipelineParallel(main, 2, adam(), micro = 4, schedule = Schedule.GPipe)
+    let virtual = PipelineParallel(main, 4, adam(), micro = 4, chunks = 2)
+    let (t1, b1) = whole.timeline()
+    let (tg, bg) = gpipe.timeline()
+    let (t2, b2) = virtual.timeline()
+    print("two nodes, four micro-batches: GPipe ${tg} ticks (${bg} busy), 1F1B ${t1} ticks (${b1} busy)")
+    print("interleaved, two chunks a node: ${t2} ticks of half-stages (${b2} busy), idle ${t2 - b2} half-stages against ${t1 - b1} stages")
+    let (t4, b4) = PipelineParallel(main, 4, adam(), micro = 8).timeline()
+    let (t8, b8) = PipelineParallel(main, 8, adam(), micro = 8, chunks = 2).timeline()
+    print("four nodes, eight micro-batches: 1F1B idle ${t4 - b4} of ${t4}, interleaved idle ${t8 - b8} of ${t8} half-stages")
+
+    // Training: four virtual stages on two nodes, against the whole model.
+    let trainer = PipelineParallel(main, 4, adam(rate = f32(0.01)), micro = 4, chunks = 2)
+    let twin = wholeNet()
+    let single = Adam(twin.parameters(), rate = f32(0.01))
+    var same = true
+    var first = f32(0)
+    var last = f32(0)
+    var moved = 0
+    for step in 0..<6 {
+        if step == 3 {
+            sim.crash(1)
+        }
+        let x = inputs(step)
+        let y = targets(x)
+        let loss = trainer.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("step ${step}")
+        moved += trainer.lastMoved
+        let l = mse(twin.forward(x), y)
+        twin.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+        if step == 0 {
+            first = loss
+        }
+        last = loss
+    }
+    print("interleaved, same as the whole model: ${same}, parameters: ${agrees(trainer, twin)}, learns: ${last < first}")
+    print("nodes of the pipeline: ${trainer.placement.count}, chunk copies each kept: ${trainer.lastCopies}")
+    print("parts moved after losing a node: ${moved}")
+
+    // A checkpoint, resumed on a new trainer.
+    let path = "${os.tempDir()}/interleaved-checkpoint.safetensors"
+    trainer.save(path).ok() ?? fail("save")
+    let resumed = PipelineParallel(main, 4, adam(rate = f32(0.01)), micro = 4, chunks = 2)
+    resumed.resume(path).ok() ?? fail("resume")
+    var resumedSame = true
+    for step in 6..<9 {
+        let x = inputs(step)
+        let y = targets(x)
+        let a = trainer.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("step ${step}")
+        let b = resumed.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("resumed ${step}")
+        resumedSame = resumedSame and a == b
+    }
+    print("resumed, same steps: ${resumedSame}, steps: ${resumed.steps}")
+    fs.remove(path).ok()
+
+    // Two interleaved pipelines, each on two nodes, adding their gradients up.
+    sim.restart(1).ok() ?? fail("restart")
+    waitFor(sim, 4)
+    let both = PipelineParallel(main, 4, adam(rate = f32(0.01)), micro = 2, replicas = 2, chunks = 2)
+    let twin2 = wholeNet()
+    let single2 = Adam(twin2.parameters(), rate = f32(0.01))
+    var same2 = true
+    for step in 0..<4 {
+        let x = inputs(step)
+        let y = targets(x)
+        let loss = both.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("2d step ${step}")
+        let l = mse(twin2.forward(x), y)
+        twin2.backward(l.grad)
+        single2.step()
+        same2 = same2 and close(loss, l.value)
+    }
+    print("two interleaved pipelines, same as the whole model: ${same2}, parameters: ${agrees(both, twin2)}")
+    let odd = PipelineParallel(main, 4, adam(), micro = 3, chunks = 2)
+    let tried = odd.step(inputs(0), targets(inputs(0))) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }
+    match tried {
+        Ok(_) -> print("three micro-batches on two nodes ran")
+        Err(e) -> print("three micro-batches on two nodes: ${e.message}")
+    }
+    sim.close()
+}

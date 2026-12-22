@@ -1,0 +1,39 @@
+AdamW(ps): true resumed true
+AdamW(ps, f32(0.01), f32(0.8), f32(0.99), f32(1e-8), f32(0.1), true): true resumed true
+Adamax(ps): true resumed true
+Adamax(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-8), f32(0.1)): true resumed true
+NAdam(ps): true resumed true
+NAdam(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-8), f32(0.1), f32(0.004), true): true resumed true
+RAdam(ps): true resumed true
+RAdam(ps, f32(0.01), f32(0.5), f32(0.6), f32(1e-8), f32(0.1)): true resumed true
+RMSprop(ps): true resumed true
+RMSprop(ps, f32(0.01), f32(0.9), f32(1e-8), f32(0.1), f32(0.5), true): true resumed true
+Adagrad(ps): true resumed true
+Adagrad(ps, f32(0.1), f32(0.01), f32(0.1), f32(0.5)): true resumed true
+Adadelta(ps): true resumed true
+Adadelta(ps, f32(0.5), f32(0.8), f32(1e-6), f32(0.1)): true resumed true
+Lion(ps): true resumed true
+Lion(ps, f32(0.01), f32(0.9), f32(0.99), f32(0.1)): true resumed true
+LAMB(ps): true resumed true
+LAMB(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-6), f32(0)): true resumed true
+LBFGS(ps): true true
+LBFGS(ps, f32(0.5), 4, 0, f32(1e-7), f32(1e-9), 3): true true
+StepLR(opt, 3): true true
+StepLR(opt, 4, f32(0.5)): true true
+MultiStepLR(opt, [2, 5, 9]): true true
+ExponentialLR(opt, f32(0.9)): true true
+CosineAnnealingLR(opt, 10, f32(0.01)): true true
+LinearLR(opt): true true
+LinearLR(opt, f32(1), f32(0.1), 8): true true
+ConstantLR(opt): true true
+PolynomialLR(opt, 8, f32(2)): true true
+LambdaLR(opt, { e -> f32(1) / f32(e + 1) }): true true
+CosineAnnealingWarmRestarts(opt, 3, 2, f32(0.001)): true true
+CosineAnnealingWarmRestarts(opt, 4): true true
+CyclicLR(opt, f32(0.01), f32(0.1), 3): true true
+CyclicLR(opt, f32(0.01), f32(0.1), 2, 3, CyclicMode.Triangular2): true true
+CyclicLR(opt, f32(0.01), f32(0.1), 2, 0, CyclicMode.ExpRange, f32(0.9)): true true
+OneCycleLR(opt, f32(1), 13): true true
+OneCycleLR(opt, f32(0.5), 13, f32(0.25), Anneal.Linear, f32(10), f32(100), true): true true
+ReduceLROnPlateau(opt, PlateauMode.Min, f32(0.5), 2): true
+ReduceLROnPlateau(opt, PlateauMode.Max, f32(0.1), 1, f32(0.01), ThresholdMode.Abs, 1, f32(0.002)): true

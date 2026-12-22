@@ -1,0 +1,6 @@
+error: an `assert` message follows a comma: `assert cond, "message"`
+ --> assert_message.dovy:8:19
+  |
+8 |     assert n == 2 else "two"
+  |                   ^
+error: could not compile `assert_message`: 1 error

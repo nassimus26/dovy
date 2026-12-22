@@ -1,0 +1,2014 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading a script (chapter 31): the lexer, the parser, and the scopes
+// that give each local variable its slot as it is read. The tree is made
+// of values, so a checked script can be kept and run from many fibers.
+
+// One word, number, string or sign of the source.
+internal value Token(
+    kind: Int,
+    text: String,
+    ival: Int,
+    fval: f64,
+    line: Int,
+    pieces: List<String>,
+    exprs: List<Bool>,
+    pieceLines: List<Int>,
+)
+
+const T_EOF: Int = 0
+const T_NL: Int = 1
+const T_IDENT: Int = 2
+const T_INT: Int = 3
+const T_FLOAT: Int = 4
+// `50ms`, `2s`, `1h`: `ival` nanoseconds.
+const T_DUR: Int = 90
+const T_STR: Int = 5
+const T_OP: Int = 6
+
+// A type as written. Function types are named `fun`, tuples `tuple`.
+pub value TypeRef(pub name: String, pub args: List<TypeRef> = [], pub nullable: Bool = false) {
+    pub fun show(): String {
+        let base = if args.isEmpty { name } else { "$name<${args.map { it.show() }.join(", ")}>" }
+        return if nullable { "$base?" } else { base }
+    }
+}
+
+internal const NO_TYPE: TypeRef = TypeRef("")
+
+// One node of the tree. Which fields mean what depends on the kind.
+internal value Node(
+    internal kind: Int,
+    internal line: Int,
+    internal kids: List<Node> = [],
+    internal name: String = "",
+    internal text: String = "",
+    internal ival: Int = 0,
+    internal fval: f64 = 0.0,
+    internal slot: Int = 0,
+    internal up: Int = 0,
+    internal names: List<String> = [],
+    internal types: List<TypeRef> = [],
+    internal slots: List<Int> = [],
+)
+
+// Expressions.
+internal const E_NONE: Int = 0
+internal const E_INT: Int = 1
+internal const E_FLOAT: Int = 2
+internal const E_STR: Int = 3
+internal const E_INTERP: Int = 4
+internal const E_BOOL: Int = 5
+internal const E_NULL: Int = 6
+internal const E_LOCAL: Int = 7
+internal const E_GLOBAL: Int = 8
+internal const E_MEMBER: Int = 9
+internal const E_CALL: Int = 10
+internal const E_METHOD: Int = 11
+internal const E_INDEX: Int = 12
+internal const E_BIN: Int = 13
+internal const E_AND: Int = 14
+internal const E_OR: Int = 15
+internal const E_NOT: Int = 16
+internal const E_NEG: Int = 17
+internal const E_ELVIS: Int = 18
+internal const E_TRY: Int = 19
+internal const E_LIST: Int = 20
+internal const E_MAP: Int = 21
+internal const E_LAMBDA: Int = 22
+internal const E_IF: Int = 23
+internal const E_MATCH: Int = 24
+internal const E_RANGE: Int = 25
+internal const E_IS: Int = 26
+internal const E_BLOCK: Int = 27
+internal const E_PKG: Int = 28
+internal const E_IN: Int = 29
+// A duration literal (`50ms`): `ival` nanoseconds.
+internal const E_DUR: Int = 30
+
+// Statements.
+internal const S_LET: Int = 40
+internal const S_ASSIGN: Int = 41
+internal const S_EXPR: Int = 42
+internal const S_WHILE: Int = 43
+internal const S_FOR: Int = 44
+internal const S_RETURN: Int = 45
+internal const S_BREAK: Int = 46
+internal const S_CONTINUE: Int = 47
+internal const S_FUN: Int = 48
+
+// Declarations and match arms.
+internal const D_FUN: Int = 60
+internal const A_ARM: Int = 61
+internal const P_WILD: Int = 70
+internal const P_EXPR: Int = 71
+internal const P_RANGE: Int = 72
+internal const P_BIND: Int = 73
+internal const P_CASE: Int = 74
+internal const P_IS: Int = 75
+internal const P_COND: Int = 76
+
+// Binary operators.
+internal const OP_ADD: Int = 1
+internal const OP_SUB: Int = 2
+internal const OP_MUL: Int = 3
+internal const OP_DIV: Int = 4
+internal const OP_MOD: Int = 5
+internal const OP_POW: Int = 6
+internal const OP_EQ: Int = 7
+internal const OP_NE: Int = 8
+internal const OP_LT: Int = 9
+internal const OP_LE: Int = 10
+internal const OP_GT: Int = 11
+internal const OP_GE: Int = 12
+
+// A problem found while reading or checking a script.
+pub value Diagnostic(pub script: String, pub line: Int, pub message: String) {
+    pub fun show(): String = "$script:$line: error: $message"
+}
+
+// A record or enum a script or its host declares.
+internal value TypeDecl(
+    internal name: String,
+    internal isEnum: Bool,
+    internal fields: List<String>,
+    internal cases: List<CaseDecl>,
+)
+
+// A case of an enum: its fields' names and, for the host's, their types.
+internal value CaseDecl(internal name: String, internal fields: List<String>, internal types: List<String> = []) {
+    // As declared: `Circle(r: f64)`.
+    internal fun show(): String {
+        if fields.isEmpty {
+            return name
+        }
+        var parts: List<String> = []
+        for i in 0..<fields.count {
+            parts.add(if i < types.count { "${fields[i]}: ${types[i]}" } else { fields[i] })
+        }
+        return "$name(${parts.join(", ")})"
+    }
+}
+
+internal value ImportDecl(internal name: String, internal line: Int)
+
+// A global name used by the script, checked once the whole file is read.
+internal value GlobalUse(
+    internal name: String,
+    internal line: Int,
+    internal args: Int,
+    internal member: String,
+    // The imported file it is in, or "" for the script itself.
+    internal file: String = "",
+)
+
+// A script as read: what it declares, and its top level as a function
+// whose first slots hold the host's inputs.
+internal value Program(
+    internal name: String,
+    internal funcs: Map<String, Node>,
+    internal consts: Map<String, Node>,
+    internal types: Map<String, TypeDecl>,
+    internal imports: List<ImportDecl>,
+    internal main: Node,
+    internal uses: List<GlobalUse>,
+    internal apiVersion: Int,
+    // The compact code of the main body and each function (vm.dovy).
+    internal code: List<Code> = [],
+    // Files it imports by path (`import "parts/layout.dovy"`).
+    internal files: List<ImportDecl> = [],
+)
+
+const KEYWORDS: List<String> = [
+    "fun",
+    "let",
+    "var",
+    "const",
+    "lazy",
+    "if",
+    "else",
+    "then",
+    "while",
+    "for",
+    "in",
+    "match",
+    "return",
+    "break",
+    "continue",
+    "true",
+    "false",
+    "null",
+    "and",
+    "or",
+    "not",
+    "is",
+    "import",
+    "pub",
+    "internal",
+    "value",
+    "enum",
+]
+
+// The methods that change the list or map they are called on.
+internal const MUTATORS: List<String> = [
+    "add",
+    "addAll",
+    "insert",
+    "removeAt",
+    "removeLast",
+    "clear",
+    "sort",
+    "sortBy",
+    "put",
+    "remove",
+    "removeKey",
+    "set",
+]
+
+// The units of duration literals, longest first where one starts another.
+const DURATION_UNITS: List<(String, Int)> =
+    [
+        ("min", 60000000000),
+        ("ms", 1000000),
+        ("us", 1000),
+        ("ns", 1),
+        ("s", 1000000000),
+        ("h", 3600000000000),
+    ]
+
+// Words of Dovy a script may not use, with why.
+const REFUSED: List<String> =
+    ["class", "trait", "extend", "unsafe", "shared", "defer", "spawn"]
+
+internal class Lexer(
+    internal let src: String,
+    internal let script: String,
+    internal var line: Int,
+) {
+    internal var pos = 0
+    internal var tokens: List<Token> = []
+    internal var error: Diagnostic? = null
+    internal var depth = 0
+
+    internal fun fail(message: String) {
+        if error == null {
+            error = Diagnostic(script, line, message)
+        }
+    }
+
+    internal fun byte(i: Int): Int = if i < src.byteCount { Int(src.__byte(i)) } else { 0 }
+
+    internal fun add(kind: Int, text: String) {
+        tokens.add(Token(kind, text, 0, 0.0, line, [], [], []))
+    }
+
+    internal fun run(): List<Token> {
+        while pos < src.byteCount and error == null {
+            let c = byte(pos)
+            if c == 10 {
+                add(T_NL, "")
+                line += 1
+                pos += 1
+            } else if c == 32 or c == 9 or c == 13 {
+                pos += 1
+            } else if c == 47 and byte(pos + 1) == 47 {
+                while pos < src.byteCount and byte(pos) != 10 {
+                    pos += 1
+                }
+            } else if c == 47 and byte(pos + 1) == 42 {
+                pos += 2
+                var level = 1
+                while pos < src.byteCount and level > 0 {
+                    if byte(pos) == 47 and byte(pos + 1) == 42 {
+                        level += 1
+                        pos += 2
+                    } else if byte(pos) == 42 and byte(pos + 1) == 47 {
+                        level -= 1
+                        pos += 2
+                    } else {
+                        if byte(pos) == 10 {
+                            line += 1
+                        }
+                        pos += 1
+                    }
+                }
+                if level > 0 {
+                    fail("this comment is not closed")
+                }
+            } else if isDigit(c) {
+                number()
+            } else if isIdentStart(c) {
+                let start = pos
+                while pos < src.byteCount and (isIdentStart(byte(pos)) or isDigit(byte(pos))) {
+                    pos += 1
+                }
+                let word = src.__slice(start, pos)
+                if word == "r" and byte(pos) == 34 {
+                    raw()
+                } else {
+                    add(T_IDENT, word)
+                }
+            } else if c == 34 {
+                if byte(pos + 1) == 34 and byte(pos + 2) == 34 {
+                    pos += 3
+                    stringBody(true)
+                } else {
+                    pos += 1
+                    stringBody(false)
+                }
+            } else if c == 39 {
+                fail(
+                    "characters ('a') are not available in scripts yet: write a one-character string",
+                )
+            } else {
+                op()
+            }
+        }
+        add(T_NL, "")
+        add(T_EOF, "")
+        return tokens
+    }
+
+    internal fun number() {
+        let start = pos
+        var isFloat = false
+        if byte(pos) == 48 and (byte(pos + 1) == 120 or byte(pos + 1) == 98) {
+            let radix = if byte(pos + 1) == 120 { 16 } else { 2 }
+            pos += 2
+            var n = 0
+            var any = false
+            while pos < src.byteCount {
+                let d = digitValue(byte(pos))
+                if byte(pos) == 95 {
+                    pos += 1
+                } else if d >= 0 and d < radix {
+                    n = (n.checkedMul(radix) ?? 0) + d
+                    any = true
+                    pos += 1
+                } else {
+                    break
+                }
+            }
+            if not any {
+                fail("a number needs digits")
+            }
+            tokens.add(Token(T_INT, src.__slice(start, pos), n, 0.0, line, [], [], []))
+            return
+        }
+        while pos < src.byteCount and (isDigit(byte(pos)) or byte(pos) == 95) {
+            pos += 1
+        }
+        if byte(pos) == 46 and isDigit(byte(pos + 1)) {
+            isFloat = true
+            pos += 1
+            while pos < src.byteCount and (isDigit(byte(pos)) or byte(pos) == 95) {
+                pos += 1
+            }
+        }
+        if byte(pos) == 101 or byte(pos) == 69 {
+            let save = pos
+            pos += 1
+            if byte(pos) == 43 or byte(pos) == 45 {
+                pos += 1
+            }
+            if isDigit(byte(pos)) {
+                isFloat = true
+                while pos < src.byteCount and isDigit(byte(pos)) {
+                    pos += 1
+                }
+            } else {
+                pos = save
+            }
+        }
+        let text = src.__slice(start, pos).replace("_", "")
+        // A unit right after the digits makes a duration.
+        for (unit, nanos) in DURATION_UNITS {
+            let end = pos + unit.byteCount
+            if end <= src.byteCount and src.__slice(pos, end) == unit and not isIdentStart(byte(end)) and not isDigit(byte(end)) {
+                let amount = text.toFloat() ?? 0.0
+                let n = amount * f64(nanos)
+                if n > 9.0e18 {
+                    fail("$text$unit does not fit a Duration")
+                }
+                pos = end
+                tokens.add(Token(T_DUR, "$text$unit", Int(n.round()), 0.0, line, [], [], []))
+                return
+            }
+        }
+        if isFloat {
+            let x = text.toFloat() ?? 0.0
+            tokens.add(Token(T_FLOAT, text, 0, x, line, [], [], []))
+        } else {
+            let n = text.toInt(10)
+            if n == null {
+                fail("$text does not fit an Int")
+            }
+            tokens.add(Token(T_INT, text, n ?? 0, 0.0, line, [], [], []))
+        }
+    }
+
+    internal fun raw() {
+        pos += 1
+        let start = pos
+        while pos < src.byteCount and byte(pos) != 34 {
+            if byte(pos) == 10 {
+                line += 1
+            }
+            pos += 1
+        }
+        if pos >= src.byteCount {
+            fail("this string is not closed")
+            return
+        }
+        let text = src.__slice(start, pos)
+        pos += 1
+        tokens.add(Token(T_STR, text, 0, 0.0, line, [text], [false], [line]))
+    }
+
+    // A string's pieces: literal text, and the source of each `$name` and
+    // `${expr}`, which the parser reads as expressions.
+    internal fun stringBody(multi: Bool) {
+        let startLine = line
+        var pieces: List<String> = []
+        var exprs: List<Bool> = []
+        var lines: List<Int> = []
+        var sb = StringBuilder()
+        while true {
+            if pos >= src.byteCount {
+                fail("this string is not closed")
+                return
+            }
+            let c = byte(pos)
+            if multi and c == 34 and byte(pos + 1) == 34 and byte(pos + 2) == 34 {
+                pos += 3
+                break
+            }
+            if not multi and c == 34 {
+                pos += 1
+                break
+            }
+            if not multi and c == 10 {
+                fail("this string is not closed on its line")
+                return
+            }
+            if c == 10 {
+                line += 1
+            }
+            if c == 92 {
+                let e = byte(pos + 1)
+                pos += 2
+                if e == 110 {
+                    sb.append("\n")
+                } else if e == 116 {
+                    sb.append("\t")
+                } else if e == 114 {
+                    sb.append("\r")
+                } else if e == 48 {
+                    sb.append("\u{0}")
+                } else if e == 92 or e == 34 or e == 36 or e == 39 {
+                    sb.append(src.__slice(pos - 1, pos))
+                } else if e == 117 and byte(pos) == 123 {
+                    let close = src.indexOf("}", StrIndex(pos)) ?? {
+                        fail("a \\u{...} escape is not closed")
+                        return
+                    }
+                    let code = src.__slice(pos + 1, close.byte).toInt(16) ?? 0
+                    if code < 0 or code > 0x10FFFF or (code >= 0xD800 and code <= 0xDFFF) {
+                        fail("\\u{${src.__slice(pos + 1, close.byte)}} is not a character")
+                        return
+                    }
+                    sb.appendChar(Char(code))
+                    pos = close.byte + 1
+                } else {
+                    fail("unknown escape \\${src.__slice(pos - 1, pos)}")
+                    return
+                }
+            } else if c == 36 and byte(pos + 1) == 123 {
+                pieces.add(sb.build())
+                exprs.add(false)
+                lines.add(line)
+                sb = StringBuilder()
+                pos += 2
+                let start = pos
+                var level = 1
+                var inStr = false
+                while pos < src.byteCount and level > 0 {
+                    let d = byte(pos)
+                    if inStr {
+                        if d == 92 {
+                            pos += 1
+                        } else if d == 34 {
+                            inStr = false
+                        }
+                    } else if d == 34 {
+                        inStr = true
+                    } else if d == 123 {
+                        level += 1
+                    } else if d == 125 {
+                        level -= 1
+                    }
+                    if level > 0 {
+                        pos += 1
+                    }
+                }
+                if level > 0 {
+                    fail("this \${ is not closed")
+                    return
+                }
+                pieces.add(src.__slice(start, pos))
+                exprs.add(true)
+                lines.add(line)
+                pos += 1
+            } else if c == 36 and isIdentStart(byte(pos + 1)) {
+                pieces.add(sb.build())
+                exprs.add(false)
+                lines.add(line)
+                sb = StringBuilder()
+                pos += 1
+                let start = pos
+                while pos < src.byteCount and (isIdentStart(byte(pos)) or isDigit(byte(pos))) {
+                    pos += 1
+                }
+                pieces.add(src.__slice(start, pos))
+                exprs.add(true)
+                lines.add(line)
+            } else {
+                let w = utf8Width(c)
+                sb.append(src.__slice(pos, min(pos + w, src.byteCount)))
+                pos += w
+            }
+        }
+        pieces.add(sb.build())
+        exprs.add(false)
+        lines.add(line)
+        if multi {
+            let trimmed = trimIndent(pieces, exprs)
+            pieces = trimmed
+        }
+        tokens.add(Token(T_STR, "", 0, 0.0, startLine, pieces, exprs, lines))
+    }
+
+    internal fun op() {
+        let three = if pos + 3 <= src.byteCount { src.__slice(pos, pos + 3) } else { "" }
+        if three == "..<" or three == "??=" or three == "===" or three == "!==" {
+            add(T_OP, three)
+            pos += 3
+            return
+        }
+        let two = if pos + 2 <= src.byteCount { src.__slice(pos, pos + 2) } else { "" }
+        for t in ["==", "!=", "<=", ">=", "->", "??", "?.", "..", "+=", "-=", "*=", "/=", "%=", "**", "&&", "||"] {
+            if two == t {
+                if t == "&&" or t == "||" {
+                    fail("write `and` and `or`, not `&&` and `||`")
+                }
+                add(T_OP, two)
+                pos += 2
+                return
+            }
+        }
+        let one = src.__slice(pos, pos + 1)
+        if "+-*/%<>=(){}[],.:?&|!".contains(one) {
+            if one == "!" {
+                fail("write `not`: Dovy has no `!` operator")
+            }
+            add(T_OP, one)
+            pos += 1
+            return
+        }
+        fail("unexpected character `${src.__slice(pos, pos + utf8Width(byte(pos)))}`")
+    }
+}
+
+// A multi-line string without the indentation its lines share, and
+// without its first and last line when they are blank.
+fun trimIndent(pieces: List<String>, exprs: List<Bool>): List<String> {
+    // Work on the literal pieces only; interpolations keep their place.
+    var minIndent = 1000000
+    for i in 0..<pieces.count {
+        if exprs[i] {
+            continue
+        }
+        let lines = pieces[i].split("\n")
+        for j in 0..<lines.count {
+            if j == 0 and i > 0 {
+                continue
+            }
+            let l = lines[j]
+            if l.isBlank {
+                continue
+            }
+            var n = 0
+            while n < l.byteCount and (l.__byte(n) == 32 or l.__byte(n) == 9) {
+                n += 1
+            }
+            minIndent = min(minIndent, n)
+        }
+    }
+    if minIndent == 1000000 {
+        minIndent = 0
+    }
+    var out: List<String> = []
+    for i in 0..<pieces.count {
+        if exprs[i] {
+            out.add(pieces[i])
+            continue
+        }
+        var lines = pieces[i].split("\n")
+        for j in 0..<lines.count {
+            if (j > 0 or i == 0) and lines[j].byteCount >= minIndent {
+                lines[j] = lines[j].__slice(minIndent, lines[j].byteCount)
+            } else if (j > 0 or i == 0) and lines[j].isBlank {
+                lines[j] = ""
+            }
+        }
+        out.add(lines.join("\n"))
+    }
+    if out.count > 0 and out[0].startsWith("\n") {
+        out[0] = out[0].__slice(1, out[0].byteCount)
+    }
+    let last = out.count - 1
+    if last >= 0 and not exprs[last] {
+        let s = out[last]
+        let nl = s.lastIndexOf("\n")
+        if nl != null and s.__slice(nl.byte + 1, s.byteCount).isBlank {
+            out[last] = s.__slice(0, nl.byte)
+        }
+    }
+    return out
+}
+
+internal fun isDigit(c: Int): Bool = c >= 48 and c <= 57
+
+internal fun isIdentStart(c: Int): Bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c >= 128
+
+internal fun digitValue(c: Int): Int = match {
+    c >= 48 and c <= 57  -> c - 48
+    c >= 97 and c <= 102 -> c - 87
+    c >= 65 and c <= 70  -> c - 55
+    else                 -> -1
+}
+
+internal fun utf8Width(c: Int): Int = match {
+    c < 0x80  -> 1
+    c >= 0xF0 -> 4
+    c >= 0xE0 -> 3
+    c >= 0xC0 -> 2
+    else      -> 1
+}
+
+// A local variable: its slot, and whether it may be assigned.
+internal value Local(slot: Int, mutable: Bool)
+
+// The locals of one function being read: a stack of blocks.
+internal class FunScope(internal let parent: FunScope?, internal let isTop: Bool) {
+    internal var blocks: List<Map<String, Local>> = [[:]]
+    internal var size = 0
+    internal var loops = 0
+
+    internal fun declare(name: String, mutable: Bool): Int {
+        let slot = size
+        size += 1
+        if name != "_" {
+            var top = blocks[blocks.count - 1]
+            top[name] = Local(slot, mutable)
+            blocks[blocks.count - 1] = top
+        }
+        return slot
+    }
+
+    internal fun find(name: String): Local? {
+        var i = blocks.count - 1
+        while i >= 0 {
+            let l = blocks[i][name]
+            if l != null {
+                return l
+            }
+            i -= 1
+        }
+        return null
+    }
+}
+
+// What a name means where it is read.
+internal value Found(up: Int, local: Local)
+
+// Reads one script. Problems are collected; reading stops at the first
+// problem of syntax, since the rest would only echo it.
+internal class Parser(internal let script: String, internal var toks: List<Token>, internal let inputs: List<String>) {
+    // The packages the script imported, by the name it calls them.
+    internal var packages: Set<String> = Set()
+    internal var p = 0
+    internal var diags: List<Diagnostic> = []
+    internal var stopped = false
+    internal var scope: FunScope = FunScope(null, true)
+    // Whether newlines are skipped: inside parentheses and brackets.
+    internal var skipNl: List<Bool> = [false]
+    internal var noLambda = false
+    internal var nesting = 0
+    internal var funcs: Map<String, Node> = [:]
+    internal var consts: Map<String, Node> = [:]
+    internal var types: Map<String, TypeDecl> = [:]
+    internal var imports: List<ImportDecl> = []
+    internal var files: List<ImportDecl> = []
+    internal var uses: List<GlobalUse> = []
+    internal var apiVersion = 0
+
+    internal fun error(line: Int, message: String) {
+        if not stopped {
+            diags.add(Diagnostic(script, line, message))
+        }
+        stopped = true
+    }
+
+    internal fun problem(line: Int, message: String) {
+        diags.add(Diagnostic(script, line, message))
+    }
+
+    internal fun peekRaw(): Token = toks[min(p, toks.count - 1)]
+
+    internal fun skipNewlines() {
+        while p < toks.count and toks[p].kind == T_NL {
+            p += 1
+        }
+    }
+
+    internal fun peek(): Token {
+        if skipNl[skipNl.count - 1] {
+            skipNewlines()
+        }
+        return peekRaw()
+    }
+
+    internal fun next(): Token {
+        let t = peek()
+        if p < toks.count - 1 {
+            p += 1
+        }
+        return t
+    }
+
+    internal fun isOp(t: Token, s: String): Bool = t.kind == T_OP and t.text == s
+
+    internal fun isWord(t: Token, s: String): Bool = t.kind == T_IDENT and t.text == s
+
+    internal fun atOp(s: String): Bool = isOp(peek(), s)
+
+    internal fun atWord(s: String): Bool = isWord(peek(), s)
+
+    internal fun expectOp(s: String): Bool {
+        let t = peek()
+        if isOp(t, s) {
+            _ = next()
+            return true
+        }
+        error(t.line, "expected `$s`, found ${describe(t)}")
+        return false
+    }
+
+    internal fun describe(t: Token): String = match t.kind {
+        T_EOF   -> "the end of the script"
+        T_NL    -> "the end of the line"
+        T_STR   -> "a string"
+        T_INT   -> "`${t.text}`"
+        T_FLOAT -> "`${t.text}`"
+        T_DUR   -> "`${t.text}`"
+        else    -> "`${t.text}`"
+    }
+
+    internal fun ident(): String {
+        let t = peek()
+        if t.kind == T_IDENT and not KEYWORDS.contains(t.text) {
+            _ = next()
+            return t.text
+        }
+        error(t.line, "expected a name, found ${describe(t)}")
+        return "_"
+    }
+
+    // A statement ends at a newline, `}` or the end of the script.
+    internal fun endStatement() {
+        let t = peekRaw()
+        if t.kind == T_NL {
+            skipNewlines()
+            return
+        }
+        if t.kind == T_EOF or isOp(t, "}") {
+            return
+        }
+        error(t.line, "expected the end of the statement, found ${describe(t)}")
+    }
+
+    // ---- The script as a whole ----
+
+    internal fun parseScript(): Program {
+        let main = FunScope(null, true)
+        scope = main
+        for name in inputs {
+            _ = main.declare(name, false)
+        }
+        var body: List<Node> = []
+        let firstLine = peekRaw().line
+        skipNewlines()
+        while peekRaw().kind != T_EOF and not stopped {
+            let t = peek()
+            if isWord(t, "pub") or isWord(t, "internal") {
+                _ = next()
+                continue
+            }
+            if isWord(t, "import") {
+                parseImport()
+            } else if isWord(t, "fun") {
+                let f = parseFun(true)
+                if funcs.containsKey(f.name) {
+                    problem(f.line, "`${f.name}` is declared twice")
+                }
+                funcs[f.name] = f
+            } else if isWord(t, "const") or (isWord(t, "lazy") and isWord(toks[min(p + 1, toks.count - 1)], "let")) {
+                parseConst()
+            } else if isWord(t, "value") {
+                parseValueDecl()
+            } else if isWord(t, "enum") {
+                parseEnumDecl()
+            } else {
+                let st = parseStatement()
+                body.add(st)
+            }
+            if stopped {
+                break
+            }
+            skipNewlines()
+        }
+        let mainFun = Node(D_FUN, firstLine, [Node(E_BLOCK, firstLine, body)], "<top level>", ival = main.size, slot = inputs.count, names = inputs)
+        return Program(script, funcs, consts, types, imports, mainFun, uses, apiVersion, files = files)
+    }
+
+    internal fun parseImport() {
+        let t = next()
+        let kindOrName = peek()
+        if kindOrName.kind == T_STR {
+            // `import "parts/layout.dovy"`: another file of the site, whose
+            // declarations join this script's.
+            _ = next()
+            if kindOrName.exprs.any({ it }) {
+                error(t.line, "the path of an import is plain text, without `\$`")
+                return
+            }
+            files.add(ImportDecl(kindOrName.pieces.join(""), t.line))
+            endStatement()
+            return
+        }
+        if kindOrName.kind == T_IDENT and ["c", "py", "java", "rust", "go", "js"].contains(kindOrName.text) and peekAt(1).kind == T_STR {
+            error(t.line, "`import ${kindOrName.text}` is not allowed in a script: foreign code cannot be sandboxed")
+            return
+        }
+        var name = ident()
+        while atOp(".") {
+            _ = next()
+            if atOp("{") {
+                error(peek().line, "import a package whole in a script (`import $name`), then write `$name.member`")
+                return
+            }
+            name = "$name.${ident()}"
+        }
+        imports.add(ImportDecl(name, t.line))
+        let parts = name.split(".")
+        packages.add(parts[parts.count - 1])
+        endStatement()
+    }
+
+    internal fun peekAt(k: Int): Token {
+        var i = p
+        var seen = 0
+        while i < toks.count {
+            if toks[i].kind != T_NL or not skipNl[skipNl.count - 1] {
+                if seen == k {
+                    return toks[i]
+                }
+                seen += 1
+            }
+            i += 1
+        }
+        return toks[toks.count - 1]
+    }
+
+    internal fun parseConst() {
+        let t = next()
+        if isWord(t, "lazy") {
+            _ = next()
+        }
+        let name = ident()
+        if atOp(":") {
+            _ = next()
+            _ = parseType()
+        }
+        _ = expectOp("=")
+        let saved = scope
+        scope = FunScope(null, false)
+        let e = parseExpr()
+        let size = scope.size
+        scope = saved
+        // A constant is a function without parameters, run once per call.
+        consts[name] = Node(D_FUN, t.line, [Node(E_BLOCK, t.line, [Node(S_RETURN, t.line, [e])])], name, ival = size)
+        endStatement()
+    }
+
+    internal fun parseValueDecl() {
+        let t = next()
+        let name = ident()
+        var fields: List<String> = []
+        _ = expectOp("(")
+        skipNl.add(true)
+        while not atOp(")") and not stopped {
+            while atWord("pub") or atWord("internal") {
+                _ = next()
+            }
+            fields.add(ident())
+            _ = expectOp(":")
+            _ = parseType()
+            if atOp("=") {
+                error(peek().line, "defaults for the fields of a script's value are not available yet")
+            }
+            if not atOp(")") {
+                _ = expectOp(",")
+            }
+        }
+        _ = skipNl.removeLast()
+        _ = expectOp(")")
+        if atOp("{") {
+            error(peek().line, "members of a script's value types are not available yet: write top-level functions")
+        }
+        types[name] = TypeDecl(name, false, fields, [])
+        endStatement()
+    }
+
+    internal fun parseEnumDecl() {
+        let t = next()
+        let name = ident()
+        _ = expectOp("{")
+        var cases: List<CaseDecl> = []
+        skipNl.add(true)
+        while not atOp("}") and not stopped {
+            let c = ident()
+            var fields: List<String> = []
+            if atOp("(") {
+                _ = next()
+                while not atOp(")") and not stopped {
+                    fields.add(ident())
+                    _ = expectOp(":")
+                    _ = parseType()
+                    if not atOp(")") {
+                        _ = expectOp(",")
+                    }
+                }
+                _ = expectOp(")")
+            }
+            cases.add(CaseDecl(c, fields))
+            if atOp(",") {
+                _ = next()
+            }
+        }
+        _ = skipNl.removeLast()
+        _ = expectOp("}")
+        types[name] = TypeDecl(name, true, [], cases)
+        endStatement()
+    }
+
+    internal fun parseType(): TypeRef {
+        if atOp("(") {
+            _ = next()
+            skipNl.add(true)
+            var parts: List<TypeRef> = []
+            while not atOp(")") and not stopped {
+                parts.add(parseType())
+                if not atOp(")") {
+                    _ = expectOp(",")
+                }
+            }
+            _ = skipNl.removeLast()
+            _ = expectOp(")")
+            if atOp("->") {
+                _ = next()
+                let r = parseType()
+                parts.add(r)
+                return TypeRef("fun", parts)
+            }
+            return TypeRef("tuple", parts, nullableSuffix())
+        }
+        if atWord("any") {
+            _ = next()
+        }
+        var name = ident()
+        while atOp(".") {
+            _ = next()
+            name = "$name.${ident()}"
+        }
+        var args: List<TypeRef> = []
+        if atOp("<") {
+            _ = next()
+            while not atOp(">") and not stopped {
+                args.add(parseType())
+                if not atOp(">") {
+                    _ = expectOp(",")
+                }
+            }
+            _ = expectOp(">")
+        }
+        return TypeRef(name, args, nullableSuffix())
+    }
+
+    internal fun nullableSuffix(): Bool {
+        let t = peekRaw()
+        if isOp(t, "?") {
+            _ = next()
+            return true
+        }
+        return false
+    }
+
+    // `fun name(a: T, b: U = d): R { ... }` or `= expr`.
+    internal fun parseFun(top: Bool): Node {
+        let t = next()
+        let name = ident()
+        let outer = scope
+        let fs = FunScope(if top { null } else { outer }, false)
+        scope = fs
+        _ = expectOp("(")
+        skipNl.add(true)
+        var params: List<String> = []
+        var ptypes: List<TypeRef> = []
+        var defaults: List<Node> = []
+        while not atOp(")") and not stopped {
+            let pn = ident()
+            _ = expectOp(":")
+            ptypes.add(parseType())
+            if atOp("=") {
+                _ = next()
+                scope = outer
+                defaults.add(parseExpr())
+                scope = fs
+            } else {
+                defaults.add(Node(E_NONE, t.line))
+            }
+            params.add(pn)
+            _ = fs.declare(pn, false)
+            if not atOp(")") {
+                _ = expectOp(",")
+            }
+        }
+        _ = skipNl.removeLast()
+        _ = expectOp(")")
+        var result = NO_TYPE
+        if atOp(":") {
+            _ = next()
+            result = parseType()
+        }
+        let body: Node
+        if atOp("=") {
+            _ = next()
+            let e = parseExpr()
+            body = Node(E_BLOCK, e.line, [Node(S_RETURN, e.line, [e])])
+        } else {
+            body = parseBlock()
+        }
+        scope = outer
+        ptypes.add(result)
+        var kids = [body]
+        kids.addAll(defaults)
+        return Node(D_FUN, t.line, kids, name, ival = fs.size, slot = params.count, names = params, types = ptypes)
+    }
+
+    // `{ statements }`, in a block scope of its own.
+    internal fun parseBlock(): Node {
+        let line = peek().line
+        if not expectOp("{") {
+            return Node(E_BLOCK, line)
+        }
+        skipNl.add(false)
+        scope.blocks.add([:])
+        var body: List<Node> = []
+        skipNewlines()
+        while not isOp(peekRaw(), "}") and peekRaw().kind != T_EOF and not stopped {
+            body.add(parseStatement())
+            skipNewlines()
+        }
+        _ = scope.blocks.removeLast()
+        _ = skipNl.removeLast()
+        _ = expectOp("}")
+        return Node(E_BLOCK, line, body)
+    }
+
+    internal fun parseStatement(): Node {
+        let t = peek()
+        if t.kind == T_IDENT {
+            if REFUSED.contains(t.text) {
+                error(t.line, "`${t.text}` is not available in scripts${refusedWhy(t.text)}")
+                return Node(E_NONE, t.line)
+            }
+            match t.text {
+                "let"      -> return parseLet(false)
+                "var"      -> return parseLet(true)
+                "while"    -> return parseWhile()
+                "for"      -> return parseFor()
+                "return"   -> {
+                    _ = next()
+                    let r = peekRaw()
+                    if r.kind == T_NL or r.kind == T_EOF or isOp(r, "}") {
+                        endStatement()
+                        return Node(S_RETURN, t.line)
+                    }
+                    let e = parseExpr()
+                    endStatement()
+                    return Node(S_RETURN, t.line, [e])
+                }
+                "break"    -> {
+                    _ = next()
+                    if scope.loops == 0 {
+                        problem(t.line, "`break` outside a loop")
+                    }
+                    endStatement()
+                    return Node(S_BREAK, t.line)
+                }
+                "continue" -> {
+                    _ = next()
+                    if scope.loops == 0 {
+                        problem(t.line, "`continue` outside a loop")
+                    }
+                    endStatement()
+                    return Node(S_CONTINUE, t.line)
+                }
+                "fun"      -> {
+                    if isOp(peekAt(1), "(") {
+                        error(t.line, "a local function needs a name")
+                    }
+                    // The name is declared first, so the body sees it, as Dovy forbids
+                    // only calling it from itself.
+                    let nameTok = peekAt(1)
+                    let slot = scope.declare(nameTok.text, false)
+                    let f = parseFun(false)
+                    return Node(S_FUN, t.line, [f], slot = slot)
+                }
+                "const"    -> {
+                    error(t.line, "a `const` goes at the top level of a script")
+                    return Node(E_NONE, t.line)
+                }
+                else       -> {}
+            }
+        }
+        let e = parseExpr()
+        let a = peek()
+        if a.kind == T_OP and a.text == "=" and e.kind == E_GLOBAL and e.name == "_" {
+            // `_ = value`: the value is computed and dropped.
+            _ = next()
+            if not uses.isEmpty and uses[uses.count - 1].name == "_" {
+                _ = uses.removeLast()
+            }
+            let v = parseExpr()
+            endStatement()
+            return Node(S_EXPR, a.line, [v])
+        }
+        if a.kind == T_OP and ["=", "+=", "-=", "*=", "/=", "%=", "??="].contains(a.text) {
+            _ = next()
+            checkTarget(e)
+            let v = parseExpr()
+            endStatement()
+            let op = match a.text {
+                "+="  -> OP_ADD
+                "-="  -> OP_SUB
+                "*="  -> OP_MUL
+                "/="  -> OP_DIV
+                "%="  -> OP_MOD
+                "??=" -> -1
+                else  -> 0
+            }
+            return Node(S_ASSIGN, a.line, [e, v], ival = op)
+        }
+        endStatement()
+        return Node(S_EXPR, e.line, [e])
+    }
+
+    internal fun refusedWhy(word: String): String = match word {
+        "class" | "trait" | "extend" -> ": a script declares functions, `value` types and enums; state that lasts goes through the host"
+        "spawn"                      -> " yet: tasks in scripts come with the next version of the interpreter"
+        else                         -> ": scripts run in a sandbox"
+    }
+
+    // Only a variable declared `var`, an element or a field of one may be assigned.
+    internal fun checkTarget(e: Node) {
+        match e.kind {
+            E_LOCAL  -> {
+                if e.ival == 0 {
+                    problem(e.line, "`${e.name}` is not a `var`, so it cannot be assigned")
+                }
+            }
+            E_INDEX  -> checkTarget(e.kids[0])
+            E_MEMBER -> checkTarget(e.kids[0])
+            E_GLOBAL -> problem(e.line, "`${e.name}` cannot be assigned")
+            else     -> problem(e.line, "this cannot be assigned")
+        }
+    }
+
+    internal fun parseLet(mutable: Bool): Node {
+        let t = next()
+        if atOp("(") {
+            error(t.line, "destructuring in `let` is not available in scripts yet")
+            return Node(E_NONE, t.line)
+        }
+        let name = ident()
+        var ty = NO_TYPE
+        if atOp(":") {
+            _ = next()
+            ty = parseType()
+        }
+        var kids: List<Node> = []
+        if atOp("=") {
+            _ = next()
+            kids.add(parseExpr())
+        } else if mutable {
+            error(t.line, "a `var` needs a starting value")
+        } else {
+            error(t.line, "a script's `let` needs a value")
+        }
+        // Declared after its value, which cannot see it.
+        let slot = scope.declare(name, mutable)
+        endStatement()
+        return Node(S_LET, t.line, kids, name, slot = slot, types = [ty], ival = if mutable { 1 } else { 0 })
+    }
+
+    internal fun parseWhile(): Node {
+        let t = next()
+        let cond = parseHead()
+        scope.loops += 1
+        let body = parseBlock()
+        scope.loops -= 1
+        endStatement()
+        return Node(S_WHILE, t.line, [cond, body])
+    }
+
+    internal fun parseFor(): Node {
+        let t = next()
+        var names: List<String> = []
+        if atOp("(") {
+            _ = next()
+            names.add(ident())
+            _ = expectOp(",")
+            names.add(ident())
+            _ = expectOp(")")
+        } else {
+            names.add(ident())
+        }
+        if not atWord("in") {
+            error(peek().line, "expected `in`")
+        } else {
+            _ = next()
+        }
+        let iter = parseHead()
+        scope.blocks.add([:])
+        var slots: List<Int> = []
+        for n in names {
+            slots.add(scope.declare(n, false))
+        }
+        scope.loops += 1
+        let body = parseBlock()
+        scope.loops -= 1
+        _ = scope.blocks.removeLast()
+        endStatement()
+        return Node(S_FOR, t.line, [iter, body], names = names, slots = slots)
+    }
+
+    // The head of `if`, `while`, `for` and `match`: no trailing lambda, so
+    // the `{` that follows starts the body.
+    internal fun parseHead(): Node {
+        let saved = noLambda
+        noLambda = true
+        let e = parseExpr()
+        noLambda = saved
+        return e
+    }
+
+    // ---- Expressions, from the loosest operator to the tightest ----
+
+    internal fun parseExpr(): Node {
+        nesting += 1
+        if nesting > 200 {
+            error(peek().line, "this expression nests too deeply")
+            nesting -= 1
+            return Node(E_NONE, peek().line)
+        }
+        let e = parseOr()
+        nesting -= 1
+        return e
+    }
+
+    // A binary operator may start the next line, continuing this one.
+    internal fun opAhead(ops: List<String>): String? {
+        let t = peekRaw()
+        if t.kind == T_OP and ops.contains(t.text) {
+            return t.text
+        }
+        if t.kind == T_IDENT and ops.contains(t.text) {
+            return t.text
+        }
+        if t.kind == T_NL {
+            var i = p
+            while i < toks.count and toks[i].kind == T_NL {
+                i += 1
+            }
+            if i < toks.count {
+                let n = toks[i]
+                if (n.kind == T_OP or n.kind == T_IDENT) and ops.contains(n.text) and n.text != "-" {
+                    p = i
+                    return n.text
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun parseOr(): Node {
+        var l = parseAnd()
+        while opAhead(["or"]) != null {
+            let t = next()
+            l = Node(E_OR, t.line, [l, parseAnd()])
+        }
+        return l
+    }
+
+    internal fun parseAnd(): Node {
+        var l = parseNot()
+        while opAhead(["and"]) != null {
+            let t = next()
+            l = Node(E_AND, t.line, [l, parseNot()])
+        }
+        return l
+    }
+
+    internal fun parseNot(): Node {
+        if atWord("not") {
+            let t = next()
+            return Node(E_NOT, t.line, [parseNot()])
+        }
+        return parseCompare()
+    }
+
+    internal fun parseCompare(): Node {
+        var l = parseRange()
+        while true {
+            let op = opAhead(["==", "!=", "<", "<=", ">", ">=", "is", "in", "===", "!=="]) ?? break
+            let t = next()
+            if op == "is" {
+                let ty = parseType()
+                l = Node(E_IS, t.line, [l], types = [ty])
+                continue
+            }
+            if op == "in" {
+                l = Node(E_IN, t.line, [l, parseRange()])
+                continue
+            }
+            let code = match op {
+                "==" | "===" -> OP_EQ
+                "!=" | "!==" -> OP_NE
+                "<"          -> OP_LT
+                "<="         -> OP_LE
+                ">"          -> OP_GT
+                else         -> OP_GE
+            }
+            l = Node(E_BIN, t.line, [l, parseRange()], ival = code)
+        }
+        return l
+    }
+
+    internal fun parseRange(): Node {
+        let l = parseAdd()
+        let t = peekRaw()
+        if isOp(t, "..") or isOp(t, "..<") {
+            _ = next()
+            let inclusive = t.text == ".."
+            let r = peekRaw()
+            if r.kind == T_NL or r.kind == T_EOF or isOp(r, ")") or isOp(r, "]") or isOp(r, "{") or isOp(r, ",") {
+                return Node(E_RANGE, t.line, [l], ival = 2)
+            }
+            return Node(E_RANGE, t.line, [l, parseAdd()], ival = if inclusive { 1 } else { 0 })
+        }
+        return l
+    }
+
+    internal fun parseAdd(): Node {
+        var l = parseMul()
+        while true {
+            let op = opAhead(["+", "-"]) ?? break
+            let t = next()
+            l = Node(E_BIN, t.line, [l, parseMul()], ival = if op == "+" { OP_ADD } else { OP_SUB })
+        }
+        return l
+    }
+
+    internal fun parseMul(): Node {
+        var l = parseElvis()
+        while true {
+            let op = opAhead(["*", "/", "%"]) ?? break
+            let t = next()
+            let code = match op {
+                "*"  -> OP_MUL
+                "/"  -> OP_DIV
+                else -> OP_MOD
+            }
+            l = Node(E_BIN, t.line, [l, parseElvis()], ival = code)
+        }
+        return l
+    }
+
+    // `??` binds tighter than every other binary operator.
+    internal fun parseElvis(): Node {
+        var l = parsePow()
+        while opAhead(["??"]) != null {
+            let t = next()
+            if atWord("return") {
+                let rt = next()
+                let r = peekRaw()
+                let ret = if r.kind == T_NL or r.kind == T_EOF or isOp(r, "}") { Node(S_RETURN, rt.line) } else { Node(S_RETURN, rt.line, [parsePow()]) }
+                l = Node(E_ELVIS, t.line, [l, Node(E_BLOCK, rt.line, [ret])])
+            } else if atWord("break") or atWord("continue") {
+                let bt = next()
+                l = Node(E_ELVIS, t.line, [l, Node(E_BLOCK, bt.line, [Node(if bt.text == "break" { S_BREAK } else { S_CONTINUE }, bt.line)])])
+            } else if atOp("{") {
+                // `x ?? { ... }`: a block, whose value is its last expression.
+                l = Node(E_ELVIS, t.line, [l, parseBlock()])
+            } else {
+                l = Node(E_ELVIS, t.line, [l, parsePow()])
+            }
+        }
+        return l
+    }
+
+    internal fun parsePow(): Node {
+        let l = parseUnary()
+        if opAhead(["**"]) != null {
+            let t = next()
+            return Node(E_BIN, t.line, [l, parsePow()], ival = OP_POW)
+        }
+        return l
+    }
+
+    internal fun parseUnary(): Node {
+        if atOp("-") {
+            let t = next()
+            let e = parseUnary()
+            if e.kind == E_INT {
+                return Node(E_INT, t.line, ival = -e.ival)
+            }
+            if e.kind == E_FLOAT {
+                return Node(E_FLOAT, t.line, fval = -e.fval)
+            }
+            return Node(E_NEG, t.line, [e])
+        }
+        // `async { ... }` and `await t`: a script runs a task's block at
+        // once, where it is started, and `await` gives its value; the
+        // results are those of running the tasks at the same time.
+        let w = peek()
+        if w.kind == T_IDENT and w.text == "async" and isOp(peekAt(1), "{") {
+            _ = next()
+            let lam = parseLambda()
+            return parsePostfix(Node(E_CALL, w.line, [lam, Node(E_NULL, w.line)], names = [""]))
+        }
+        if w.kind == T_IDENT and w.text == "await" {
+            _ = next()
+            return parseUnary()
+        }
+        return parsePostfix(parsePrimary())
+    }
+
+    internal fun parsePostfix(start: Node): Node {
+        var e = start
+        while not stopped {
+            let t = peekRaw()
+            // `.` and `?.` may start the next line.
+            var dotTok = t
+            if t.kind == T_NL {
+                var i = p
+                while i < toks.count and toks[i].kind == T_NL {
+                    i += 1
+                }
+                if i < toks.count and (isOp(toks[i], ".") or isOp(toks[i], "?.")) {
+                    p = i
+                    dotTok = toks[i]
+                } else {
+                    break
+                }
+            }
+            if isOp(dotTok, ".") or isOp(dotTok, "?.") {
+                _ = next()
+                let safe = dotTok.text == "?."
+                let name = ident()
+                if isOp(peekRaw(), "(") or (not noLambda and isOp(peekRaw(), "{")) {
+                    let (args, names) = parseArgs()
+                    if e.kind == E_PKG {
+                        uses.add(GlobalUse(e.name, dotTok.line, args.count, name))
+                    } else if e.kind == E_LOCAL and e.ival == 0 and MUTATORS.contains(name) {
+                        problem(dotTok.line, "`$name` changes `${e.name}`, which is not a `var`")
+                    }
+                    e = Node(E_METHOD, dotTok.line, prepend(e, args), name, names = names, ival = if safe { 1 } else { 0 })
+                } else if e.kind == E_PKG {
+                    uses.add(GlobalUse(e.name, dotTok.line, -1, name))
+                    e = Node(E_METHOD, dotTok.line, [e], name, ival = 2)
+                } else {
+                    e = Node(E_MEMBER, dotTok.line, [e], name, ival = if safe { 1 } else { 0 })
+                }
+                continue
+            }
+            if isOp(t, "(") or (not noLambda and isOp(t, "{")) {
+                let (args, names) = parseArgs()
+                if e.kind == E_GLOBAL {
+                    uses.add(GlobalUse(e.name, e.line, args.count, ""))
+                }
+                e = Node(E_CALL, t.line, prepend(e, args), names = names)
+                continue
+            }
+            if isOp(t, "[") {
+                _ = next()
+                skipNl.add(true)
+                let i = parseExpr()
+                _ = skipNl.removeLast()
+                _ = expectOp("]")
+                e = Node(E_INDEX, t.line, [e, i])
+                continue
+            }
+            if isOp(t, "?") {
+                // Postfix `?`: not when a type's `?` or a `?.` follows.
+                _ = next()
+                e = Node(E_TRY, t.line, [e])
+                continue
+            }
+            break
+        }
+        return e
+    }
+
+    // `(a, b = c) { lambda }`: arguments, their names ("" when positional),
+    // and a trailing lambda.
+    internal fun parseArgs(): (List<Node>, List<String>) {
+        var args: List<Node> = []
+        var names: List<String> = []
+        if atOpRaw("(") {
+            _ = next()
+            skipNl.add(true)
+            let savedNo = noLambda
+            noLambda = false
+            while not atOp(")") and not stopped {
+                let t = peek()
+                if t.kind == T_IDENT and isOp(peekAt(1), "=") and not isOp(peekAt(1), "==") {
+                    _ = next()
+                    _ = next()
+                    names.add(t.text)
+                } else {
+                    names.add("")
+                }
+                args.add(parseExpr())
+                if not atOp(")") {
+                    _ = expectOp(",")
+                }
+            }
+            noLambda = savedNo
+            _ = skipNl.removeLast()
+            _ = expectOp(")")
+        }
+        if not noLambda and isOp(peekRaw(), "{") {
+            args.add(parseLambda())
+            names.add("")
+        }
+        return (args, names)
+    }
+
+    internal fun atOpRaw(s: String): Bool = isOp(peekRaw(), s)
+
+    // `{ a, b -> body }` or `{ body }` with `it`.
+    internal fun parseLambda(): Node {
+        let t = next()
+        let outer = scope
+        let fs = FunScope(outer, false)
+        scope = fs
+        skipNl.add(false)
+        // Parameters, when an arrow follows a list of names.
+        var params: List<String> = []
+        var i = p
+        while i < toks.count and toks[i].kind == T_NL {
+            i += 1
+        }
+        var j = i
+        var names: List<String> = []
+        var ok = false
+        while j < toks.count {
+            let k = toks[j]
+            if k.kind == T_IDENT and not KEYWORDS.contains(k.text) {
+                names.add(k.text)
+                j += 1
+                if j < toks.count and isOp(toks[j], ",") {
+                    j += 1
+                    continue
+                }
+                if j < toks.count and isOp(toks[j], "->") {
+                    ok = true
+                }
+            }
+            break
+        }
+        if ok {
+            p = j + 1
+            params = names
+        } else {
+            params = ["it"]
+        }
+        for n in params {
+            _ = fs.declare(n, false)
+        }
+        var body: List<Node> = []
+        skipNewlines()
+        let savedLoops = fs.loops
+        while not isOp(peekRaw(), "}") and peekRaw().kind != T_EOF and not stopped {
+            body.add(parseStatement())
+            skipNewlines()
+        }
+        fs.loops = savedLoops
+        _ = skipNl.removeLast()
+        _ = expectOp("}")
+        scope = outer
+        // The value of a lambda is its last expression.
+        return Node(E_LAMBDA, t.line, [Node(D_FUN, t.line, [Node(E_BLOCK, t.line, body)], "lambda", ival = fs.size, slot = params.count, names = params, text = "lambda")])
+    }
+
+    internal fun lookup(name: String): Found? {
+        var s: FunScope? = scope
+        var up = 0
+        while true {
+            let cur = s ?? break
+            let l = cur.find(name)
+            if l != null {
+                return Found(up, l)
+            }
+            s = cur.parent
+            up += 1
+        }
+        return null
+    }
+
+    internal fun parsePrimary(): Node {
+        let t = peek()
+        match t.kind {
+            T_INT   -> {
+                _ = next()
+                return Node(E_INT, t.line, ival = t.ival)
+            }
+            T_FLOAT -> {
+                _ = next()
+                return Node(E_FLOAT, t.line, fval = t.fval)
+            }
+            T_DUR   -> {
+                _ = next()
+                return Node(E_DUR, t.line, ival = t.ival)
+            }
+            T_STR   -> {
+                _ = next()
+                return stringNode(t)
+            }
+            T_IDENT -> {
+                if REFUSED.contains(t.text) {
+                    error(t.line, "`${t.text}` is not available in scripts${refusedWhy(t.text)}")
+                    return Node(E_NONE, t.line)
+                }
+                match t.text {
+                    "true"  -> {
+                        _ = next()
+                        return Node(E_BOOL, t.line, ival = 1)
+                    }
+                    "false" -> {
+                        _ = next()
+                        return Node(E_BOOL, t.line, ival = 0)
+                    }
+                    "null"  -> {
+                        _ = next()
+                        return Node(E_NULL, t.line)
+                    }
+                    "if"    -> return parseIf()
+                    "match" -> return parseMatch()
+                    "fun"   -> {
+                        error(t.line, "write a lambda `{ x -> ... }` for a function value")
+                        return Node(E_NONE, t.line)
+                    }
+                    else    -> {}
+                }
+                if KEYWORDS.contains(t.text) {
+                    error(t.line, "expected an expression, found `${t.text}`")
+                    return Node(E_NONE, t.line)
+                }
+                _ = next()
+                let found = lookup(t.text)
+                if found != null {
+                    return Node(E_LOCAL, t.line, name = t.text, up = found.up, slot = found.local.slot, ival = if found.local.mutable { 1 } else { 0 })
+                }
+                if packages.contains(t.text) {
+                    return Node(E_PKG, t.line, name = t.text)
+                }
+                if not isOp(peekRaw(), "(") {
+                    uses.add(GlobalUse(t.text, t.line, -1, ""))
+                }
+                return Node(E_GLOBAL, t.line, name = t.text)
+            }
+            T_OP    -> {
+                if t.text == "(" {
+                    _ = next()
+                    skipNl.add(true)
+                    let savedNo = noLambda
+                    noLambda = false
+                    let e = parseExpr()
+                    if atOp(",") {
+                        error(t.line, "tuples are not available in scripts yet: use a list or a `value`")
+                    }
+                    noLambda = savedNo
+                    _ = skipNl.removeLast()
+                    _ = expectOp(")")
+                    return e
+                }
+                if t.text == "[" {
+                    return parseListOrMap()
+                }
+                if t.text == "{" and not noLambda {
+                    return parseLambda()
+                }
+            }
+            else    -> {}
+        }
+        error(t.line, "expected an expression, found ${describe(t)}")
+        _ = next()
+        return Node(E_NONE, t.line)
+    }
+
+    internal fun stringNode(t: Token): Node {
+        if t.pieces.count == 1 {
+            return Node(E_STR, t.line, text = t.pieces[0])
+        }
+        var parts: List<Node> = []
+        for i in 0..<t.pieces.count {
+            if t.exprs[i] {
+                let sub = Lexer(t.pieces[i], script, t.pieceLines[i])
+                let subToks = sub.run()
+                let err = sub.error
+                if err != null {
+                    error(err.line, err.message)
+                    return Node(E_STR, t.line)
+                }
+                let saved = toks
+                let savedP = p
+                toks = subToks
+                p = 0
+                skipNl.add(true)
+                let e = parseExpr()
+                if peek().kind != T_EOF {
+                    error(t.line, "unexpected ${describe(peek())} in this interpolation")
+                }
+                _ = skipNl.removeLast()
+                toks = saved
+                p = savedP
+                parts.add(e)
+            } else if not t.pieces[i].isEmpty {
+                parts.add(Node(E_STR, t.line, text = t.pieces[i]))
+            }
+        }
+        return Node(E_INTERP, t.line, parts)
+    }
+
+    internal fun parseListOrMap(): Node {
+        let t = next()
+        skipNl.add(true)
+        let savedNo = noLambda
+        noLambda = false
+        var kids: List<Node> = []
+        var isMap = false
+        if atOp(":") {
+            _ = next()
+            _ = expectOp("]")
+            noLambda = savedNo
+            _ = skipNl.removeLast()
+            return Node(E_MAP, t.line)
+        }
+        var first = true
+        while not atOp("]") and not stopped {
+            let k = parseExpr()
+            if first and atOp(":") {
+                isMap = true
+            }
+            first = false
+            kids.add(k)
+            if isMap {
+                _ = expectOp(":")
+                kids.add(parseExpr())
+            }
+            if not atOp("]") {
+                _ = expectOp(",")
+            }
+        }
+        noLambda = savedNo
+        _ = skipNl.removeLast()
+        _ = expectOp("]")
+        return Node(if isMap { E_MAP } else { E_LIST }, t.line, kids)
+    }
+
+    internal fun parseIf(): Node {
+        let t = next()
+        let cond = parseHead()
+        let thenPart: Node
+        if atWord("then") {
+            _ = next()
+            let e = parseExpr()
+            thenPart = Node(E_BLOCK, e.line, [Node(S_EXPR, e.line, [e])])
+        } else {
+            thenPart = parseBlock()
+        }
+        // `else` may follow on the next line.
+        var i = p
+        while i < toks.count and toks[i].kind == T_NL {
+            i += 1
+        }
+        if i < toks.count and isWord(toks[i], "else") {
+            p = i + 1
+            let elsePart: Node
+            if atWord("if") {
+                let inner = parseIf()
+                elsePart = Node(E_BLOCK, inner.line, [Node(S_EXPR, inner.line, [inner])])
+            } else if isOp(peek(), "{") {
+                elsePart = parseBlock()
+            } else {
+                let e = parseExpr()
+                elsePart = Node(E_BLOCK, e.line, [Node(S_EXPR, e.line, [e])])
+            }
+            return Node(E_IF, t.line, [cond, thenPart, elsePart])
+        }
+        return Node(E_IF, t.line, [cond, thenPart])
+    }
+
+    internal fun parseMatch(): Node {
+        let t = next()
+        var subject = Node(E_NONE, t.line)
+        if not atOp("{") {
+            subject = parseHead()
+        }
+        _ = expectOp("{")
+        skipNl.add(false)
+        skipNewlines()
+        var kids = [subject]
+        while not isOp(peekRaw(), "}") and peekRaw().kind != T_EOF and not stopped {
+            scope.blocks.add([:])
+            var pats: List<Node> = []
+            while not stopped {
+                if subject.kind == E_NONE {
+                    if atWord("else") {
+                        let w = next()
+                        pats.add(Node(P_WILD, w.line))
+                    } else {
+                        let saved = noLambda
+                        noLambda = true
+                        pats.add(Node(P_COND, peek().line, [parseExpr()]))
+                        noLambda = saved
+                    }
+                } else {
+                    pats.add(parsePattern())
+                }
+                if atOp("|") {
+                    _ = next()
+                    continue
+                }
+                break
+            }
+            let arrow = peek()
+            _ = expectOp("->")
+            let body: Node
+            if isOp(peek(), "{") {
+                body = parseBlock()
+            } else if atWord("return") or atWord("break") or atWord("continue") {
+                let st = parseStatementInline()
+                body = Node(E_BLOCK, st.line, [st])
+            } else {
+                let e = parseExpr()
+                body = Node(E_BLOCK, e.line, [Node(S_EXPR, e.line, [e])])
+            }
+            _ = scope.blocks.removeLast()
+            pats.add(body)
+            kids.add(Node(A_ARM, arrow.line, pats, ival = pats.count - 1))
+            let end = peekRaw()
+            if end.kind == T_NL {
+                skipNewlines()
+            } else if not isOp(end, "}") {
+                error(end.line, "each arm of a `match` ends its line")
+            }
+        }
+        _ = skipNl.removeLast()
+        _ = expectOp("}")
+        return Node(E_MATCH, t.line, kids)
+    }
+
+    internal fun parseStatementInline(): Node {
+        let t = next()
+        if t.text == "return" {
+            let r = peekRaw()
+            if r.kind == T_NL or isOp(r, "}") {
+                return Node(S_RETURN, t.line)
+            }
+            return Node(S_RETURN, t.line, [parseExpr()])
+        }
+        return Node(if t.text == "break" { S_BREAK } else { S_CONTINUE }, t.line)
+    }
+
+    internal fun parsePattern(): Node {
+        let t = peek()
+        if isWord(t, "else") or (t.kind == T_IDENT and t.text == "_") {
+            _ = next()
+            return Node(P_WILD, t.line)
+        }
+        if isWord(t, "is") {
+            _ = next()
+            return Node(P_IS, t.line, types = [parseType()])
+        }
+        if t.kind == T_IDENT and not KEYWORDS.contains(t.text) and not packages.contains(t.text) {
+            // `Case`, `Type.Case`, `Case(a, b)`, or a name that binds.
+            let first = t.text
+            let startsUpper = first.__byte(0) >= 65 and first.__byte(0) <= 90
+            if startsUpper or isOp(peekAt(1), "(") {
+                _ = next()
+                var type = ""
+                var name = first
+                if atOp(".") {
+                    _ = next()
+                    type = first
+                    name = ident()
+                }
+                var subs: List<Node> = []
+                if atOpRaw("(") {
+                    _ = next()
+                    skipNl.add(true)
+                    while not atOp(")") and not stopped {
+                        subs.add(parsePattern())
+                        if not atOp(")") {
+                            _ = expectOp(",")
+                        }
+                    }
+                    _ = skipNl.removeLast()
+                    _ = expectOp(")")
+                }
+                return Node(P_CASE, t.line, subs, name, text = type)
+            }
+            if not isOp(peekAt(1), ".") {
+                _ = next()
+                let slot = scope.declare(first, false)
+                return Node(P_BIND, t.line, name = first, slot = slot)
+            }
+        }
+        let e = parseAdd()
+        if atOp("..") or atOp("..<") {
+            let r = next()
+            let hi = parseAdd()
+            return Node(P_RANGE, r.line, [e, hi], ival = if r.text == ".." { 1 } else { 0 })
+        }
+        return Node(P_EXPR, t.line, [e])
+    }
+}
+
+fun prepend(e: Node, rest: List<Node>): List<Node> {
+    var out = [e]
+    out.addAll(rest)
+    return out
+}
+
+// The version of the host's API a script asks for: `// script: crm 2` in
+// its first lines.
+internal fun declaredApiVersion(src: String, api: String): Int? {
+    var n = 0
+    for line in src.lines() {
+        n += 1
+        if n > 5 {
+            break
+        }
+        let t = line.trim()
+        if t.startsWith("// script:") {
+            let parts = t.__slice(10, t.byteCount).trim().split(" ").filter { not it.isEmpty }
+            if parts.count == 2 and parts[0] == api {
+                return parts[1].toInt(10)
+            }
+        }
+    }
+    return null
+}
+
+// Reads `src`; the problems of syntax and scope, or the program.
+internal fun parseProgram(name: String, src: String, inputs: List<String>): Result<Program, List<Diagnostic>> {
+    let lx = Lexer(src, name, 1)
+    let toks = lx.run()
+    let le = lx.error
+    if le != null {
+        return Err([le])
+    }
+    let ps = Parser(name, toks, inputs)
+    let prog = ps.parseScript()
+    if not ps.diags.isEmpty {
+        return Err(ps.diags)
+    }
+    return Ok(prog)
+}

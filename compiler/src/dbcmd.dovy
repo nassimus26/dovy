@@ -5,28 +5,46 @@
 // migrations of `migrations/` and the SQL of the project's repositories,
 // from the command line.
 //
-// Until a driver reaches a database outside the program, the database
-// these commands keep is the project's development ledger,
-// `target/db/applied`: each migration applied, with a hash of its text,
-// so that `status` shows what is pending and a migration changed after it
-// was applied. A program applies the same files with `db.migrate`.
+// With `--url` (or a `[datasource] url` in the project's `config/`),
+// `migrate`, `status`, `validate`, `baseline`, `repair` and `undo` run
+// against that database through the `migrate` package of `db-drivers`:
+// they write the program `dovy db` writes under `target/db/runner`
+// (dbrunner.rs), build it with this compiler and run it. Without a URL
+// they keep the project's development ledger, `target/db/applied`: each
+// migration applied, with a hash of its text (the part before `-- down`),
+// so that `status` shows what is pending and a migration changed after
+// it was applied.
 
 import driver.{findRoot, loadUnit, unitLayout}
 import fs
-import hir.{repositoryQueries, schemaDiff, schemaTables, Migration, SchemaTable}
+import hir.{repositoryQueries, schemaDiff, schemaTables, upSection, Migration, SchemaTable}
 import os
 import syntax.Tree
+import toml
+import json.{JsonValue}
 
 // `dovyc db ARGS`: the exit status.
 internal fun dbCommand(args: List<String>): Int {
-    let usage = "usage: dovyc db new NAME | migrate | status | queries | diff [NAME]"
+    let usage = "usage: dovyc db new NAME | migrate | status | validate | baseline VERSION | repair | undo [COUNT] | queries | diff [NAME] [--dialect D]"
     let action = if args.count >= 2 then args[1] else ""
-    let known = (action == "new" and args.count == 3) or (
-        ["migrate", "status", "queries"].contains(action) and args.count == 2
-    ) or (action == "diff" and args.count <= 3)
+    let targeted = ["migrate", "status", "validate", "baseline", "repair", "undo"].contains(action)
+    let known = (action == "new" and args.count == 3) or targeted or (
+        action == "queries" and args.count == 2
+    ) or (action == "diff" and diffArgs(args.drop(2)) != null)
     if not known {
         printError("error: $usage")
         return 2
+    }
+    if targeted {
+        match targetedAction(action, args.drop(2)) {
+            Ok(_)  -> return 0
+            Err(e) -> {
+                if e != "" {
+                    printError("error: $e")
+                }
+                return 1
+            }
+        }
     }
     match dbAction(action, args) {
         Ok(_)  -> return 0
@@ -43,18 +61,77 @@ internal fun dbCommand(args: List<String>): Int {
 fun dbAction(action: String, args: List<String>): Result<Unit, String> {
     let root = findRoot(".")?
     return match action {
-        "new"     -> newMigration(root, args[2])
+        "new"     -> {
+            newMigration(root, args[2])?
+            Ok(Unit)
+        }
         "migrate" -> applyMigrations(root)
         "status"  -> migrationStatus(root)
         "queries" -> repositorySql(root)
-        else      -> schemaDifference(root, if args.count == 3 then args[2] else "update schema")
+        else      -> {
+            let d = diffArgs(args.drop(2)) ?? return Err("usage: dovyc db diff [NAME] [--dialect D]")
+            schemaDifference(root, d.name, d.dialect)
+        }
     }
+}
+
+value DiffArgs(name: String, dialect: String?)
+
+// `[NAME] [--dialect D]`, or null when the words are not that.
+fun diffArgs(words: List<String>): DiffArgs? {
+    var name: String? = null
+    var dialect: String? = null
+    var i = 0
+    while i < words.count {
+        let w = words[i]
+        if w == "--dialect" and i + 1 < words.count {
+            dialect = words[i + 1]
+            i += 2
+            continue
+        }
+        if w.startsWith("--dialect=") {
+            dialect = w.__slice(10, w.byteCount)
+        } else if w.startsWith("-") or name != null {
+            return null
+        } else {
+            name = w
+        }
+        i += 1
+    }
+    return DiffArgs(name ?? "update schema", dialect)
+}
+
+// The dialect `dovyc db diff` writes in: `--dialect`, else `[sql] dialect`
+// of dovy.toml, else "" for portable types (`diff_dialect` of db.rs).
+fun diffDialect(root: String, given: String?): Result<String, String> {
+    var d = given ?? ""
+    if given == null {
+        let text = fs.readText(fs.join(root, "dovy.toml")).ok() ?? ""
+        let doc = toml.parse(text).ok()
+        match doc?.get("sql")?.get("dialect") {
+            JsonValue.Str(v) -> { d = v }
+            else -> {}
+        }
+    }
+    d = d.lower()
+    if d == "postgresql" {
+        d = "postgres"
+    } else if d == "mariadb" {
+        d = "mysql"
+    }
+    if not ["", "postgres", "mysql", "sqlite", "dovydb"].contains(d) {
+        return Err("`$d` is not a dialect `dovy db diff` writes: postgres, mysql, sqlite or dovydb")
+    }
+    return Ok(d)
 }
 
 fun ledgerOf(root: String): String = fs.join(fs.join(fs.join(root, "target"), "db"), "applied")
 
-// FNV-1a over the text: enough to see that a file changed.
-fun textHash(text: String): String {
+// FNV-1a over the part of the text that applies the migration (before a
+// line `-- down`), as the `migrate` package's checksum.
+fun textHash(text: String): String = fnvHex(upSection(text))
+
+fun fnvHex(text: String): String {
     var h = u64(0xcbf29ce484222325)
     var i = 0
     while i < text.byteCount {
@@ -62,6 +139,125 @@ fun textHash(text: String): String {
         i += 1
     }
     return "${h:016x}"
+}
+
+// `migrate`, `status`, `validate`, `baseline`, `repair` and `undo`, with
+// their options (`--url`, `--profile`, `--out-of-order`, `--context`) and
+// argument.
+fun targetedAction(action: String, rest: List<String>): Result<Unit, String> {
+    let root = findRoot(".")?
+    var url: String? = null
+    var profile: String? = null
+    var outOfOrder = false
+    var context: String? = null
+    var plain: List<String> = []
+    var i = 0
+    while i < rest.count {
+        let a = rest[i]
+        if (a == "--url" or a == "--profile" or a == "--context") and i + 1 < rest.count {
+            match a {
+                "--url"     -> { url = rest[i + 1] }
+                "--profile" -> { profile = rest[i + 1] }
+                else        -> { context = rest[i + 1] }
+            }
+            i += 2
+            continue
+        }
+        if a.startsWith("--url=") {
+            url = a.__slice(6, a.byteCount)
+        } else if a == "--out-of-order" {
+            outOfOrder = true
+        } else if a.startsWith("--") {
+            return Err("unexpected option `$a`")
+        } else {
+            plain.add(a)
+        }
+        i += 1
+    }
+    if action == "baseline" and plain.count != 1 {
+        return Err("`baseline` takes the version the database is at: `dovy db baseline 0004`")
+    }
+    let count = if action == "undo" and plain.count > 0 then plain[0].toInt(10) ?? return Err("`undo` takes a count: `dovy db undo 2`") else 1
+    let target = url ?? databaseUrl(root, profile)?
+    if target != null {
+        var args = [action]
+        if outOfOrder {
+            args.add("--out-of-order")
+        }
+        let c = context
+        if c != null {
+            args.add("--context")
+            args.add(c)
+        }
+        if action == "baseline" {
+            args.add(plain[0])
+        }
+        if action == "undo" {
+            args.add("$count")
+        }
+        return runDatabaseCommand(root, target, args)
+    }
+    return match action {
+        "migrate"  -> applyMigrations(root)
+        "status"   -> migrationStatus(root)
+        "validate" -> validateLedger(root)
+        "baseline" -> baselineLedger(root, plain[0])
+        "repair"   -> repairLedger(root)
+        else       -> undoLedger(root, count)
+    }
+}
+
+// The database a command names without `--url`: `[datasource] url` of
+// `config/app.toml` and the profile's files, or null (database_url of
+// db.rs).
+fun databaseUrl(root: String, given: String?): Result<String?, String> {
+    let profile = given ?? os.env("DOVY_PROFILE") ?? "dev"
+    var files = [fs.join(fs.join(root, "config"), "app.toml")]
+    for p in profile.split(",") {
+        let t = p.trim()
+        if t != "" {
+            files.add(fs.join(fs.join(root, "config"), "app.$t.toml"))
+        }
+    }
+    var url: String? = null
+    for file in files {
+        let text = fs.readText(file).ok() ?? continue
+        let doc = match toml.parse(text) {
+            Ok(d)  -> d
+            Err(e) -> return Err("$file: ${e.message}")
+        }
+        let ds = doc.get("datasource") ?? continue
+        let u = match ds.get("url") ?? continue {
+            JsonValue.Str(v) -> v
+            else             -> continue
+        }
+        url = placeholders(u, file)?
+    }
+    return Ok(url)
+}
+
+// `${env:NAME}` and `${env:NAME:default}` in a configured value.
+fun placeholders(value: String, file: String): Result<String, String> {
+    var out = StringBuilder()
+    var rest = value
+    while true {
+        let start = rest.indexOf("\${") ?? break
+        out.append(rest.slice(StrIndex(0), start))
+        let tail = rest.slice(start)
+        let end = tail.indexOf("}") ?? return Err("$file: an unclosed `\${` in `$value`")
+        var inner = tail.slice(StrIndex(2), end)
+        if inner.startsWith("env:") {
+            inner = inner.__slice(4, inner.byteCount)
+        }
+        let colon = inner.indexOf(":")
+        let name = if colon != null then inner.slice(StrIndex(0), colon) else inner
+        let fallback = if colon != null then inner.slice(StrIndex(colon.byte + 1)) else null
+        let v = os.env(name) ?? fallback ?? return Err("$file: the datasource URL needs the environment variable $name")
+        out.append(v)
+        rest = tail.slice(StrIndex(end.byte + 1))
+    }
+    out.append(rest)
+    return Ok(out.build())
 }
 
 // The `.sql` files of `migrations/` under `root`, sorted by name
@@ -105,7 +301,7 @@ fun appliedOf(root: String): List<Applied> {
     return out
 }
 
-fun newMigration(root: String, name: String): Result<Unit, String> {
+fun newMigration(root: String, name: String): Result<String, String> {
     var mapped = StringBuilder()
     var i = 0
     while i < name.byteCount {
@@ -158,7 +354,7 @@ fun newMigration(root: String, name: String): Result<Unit, String> {
         Err(e) -> return Err("cannot write $path: ${e.message}")
     }
     print("created migrations/$file")
-    return Ok(Unit)
+    return Ok(path)
 }
 
 // The schema the migrations build, or the first error in them.
@@ -197,7 +393,7 @@ fun applyMigrations(root: String): Result<Unit, String> {
             "${a.name} was applied and is gone from migrations/",
         )
         if textHash(m.text) != a.hash {
-            return Err("${a.name} changed after it was applied: write a new migration instead")
+            return Err("${a.name} changed after it was applied: write a new migration, or run `dovy db repair` once the edit is reviewed")
         }
         lines.append("${a.name} ${a.hash}\n")
     }
@@ -274,31 +470,41 @@ fun projectTrees(root: String): Result<ProjectTrees, String> {
     return Ok(ProjectTrees(files, generated, saved.layout.migrations))
 }
 
-fun schemaDifference(root: String, name: String): Result<Unit, String> {
+fun schemaDifference(root: String, name: String, given: String?): Result<Unit, String> {
+    let dialect = diffDialect(root, given)?
     let project = projectTrees(root)?
-    let statements = match schemaDiff(project.files, project.migrations) {
+    let diff = match schemaDiff(project.files, project.migrations, dialect) {
         Ok(s)  -> s
         Err(e) -> return Err("the migrations do not build a schema: $e")
     }
-    if statements.isEmpty {
+    if diff.up.isEmpty {
         print("the migrations match the mapped types")
         return Ok(Unit)
     }
-    newMigration(root, name)?
-    let all = migrationsOf(root)?
-    let latest = if all.isEmpty then "" else all[all.count - 1].name
-    let file = fs.join(root, latest)
+    let file = newMigration(root, name)?
     var text = StringBuilder()
     text.append(fs.readText(file).ok() ?? "")
-    for s in statements {
+    for s in diff.up {
         text.append("$s\n")
+    }
+    if not diff.down.isEmpty {
+        text.append("-- down\n")
+        for s in diff.down {
+            text.append("$s\n")
+        }
     }
     match fs.writeText(file, text.build()) {
         Ok(_)  -> {}
         Err(e) -> return Err("cannot write $file: ${e.message}")
     }
-    for s in statements {
+    for s in diff.up {
         print("  $s")
+    }
+    if not diff.down.isEmpty {
+        print("  -- down")
+        for s in diff.down {
+            print("  $s")
+        }
     }
     return Ok(Unit)
 }
@@ -327,4 +533,372 @@ fun repositorySql(root: String): Result<Unit, String> {
         }
     }
     return Ok(Unit)
+}
+
+// The ledger's entries that no longer match: changed, or gone
+// (ledger_problems of db.rs).
+fun ledgerProblems(all: List<Migration>, done: List<Applied>): List<String> {
+    var out: List<String> = []
+    for a in done {
+        let m = migrationNamed(all, a.name)
+        if m == null {
+            out.add("${a.name} was applied and is gone from migrations/")
+        } else if textHash(m.text) != a.hash {
+            out.add("${a.name} changed after it was applied: write a new migration, or run `dovy db repair` once the edit is reviewed")
+        }
+    }
+    return out
+}
+
+fun writeLedger(root: String, done: List<Applied>): Result<Unit, String> {
+    let file = ledgerOf(root)
+    match fs.createDir(fs.join(fs.join(root, "target"), "db"), parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $file: ${e.message}")
+    }
+    var lines = StringBuilder()
+    for a in done {
+        lines.append("${a.name} ${a.hash}\n")
+    }
+    match fs.writeText(file, lines.build()) {
+        Ok(_)  -> return Ok(Unit)
+        Err(e) -> return Err("cannot write $file: ${e.message}")
+    }
+}
+
+fun validateLedger(root: String): Result<Unit, String> {
+    let all = migrationsOf(root)?
+    builtSchema(all)?
+    let done = appliedOf(root)
+    var problems = ledgerProblems(all, done)
+    for m in all {
+        if appliedNamed(done, m.name) == null {
+            problems.add("${m.name} is not applied")
+        }
+    }
+    if problems.isEmpty {
+        print("the development ledger matches the migrations")
+        return Ok(Unit)
+    }
+    return Err("the development ledger does not match the migrations:\n  ${problems.join("\n  ")}")
+}
+
+// The version of `migrations/0004_x.sql`: `0004`.
+fun versionOf(name: String): String {
+    let parts = name.split("/")
+    let file = parts[parts.count - 1]
+    var v = file.split("_")[0]
+    while v.startsWith("V") {
+        v = v.__slice(1, v.byteCount)
+    }
+    return v
+}
+
+fun versionAtMost(a: String, b: String): Bool {
+    let x = a.split(".")
+    let y = b.split(".")
+    var i = 0
+    while i < x.count or i < y.count {
+        let p = if i < x.count then x[i].toInt(10) ?? 0 else 0
+        let q = if i < y.count then y[i].toInt(10) ?? 0 else 0
+        if p != q {
+            return p < q
+        }
+        i += 1
+    }
+    return true
+}
+
+fun baselineLedger(root: String, version: String): Result<Unit, String> {
+    if not appliedOf(root).isEmpty {
+        return Err("the development ledger already has migrations: baseline is for one that has none")
+    }
+    var below: List<Applied> = []
+    for m in migrationsOf(root)? {
+        if not m.name.contains("/R_") and versionAtMost(versionOf(m.name), version) {
+            below.add(Applied(m.name, textHash(m.text)))
+        }
+    }
+    writeLedger(root, below)?
+    print("baselined at $version: ${below.count} migration(s) taken as applied")
+    return Ok(Unit)
+}
+
+fun repairLedger(root: String): Result<Unit, String> {
+    let all = migrationsOf(root)?
+    var kept: List<Applied> = []
+    var changed = 0
+    for a in appliedOf(root) {
+        let m = migrationNamed(all, a.name)
+        if m == null {
+            print("removed ${a.name}, gone from migrations/")
+            changed += 1
+            continue
+        }
+        if textHash(m.text) != a.hash {
+            print("took the new checksum of ${a.name}")
+            changed += 1
+        }
+        kept.add(Applied(a.name, textHash(m.text)))
+    }
+    writeLedger(root, kept)?
+    if changed == 0 {
+        print("nothing to repair")
+    }
+    return Ok(Unit)
+}
+
+fun undoLedger(root: String, count: Int): Result<Unit, String> {
+    let done = appliedOf(root)
+    if done.isEmpty {
+        print("nothing to undo")
+        return Ok(Unit)
+    }
+    let all = migrationsOf(root)?
+    let keep = if count >= done.count then 0 else done.count - count
+    var i = done.count - 1
+    while i >= keep {
+        let name = done[i].name
+        let text = migrationNamed(all, name)?.text ?? ""
+        if upSection(text).byteCount == text.byteCount {
+            return Err("$name has no `-- down` section, so it cannot be undone")
+        }
+        print("undid $name (development ledger: run it with --url to change a database)")
+        i -= 1
+    }
+    return writeLedger(root, done.take(keep))
+}
+
+// The driver package for a URL, the URL as that driver reads it, and the
+// dialect directory of its overrides (driver_of of dbrunner.rs).
+fun driverOf(url: String): Result<(String, String, String), String> {
+    let lower = url.lower()
+    if lower.startsWith("postgres://") or lower.startsWith("postgresql://") {
+        return Ok(("postgres", url, "postgres"))
+    }
+    if url.startsWith("dovydb://") {
+        return Ok(("postgres", "postgresql://${url.__slice(9, url.byteCount)}", "dovydb"))
+    }
+    if lower.startsWith("mysql://") {
+        return Ok(("mysql", url, "mysql"))
+    }
+    if url.startsWith("mariadb://") {
+        return Ok(("mysql", "mysql://${url.__slice(10, url.byteCount)}", "mysql"))
+    }
+    if url.startsWith("sqlite://") {
+        return Ok(("sqlite", url.__slice(9, url.byteCount), "sqlite"))
+    }
+    if url.startsWith("sqlite:") {
+        return Ok(("sqlite", url.__slice(7, url.byteCount), "sqlite"))
+    }
+    if lower.endsWith(".db") or lower.endsWith(".sqlite") or lower.endsWith(".sqlite3") {
+        return Ok(("sqlite", url, "sqlite"))
+    }
+    return Err("`$url` names no database this command knows: postgresql://, mysql://, mariadb://, sqlite:PATH or dovydb://")
+}
+
+// Where the packages of `db-drivers` are: `DOVY_DRIVERS_DIR`, or beside
+// the standard library (`std/../db-drivers`), as the porting kit is read.
+fun driversDir(): String? {
+    let given = os.env("DOVY_DRIVERS_DIR")
+    if given != null {
+        return given
+    }
+    let request = buildRequest(["build", "."]).ok() ?? return null
+    var std = request.std
+    while std.endsWith("/") or std.endsWith("\\") {
+        std = std.__slice(0, std.byteCount - 1)
+    }
+    let home = migrateParent(std)
+    let dir = fs.join(if home == "" then "." else home, "db-drivers")
+    if fs.exists(fs.join(fs.join(dir, "migrate"), "dovy.toml")) {
+        return realPath(dir)
+    }
+    return null
+}
+
+fun realPath(p: String): String {
+    let out = os.run("realpath", [p]).ok() ?? return p
+    if not out.success {
+        return p
+    }
+    return out.stdout.trim()
+}
+
+// The dependency line of `package`: the project's own when its manifest
+// names it (a path made absolute), else the checkout's, else the
+// registry's.
+fun dependencyLine(root: String, package: String, drivers: String?): String {
+    let text = fs.readText(fs.join(root, "dovy.toml")).ok() ?? ""
+    let doc = toml.parse(text).ok()
+    let dep = doc?.get("dependencies")?.get(package)
+    if dep != null {
+        match dep.get("path") {
+            JsonValue.Str(path) -> return "$package = { path = \"${realPath(fs.join(root, path))}\" }\n"
+            else -> {}
+        }
+        match dep {
+            JsonValue.Str(v) -> return "$package = \"$v\"\n"
+            else -> {}
+        }
+    }
+    if drivers != null {
+        return "$package = { path = \"${fs.join(drivers, package)}\" }\n"
+    }
+    return "$package = \"0.1\"\n"
+}
+
+// `0007_backfill.dovy` -> `m_0007_backfill`.
+fun codeIdent(name: String): String {
+    let stem = if name.endsWith(".dovy") then name.__slice(0, name.byteCount - 5) else name
+    var out = StringBuilder()
+    out.append("m_")
+    var i = 0
+    while i < stem.byteCount {
+        let b = stem.__byte(i)
+        if b >= 65 and b <= 90 {
+            out.append("abcdefghijklmnopqrstuvwxyz".__slice(b - 65, b - 64))
+        } else if (b >= 97 and b <= 122) or (b >= 48 and b <= 57) {
+            out.append(stem.__slice(i, i + 1))
+        } else {
+            out.append("_")
+        }
+        i += 1
+    }
+    return out.build()
+}
+
+// The code migrations for `dialect`: `migrations/*.dovy`, each replaced
+// by the file of the same name in `migrations/<dialect>/`, by name.
+fun codeMigrations(root: String, dialect: String): List<(String, String)> {
+    var found: Map<String, String> = Map()
+    let top = fs.join(root, "migrations")
+    for dir in [top, fs.join(top, dialect)] {
+        let names = fs.list(dir).ok() ?? continue
+        for n in names {
+            if n.endsWith(".dovy") {
+                found[n] = fs.join(dir, n)
+            }
+        }
+    }
+    var out: List<(String, String)> = []
+    for n in found.keys.sorted() {
+        let text = fs.readText(found[n] ?? "").ok() ?? continue
+        out.add((n, text))
+    }
+    return out
+}
+
+// The runner's files, as runner_files of dbrunner.rs writes them.
+fun runnerFiles(driver: String, migrateDep: String, driverDep: String, code: List<(String, String)>): List<(String, String)> {
+    let open = match driver {
+        "postgres" -> "postgres.connect(postgres.Config.url(url)?)"
+        "mysql"    -> "mysql.connect(mysql.Config.url(url)?)"
+        else       -> "sqlite.open(url)"
+    }
+    var files: List<(String, String)> = []
+    files.add(("dovy.toml", "# Written by `dovy db` (24.6) to run the `migrate` package: do not edit.\n[package]\nname = \"dovy_db_runner\"\nversion = \"0.1.0\"\n\n[dependencies]\n$migrateDep$driverDep"))
+    var ups: List<String> = []
+    var downs: List<String> = []
+    for (name, text) in code {
+        let id = codeIdent(name)
+        var body = StringBuilder()
+        var hasImport = false
+        for l in text.split("\n") {
+            let t = l.trim()
+            if t.startsWith("import sql.{") and t.contains("Database") {
+                hasImport = true
+            }
+        }
+        if not hasImport {
+            body.append("import sql.{Database}\n")
+        }
+        body.append(text)
+        if not text.endsWith("\n") {
+            body.append("\n")
+        }
+        body.append("\n// Written by `dovy db`: what the runner calls.\ninternal fun up_$id(db: Database): Result<Unit> = up(db)\n")
+        ups.add("\"$name\": up_$id")
+        if text.contains("fun down(") {
+            body.append("\ninternal fun down_$id(db: Database): Result<Unit> = down(db)\n")
+            downs.add("\"$name\": down_$id")
+        }
+        files.add(("src/$id.dovy", body.build()))
+    }
+    let upMap = if ups.isEmpty then "[:]" else "[${ups.join(", ")}]"
+    let downMap = if downs.isEmpty then "[:]" else "[${downs.join(", ")}]"
+    files.add(("src/main.dovy", "// Written by `dovy db` (24.6) to run the `migrate` package against\n// the database of `DOVY_DB_URL`: do not edit.\n\nimport os\nimport sql\nimport sql.{Database, DbError, DbErrorKind}\nimport migrate\nimport $driver\n\nfun open(url: String): Result<Database, DbError> = $open\n\nfun main(args: List<String>): Result<Unit> {\n    let url = os.env(\"DOVY_DB_URL\") ?? return Err(DbError(DbErrorKind.Driver, \"DOVY_DB_URL is not set\"))\n    let db = open(url)?\n    migrate.command(db, args, code = $upMap, undoCode = $downMap)?\n    return Ok(())\n}\n"))
+    return files
+}
+
+// Write the runner, build it with this compiler when it changed, and run
+// `args` with it from the project's directory (run of dbrunner.rs).
+fun runDatabaseCommand(root: String, given: String, args: List<String>): Result<Unit, String> {
+    let (driver, url, dialect) = driverOf(given)?
+    let drivers = driversDir()
+    let files = runnerFiles(driver, dependencyLine(root, "migrate", drivers), dependencyLine(root, driver, drivers), codeMigrations(root, dialect))
+    let dir = fs.join(fs.join(fs.join(root, "target"), "db"), "runner")
+    match fs.createDir(dir, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+    }
+    // Programs started together share the runner: one writes and builds
+    // it holding the lock, the others wait and find it built. It is built
+    // beside and renamed into place, so a runner already running is never
+    // written over (as `run` of dbrunner.rs).
+    let lockPath = fs.join(fs.join(fs.join(root, "target"), "db"), "runner.lock")
+    let lock = match fs.File.append(lockPath) {
+        Ok(f)  -> f
+        Err(e) -> return Err("cannot open $lockPath: ${e.message}")
+    }
+    match lock.lock() {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot lock $lockPath: ${e.message}")
+    }
+    var stamp = StringBuilder()
+    for (path, text) in files {
+        stamp.append(path)
+        stamp.append(text)
+    }
+    let exe = fs.join(dir, if WINDOWS then "runner.exe" else "runner")
+    let key = fnvHex(stamp.build())
+    let keyFile = fs.join(dir, "built")
+    let fresh = fs.exists(exe) and (fs.readText(keyFile).ok() ?? "") == key
+    if not fresh {
+        let src = fs.join(dir, "src")
+        _ = fs.removeAll(src)
+        match fs.createDir(src, parents = true) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot create $src: ${e.message}")
+        }
+        for (path, text) in files {
+            match fs.writeText(fs.join(dir, path), text) {
+                Ok(_)  -> {}
+                Err(e) -> return Err("cannot write $path: ${e.message}")
+            }
+        }
+        let me = os.executablePath() ?? return Err("cannot find this compiler to build the migrations' runner")
+        let built = fs.join(dir, if WINDOWS then "runner.new.exe" else "runner.new")
+        let out = match os.run(me, ["build", ".", "-o", built], dir = dir) {
+            Ok(o)  -> o
+            Err(e) -> return Err("cannot build the migrations' runner: ${e.message}")
+        }
+        if not out.success {
+            return Err("the migrations' runner did not build (target/db/runner):\n${out.stderr}")
+        }
+        match fs.rename(built, exe) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot replace $exe: ${e.message}")
+        }
+        _ = fs.writeText(keyFile, key)
+    }
+    _ = lock.unlock()
+    let ran = match os.run(exe, args, dir = root, env = ["DOVY_DB_URL": url], inherit = true) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run the migrations' runner: ${e.message}")
+    }
+    if ran.success {
+        return Ok(Unit)
+    }
+    return Err("")
 }

@@ -15,7 +15,12 @@
 <meta property="og:description" content="The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide. Names may still change while it is built, and the full set of components is settled as the toolkit is.">
 <meta property="og:url" content="https://dovy.cc/dovy-ui/api-reference.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -99,16 +104,18 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ui.html">Dovy-UI</a> / <a href="index.html">Documentation</a></p>
 <h1>API reference</h1>
-<p class="hero-lead">The <code>ui</code> package as it is specified in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a> and used in the <a href="../docs/19-user-interfaces.html">user interfaces guide</a>. Names may still change while it is built, and the full set of components is settled as the toolkit is.</p>
+<p class="hero-lead">The <code>ui</code> package as it is specified in <a href="../spec/30-user-interfaces.html">chapter 30 of the specification</a> and used in the <a href="../docs/19-user-interfaces.html">user interfaces guide</a>. Names may still change while it is built, and the full set of components is settled as the toolkit is.</p>
 </header>
-<div class="note"><strong>Being built.</strong> The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests (<a href="status.html">Status</a>). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in <a href="status.html">Status</a>.</div>
+<div class="note"><p><strong>Being built.</strong> Dovy-UI runs today headless and in a Linux window (X11): components, state, layout, focus, text editing, the standard components below, finding and acting on elements, the CPU renderer with real fonts, and component and application tests (<a href="status.html">Status</a>). The GPU renderers, the other platforms' shells and the web come next. Examples on this page that use parts not built yet are marked in <a href="status.html">Status</a>.</p>
+</div>
 <h2 id="running">Running</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
@@ -133,25 +140,31 @@
 <tr><td><code>focused()</code></td><td>Whether this component has focus, as state</td></tr>
 <tr><td><code>commands { }</code>, <code>Command(name, keys, enabled) { }</code>, <code>Key</code>, <code>Mod</code></td><td>Keyboard shortcuts and menu commands</td></tr>
 <tr><td><code>ref&lt;T&gt;()</code>, <code>.current</code></td><td>A typed handle to a component on screen</td></tr>
+<tr><td><code>F(..., modifier = ..., key = ..., ref = ...)</code></td><td>Taken by every <code>@View</code> without declaring them, for its root</td></tr>
+<tr><td><code>expose { fun open(); let month: Int = ... }</code>, <code>handle.view&lt;F&gt;()</code>, <code>query.view&lt;F&gt;()</code></td><td>A component's own typed actions and values, read from any package</td></tr>
 <tr><td><code>ui.find(byId, byRole, byLabel, byText, byType&lt;T&gt;())</code>, <code>and</code>, <code>inside</code>, <code>near</code>, <code>handle.find(...)</code>, <code>Modifier.id(name)</code></td><td>Any element on screen, from any package</td></tr>
-<tr><td><code>focus()</code>, <code>scrollIntoView()</code>, <code>show()</code>, <code>hide()</code>, <code>enable()</code>, <code>disable()</code>, <code>click()</code>, <code>bounds</code>, <code>style { }</code>; typed actions per element (<code>text</code>, <code>insert</code>, <code>value</code>, <code>scrollTo</code>, <code>open</code>, <code>play</code>); <code>item(index)</code>, <code>item(key)</code>, <code>cell(row, column)</code>; <code>override { }</code>, <code>clearOverrides()</code></td><td>Acting on any element directly</td></tr>
+<tr><td><code>focus()</code>, <code>scrollIntoView()</code>, <code>show()</code>, <code>hide()</code>, <code>enable()</code>, <code>disable()</code>, <code>click()</code>, <code>bounds</code>, <code>style { }</code>; typed actions per element (<code>text</code>, <code>selection</code>, <code>selectText(start, end)</code>, <code>insert</code>, <code>value</code>, <code>scrollTo</code>, <code>open</code>, <code>play</code>); <code>item(index)</code>, <code>item(key)</code>, <code>cell(row, column)</code>; <code>override { }</code>, <code>clearOverrides()</code></td><td>Acting on any element directly</td></tr>
 <tr><td><code>Modifier.onLayout { bounds -&gt; }</code>, <code>measure</code>, <code>place</code></td><td>Sizes after layout and custom layouts</td></tr>
 </table></div>
 <h2 id="components">Components</h2>
 <div class="table"><table>
 <tr><th>Group</th><th>Components</th></tr>
-<tr><td>Text and input</td><td><code>Text</code>, <code>TextField</code>, <code>SecureField</code>, <code>Button</code></td></tr>
-<tr><td>Layout</td><td><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code>, <code>Split</code>, <code>Adaptive</code></td></tr>
-<tr><td>Lists</td><td><code>LazyColumn</code>, <code>LazyRow</code>, <code>LazyGrid</code></td></tr>
-<tr><td>Navigation</td><td><code>NavRail</code>, <code>NavDrawer</code>, bottom bars, sheets, dialogs and menus that adapt to the space</td></tr>
-<tr><td>Feedback</td><td><code>Spinner</code></td></tr>
+<tr><td>Text and input</td><td><code>Text</code>, <code>TextField</code> (with <code>onSubmit</code>), <code>SecureField</code>, <code>TextArea</code>, <code>Button</code>, <code>Checkbox</code>, <code>Switch</code>, <code>Slider</code>, <code>RadioGroup</code>, <code>Select</code>, <code>DatePicker</code> (a month in a popup, a range, any locale and first day of the week), <code>Chip</code>, <code>InputChip</code>, <code>IconButton</code>, <code>Link</code></td></tr>
+<tr><td>Layout</td><td><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Box</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code>, <code>Split</code>, <code>Adaptive</code>, <code>Spacer</code>, <code>Card</code>, <code>Divider</code></td></tr>
+<tr><td>Lists and tables</td><td><code>LazyColumn</code>, <code>LazyRow</code>, <code>LazyGrid</code>, <code>DataTable</code> with <code>TableColumn</code> (sortable columns, a chosen row)</td></tr>
+<tr><td>Menus and surfaces</td><td><code>MenuButton</code>, <code>MenuItem</code> (with its keys shown), <code>MenuDivider</code>, <code>ContextMenu(menu = { ... }) { content }</code> (secondary click, the Menu key or Shift+F10), <code>Dialog</code>, <code>Modifier.tooltip(text)</code>, <code>toast(message)</code></td></tr>
+<tr><td>The system's services</td><td><code>Modifier.onDrop { dropped -&gt; }</code> (files or text dragged from other applications, <code>Dropped(files, text)</code>), <code>chooseFile</code>, <code>chooseFiles</code>, <code>chooseFolder</code>, <code>chooseSaveFile</code> with <code>FileFilter(name, patterns)</code> (the system's file dialogs; <code>window.fileDialogs</code>, <code>ScriptedFileDialogs</code> in tests), <code>window.clipboard</code></td></tr>
+<tr><td>Navigation</td><td><code>Tabs</code>, <code>NavigationRail</code> with <code>NavItem</code>s (a rail, or a sidebar when <code>expanded</code>, with badges), the router (<code>router</code>, <code>Routes</code>, <code>go</code>, <code>back</code>); bottom bars and sheets that adapt to the space are specified</td></tr>
+<tr><td>Images and status</td><td><code>Icon</code> with the built-in <code>Icons</code> (30 of them), <code>Picture</code> (an <code>Image</code>, from PNG or drawn), <code>Avatar</code>, <code>Badge</code>, <code>Spinner</code>, <code>ProgressBar</code></td></tr>
+<tr><td>Drawing and raw input</td><td><code>Canvas(label, draw = { area -&gt; ops })</code> (display-list operations for its bounds, <code>CanvasArea(bounds, scale, gpu)</code>, <code>gpu</code> true on a window a GPU renderer draws), <code>Modifier.onPointer { p -&gt; }</code> (press, move and release in the element's own coordinates, captured until the release, <code>PointerInput(x, y, phase)</code>), <code>Modifier.onWheel { w -&gt; }</code>, <code>Modifier.onKey { key, mods -&gt; taken }</code> (keys of the focused element before shortcuts), <code>Modifier.onPinch</code>, <code>Modifier.onPan</code>, <code>Modifier.onLongPress</code><details class="more"><summary>Details</summary><ul><li>Dovy-3D's <a href="../dovy-3d/viewport.html"><code>Viewport3D</code></a> is built on them</li></ul></details></td></tr>
+<tr><td>Text and fonts</td><td><code>Weight</code>, <code>textWidth(text, size)</code>, <code>addFont(name, bytes)</code> for scripts the bundled Inter lacks</td></tr>
 </table></div>
 <h2 id="layout-and-units">Layout and units</h2>
-<p><code>dp</code>, <code>sp</code>, <code>Align</code>, <code>SizeClass.Compact</code>, <code>Medium</code>, <code>Expanded</code>, <code>Modifier</code> (padding, background, scale and the rest).</p>
+<p><code>dp</code>, <code>sp</code>, <code>Align</code>, <code>SizeClass.Compact</code>, <code>Medium</code>, <code>Expanded</code>, <code>Modifier</code> (<code>padding</code>, <code>paddingXY</code>, <code>paddingEdges</code>, <code>width</code>, <code>height</code>, <code>size</code>, <code>fillWidth</code>, <code>weight</code>, <code>background</code>, <code>corner</code>, <code>border</code>, <code>elevation</code>, <code>ink</code>, <code>tooltip</code>, <code>id</code>, <code>part</code>, <code>label</code>, <code>role</code> and the rest).</p>
 <h2 id="styling">Styling</h2>
 <p><code>Theme</code> (<code>colors</code>, <code>type</code>, <code>shapes</code>, spacing, motion), <code>Tokens</code>, <code>Type</code>, <code>Color</code>, <code>Shapes</code>, <code>ui.theme.cupertino</code>, <code>ui.theme.material</code>, <code>animate(value, spec)</code>, <code>Spring</code>.</p>
 <h2 id="testing">Testing</h2>
-<p><code>ui.test</code>: component tests with <code>render { }</code> and <code>@Variants</code>; application tests with <code>launch()</code>, <code>app.device</code>, <code>app.keyboard</code>, <code>app.pointer</code>, <code>app.touch</code>, <code>measureFrames</code>, <code>screenshot</code>; finders (<code>byText</code>, <code>byId</code>, <code>byType&lt;T&gt;()</code>, <code>byIcon</code>, <code>byTooltip</code>, <code>byLabel</code>, <code>byRole</code>, <code>byPredicate</code>, <code>inside</code>, <code>containing</code>, <code>near</code>, <code>app("label")</code>); actions (<code>click</code>, <code>longPress</code>, <code>type</code>, <code>drag</code>, <code>fling</code>, <code>scrollIntoView</code>); expectations (<code>toFindOne</code>, <code>toFindNone</code>, <code>toFind(n)</code>, <code>toHaveText</code>, <code>toBeDisabled</code>, <code>toHaveSemantics</code>, <code>toMatchGolden</code>, <code>toMeet(Guideline...)</code>, <code>toBeAccessible</code>); focus (<code>tabOrder()</code>, <code>pressTab()</code>, <code>pressArrow(dir)</code>, <code>focused()</code>); <code>advance(d)</code>, <code>frame()</code>.</p>
+<p><code>ui.test</code>: component tests with <code>render { }</code> and <code>@Variants</code>; application tests with <code>launch()</code>, <code>app.device</code>, <code>app.keyboard</code>, <code>app.pointer</code>, <code>app.touch</code>, <code>measureFrames</code>, <code>screenshot</code>; finders (<code>byText</code>, <code>byId</code>, <code>byType&lt;T&gt;()</code>, <code>byIcon</code>, <code>byTooltip</code>, <code>byLabel</code>, <code>byRole</code>, <code>byPredicate</code>, <code>inside</code>, <code>containing</code>, <code>near</code>, <code>app("label")</code>); actions (<code>click</code>, <code>longPress</code>, <code>type</code>, <code>drag</code>, <code>fling</code>, <code>scrollIntoView</code>); expectations (<code>toFindOne</code>, <code>toFindNone</code>, <code>toFind(n)</code>, <code>toHaveText</code>, <code>toBeDisabled</code>, <code>toBeChecked</code>, <code>toBeUnchecked</code>, <code>toHaveSemantics</code>, <code>toMatchGolden</code>, <code>toMeet(Guideline...)</code>, <code>toBeAccessible</code>); focus (<code>tabOrder()</code>, <code>pressTab()</code>, <code>pressArrow(dir)</code>, <code>focused()</code>); <code>advance(d)</code>, <code>frame()</code>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -175,12 +188,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

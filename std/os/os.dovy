@@ -5,10 +5,8 @@
 // operating system it runs on.
 
 /// The environment variable `name`, or null when it is not set.
-pub fun env(name: String): String? {
-    let v = __fs(21, name, "")
-    return if __fsStatus() == 0 { v } else { null }
-}
+/// In a test, what `test.env` set or removed hides the process's own.
+pub fun env(name: String): String? = __envVar(name)
 
 /// The absolute path of the running executable, with links and `..`
 /// resolved; null where the system does not tell it.

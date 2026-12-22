@@ -36,6 +36,12 @@ pub enum Role {
     Tab
     TabPanel
     Link
+    ComboBox
+    MenuItem
+    Separator
+    Table
+    Row
+    ColumnHeader
 }
 
 /// Whether a role is a composite control: one Tab stop with arrows inside
@@ -67,12 +73,20 @@ internal enum ModItem {
     FocusOrder(n: Int)
     Autofocus
     OnLayout(f: (Rect) -> Unit)
+    OnDrop(f: (Dropped) -> Unit)
     Span(columns: Int, rows: Int)
     GridAt(row: Int, column: Int)
+    Corner(r: f32)
+    Border(width: f32, c: Color?)
+    Elevation(v: f32)
+    Ink(c: Color)
+    Tooltip(text: String)
+    Component(name: String)
+    OnGesture(g: GestureHandler)
 }
 
 /// Styling, identity, focus and semantics of an element.
-pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
+pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier {
     pub static const NONE: Modifier = Modifier([])
 
     pub fun add(other: Modifier): Modifier {
@@ -87,18 +101,33 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
         Modifier([ModItem.Padding(all.v, all.v, all.v, all.v)])
     pub static fun paddingXY(horizontal: Dp, vertical: Dp): Modifier =
         Modifier([ModItem.Padding(horizontal.v, vertical.v, horizontal.v, vertical.v)])
+    /// Padding on each edge on its own; `start` and `end` follow the
+    /// reading direction.
+    pub static fun paddingEdges(start: Dp = Dp(0), top: Dp = Dp(0), end: Dp = Dp(0), bottom: Dp = Dp(0)): Modifier =
+        Modifier([ModItem.Padding(start.v, top.v, end.v, bottom.v)])
+    @Bounds("width")
     pub static fun width(v: Dp): Modifier = Modifier([ModItem.Width(v.v)])
+    @Bounds("height")
     pub static fun height(v: Dp): Modifier = Modifier([ModItem.Height(v.v)])
+    @Bounds("width height")
     pub static fun size(w: Dp, h: Dp): Modifier =
         Modifier([ModItem.Width(w.v), ModItem.Height(h.v)])
+    @Fills("width")
     pub static fun fillWidth(): Modifier = Modifier([ModItem.FillWidth])
+    @Fills("height")
     pub static fun fillHeight(): Modifier = Modifier([ModItem.FillHeight])
+    @Fills("width height")
     pub static fun fill(): Modifier = Modifier([ModItem.FillWidth, ModItem.FillHeight])
-    /// A share of the space left in a `Row` or `Column`.
+    /// A share of the space left in a `Row` or `Column`; in any other
+    /// container it does not compile (30.11).
+    @ChildOf("Row Column")
     pub static fun weight(v: f32): Modifier = Modifier([ModItem.Weight(v)])
     pub static fun background(c: Color): Modifier = Modifier([ModItem.Background(c)])
     /// A name that `byId` finds, unique in its window.
     pub static fun id(name: String): Modifier = Modifier([ModItem.Id(name)])
+    /// Attaches `r` to this element: `r.handle` reaches it (30.10). It
+    /// takes the element's id, so give an element either an id or a ref.
+    pub static fun ref<T>(r: Ref<T>): Modifier = Modifier([ModItem.Id(r.key)])
     /// A part a package stands behind, found with `byPart` (30.10).
     pub static fun part(name: String): Modifier = Modifier([ModItem.Part(name)])
     /// The label read by assistive technology and `byLabel`.
@@ -111,11 +140,58 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
     /// Called after layout with the element's box; state changed here lays
     /// the window out again before anything is drawn (30.10).
     pub static fun onLayout(f: (Rect) -> Unit): Modifier = Modifier([ModItem.OnLayout(f)])
+    /// Takes what a person drags here from another application (30.1):
+    /// files or text, given to `f` when dropped. While a drag is over the
+    /// element it is outlined.
+    pub static fun onDrop(f: (Dropped) -> Unit): Modifier = Modifier([ModItem.OnDrop(f)])
+    /// Follows two fingers pinching on the element (30.6): `f` is told
+    /// the scale since the pinch began, about the point between them.
+    pub static fun onPinch(f: (Pinch) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPinch(f))])
+    /// Follows a finger (or two) panning on the element: `f` is told the
+    /// distance moved since the pan began, in dp.
+    pub static fun onPan(f: (Pan) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPan(f))])
+    /// Runs `f` with the point, in dp, when a finger rests on the element;
+    /// the touch then clicks nothing. Without one, a long press opens the
+    /// context menu.
+    pub static fun onLongPress(f: (f32, f32) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnLongPress(f))])
+
+    /// Runs `f` when the pointer is pressed on the element, moves while
+    /// pressed (wherever it goes) and is released, with the point in the
+    /// element's own coordinates: what dragging inside a canvas takes.
+    pub static fun onPointer(f: (PointerInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPointer(f))])
+
+    /// Runs `f` for the wheel over the element, before any scrolling
+    /// container around it.
+    pub static fun onWheel(f: (WheelInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnWheel(f))])
+
+    /// Runs `f` for each key pressed while the element, or one inside it,
+    /// has the focus; `f` gives whether it used the key, and a key it did
+    /// not use goes on to the window's shortcuts and focus keys.
+    pub static fun onKey(f: (Key, KeyMods) -> Bool): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnKey(f))])
     /// The tracks a child of a `Grid` covers.
+    @ChildOf("Grid")
     pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =
         Modifier([ModItem.Span(columns, rows)])
     /// The cell a child of a `Grid` starts in (indices from 0).
+    @ChildOf("Grid")
     pub static fun cellAt(row: Int, column: Int): Modifier = Modifier([ModItem.GridAt(row, column)])
+
+    /// Rounds the corners of the background, border and shadow.
+    pub static fun corner(r: Dp): Modifier = Modifier([ModItem.Corner(r.v)])
+    /// A border inside the element's edge, in the theme's line colour
+    /// unless one is given.
+    pub static fun border(width: Dp = Dp(1), color: Color? = null): Modifier =
+        Modifier([ModItem.Border(width.v, color)])
+    /// Lifts the element above what is behind it with a soft shadow.
+    pub static fun elevation(v: Dp): Modifier = Modifier([ModItem.Elevation(v.v)])
+    /// A tooltip: `text` shown under the element when the pointer rests
+    /// on it half a second, or when the keyboard focuses it; read by
+    /// assistive technology as the element's description, and found with
+    /// `byTooltip`.
+    pub static fun tooltip(text: String): Modifier = Modifier([ModItem.Tooltip(text)])
+    internal static fun component(name: String): Modifier = Modifier([ModItem.Component(name)])
+    /// The colour of text inside the element.
+    pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
 
     internal get isEmpty: Bool = items.isEmpty
 }
@@ -143,6 +219,15 @@ internal value Mods(
     spanR: Int = 1,
     atRow: Int = -1,
     atColumn: Int = -1,
+    corner: f32 = 0,
+    borderWidth: f32 = 0,
+    border: Color? = null,
+    elevation: f32 = 0,
+    ink: Color? = null,
+    tooltip: String? = null,
+    // The built-in component whose root this is, where its kind alone does
+    // not say (`Card` is a column), for `byType<Card>()`.
+    component: String = "",
 )
 
 internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
@@ -153,6 +238,19 @@ internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
                 f = g
             }
             else        -> {}
+        }
+    }
+    return f
+}
+
+internal fun dropCallback(m: Modifier): ((Dropped) -> Unit)? {
+    var f: ((Dropped) -> Unit)? = null
+    for it in m.items {
+        match it {
+            OnDrop(g) -> {
+                f = g
+            }
+            else      -> {}
         }
     }
     return f
@@ -208,6 +306,7 @@ internal fun resolveMods(m: Modifier): Mods {
                 r.autofocus = true
             }
             OnLayout(_)          -> {}
+            OnDrop(_)            -> {}
             Span(c, rows)        -> {
                 r.spanC = c
                 r.spanR = rows
@@ -216,6 +315,26 @@ internal fun resolveMods(m: Modifier): Mods {
                 r.atRow = row
                 r.atColumn = col
             }
+            Corner(v)            -> {
+                r.corner = v
+            }
+            Border(wd, c)        -> {
+                r.borderWidth = wd
+                r.border = c
+            }
+            Elevation(v)         -> {
+                r.elevation = v
+            }
+            Ink(c)               -> {
+                r.ink = c
+            }
+            Tooltip(t)           -> {
+                r.tooltip = t
+            }
+            Component(n)         -> {
+                r.component = n
+            }
+            OnGesture(_)         -> {}
         }
     }
     return r

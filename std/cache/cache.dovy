@@ -9,6 +9,7 @@
 // results. `memoize` turns a function into a cached one.
 
 import collections.{RecencyMap}
+import crypto
 import encoding.binary
 
 // What a cache has done since it was made or last cleared.
@@ -282,6 +283,8 @@ shared class Stores() {
     internal fun remove(name: String) {
         named.remove(name)
     }
+
+    internal fun all(): List<CacheStore> = named.values
 }
 
 lazy let stores: Stores = Stores()
@@ -331,21 +334,76 @@ pub fun throughStoreOk<T, E>(store: CacheStore, key: Bytes, ttl: Duration?, load
     return r
 }
 
+// The caches `@Cached` made in this process, by the qualified name of the
+// function each keeps results for, so `invalidate` finds them.
+shared class KeptCaches() {
+    var clears: Map<String, shared () -> Unit> = Map()
+
+    internal fun add(name: String, clear: shared () -> Unit) {
+        clears[name] = clear
+    }
+
+    internal fun of(name: String): shared () -> Unit = clears[name] ?? {}
+}
+
+lazy let kept: KeptCaches = KeptCaches()
+
+// `c`, recorded as the cache of the function named `name` (for `@Cached`).
+pub fun keptCache<K: Hash, V>(name: String, c: Cache<K, V>): Cache<K, V> {
+    kept.add(name) { c.invalidateAll() }
+    return c
+}
+
+// The key under which a shared store holds the generation of the results
+// of the function named `name`.
+fun generationKey(name: String): Bytes = "dovy.cached.generation:$name".bytes()
+
+// The key of the result of `name` for the encoded arguments `args` in
+// `store`: under the function's current generation there, so a result
+// kept before `invalidate` is never read again (it expires, or the store
+// evicts it).
+pub fun storeKey(store: CacheStore, name: String, args: Bytes): Bytes {
+    let generation = store.get(generationKey(name))?.decodeUtf8() ?? "0"
+    return "dovy.cached:$name:$generation:".bytes() + args
+}
+
+// Forget every result `@Cached` keeps for `f`: in this process, and in
+// every shared store registered with `useStore`, for every process that
+// uses it (a Dovy-Cache cluster, a Redis server). `f` names the function,
+// as in `cache.invalidate(exchangeRate)`; a call already loading a value
+// when this runs may still return the old one, but never keeps it where a
+// later call reads it.
+pub fun invalidate<F>(f: F, @FunctionName function: String = "") {
+    invalidateNamed(function)
+}
+
+// `invalidate` for the function of this qualified name, such as
+// `"rates.exchangeRate"`, as `target.qualifiedName` gives it.
+pub fun invalidateNamed(name: String) {
+    // Called outside the table's lock: clearing takes the cache's own.
+    let clear = kept.of(name)
+    clear()
+    for s in stores.all() {
+        s.put(generationKey(name), crypto.random(8).hex().bytes(), null)
+    }
+}
+
 // Keeps the results of a function per argument tuple, in a `Cache` of its
 // own with this size bound and time to live (chapter 24.7). The arguments
 // must implement `Hash`. Of a function returning a `Result`, only `Ok`
 // results are kept. Safe from every fiber, and each missing key is loaded
 // once at a time. With `store`, the results go to the `CacheStore`
 // registered under that name (`cache.useStore`), shared with every process
-// that uses it, keyed by the function's name and its encoded arguments;
+// that uses it, keyed by the function's qualified name, its generation
+// there (`invalidate`) and its encoded arguments;
 // the arguments and results must then be able to cross machines.
 pub annotation Cached(size: Int = 0, ttl: Duration? = null, store: String = "") on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
-        lazy let cache: Cache<target.argsType, target.returnType> = Cache(size = size, ttl = ttl)
+        lazy let cache: Cache<target.argsType, target.returnType> = keptCache(target.qualifiedName, Cache(size = size, ttl = ttl))
         if store != "" {
             let remote = storeNamed(store)
             if remote != null {
-                let key = "${target.name}:".bytes() + binary.encode(call.args)
+                let key = storeKey(remote, target.qualifiedName, binary.encode(call.args))
                 comptime if target.returnType.name == "Result" {
                     return throughStoreOk(remote, key, ttl) { call.proceed() }
                 } else {

@@ -1,0 +1,12 @@
+-- the first run checks the script and keeps it
+80
+entries: 1
+-- a later run, with its own worker, reads it back
+40
+entries: 1
+-- a script with errors is not kept
+refused: true
+entries: 1
+-- a changed script is a new entry
+2
+entries: 2

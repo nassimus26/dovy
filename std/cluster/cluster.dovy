@@ -154,7 +154,7 @@ internal value Frame(kind: Int, id: Int, name: String, payload: Bytes)
 
 fun encodeFrame(f: Frame): Bytes {
     let name = f.name.bytes()
-    let out = ByteBuffer()
+    let out = ByteBuffer(capacity = 15 + name.count + f.payload.count)
     out.addU32(1 + 8 + 2 + name.count + f.payload.count)
     out.add(u8(f.kind))
     out.addI64(f.id)
@@ -239,27 +239,54 @@ internal shared class Port(tcp: TcpListener?, sim: SimNet?, internal address: St
 }
 
 // Reads frames from a connection, keeping what arrived past the last one.
+// What arrived is kept in one buffer read from `at` on, so that the bytes
+// after a frame are not copied again for each frame taken out of them.
 internal class FrameReader(wire: Wire) {
-    var pending: Bytes = Bytes.empty()
+    var pending = ByteBuffer()
+    var at = 0
 
     // The next frame, or null when the peer closed the connection.
     internal fun next(): Frame? {
         while true {
-            if pending.count >= 4 {
-                let size = pending.readU32(0)
-                if pending.count >= 4 + size {
-                    let kind = pending.readU8(4)
-                    let id = pending.readI64(5)
-                    let nameLen = pending.readU16(13)
-                    let name = pending.slice(15, 15 + nameLen).decodeUtf8() ?? ""
-                    let payload = pending.slice(15 + nameLen, 4 + size)
-                    pending = pending.slice(4 + size, pending.count)
-                    return Frame(kind, id, name, payload)
-                }
+            let f = take()
+            if f != null {
+                return f
             }
             let more = wire.read() ?? return null
-            pending = pending + more
+            if at == pending.count {
+                pending.clear()
+                at = 0
+            } else if at >= 65536 and at * 2 >= pending.count {
+                let rest = keep()
+                pending = ByteBuffer(capacity = rest.count + more.count)
+                pending.addBytes(rest)
+                at = 0
+            }
+            pending.addBytes(more)
         }
+    }
+
+    // The bytes not yet taken. The view of the buffer lives only in these
+    // functions, so that adding to the buffer afterwards does not copy it.
+    internal fun keep(): Bytes = pending.toBytes().slice(at)
+
+    // The frame at `at`, if all of it arrived.
+    internal fun take(): Frame? {
+        let view = pending.toBytes()
+        if view.count - at < 4 {
+            return null
+        }
+        let size = view.readU32(at)
+        if view.count - at < 4 + size {
+            return null
+        }
+        let kind = view.readU8(at + 4)
+        let id = view.readI64(at + 5)
+        let nameLen = view.readU16(at + 13)
+        let name = view.slice(at + 15, at + 15 + nameLen).decodeUtf8() ?? ""
+        let payload = view.slice(at + 15 + nameLen, at + 4 + size)
+        at += 4 + size
+        return Frame(kind, id, name, payload)
     }
 }
 
@@ -1108,6 +1135,17 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             }
         }
     }
+
+    // Runs `body` on a fiber of this node's own, stopped with the node
+    // (`close`), for services that live as long as it does.
+    pub fun background(body: shared () -> Unit) {
+        if not state.isClosed() {
+            scope.spawn { body() }
+        }
+    }
+
+    // Whether this node has left or stopped.
+    pub get isClosed: Bool = state.isClosed()
 
     // Leaves the cluster: the members hear that this node is lost, and its
     // work stops.

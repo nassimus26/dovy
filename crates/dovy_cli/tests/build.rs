@@ -164,6 +164,30 @@ fn packages_are_directories_and_imports_name_their_declarations() {
     assert!(!stderr(&run).contains("warning"), "{}", stderr(&run));
 }
 
+/// A directory under `src/` named unlike a package is data when it holds
+/// no Dovy source (chapter 12.1), and an error when it does.
+#[test]
+fn data_directories_need_no_package_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"words\"\n"),
+            ("src/main.dovy", "fun main() {\n    print(\"ok\")\n}\n"),
+            ("src/EN/strings.txt", "hello\n"),
+            ("src/Data Files/deep/more.txt", "x\n"),
+        ],
+    );
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "ok\n");
+    write_tree(root, &[("src/EN/greet.dovy", "pub fun hi(): String = \"hi\"\n")]);
+    let run = dovy(root, &["run"]);
+    assert!(!run.status.success());
+    assert!(stderr(&run).contains("cannot be a package"), "{}", stderr(&run));
+}
+
 #[test]
 fn packages_see_only_what_others_export() {
     let tmp = tempfile::tempdir().unwrap();
@@ -359,7 +383,7 @@ fn dovy_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
-        .env("DOVY_HOME", home)
+        .env("DOVY_PATH", home)
         .output()
         .expect("dovy runs")
 }
@@ -484,6 +508,50 @@ fn git_dependencies_build_lock_and_work_offline() {
 fn file_url(dir: &Path) -> String {
     let p = dir.display().to_string().replace('\\', "/");
     if p.starts_with('/') { format!("file://{p}") } else { format!("file:///{p}") }
+}
+
+/// The fakes of `test` (chapter 19.7): each test gets its own clock,
+/// virtual from the first `test.clock`, and its own database with the
+/// project's migrations; `test.conflict(db)` makes writes conflict.
+#[test]
+fn dovy_test_gives_each_test_its_fakes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"tk\"\nversion = \"0.1.0\"\n"),
+            ("migrations/0001_items.sql", "create table items (id integer primary key, name text)\n"),
+            (
+                "src/main.dovy",
+                "import sql\nimport sql.{database, conflict}\nimport time.{Instant}\n\nfun main() {}\n\ntest \"the clock is virtual once asked for\" {\n    let clock = test.clock\n    let start = Instant.now()\n    assert start == Instant.parse(\"2026-01-01T00:00:00Z\")\n    let done = async {\n        sleep(1h)\n        Instant.now()\n    }\n    clock.advance(1h)\n    let end = await done\n    assert end - start == 1h\n}\n\ntest \"a test that never asks keeps the real clock\" {\n    let a = Instant.now()\n    sleep(5ms)\n    assert Instant.now() - a >= 5ms\n}\n\ntest \"each test has its own database, with the migrations\" {\n    let db = test.database()\n    db.execute(\"insert into items (id, name) values (1, 'a')\", [])?\n    assert sql.number(db, \"select count(*) from items\", [])? == 1\n    let other = test.database()\n    assert sql.number(other, \"select count(*) from items\", [])? == 0\n}\n\ntest \"a forced conflict\" {\n    let db = test.database()\n    test.conflict(db)\n    let r = db.execute(\"insert into items (id, name) values (2, 'b')\", [])\n    assert r.ok() == null\n    assert db.execute(\"insert into items (id, name) values (2, 'b')\", []).ok() != null\n}\n",
+            ),
+            (
+                "src/net_test.dovy",
+                "import http\nimport net.{TcpStream, TcpListener}\nimport net\n\ntest \"a faked HTTP answer\" {\n    test.http.on(\"GET\", \"https://api.example.com/rates\").returns(200, \"{\\\"eur\\\": 1.1}\", headers = [\"Content-Type\": \"application/json\"])\n    test.http.on(\"POST\", \"https://api.example.com/orders/*\").fails(\"connection reset\")\n    let r = http.get(\"https://api.example.com/rates\")?\n    assert r.status == 200\n    assert r.body.decodeUtf8() == \"{\\\"eur\\\": 1.1}\"\n    assert r.headers.get(\"content-type\") == \"application/json\"\n    let failed = http.postText(\"https://api.example.com/orders/7\", \"x\")\n    assert failed.ok() == null\n    assert test.http.requests.count == 2\n    assert test.http.requests[1].text == \"x\"\n    let client = http.Client()\n    let again = client.get(\"https://api.example.com/rates\")?\n    assert again.status == 200\n    assert client.opened == 0\n}\n\ntest \"outgoing network access is refused\" {\n    let r = http.get(\"https://example.com/\")\n    assert r.ok() == null\n    let c = TcpStream.connect(\"203.0.113.9\", 5432)\n    match c {\n        Ok(_) -> { assert false }\n        Err(e) -> { assert e.message.contains(\"refused in a test\") }\n    }\n    assert net.resolve(\"example.com\").ok() == null\n}\n\ntest \"the test's own machine is reachable, unless refused\" {\n    let l = TcpListener.bind(\"127.0.0.1\", 0)?\n    let address = l.localAddress()?\n    let port = address.port\n    let c = TcpStream.connect(\"127.0.0.1\", port)\n    assert c.ok() != null\n    test.network.refuse(\"127.0.0.1:$port\")\n    assert TcpStream.connect(\"127.0.0.1\", port).ok() == null\n    test.network.allow(\"127.0.0.1:$port\")\n    assert TcpStream.connect(\"127.0.0.1\", port).ok() != null\n}\n",
+            ),
+            (
+                "src/fs_test.dovy",
+                "import fs\nimport fs.{disk, realDisk}\n\ntest \"the test's own file system\" {\n    test.disk.write(\"conf/app.toml\", \"port = 9090\\n\")\n    assert fs.readText(\"conf/app.toml\")? == \"port = 9090\\n\"\n    fs.writeText(\"out.txt\", \"done\")?\n    assert test.disk.read(\"out.txt\") == \"done\"\n    let seen = async { fs.exists(\"out.txt\") }\n    assert await seen\n    assert not fs.exists(\"/etc/hostname\")\n    test.realDisk()\n    assert not fs.exists(\"out.txt\")\n}\n\ntest \"another test never sees those files\" {\n    assert not fs.exists(\"conf/app.toml\")\n}\n",
+            ),
+            (
+                "src/fakes_test.dovy",
+                "import math.{Random}\nimport os\nimport uuid.{Uuid}\nimport crypto\n\ntest \"the environment of a test\" {\n    assert os.env(\"PATH\") != null\n    test.env.set(\"PORT\", \"9090\")\n    test.env.remove(\"PATH\")\n    assert os.env(\"PORT\") == \"9090\"\n    assert os.env(\"PATH\") == null\n    let seen = async { os.env(\"PORT\") }\n    assert await seen == \"9090\"\n    test.env.set(\"PATH\", \"/x\")\n    test.env.clear()\n    assert os.env(\"PORT\") == null\n    assert os.env(\"PATH\") == null\n}\n\ntest \"another test sees the real environment\" {\n    assert os.env(\"PORT\") == null\n    assert os.env(\"PATH\") != null\n}\n\ntest \"a seeded test repeats its numbers\" {\n    test.random(seed = 42)\n    let a = Random().long()\n    let id = Uuid.v4()\n    test.random(seed = 42)\n    assert Random().long() == a\n    assert Uuid.v4() == id\n    assert crypto.random(16) != crypto.random(16)\n    test.random(seed = 42, crypto = true)\n    let key = crypto.random(16)\n    test.random(seed = 42, crypto = true)\n    assert crypto.random(16) == key\n}\n\ntest \"an unseeded test draws from the system\" {\n    assert Uuid.v4() != Uuid.v4()\n    assert Random().startSeed != Random().startSeed\n}\n",
+            ),
+        ],
+    );
+    if cfg!(unix) {
+        // A program the test starts sees the test's environment.
+        std::fs::write(
+            root.join("src/child_env_test.dovy"),
+            "import os\n\ntest \"a started program gets the test's environment\" {\n    test.env.set(\"GREETING\", \"hi\")\n    let out = os.run(\"sh\", [\"-c\", \"echo \\$GREETING\"])?\n    assert out.stdout == \"hi\\n\"\n}\n",
+        )
+        .unwrap();
+    }
+    let t = dovy(root, &["test"]);
+    assert!(t.status.success(), "{}", stderr(&t));
+    let passed = if cfg!(unix) { "14 passed, 0 failed" } else { "13 passed, 0 failed" };
+    assert!(stderr(&t).contains(passed), "{}", stderr(&t));
 }
 
 #[test]
@@ -843,7 +911,7 @@ fn c_libraries_are_built_from_git_and_locked() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", &home)
+            .env("DOVY_PATH", &home)
             .output()
             .unwrap()
     };
@@ -912,7 +980,7 @@ fn c_libraries_come_from_conan() {
         let o = Command::new("conan")
             .args(args)
             .current_dir(root.join("recipe"))
-            .env("CONAN_HOME", &conan_home)
+            .env("CONAN_PATH", &conan_home)
             .output()
             .unwrap();
         assert!(o.status.success(), "conan {args:?}: {}", stderr(&o));
@@ -926,8 +994,8 @@ fn c_libraries_come_from_conan() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", &home)
-            .env_remove("CONAN_HOME")
+            .env("DOVY_PATH", &home)
+            .env_remove("CONAN_PATH")
             .output()
             .unwrap()
     };
@@ -986,7 +1054,7 @@ fn c_libraries_come_from_vcpkg() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", root.join("home"))
+            .env("DOVY_PATH", root.join("home"))
             .env("VCPKG_ROOT", &vcpkg)
             .env("VCPKG_OVERLAY_PORTS", root.join("ports"))
             .output()
@@ -1047,7 +1115,7 @@ fn c_libraries_are_built_from_archives() {
             .arg("run")
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", root.join("home"))
+            .env("DOVY_PATH", root.join("home"))
             .output()
             .unwrap()
     };
@@ -1120,7 +1188,7 @@ fn c_libraries_on_windows() {
         .arg("run")
         .current_dir(root.join("app"))
         .env("NO_COLOR", "1")
-        .env("DOVY_HOME", root.join("home"))
+        .env("DOVY_PATH", root.join("home"))
         .output()
         .unwrap();
     assert!(run.status.success(), "{}", stderr(&run));
@@ -1229,6 +1297,119 @@ fn the_kafka_package_passes_its_tests() {
     assert!(both.contains("8 passed, 0 failed"), "{both}");
 }
 
+/// Whether the shared library `name` (`libxgboost`) is installed where
+/// the linker looks by default.
+fn has_shared_library(name: &str) -> bool {
+    let dirs =
+        ["/usr/lib", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/opt/homebrew/lib"];
+    dirs.iter().any(|d| ["so", "dylib"].iter().any(|ext| Path::new(d).join(format!("{name}.{ext}")).is_file()))
+}
+
+/// The packages that bind XGBoost, LightGBM and ONNX Runtime through
+/// their C APIs (roadmap 5.4) pass their tests where the library is
+/// installed; elsewhere `build.sh --test ml-native` runs them.
+#[test]
+fn the_native_data_science_packages_pass_their_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (package, library, count) in
+        [("xgboost", "libxgboost", 5), ("lightgbm", "lib_lightgbm", 4), ("onnxruntime", "libonnxruntime", 7)]
+    {
+        if !has_shared_library(library) {
+            eprintln!("{library} is not installed: the {package} package's tests are skipped");
+            continue;
+        }
+        let out = dovy(&root.join("packages").join(package), &["test"]);
+        let both = stdout(&out) + &stderr(&out);
+        assert!(out.status.success(), "{package}: {both}");
+        assert!(both.contains(&format!("{count} passed, 0 failed")), "{package}: {both}");
+    }
+}
+
+/// A model trained with XGBoost's and LightGBM's Python packages, as in a
+/// notebook, runs in a Dovy binary through their C APIs with the same
+/// predictions: the native packages read the files Python writes.
+#[test]
+fn models_trained_in_python_run_in_a_dovy_binary() {
+    if !has_shared_library("libxgboost") || !has_shared_library("lib_lightgbm") {
+        return;
+    }
+    let python = Command::new("python3").args(["-c", "import xgboost, lightgbm"]).output();
+    if !python.is_ok_and(|o| o.status.success()) {
+        eprintln!("XGBoost or LightGBM is not installed for Python: skipped");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let train = r#"
+import numpy as np, xgboost as xgb, lightgbm as lgb
+x = np.array([[(i % 20) / 20.0, (i // 20) / 10.0] for i in range(200)], dtype=np.float32)
+y = (3 * x[:, 0] - 2 * x[:, 1] + np.sin(7 * x[:, 0])).astype(np.float32)
+b = xgb.train({"max_depth": 4, "eta": 0.3, "seed": 1}, xgb.DMatrix(x, label=y), 30)
+b.save_model("py.json")
+np.savetxt("xgb.txt", b.predict(xgb.DMatrix(x)), fmt="%.9g")
+l = lgb.train({"num_leaves": 8, "min_data_in_leaf": 5, "verbosity": -1, "deterministic": True, "num_threads": 1}, lgb.Dataset(x, label=y), 40)
+l.save_model("py.txt")
+np.savetxt("lgb.txt", l.predict(x), fmt="%.17g")
+"#;
+    let out = Command::new("python3").args(["-c", train]).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    std::fs::write(
+        dir.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"served\"\nversion = \"0.1.0\"\n\n[dependencies]\nxgboost = {{ path = \"{0}/packages/xgboost\" }}\nlightgbm = {{ path = \"{0}/packages/lightgbm\" }}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/main.dovy"),
+        r#"import fs
+import xgboost
+import lightgbm
+import tensor.{tensor}
+
+fun expected(path: String): List<f64> = fs.readText(path).orFail(path).trim().split("\n").map({ it.toFloat() ?? fail(it) })
+
+fun main() {
+    var xs: List<f32> = []
+    for i in 0..<200 {
+        xs.add(f32(i % 20) / f32(20))
+        xs.add(f32(i / 20) / f32(10))
+    }
+    let x = tensor(xs, [200, 2])
+    let b = xgboost.load("py.json").orFail("load py.json")
+    let p = b.predict(xgboost.Matrix.of(x).orFail("matrix")).orFail("predict")
+    let want = expected("xgb.txt")
+    var worst = 0.0
+    for i in 0..<200 {
+        let d = (f64(p[i]) - want[i]).abs()
+        if d > worst {
+            worst = d
+        }
+    }
+    print("xgboost ${b.rounds} ${worst < 0.000001}")
+    let l = lightgbm.load("py.txt").orFail("load py.txt")
+    let q = l.predict(x).orFail("predict")
+    let wantL = expected("lgb.txt")
+    var worstL = 0.0
+    for i in 0..<200 {
+        let d = (q[i] - wantL[i]).abs()
+        if d > worstL {
+            worstL = d
+        }
+    }
+    print("lightgbm ${l.rounds} ${worstL < 0.000000001}")
+}
+"#,
+    )
+    .unwrap();
+    let out = dovy(dir, &["run"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(stdout(&out), "xgboost 30 true\nlightgbm 40 true\n", "{}", stderr(&out));
+}
+
 /// Dovy-DB's packages pass their tests (Phase 5): the storage engine's
 /// recovery, snapshots, serializable commits, compaction and model check.
 #[test]
@@ -1254,6 +1435,29 @@ fn the_database_packages_pass_their_tests() {
     assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{both}");
 }
 
+/// Dovy-3D's packages pass their tests: the formats' round trips, the
+/// rasterizer's golden images, and the viewport widget (its Vulkan test
+/// runs only where a Vulkan driver is found).
+#[test]
+fn the_3d_packages_pass_their_tests() {
+    if !module_selected("3d") {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for package in ["dovy3d", "dovy3dui"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["test", "-p", package])
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("DOVY_VERIFY_MIR", "0")
+            .output()
+            .expect("dovy runs");
+        let both = stdout(&out) + &stderr(&out);
+        assert!(out.status.success(), "{package}: {both}");
+        assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{package}: {both}");
+    }
+}
+
 /// Whether `DOVY_MODULES` (`core,db,...`) asks for the module `name`'s
 /// tests; without it, every module is tested (docs/03-building-by-module.md).
 fn module_selected(name: &str) -> bool {
@@ -1266,7 +1470,8 @@ fn module_selected(name: &str) -> bool {
 /// The modules each module may depend on besides `core`
 /// (docs/03-building-by-module.md). A module not listed depends on `core`
 /// only.
-const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["db-drivers", "packages"]), ("ai", &["db"])];
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] =
+    &[("db", &["db-drivers", "packages"]), ("ai", &["db"]), ("hosting", &["db-drivers"]), ("3d", &["ui"])];
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.

@@ -1,0 +1,69 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The shared-hosting pilot (spec 31.11): builds dovy-serve as a static
+# program and puts the demo site of hosting/serve/demo at dovy.cc/demo/,
+# where OVH's Apache runs it as a CGI program. Add-only: nothing else on
+# dovy.cc changes. Then asks the live site for its pages.
+name: pilot-serve
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['hosting/serve/**', 'std/script/**', '.github/workflows/pilot-serve.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pilot-serve
+  cancel-in-progress: false
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build dovy-serve on Alpine (static)
+        run: |
+          docker run --rm -v "$PWD":/src -w /src rust:1-alpine sh -c '
+            set -eu
+            apk add --no-cache build-base clang cmake perl linux-headers git >/dev/null
+            cargo build --release --locked -p dovy_cli
+            target/release/dovy build --release hosting/serve -o dist/dovy-serve
+            strip dist/dovy-serve'
+          sudo chown -R "$(id -u)" dist
+          ls -l dist/dovy-serve
+          file dist/dovy-serve
+          dist/dovy-serve hosting/serve/demo --check
+      - name: Upload to dovy.cc/demo
+        env:
+          DOVY_DEPLOY_USER: ${{ secrets.OVH_FTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.OVH_FTP_PASSWORD }}
+          HOST_SECRET: ${{ secrets.OVH_FTP_HOST }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp dnsutils >/dev/null
+          cp dist/dovy-serve hosting/serve/demo/cgi-bin/dovy-serve
+          hosts="$HOST_SECRET"
+          ip="$(dig +short A dovy.cc | tail -1)"
+          cluster="$(dig +short -x "$ip" | grep -o 'cluster[0-9]*' | head -1 || true)"
+          [ -n "$cluster" ] && hosts="$hosts ftp.$cluster.hosting.ovh.net"
+          hosts="$hosts ftp.dovy.cc dovy.cc"
+          for h in $hosts; do
+            for proto in sftp ftp; do
+              port=22; [ "$proto" = ftp ] && port=21
+              echo "Trying $proto://$h:$port"
+              if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
+                  set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
+                  mirror --reverse --verbose -x "^data/guestbook\.json$" hosting/serve/demo www/demo;
+                  chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/probe/cgi/sh.cgi; rm -f www/demo/probe/fcgi/test.fcgi www/demo/probe/fcgi/.htaccess www/demo/index.dovy www/demo/guestbook.dovy; ls -la www/demo www/demo/cgi-bin; bye"; then
+                echo "Uploaded via $proto://$h"; exit 0
+              fi
+            done
+          done
+          echo "All hosts failed" >&2; exit 1
+      - name: Ask the live site
+        run: |
+          sleep 5
+          for u in probe/cgi/sh.cgi "" "?name=Pilot" guestbook guestbook.php guestbook.dhtml _header.dhtml css/site.css site.toml data/guestbook.json cgi-bin/dovy-serve nothing; do
+            code=$(curl -s -o page.txt -w '%{http_code} %{time_total}s' "https://dovy.cc/demo/$u")
+            echo "== /demo/$u -> $code"
+            head -c 400 page.txt; echo
+          done

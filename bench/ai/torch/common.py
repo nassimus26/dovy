@@ -32,7 +32,33 @@ def train(steps, items, step):
     return times, loss
 
 
+def inference(model, x):
+    """The median time of a forward pass on one example (one row of `x`),
+    over 200 of them, and on all of `x` at once, over 20 runs, as the Dovy
+    programs measure it; printed by `report`."""
+    global inferred
+    one, whole = [], []
+    with torch.inference_mode():
+        for i in range(200):
+            row = x[i % x.shape[0]:i % x.shape[0] + 1]
+            started = time.perf_counter()
+            model(row)
+            one.append((time.perf_counter() - started) * 1000)
+        for _ in range(20):
+            started = time.perf_counter()
+            model(x)
+            whole.append((time.perf_counter() - started) * 1000)
+    inferred = (statistics.median(one), statistics.median(whole), x.shape[0])
+
+
+inferred = None
+
+
 def report(times, items, loss, accuracy):
+    if inferred:
+        print(f"infer_one_ms {inferred[0]}")
+        print(f"infer_batch_ms {inferred[1]}")
+        print(f"infer_batch_items {inferred[2]}")
     print(f"first_step_ms {times[0]}")
     print(f"step_ms {sorted(times[1:])[len(times[1:]) // 2]}")
     print(f"items_per_step {items}")

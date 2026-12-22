@@ -47,6 +47,23 @@ pub struct AddArgs {
     /// feature enables it (chapter 12.7).
     #[arg(long, conflicts_with = "dev")]
     pub optional: bool,
+    /// A Go module, for `import go` (chapter 15.11): `dovy add --go
+    /// github.com/google/uuid[@v1.6.0]`, or `--go --path go/mylib` for a
+    /// local one. It goes into `[go-dependencies]`.
+    #[arg(long, conflicts_with_all = ["branch", "rev", "tag", "dir", "registry", "dev", "optional", "name"])]
+    pub go: bool,
+    /// A Rust crate, for `import rust` (chapter 15.4): `dovy add --rust
+    /// serde_json[@1.0]` (or `dovy add rust:serde_json`), `--git URL` with
+    /// `--tag`, `--branch` or `--rev`, or `--rust --path crates/mylib`. It
+    /// goes into `[rust-dependencies]`.
+    #[arg(long, conflicts_with_all = ["go", "dir", "registry", "dev", "optional", "name"])]
+    pub rust: bool,
+    /// For `--rust`: a crate from a Git repository.
+    #[arg(long, requires = "rust", conflicts_with = "path")]
+    pub git: Option<String>,
+    /// For `--rust`: without the crate's default features.
+    #[arg(long, requires = "rust")]
+    pub no_default_features: bool,
 }
 
 fn root() -> Result<std::path::PathBuf, String> {
@@ -73,6 +90,23 @@ fn default_key(repo: &str) -> String {
 
 /// `dovy add`: write the dependency into the manifest, resolve, and lock.
 pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
+    if args.go {
+        return add_go(args, offline);
+    }
+    if args.rust || args.repo.as_deref().is_some_and(|r| r.starts_with("rust:")) {
+        let a = crate::rustbridge::AddRust {
+            spec: args.repo.as_deref().map(|r| r.strip_prefix("rust:").unwrap_or(r).to_string()),
+            path: args.path.clone(),
+            git: args.git.clone(),
+            tag: args.tag.clone(),
+            branch: args.branch.clone(),
+            rev: args.rev.clone(),
+            features: args.features.clone(),
+            no_default_features: args.no_default_features,
+        };
+        eprintln!("{}", crate::rustbridge::add_rust(&root()?, &a, offline)?);
+        return Ok(());
+    }
     let root = root()?;
     let mut doc = read_doc(&root)?;
     let section = if args.dev { "dev-dependencies" } else { "dependencies" };
@@ -250,6 +284,118 @@ fn registry_dep(args: &AddArgs, spec: &str, offline: bool) -> Result<(String, to
         t.insert("optional", true.into());
     }
     Ok((key, toml_edit::value(t)))
+}
+
+/// `dovy add --go`: the module of the package named, at the version asked
+/// for or its newest, written into `[go-dependencies]`; the bridge's
+/// checksums are recorded by the next build.
+fn add_go(args: &AddArgs, offline: bool) -> Result<(), String> {
+    let root = root()?;
+    let mut doc = read_doc(&root)?;
+    let (key, value, shown) = if let Some(p) = &args.path {
+        let dir = root.join(p);
+        let text = std::fs::read_to_string(dir.join("go.mod"))
+            .map_err(|_| format!("{p} has no go.mod; create one there with `go mod init <module path>`"))?;
+        let module = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string()))
+            .ok_or_else(|| format!("{p}/go.mod names no module"))?;
+        let mut t = toml_edit::InlineTable::new();
+        t.insert("path", p.as_str().into());
+        (module, toml_edit::value(t), p.clone())
+    } else {
+        let spec = args
+            .repo
+            .as_deref()
+            .ok_or("name a Go package, such as `dovy add --go github.com/google/uuid`, or give --path")?;
+        let (path, version) = match spec.split_once('@') {
+            Some((p, v)) => (p, Some(v)),
+            None => (spec, None),
+        };
+        if !path.split('/').next().unwrap_or("").contains('.') {
+            return Err(format!(
+                "\"{path}\" is in Go's standard library, which needs no dependency: `import go \"{path}\"`"
+            ));
+        }
+        if offline && version.is_none() {
+            return Err("finding the newest version needs the network; give one, like `@v1.6.0`".into());
+        }
+        let (module, version) = go_module_of(path, version.unwrap_or("latest"))?;
+        (module, toml_edit::value(version.clone()), version)
+    };
+    let table = doc
+        .entry("go-dependencies")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or("[go-dependencies] in dovy.toml is not a table")?;
+    if table.contains_key(&key) {
+        return Err(format!("`{key}` is already a Go dependency; remove it first with `dovy remove --go {key}`"));
+    }
+    table.insert(&key, value);
+    write_doc(&root, &doc)?;
+    eprintln!("Added go {key} {shown}");
+    eprintln!(
+        "  use  import go \"{}\"",
+        args.repo.as_deref().map_or(key.as_str(), |r| r.split('@').next().unwrap_or(r))
+    );
+    Ok(())
+}
+
+/// The module that holds the Go package `path`, and its version for the
+/// query `version` (`latest`, `v1.6.0`, `v1.6`), as `go list -m` resolves
+/// them: the longest prefix of the path that is a module.
+fn go_module_of(path: &str, version: &str) -> Result<(String, String), String> {
+    let go = crate::gobridge::go_command()?;
+    let tmp = std::env::temp_dir().join(format!("dovy-go-add-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let mut candidate = path.to_string();
+    let mut last_err = String::new();
+    loop {
+        let out = std::process::Command::new(&go)
+            .args(["list", "-m", "-f", "{{.Path}} {{.Version}}", &format!("{candidate}@{version}")])
+            .current_dir(&tmp)
+            .env("GO111MODULE", "on")
+            .env("GOFLAGS", "-mod=mod")
+            .output()
+            .map_err(|e| format!("cannot run go: {e}"))?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut parts = text.split_whitespace();
+            let _ = std::fs::remove_dir_all(&tmp);
+            return match (parts.next(), parts.next()) {
+                (Some(m), Some(v)) => Ok((m.to_string(), v.to_string())),
+                _ => Err(format!("go list gave no version for {candidate}")),
+            };
+        }
+        if last_err.is_empty() {
+            last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        }
+        match candidate.rfind('/') {
+            Some(at) if candidate[..at].contains('/') => candidate.truncate(at),
+            _ => break,
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Err(format!("no Go module holds \"{path}\" at {version}: {last_err}"))
+}
+
+/// `dovy remove --go <module>`.
+pub fn remove_go(name: &str) -> Result<(), String> {
+    let root = root()?;
+    let mut doc = read_doc(&root)?;
+    let found = doc.get_mut("go-dependencies").and_then(|t| t.as_table_mut()).is_some_and(|t| t.remove(name).is_some());
+    if !found {
+        return Err(format!("`{name}` is not a Go dependency"));
+    }
+    write_doc(&root, &doc)?;
+    eprintln!("Removed go {name}");
+    Ok(())
+}
+
+/// `dovy remove --rust <crate>`.
+pub fn remove_rust(name: &str) -> Result<(), String> {
+    eprintln!("{}", crate::rustbridge::remove_rust(&root()?, name)?);
+    Ok(())
 }
 
 /// `dovy remove <name>`.
@@ -461,6 +607,21 @@ pub fn vendor(offline: bool) -> Result<(), String> {
     let g = project::graph(&root, &DepOptions { offline, dev: true, ..Default::default() })?;
     let dirs = dovy_pkg::resolve::vendor(&g, &root)?;
     eprintln!("Vendored {} package{} into vendor/", dirs.len(), if dirs.len() == 1 { "" } else { "s" });
+    // Go modules (chapter 15.11): the build writes the bridge, whose
+    // modules `go mod vendor` copies, without the old copy.
+    if crate::gobridge::has_go_modules(&root)? {
+        let _ = std::fs::remove_dir_all(root.join("vendor").join("go"));
+        let triple = crate::targets::host_triple();
+        let unit = project::load(
+            Some(&root),
+            triple,
+            Path::new(""),
+            &DepOptions { offline, dev: false, ..Default::default() },
+        )?;
+        if let Some(said) = crate::gobridge::vendor(&unit)? {
+            eprintln!("{said}");
+        }
+    }
     Ok(())
 }
 

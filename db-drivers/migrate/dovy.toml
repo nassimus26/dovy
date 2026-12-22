@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Database schema versioning (chapter 24.6): versioned SQL migrations with
+# a history table, checksums and a lock against concurrent startup;
+# rollback, repeatable and code migrations, dialect overrides, baseline and
+# repair, and the startup modes `Validate`, `Migrate`, `Create`,
+# `CreateDrop` and `None`. A library, as Flyway is in Java: a program links
+# it only when it uses it. `dovy db` runs it against real databases.
+[package]
+name = "migrate"
+version = "0.1.0"
+description = "Database schema versioning: versioned migrations, history, locks, rollback and schema diffs"
+keywords = ["database", "migrations", "schema", "flyway"]
+license = "MIT OR Apache-2.0"

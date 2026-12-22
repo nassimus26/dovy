@@ -16,8 +16,19 @@ name: Release
 # PACKAGES_TOKEN secret, a fine-grained token with Actions: write on those
 # two repositories; without it they still pick the release up on their own
 # schedule, within the hour. Releases must not be marked as pre-releases:
-# releases/latest, and so every channel, skips those. The `docker` job
-# publishes the Linux binaries as the image ghcr.io/nassimus26/dovy.
+# releases/latest, and so every channel, skips those.
+#
+# The `musl` job builds, on Alpine, a static `dovy` for musl systems and the
+# servers of the products (dovy-db, dovy-cache, dovy-stream) as static
+# programs, and attaches them too (tools/packaging/build-musl.sh). The
+# `images` job makes container images of all of it, for amd64 and arm64:
+# dovy (Debian) and dovy:alpine, and dovy-db, dovy-cache and dovy-stream on
+# an empty base. They go to the GitHub Container Registry (ghcr.io, no
+# secret), and to Quay.io and Docker Hub when their secrets are set:
+# QUAY_USERNAME + QUAY_TOKEN (a robot account with write on the
+# repositories) and DOCKERHUB_USERNAME + DOCKERHUB_TOKEN (an access token
+# with Read & Write). The namespace on those two is the repository variable
+# QUAY_NAMESPACE / DOCKERHUB_NAMESPACE, nassimus26 by default.
 #
 # The IntelliJ plugin (dovy-intellij.zip) builds against an installed
 # Android Studio (editors/intellij/gradle.properties), which runners cannot
@@ -64,8 +75,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
+      # Every release carries the Android runtimes too (chapter 23.4), so any
+      # host builds Android apps with only the NDK installed.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
       - name: Build
+        env:
+          DOVY_RUNTIME_TARGETS: aarch64-linux-android,x86_64-linux-android
         run: cargo build --release --locked -p dovy_cli
       - name: Smoke test
         shell: bash
@@ -73,6 +90,9 @@ jobs:
           exe=dovy; [ "$RUNNER_OS" = Windows ] && exe=dovy.exe
           dovy="$PWD/target/release/$exe"
           "$dovy" --version
+          # The Android runtimes are carried: only the NDK may be missing.
+          "$dovy" targets > "$RUNNER_TEMP/targets.txt" 2>&1 || true
+          if grep -E "^android-(arm64|x64) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
           cd "$RUNNER_TEMP" && "$dovy" new hello && cd hello && "$dovy" check
       - name: Package
         shell: bash
@@ -161,16 +181,53 @@ jobs:
           npx --yes ovsx@1.5.0 create-namespace nmoualek --pat "$OVSX_PAT" || true
           npx --yes ovsx@1.5.0 publish dovy.vsix --skip-duplicate --pat "$OVSX_PAT"
 
-  # The same Linux binaries as an image on the GitHub Container Registry,
-  # ghcr.io/nassimus26/dovy:X.Y.Z and :latest, for amd64 and arm64
-  # (tools/packaging/Dockerfile). GITHUB_TOKEN may push it: no secret.
-  docker:
-    name: Docker image
-    needs: dovy
+  # Static programs built on Alpine (musl): `dovy` for musl systems, and
+  # the servers, which run on any Linux and in an empty image.
+  musl:
+    name: static ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-22.04 }
+          - { arch: arm64, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build on Alpine
+        run: docker run --rm -v "$PWD":/src -w /src rust:1-alpine tools/packaging/build-musl.sh dist
+      - name: The servers start on an empty image
+        run: |
+          sudo chown -R "$(id -u)" dist
+          for name in dovy-db dovy-cache dovy-stream dovy-serve; do
+            mkdir -p "ctx/$name" && tar -xzf "dist/$name-linux-${{ matrix.arch }}.tar.gz" -C "ctx/$name" --strip-components 1
+            printf 'FROM scratch\nCOPY %s /s\nENTRYPOINT ["/s"]\n' "$name" > "ctx/$name.Dockerfile"
+            docker build -q -t "smoke-$name" -f "ctx/$name.Dockerfile" "ctx/$name"
+            # It starts and answers: its usage, or (a release older than
+            # --help on every server) its refusal of an unknown option.
+            out="$(docker run --rm "smoke-$name" --help 2>&1)" || true
+            echo "$name: $(printf '%s\n' "$out" | head -n 1)"
+            printf '%s\n' "$out" | grep -qiE 'usage|unknown option'
+          done
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Container images of the release, for amd64 and arm64, from the archives
+  # attached above: no compiling under emulation.
+  images:
+    name: Container images
+    needs: [dovy, musl]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    env:
+      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -179,28 +236,67 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir ctx && cp tools/packaging/Dockerfile ctx/
+          mkdir ctx && cp tools/packaging/Dockerfile tools/packaging/Dockerfile.alpine tools/packaging/server.Dockerfile ctx/
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir ctx \
-            --pattern dovy-linux-x64.tar.gz --pattern dovy-linux-arm64.tar.gz
+            --pattern 'dovy-linux-*.tar.gz' --pattern 'dovy-db-linux-*.tar.gz' \
+            --pattern 'dovy-cache-linux-*.tar.gz' --pattern 'dovy-stream-linux-*.tar.gz'
+          ls -l ctx
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: Sign in to GitHub Container Registry
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - name: Sign in to Quay.io
+        if: env.QUAY_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_TOKEN }}
+      - name: Sign in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build and push
+        env:
+          QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE || 'nassimus26' }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'nassimus26' }}
         run: |
           version="${TAG#v}"
-          docker buildx build ctx --platform linux/amd64,linux/arm64 \
-            --build-arg "VERSION=$version" \
-            --tag "ghcr.io/nassimus26/dovy:$version" --tag ghcr.io/nassimus26/dovy:latest \
-            --push
+          registries=(ghcr.io/nassimus26)
+          [ -n "$QUAY_USERNAME" ] && registries+=("quay.io/$QUAY_NAMESPACE") || echo "No QUAY_USERNAME secret: Quay.io is skipped."
+          [ -n "$DOCKERHUB_USERNAME" ] && registries+=("docker.io/$DOCKERHUB_NAMESPACE") || echo "No DOCKERHUB_USERNAME secret: Docker Hub is skipped."
+          # IMAGE SUFFIX DOCKERFILE [TARGET DESCRIPTION]: push IMAGE:VERSION<SUFFIX>
+          # and IMAGE:latest (IMAGE:<SUFFIX without dash> for a variant).
+          image() {
+            local name=$1 suffix=$2 file=$3 target=${4:-} description=${5:-}
+            local tags=()
+            for r in "${registries[@]}"; do
+              tags+=(--tag "$r/$name:$version$suffix")
+              if [ -z "$suffix" ]; then tags+=(--tag "$r/$name:latest"); else tags+=(--tag "$r/$name:${suffix#-}"); fi
+            done
+            local args=(ctx --file "ctx/$file" --platform linux/amd64,linux/arm64
+              --build-arg "VERSION=$version" --build-arg "NAME=$name" --build-arg "DESCRIPTION=$description")
+            [ -n "$target" ] && args+=(--target "$target")
+            docker buildx build "${args[@]}" "${tags[@]}" --push
+          }
+          image dovy "" Dockerfile
+          image dovy -alpine Dockerfile.alpine
+          image dovy-db "" server.Dockerfile dovy-db "Dovy-DB: a distributed SQL database that PostgreSQL clients connect to"
+          image dovy-cache "" server.Dockerfile dovy-cache "Dovy-Cache: a distributed cache that Redis clients connect to"
+          image dovy-stream "" server.Dockerfile dovy-stream "Dovy-Stream: a distributed log that Kafka clients connect to"
           docker run --rm "ghcr.io/nassimus26/dovy:$version" --version
+          docker run --rm "ghcr.io/nassimus26/dovy:$version-alpine" --version
+          docker run --rm "ghcr.io/nassimus26/dovy-db:$version" --version
 
   checksums:
     name: SHA256SUMS
-    needs: [dovy, vscode]
+    needs: [dovy, vscode, musl]
     if: always()
     runs-on: ubuntu-latest
     steps:

@@ -176,7 +176,7 @@ fun sqlWordAt(st: List<Tok>, i: Int): String {
 
 fun sqlPunctAt(st: List<Tok>, i: Int, p: String): Bool = i >= 0 and i < st.count and sqlIsPunct(st[i], p)
 
-value SqlBuilt(tables: List<Table>, error: String)
+value SqlBuilt(tables: List<Table>, error: String, indexes: List<(String, String)> = [])
 
 fun sqlIndexOfTable(tables: List<Table>, name: String): Int {
     var i = 0
@@ -199,11 +199,27 @@ fun sqlWithoutTable(tables: List<Table>, name: String): List<Table> {
     return out
 }
 
+// The part of a migration that applies it: the text before a line
+// `-- down`, which starts the part that undoes it (24.6; `up_section` of
+// schema.rs).
+pub fun upSection(text: String): String {
+    var at = 0
+    for line in text.split("\n") {
+        if line.trim().lower() == "-- down" {
+            let end = if at > 0 then at - 1 else 0
+            return text.slice(StrIndex(0), StrIndex(end))
+        }
+        at += line.byteCount + 1
+    }
+    return text
+}
+
 fun sqlBuildSchema(migrations: List<Migration>): SqlBuilt {
     var tables: List<Table> = []
+    var indexes: List<(String, String)> = []
     for m in migrations {
         let file = m.name
-        for st in sqlStatements(sqlTokens(m.text)) {
+        for st in sqlStatements(sqlTokens(upSection(m.text))) {
             var at = 2
             let w0 = sqlWordAt(st, 0)
             let w1 = sqlWordAt(st, 1)
@@ -244,6 +260,21 @@ fun sqlBuildSchema(migrations: List<Migration>): SqlBuilt {
                 }
                 tables = sqlWithoutTable(tables, name)
                 tables.add(Table(name, columns, file))
+            } else if w0 == "create" and (w1 == "index" or w1 == "unique") {
+                // `create [unique] index [if not exists] NAME on T (c, ...)`
+                var on = -1
+                var k = 0
+                while k < st.count and on < 0 {
+                    if sqlWordAt(st, k) == "on" {
+                        on = k
+                    }
+                    k += 1
+                }
+                let table = sqlWordAt(st, on + 1)
+                let column = sqlWordAt(st, on + 3)
+                if on >= 0 and table != "" and column != "" {
+                    indexes.add((table.lower(), column.lower()))
+                }
             } else if w0 == "drop" and w1 == "table" {
                 if sqlWordAt(st, 2) == "if" {
                     at = 4
@@ -294,7 +325,7 @@ fun sqlBuildSchema(migrations: List<Migration>): SqlBuilt {
             }
         }
     }
-    return SqlBuilt(tables, "")
+    return SqlBuilt(tables, "", indexes)
 }
 
 internal const SQL_KEYWORDS: List<String> = ["select", "from", "where", "and", "or", "not", "in", "is", "null", "like", "between", "order", "by", "asc", "desc", "limit", "offset", "group", "having", "as", "on", "join", "left", "right", "inner", "outer", "cross", "full", "insert", "into", "values", "update", "set", "delete", "distinct", "true", "false", "exists", "case", "when", "then", "else", "end", "union", "all", "returning", "default", "escape", "collate", "nocase", "using", "natural", "ilike", "glob", "nulls", "first", "last", "any", "some", "with", "recursive", "conflict", "do", "nothing", "replace", "ignore", "abort", "fail", "rollback", "except", "intersect", "cast", "integer", "text", "real"]
@@ -503,13 +534,18 @@ fun sqlCharsOf(s: String): List<Char> {
     return out
 }
 
+// What `dovy db diff` writes: the statements of the migration, then
+// those that undo them, newest first, for its `-- down` section.
+pub value SchemaDiff(pub up: List<String>, pub down: List<String>)
+
 // `dovy db diff` (24.6), as `diff` of repo.rs: the statements that bring
-// the schema built from `migrations` to the mapped types of `files`: a
-// table for each `@Table` type and `@ManyToMany` link that has none, and
-// the columns missing, renamed (`@Renamed("old")`) or no longer mapped,
-// the last as a comment, since dropping data is a decision to write by
-// hand.
-pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>): Result<List<String>, String> {
+// the schema built from `migrations` to the mapped types of `files`, in
+// `dialect`'s types: a table for each `@Table` type and `@ManyToMany` link
+// that has none, the columns missing, renamed (`@Renamed("old")`) or no
+// longer mapped, the last as a comment, since dropping data is a decision
+// to write by hand, and an index on each relation's key columns that has
+// none. Then the statements that undo them, newest first.
+pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>, dialect: String): Result<SchemaDiff, String> {
     let built = sqlBuildSchema(migrations)
     if built.error != "" {
         return Err(built.error)
@@ -518,7 +554,9 @@ pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>): Result<List<
     schema.given = true
     schema.tables = built.tables
     var out: List<String> = []
+    var down: List<String> = []
     var made: List<String> = []
+    var indexed = built.indexes
     for tree in files {
         for decl in tree.nodes(0) {
             let k = tree.kinds[decl]
@@ -550,14 +588,16 @@ pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>): Result<List<
             if t == null {
                 var cols: List<String> = []
                 for f in rt.fields {
-                    cols.add(sqlColumn(f))
+                    cols.add(sqlColumn(f, dialect))
                 }
                 out.add("create table $table (${cols.join(", ")});")
+                down.add("drop table $table;")
             } else {
                 var i = 0
                 while i < oldNames.count {
                     if hasColumn(t, oldNames[i]) and not hasColumn(t, newNames[i]) {
                         out.add("alter table $table rename column ${oldNames[i]} to ${newNames[i]};")
+                        down.add("alter table $table rename column ${newNames[i]} to ${oldNames[i]};")
                     }
                     i += 1
                 }
@@ -569,7 +609,8 @@ pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>): Result<List<
                         i += 1
                     }
                     if not renamedHere and not hasColumn(t, f.name) {
-                        out.add("alter table $table add column ${f.name} ${sqlKind(f.ty)};")
+                        out.add("alter table $table add column ${f.name} ${sqlDialectKind(f.ty, dialect)};")
+                        down.add("alter table $table drop column ${f.name};")
                     }
                 }
                 for c in t.columns {
@@ -586,14 +627,98 @@ pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>): Result<List<
                 }
             }
             for r in rt.rels {
-                if r.kind == "ManyToMany" and schema.table(r.through) == null and not made.contains(r.through) {
-                    made.add(r.through)
-                    out.add("create table ${r.through} (${r.by} integer not null, ${r.to} integer not null);")
+                var wanted: List<(String, List<String>)> = []
+                if r.kind == "ManyToMany" {
+                    if schema.table(r.through) == null and not made.contains(r.through) {
+                        made.add(r.through)
+                        let key = sqlDialectKind("Int", dialect)
+                        out.add("create table ${r.through} (${r.by} $key not null, ${r.to} $key not null);")
+                        down.add("drop table ${r.through};")
+                    }
+                    wanted.add((r.through, [r.by]))
+                    wanted.add((r.through, [r.to]))
+                } else if r.kind == "BelongsTo" {
+                    wanted.add((table, sqlColumnNames(byColumns(rt, r.by))))
+                } else {
+                    let child = rowType(files, relTarget(r))
+                    if child != null {
+                        let ct = child.table
+                        if ct != null {
+                            wanted.add((ct, sqlColumnNames(byColumns(child, r.by))))
+                        }
+                    }
+                }
+                for (it, columns) in wanted {
+                    if columns.isEmpty {
+                        continue
+                    }
+                    let key = (it.lower(), columns[0].lower())
+                    if indexed.contains(key) {
+                        continue
+                    }
+                    indexed.add(key)
+                    let ix = "ix_${it}_${columns.join("_")}".lower()
+                    out.add("create index $ix on $it (${columns.join(", ")});")
+                    down.add(if dialect == "mysql" then "drop index $ix on $it;" else "drop index $ix;")
                 }
             }
         }
     }
-    return Ok(out)
+    var reversed: List<String> = []
+    var j = down.count - 1
+    while j >= 0 {
+        reversed.add(down[j])
+        j -= 1
+    }
+    return Ok(SchemaDiff(out, reversed))
+}
+
+fun sqlColumnNames(pairs: List<(String, String)>): List<String> {
+    var out: List<String> = []
+    for (c, _) in pairs {
+        out.add(c)
+    }
+    return out
+}
+
+// The SQL type of a field's written type in `dialect`, as `dialect_type`
+// of repo.rs ("" for the portable types of `sqlKind`).
+fun sqlDialectKind(ty: String, dialect: String): String {
+    let portable = sqlKind(ty)
+    let base = sqlBaseType(ty)
+    let ints = ["Int", "i64", "u32", "u64"]
+    let small = ["i32", "i16", "i8", "u16", "u8"]
+    if dialect == "postgres" or dialect == "dovydb" {
+        return match {
+            ints.contains(base) -> "bigint"
+            small.contains(base) -> "integer"
+            base == "f64" -> "double precision"
+            base == "f32" -> "real"
+            base == "Decimal" -> "numeric"
+            base == "Instant" -> "timestamptz"
+            base == "Bytes" -> "bytea"
+            base == "Uuid" -> "uuid"
+            else -> portable
+        }
+    }
+    if dialect == "mysql" {
+        return match {
+            ints.contains(base) -> "bigint"
+            small.contains(base) -> "integer"
+            base == "f64" -> "double"
+            base == "f32" -> "float"
+            base == "Decimal" -> "decimal(38, 10)"
+            base == "Instant" -> "datetime(6)"
+            base == "Bytes" -> "blob"
+            base == "Uuid" -> "char(36)"
+            base == "Bool" -> "boolean"
+            else -> "varchar(255)"
+        }
+    }
+    if dialect == "sqlite" and base == "Bytes" {
+        return "blob"
+    }
+    return portable
 }
 
 // The SQL type of a field's written type, as `sql_type` of repo.rs.
@@ -619,10 +744,19 @@ fun sqlBaseType(ty: String): String {
     return t.trim()
 }
 
-fun sqlColumn(f: Field): String {
-    var c = "${f.name} ${sqlKind(f.ty)}"
+fun sqlColumn(f: Field, dialect: String): String {
+    let kind = sqlDialectKind(f.ty, dialect)
+    var c = "${f.name} $kind"
     if f.id {
-        c = "$c primary key"
+        if not f.generated {
+            c = "$c primary key"
+        } else if dialect == "postgres" or dialect == "dovydb" {
+            c = "${f.name} $kind generated by default as identity primary key"
+        } else if dialect == "mysql" {
+            c = "$c primary key auto_increment"
+        } else {
+            c = "$c primary key"
+        }
     } else if not f.ty.trim().endsWith("?") {
         c = "$c not null"
     }

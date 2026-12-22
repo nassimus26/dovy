@@ -17,6 +17,7 @@ internal enum Cond {
     Inside(outer: Finder)
     Containing(inner: Finder)
     Kind(kind: u16)
+    Tooltip(text: String)
 }
 
 /// What a query looks for; `a + b` finds what matches both.
@@ -50,9 +51,57 @@ pub fun byRole(role: Role): Finder = Finder([Cond.RoleIs(role)])
 pub fun byLabel(text: String): Finder = Finder([Cond.Label(text)])
 pub fun byText(text: String): Finder = Finder([Cond.Text(text)])
 pub fun byPart(name: String): Finder = Finder([Cond.Part(name)])
-/// The elements a component emits, by the component's name: the form
-/// `byType<T>()` takes once components declare handle types (30.2).
+/// The elements a component emits, by the component's name: what
+/// `byType<T>()` finds, for a name known only at run time.
 pub fun byView(name: String): Finder = Finder([Cond.View(name)])
+/// The roots of the components `T` emits: each `@View` function `F`
+/// declares a handle type `F` (30.2), so `byType<DatePicker>()` finds every
+/// `DatePicker` on the screen, checked by the compiler.
+pub fun byType<T>(): Finder = Finder([Cond.View(T.name)])
+/// A typed reference to an element the program builds itself (30.10):
+/// made by `ref<T>()` in a component and attached to the element with
+/// `Modifier.ref(r)`; `T` names what it refers to, such as a component's
+/// handle type (30.2). It follows the element's identity across reruns.
+pub class Ref<T>(
+    internal window: Window,
+    internal key: String,
+    internal typeName: String,
+) : Slot, ViewRef {
+    /// The identity it gives the element (30.2).
+    pub fun viewKey(): String = key
+
+    /// The type it refers to, checked when it is given to a component.
+    pub fun viewTypeName(): String = typeName
+
+    /// The element, while it is in the tree.
+    pub get handle: Handle? = window.find(Finder([Cond.Id(key)])).first()
+
+    /// Whether the element is in the tree.
+    pub get attached: Bool = handle != null
+}
+
+/// A reference kept at this place in the component, for an element it
+/// builds: `let field = ref<TextField>()`, then
+/// `TextField(..., modifier = Modifier.ref(field))` and
+/// `field.handle?.focus()`.
+pub fun ref<T>(): Ref<T> {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`ref` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    if old != null {
+        let r = old as? Ref<T>
+        return r ?? fail(
+            "the ref at this place in `${w.scopeAt(w.composing).name}` changed its type",
+        )
+    }
+    let r = Ref<T>(w, "ref#${w.nextObserverKey()}", T.name)
+    w.putSlot(at, r)
+    return r
+}
+
 /// A string finds by label, then by text (Patrol's short finders).
 pub fun by(text: String): Finder = Finder([Cond.LabelOrText(text)])
 
@@ -138,7 +187,8 @@ extend Window {
     internal fun textOf(e: u32): String? = match arena.kind[Int(e)] {
         K_CONTROL -> {
             let p = controls.get(arena.props[Int(e)])
-            if p.style == C_LINK or p.style == C_TAB then p.label else null
+            let c = p.choice?.peek() ?? -1
+            if p.style == C_LINK or p.style == C_TAB or p.style == C_MENU_ITEM or p.style == C_NAV_ITEM or p.style == C_CHIP or p.style == C_BADGE or p.style == C_TABLE_HEAD then p.label else if p.style == C_SELECT and c >= 0 and c < p.options.count then p.options[c] else if p.style == C_DATE and not p.hint.isEmpty then p.hint else null
         }
         K_TEXT    -> texts.get(arena.props[Int(e)]).text
         K_BUTTON  -> buttons.get(arena.props[Int(e)]).label
@@ -238,7 +288,7 @@ extend Window {
             let m = modsOf(e)
             m != null and m.part == name
         }
-        View(name)        -> isViewRoot(e, name)
+        View(name)        -> isViewRoot(e, name) or isBuiltin(e, name)
         Inside(outer)     -> {
             var p = arena.parent[Int(e)]
             var found = false
@@ -253,10 +303,58 @@ extend Window {
         }
         Containing(inner) -> findIn(e, inner).count > 0
         Kind(k)           -> arena.kind[Int(e)] == k
+        Tooltip(t)        -> tooltipOf(e) == t
     }
 
     // Whether `e` is one of the elements a component named `name` emits
     // into its parent.
+    // Whether `e` is the root of the built-in component `name` (a
+    // `@Component`), by its kind, its style or the name it carries.
+    internal fun isBuiltin(e: u32, name: String): Bool {
+        let kind = arena.kind[Int(e)]
+        let m = modsOf(e)
+        let tagged = if m == null then "" else m.component
+        if tagged != "" {
+            return tagged == name
+        }
+        let style: Int = if kind == K_CONTROL then Int(controls.get(arena.props[Int(e)]).style) else -1
+        return match name {
+            "Text"        -> kind == K_TEXT
+            "Button"      -> kind == K_BUTTON
+            "Checkbox"    -> kind == K_CHECK
+            "TextField"   -> kind == K_FIELD and not fields.get(arena.props[Int(e)]).multiline and not fields.get(arena.props[Int(e)]).secure
+            "TextArea"    -> kind == K_FIELD and fields.get(arena.props[Int(e)]).multiline
+            "SecureField" -> kind == K_FIELD and fields.get(arena.props[Int(e)]).secure
+            "Row"         -> kind == K_ROW
+            "Column"      -> kind == K_COLUMN
+            "Stack"       -> kind == K_STACK
+            "Grid"        -> kind == K_GRID
+            "Flow"        -> kind == K_FLOW
+            "Scroll"      -> kind == K_SCROLL
+            "Split"       -> kind == K_SPLIT
+            "Box"         -> kind == K_BOX
+            "Dialog"      -> kind == K_DIALOG
+            "Switch"      -> style == Int(C_SWITCH)
+            "Slider"      -> style == Int(C_SLIDER)
+            "ProgressBar" -> style == Int(C_PROGRESS)
+            "Link"        -> style == Int(C_LINK)
+            "Select"      -> style == Int(C_SELECT)
+            "MenuButton"  -> style == Int(C_MENU_BUTTON)
+            "MenuItem"    -> style == Int(C_MENU_ITEM)
+            "DatePicker"  -> style == Int(C_DATE)
+            "Chip"        -> style == Int(C_CHIP)
+            "IconButton"  -> style == Int(C_ICON_BUTTON) and not controls.get(arena.props[Int(e)]).flagged
+            "Divider"     -> style == Int(C_DIVIDER_LINE)
+            "Badge"       -> style == Int(C_BADGE)
+            "Avatar"      -> style == Int(C_AVATAR)
+            "Spinner"     -> style == Int(C_SPINNER)
+            "Icon"        -> style == Int(C_ICON)
+            "Picture"     -> style == Int(C_PICTURE)
+            "Canvas"      -> style == Int(C_CANVAS)
+            else          -> false
+        }
+    }
+
     internal fun isViewRoot(e: u32, name: String): Bool {
         let s = arena.scope[Int(e)]
         let sc = scopes[Int(s)] ?? return false
@@ -394,6 +492,17 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: 
     pub fun type(text: String) {
         one("type")?.type(text)
     }
+    pub fun setText(text: String) {
+        one("setText")?.setText(text)
+    }
+    /// What the one component found publishes, typed (30.2).
+    pub fun view<T: ViewType>(): T? = one("view")?.view<T>()
+    pub fun setValue(v: f64) {
+        one("setValue")?.setValue(v)
+    }
+    pub fun select(index: Int) {
+        one("select")?.select(index)
+    }
 
     /// Searches inside the elements this query finds.
     pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
@@ -423,6 +532,29 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         return if e == 0 then "Handle(gone)" else "Handle(${window.describe(e)})"
     }
 
+    /// What the component `T` that built this element publishes in its
+    /// `expose { }` block (30.2), typed: `find(byType<Picker>()).first()?.view<Picker>()?.open()`.
+    /// `null` when no enclosing `T` exposes anything.
+    pub fun view<T: ViewType>(): T? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        var s = window.arena.scope[Int(e)]
+        while s != 0 {
+            let sc = window.scopes[Int(s)] ?? return null
+            let h = sc.exposed
+            if h != null {
+                let t = T.fromHandle(h)
+                if t != null {
+                    return t
+                }
+            }
+            s = sc.parent
+        }
+        return null
+    }
+
     /// The element now, or `null` while it is not in the tree.
     pub get current: Handle? {
         if Int(index) < window.arena.gen.count and window.arena.gen[Int(index)] == gen and window.arena.kind[Int(index)] != 0 {
@@ -438,6 +570,54 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     internal fun live(): u32 {
         let c = current
         return if c == null then 0 else c.index
+    }
+
+    /// A name for the element while it is in the tree, the same for every
+    /// handle to it: what an accessibility bridge names its object by
+    /// (30.7). `window.elementByKey(key)` finds it again.
+    pub get key: String = "${index}_$gen"
+
+    /// The elements under it, in order, hidden ones left out: the tree
+    /// assistive technology walks (30.7).
+    pub get children: List<Handle> {
+        let e = live()
+        if e == 0 {
+            return []
+        }
+        var out: List<Handle> = []
+        for c in window.arena.children(e) {
+            if not window.isHidden(c) {
+                out.add(window.handle(c))
+            }
+        }
+        return out
+    }
+
+    /// The element it is in; `null` for the window's root.
+    pub get parent: Handle? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        let p = window.arena.parent[Int(e)]
+        return if p == 0 then null else window.handle(p)
+    }
+
+    /// Whether the keyboard can reach it.
+    pub get focusable: Bool {
+        let e = live()
+        return e != 0 and window.isFocusable(e)
+    }
+
+    /// Whether it takes typed text, and whether over several lines.
+    pub get editable: Bool {
+        let e = live()
+        return e != 0 and window.arena.kind[Int(e)] == K_FIELD
+    }
+
+    pub get multiline: Bool {
+        let e = live()
+        return e != 0 and window.arena.kind[Int(e)] == K_FIELD and window.fields.get(window.arena.props[Int(e)]).multiline
     }
 
     /// The element's box in the window, in dp.
@@ -615,7 +795,55 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         }
         window.focusElement(e, true)
         let p = window.fields.get(window.arena.props[Int(e)])
-        p.value.value = p.value.peek() + text
+        let cs = window.synced(p)
+        p.caret = cs.count
+        p.anchor = cs.count
+        window.insertText(e, text)
+    }
+
+    /// Replaces the selection of a text field with `text`, the caret
+    /// after it.
+    pub fun insert(text: String) {
+        let e = live()
+        if e != 0 and window.arena.kind[Int(e)] == K_FIELD {
+            window.insertText(e, text)
+        }
+    }
+
+    /// The selection of a text field, in characters; a caret when empty.
+    pub get selection: TextRange? {
+        let e = live()
+        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+            return null
+        }
+        let p = window.fields.get(window.arena.props[Int(e)])
+        window.synced(p)
+        return TextRange(min(p.anchor, p.caret), max(p.anchor, p.caret))
+    }
+
+    /// Where a text field draws the caret before character `index`, in dp:
+    /// a line's height, 2 dp wide. What a platform's input method needs to
+    /// place its candidates and its dictation cursor (iOS `caretRectForPosition:`).
+    pub fun caretRect(index: Int): Rect? {
+        let e = live()
+        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+            return null
+        }
+        return window.caretRectOf(e, index)
+    }
+
+    /// Selects characters `start` to `end` of a text field (the caret at
+    /// `end`).
+    pub fun selectText(start: Int, end: Int) {
+        let e = live()
+        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+            return
+        }
+        let p = window.fields.get(window.arena.props[Int(e)])
+        let cs = window.synced(p)
+        p.anchor = clamp(start, 0, cs.count)
+        p.caret = clamp(end, 0, cs.count)
+        window.repaints += 1
     }
 
     /// Replaces the text of a text field; the bound state changes with it.

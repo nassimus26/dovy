@@ -71,7 +71,9 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     // Linux and Windows and on Arm64 macOS and Linux (`DOVY_NATIVE=0` leaves every
     // function to clang).
     let chooseStart = __monotonicNanos()
-    let wanted = (os.env("DOVY_NATIVE") ?? "") != "0"
+    // Android is left to clang: its programs are shared libraries loaded by
+    // the Java side, built with the NDK's clang.
+    let wanted = (os.env("DOVY_NATIVE") ?? "") != "0" and not triple.contains("android")
     let x64 = triple.startsWith("x86_64") and (triple.contains("-linux") or coff) and wanted
     let a64 = (triple.startsWith("arm64") or triple.startsWith("aarch64")) and (darwin or triple.contains("-linux") or coff) and wanted
     let native = x64 or a64

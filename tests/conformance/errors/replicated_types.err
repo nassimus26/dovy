@@ -1,46 +1,71 @@
 error: `WrongVersion` copies the publication `customers` version 2 of `accounts`, which no `@Published("customers", version = 2)` type of this program declares: depend on the package of `accounts`'s contracts
-  --> replicated_types.dovy:19:7
+  --> replicated_types.dovy:21:7
    |
-19 | value WrongVersion(@Id id: Int)
+21 | value WrongVersion(@Id id: Int)
    |       ^^^^^^^^^^^^
 error: `Misspelt.nmae` reads `nmae`, which is not a column of the publication `customers` (`CustomerV1`: id, name, email, city, credit); did you mean `name`?
-  --> replicated_types.dovy:23:7
+  --> replicated_types.dovy:25:7
    |
-23 | value Misspelt(@Id id: Int, nmae: String)
+25 | value Misspelt(@Id id: Int, nmae: String)
    |       ^^^^^^^^
 error: `WrongType.credit` has the type `String`, but the column `credit` of the publication `customers` has the type `Int`
-  --> replicated_types.dovy:27:7
+  --> replicated_types.dovy:29:7
    |
-27 | value WrongType(@Id id: Int, credit: String)
+29 | value WrongType(@Id id: Int, credit: String)
    |       ^^^^^^^^^
 error: the column `city` of the publication `customers` may be null: make `NotNull.city` a `String?`
-  --> replicated_types.dovy:31:7
+  --> replicated_types.dovy:33:7
    |
-31 | value NotNull(@Id id: Int, city: String)
+33 | value NotNull(@Id id: Int, city: String)
    |       ^^^^^^^
 error: `@Computed` of `BadComputed.email` reads `mail`, which is not a column of the publication `customers` (`CustomerV1`: id, name, email, city, credit); did you mean `email`?
-  --> replicated_types.dovy:35:7
+  --> replicated_types.dovy:37:7
    |
-35 | value BadComputed(@Id id: Int, @Computed("lower(mail)") email: String)
+37 | value BadComputed(@Id id: Int, @Computed("lower(mail)") email: String)
    |       ^^^^^^^^^^^
 error: the `filter` of `BadFilter` reads `actve`, which is not a column of the publication `customers` (`CustomerV1`: id, name, email, city, credit)
-  --> replicated_types.dovy:39:7
+  --> replicated_types.dovy:41:7
    |
-39 | value BadFilter(@Id id: Int)
+41 | value BadFilter(@Id id: Int)
    |       ^^^^^^^^^
 error: the key of `OtherKey` (email) is not the key of the publication `customers` (id): each row of the copy is one row of the publication
-  --> replicated_types.dovy:43:7
+  --> replicated_types.dovy:45:7
    |
-43 | value OtherKey(id: Int, @Id email: String)
+45 | value OtherKey(id: Int, @Id email: String)
    |       ^^^^^^^^
 error: the rows of `Copy` are written by its subscription (`@Replicated`) only: the repository `Copies` extends `sql.Repository<Copy, Int>`, which reads, not `Crud`
-  --> replicated_types.dovy:50:7
+  --> replicated_types.dovy:52:7
    |
-50 | trait Copies : sql.Crud<Copy, Int> {
+52 | trait Copies : sql.Crud<Copy, Int> {
    |       ^^^^^^
 error: `remove` writes rows of `Copy`, which its subscription (`@Replicated`) writes alone
-  --> replicated_types.dovy:57:9
+  --> replicated_types.dovy:59:9
    |
-57 |     fun remove(id: Int): Result<Int>
+59 |     fun remove(id: Int): Result<Int>
    |         ^^^^^^
-error: could not compile `replicated_types`: 9 errors
+error: `@Published` of `ToNobody` has an empty `to`: name the databases that may copy it, or leave `to` out and grant it in SQL
+  --> replicated_types.dovy:64:7
+   |
+64 | value ToNobody(@Id id: Int)
+   |       ^^^^^^^^
+error: `to` of `ToEveryone` names `public`, which would let anyone who reaches the server copy it: name the databases, or grant `public` in SQL if that is meant
+  --> replicated_types.dovy:68:7
+   |
+68 | value ToEveryone(@Id id: Int)
+   |       ^^^^^^^^^^
+error: `to` of `ToTwice` names `billing` twice
+  --> replicated_types.dovy:72:7
+   |
+72 | value ToTwice(@Id id: Int)
+   |       ^^^^^^^
+error: `to` of `ToOddName` names `Billing-DB`: a database is named in lower case, letters, digits and `_` (the name its configuration entry and its subscriber's role have)
+  --> replicated_types.dovy:76:7
+   |
+76 | value ToOddName(@Id id: Int)
+   |       ^^^^^^^^^
+error: `ToWithoutRows` is published `to` billing, but has neither `query` nor `@Table`: say which rows it publishes
+  --> replicated_types.dovy:79:7
+   |
+79 | value ToWithoutRows(@Id id: Int)
+   |       ^^^^^^^^^^^^^
+error: could not compile `replicated_types`: 14 errors

@@ -1,8 +1,8 @@
-# Interoperability: Python, Rust and C
+# Interoperability: Python, Rust, Go and C
 
-Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one `import` uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or `learn` for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.
+Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one `import` uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone; Go packages are imported by their path and compiled into the program by the Go toolchain. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or `learn` for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.
 
-This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
+This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
 
 ## Choosing a bridge
 
@@ -12,9 +12,11 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 | A Rust crate | `dovy add --rust serde_json`, then `import rust "serde_json"` | A direct call, inlined in release builds |
 | A library Dovy has rewritten (PyTorch, scikit-learn, psycopg, `requests`, Rust's `regex`) | The same `dovy add` and `import`: the native Dovy library is used | None: it is Dovy code |
 | Python code you own and want faster or typed | `dovy migrate --from python`, function by function | None once moved |
+| A Go package or module | `dovy add --go github.com/google/uuid`, then `import go "github.com/google/uuid"`; Go's standard library needs no `add` | A cgo call: tens of nanoseconds; strings and slices copied |
 | A C library, or a system API | `dovy add --c sqlite3`, then `import c "sqlite3.h"`, or `@Foreign` declarations | A direct call, as from C |
 | Dovy code that Python programs should use | A library with `[lib] type = "python"` and `@Export` | A Python call into native code |
-| Dovy code that C, C++, Rust or Go should call | `@Export("name")` with C types | A direct call |
+| Dovy code that C, C++ or Rust should call | `@Export("name")` with C types | A direct call |
+| Dovy code that Go should call | A C library with `[lib] go = "example.com/name"`: a Go package is written beside it | A cgo call |
 | A Java library (planned, Phase 6) | `[java-dependencies]`, then `import java "org.apache.pdfbox.pdmodel"` | A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile |
 | Dovy code that Java or Kotlin should call (planned, Phase 7) | A library with `[lib] type = "java"` and `@Export`: a jar over Java's Foreign Function and Memory API ([15.5](../spec/15-interop.md#155-java)) | A direct native call from the JVM |
 
@@ -469,6 +471,16 @@ fun main(): Result<Unit> {
 
 A safe Rust function needs no `unsafe` in Dovy. A panic fails the calling fiber with Rust's message and backtrace, and a `&mut self` call on an object that a live view still borrows fails with a message instead of breaking Rust's rules. Release builds optimize across the boundary, since the Rust toolchain and Dovy's release backend share LLVM's version. The details are in [15.4](../spec/15-interop.md#154-rust).
 
+**What works today.** The example above shows the finished design. On Linux and the BSDs, `dovy` and `dovyc` already do the following:
+
+- They take `[rust-dependencies]` and `[rust] version`.
+- `dovy add --rust` and `dovy remove --rust` add and remove crates, and Cargo's resolution is locked in `dovy.lock`.
+- `import rust "crate"` and `import rust "crate::module"` bind a crate's plain functions over numbers up to 64 bits, `isize` and `usize`, `bool`, `char`, `&str`, `&String`, `String`, `()`, `Option<T>` and `Result<T, E>`.
+- An error comes back as `Result<T, rustbridge.RustError>`, whose `message` is the error's `Display` text and `type` its Rust type.
+- A panic fails the fiber, with the panic's message and the place in the Rust source.
+
+Structs, methods, collections, generics, traits, closures, `async fn` and the other targets come next. The generated package in `target/<profile>/rust/` lists everything it has not bound yet, with the reason. `"system"` uses the installed toolchain. Until `dovy` downloads toolchains itself, another release is fetched with rustup when rustup is installed.
+
 ### Rust dependencies
 
 ```toml
@@ -482,6 +494,105 @@ geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 ```
 
 Every crate of the graph is pinned in `dovy.lock`, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.
+
+## Calling Go
+
+`import go "path"` binds a Go package. Go's standard library needs nothing more; any other module goes in `[go-dependencies]`, added with `dovy add --go`. `dovy` drives the installed Go toolchain (1.21 or newer): it compiles every Go package the program imports into one cgo archive linked into the executable, reads each package's API from Go's export data, and writes typed bindings into `target/`, so there is no cgo, C or header to write. [Calling Go](../tutorials/15-calling-go.md) is the tutorial, with programs its test runs.
+
+```kotlin dovy
+import go "strings"
+import go "strconv"
+import go "net/url"
+
+fun main() {
+    print(strings.Repeat("ab", 3))
+    print(strings.Split("a,b,c", ","))
+    match strconv.ParseFloat("2.5e3", 64) {
+        Ok(x) -> print(x)
+        Err(e) -> print(e.message)
+    }
+    match url.Parse("https://dovy.cc/docs?page=2") {
+        Ok(u) -> print("${u?.Host()} ${u?.Query()?.Get("page")}")
+        Err(e) -> print(e.message)
+    }
+}
+```
+
+```text
+ababab
+[a, b, c]
+2500
+dovy.cc 2
+```
+
+How Go's types arrive:
+
+| Go | Dovy |
+|---|---|
+| `int`, `int64`, `float64`, `bool`, `uint8` ... | `Int`, `Int`, `f64`, `Bool`, `u8` ...; `uint` is `u64`, `rune` is `Char` |
+| `string`, `[]byte` | `String`, `Bytes`, copied |
+| `[]T`, `map[K]V` of those | `List<T>`, `Map<K, V>`, copied |
+| `func F() (T, error)` | `fun F(): Result<T, golang.GoError>`; the error's `message`, its Go `type` and the error itself as `value` |
+| Several results | A tuple |
+| `context.Context` first | Left out: `context.Background()` is passed |
+| `...T` | `List<T>` |
+| `func` parameters and results | Dovy functions `shared (A) -> R`; a parameter is nullable, `null` being `nil` |
+| Channels (direction from the type or from Go's source) | `Channel<T>` of those types or of handles |
+| Structs, pointers, interfaces, other values | A `shared` class holding the Go value (`url.URL`, `strings.Builder`), nullable where Go allows `nil` |
+
+- **Go values stay in Go.** A handle class holds a `cgo.Handle`, so Go's collector keeps the value while Dovy holds it, and frees it when the Dovy object goes away or `close()` is called. Methods are methods, struct fields have getters and setters (`u.Host()`, `u.setHost("x")`), `T.zero()` makes a zero value, and printing one prints what `fmt.Print` prints.
+- **Errors and panics.** An `error` result is a `Result`, so `?` passes it on and `errors.Is(e.value, io.EOF())` works. A panic, a nil dereference included, fails the calling fiber with `Go panic: ...` and Go's stack; `catchFailure` catches it.
+- **Fibers.** A Go call is a foreign call: it pins its fiber for the call and runs on the carrier's C stack, and a long call gets a replacement carrier, so many fibers call Go in parallel. All Go code of a program shares one Go runtime.
+- **Buffers.** A `[]byte` parameter that Go writes into is `inout Bytes` (`r.Read(&buf)`); one Go only reads is a plain `Bytes` (`bytes.NewReader(data)`). The bridge decides by reading Go's source, through the functions it calls, and keeps `inout` when unsure.
+- **Generics.** A generic function or type is bound for each instance `[go] instantiate` names: `"slices.Max[[]int]"` gives `slices.Max_ints(xs)`, `"slices.Index[[]string] as IndexOf"` names it, and type arguments Go infers from a constraint like `S ~[]E` may be left out.
+- **What is left out.** The end of each generated binding lists what was left out and why.
+
+### Go dependencies
+
+```toml
+[go]
+version = "1.23.4"                                 # optional: pins the Go release, which Go fetches by itself
+instantiate = ["slices.Max[[]int]"]                # optional: instances of generic Go functions and types
+
+[go-dependencies]
+"github.com/google/uuid" = "v1.6.0"                # from the Go module proxy
+"example.com/geom"       = { path = "go/geom" }    # a module of the project
+```
+
+```
+$ dovy add --go github.com/google/uuid
+Added go github.com/google/uuid v1.6.0
+  use  import go "github.com/google/uuid"
+```
+
+`dovy add --go <package>[@version]` finds the module holding the package and writes its version; `--path` adds a local module. Checksums go into `dovy.lock` as `[[foreign]]` entries of kind `go`: commit it, and a module that changed on its server fails the build. `dovy vendor` copies the modules into `vendor/go`, and `--offline` keeps Go off the network. A build that changes no Go file, module or Go version does not run Go at all.
+
+### Go calling Dovy
+
+A Dovy C library with a Go module path also writes a Go package:
+
+```toml
+[lib]
+type = "c"
+go = "example.com/mathlib"
+```
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"example.com/mathlib"
+)
+
+func main() {
+	fmt.Println(mathlib.Add(40, 2))       // an @Export("mathlib_add") Dovy function
+	fmt.Println(mathlib.Greet("Gopher"))  // strings are converted, and freed
+}
+```
+
+The Go program's `go.mod` requires `example.com/mathlib` with a `replace` to the `go/mathlib` folder `dovy build` wrote. Calls may come from any goroutine; each runs on a fiber of Dovy's pool.
 
 ## Native Dovy libraries first
 
@@ -515,6 +626,8 @@ Code written against the Python API keeps its names and runs natively; a name th
 - **Python is single-threaded by default.** Heavy work in Python serializes your fibers on its lock; move hot loops to Dovy, or use a free-threaded build.
 - **Versions.** Pin the Python version and the packages in `dovy.toml`; error messages and behaviour change between versions (`math.sqrt(-1.0)` says "math domain error" before 3.14 and "expected a nonnegative input" since).
 - **Rust types that are not `Send`** stay on the fiber that made them: the compiler refuses to store one in a `shared` object or pass it to another fiber.
+- **Go values are handles.** A Go struct you get is a handle to Go's copy: setting a field changes Go's value, and two handles to one pointer see the same struct. Strings, slices and maps are copies, and a Go function that fills a `[]byte` you pass fills a copy, which comes back only through an `inout Bytes`. Handle classes cross fibers like Go values cross goroutines: a Go type that is not safe for concurrent use stays so.
+- **Go needs a C toolchain.** cgo compiles with the C compiler `dovy` links with, and for another target with `clang --target`: `linux-arm64` and `windows-x64-gnu` build from Linux. Windows with the MSVC tools cannot link Go's archives, so use a `windows-gnu` target there; musl targets refuse `import go`, since musl does not pass `argc` and `argv` to the initializer that starts Go.
 - **Shipping.** A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.
 
 ---

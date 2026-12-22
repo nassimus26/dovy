@@ -263,6 +263,8 @@ Alan: [5]
 
 Relations are declared on fields: `@HasMany(by = "customerId") orders: Rel<List<Order>>`, `@HasOne`, `@BelongsTo`, `@ManyToMany` and `@Embedded`. Which relations a query loads is tracked by the type checker, so reading a relation that was not loaded is a compile error.
 
+A key of several columns is an `@Embedded` value marked `@Id`: `@Id @Embedded key: LineKey` makes `Crud<OrderLine, LineKey>` read and write by every column of `LineKey`. A relation to such a row names in `by` an `@Embedded` field of the key's type on the side holding the other's key: the line has `@HasMany(by = "line") notes: Rel<List<LineNote>>`, the note `@Embedded line: LineKey` and `@BelongsTo(by = "line") owner: Rel<OrderLine>`, and both load in one query.
+
 ## Paging and streaming
 
 `Paging(page, size)` reads one page; a derived query can return a `Slice` (a page and whether there is a next one) or a `PageOf` (with the total count, which costs a `count` query). A `Sort` is checked against the row type when it runs, so a client-supplied sort field that does not exist is an error, not SQL. For large results, a `RowStream` reads rows in batches instead of holding them all:
@@ -754,6 +756,8 @@ fun main() {
 call first
 ```
 
+A mapper is a component: `wire` provides its generated class wherever the trait is asked for, so a service takes `any OrderMapper` and never names `OrderMapperImpl`.
+
 ## Transactions
 
 `@Transactional` on a method commits when it returns `Ok` and rolls back on `Err`. A transactional method called inside another joins it; `Propagation.Nested` makes a savepoint, `readOnly = true` refuses writes, and `Propagation.Mandatory` requires a transaction around it.
@@ -846,17 +850,78 @@ false
 
 ## Migrations
 
-Schema changes are SQL files under `migrations/`, applied in order and recorded in a ledger.
+Schema changes are SQL files under `migrations/`, applied in order and recorded in a history table. The model is Flyway's: a file is never edited once applied, and the next change is a new file. Like Hibernate, Dovy writes those files from the mapped types, but only for you to review, never straight into a live database. Like Liquibase, it has rollback, preconditions and contexts, written as comments in plain SQL.
 
 | Command | What it does |
 |---|---|
 | `dovy db new add_orders` | Creates the next file, `migrations/NNNN_add_orders.sql` |
+| `dovy db diff [name] [--dialect D]` | Writes the next migration from what the mapped types have that the migrations do not, with its `-- down` section |
 | `dovy db migrate` | Checks the migrations and applies the pending ones |
-| `dovy db status` | Shows each migration, applied or pending, and the schema they build |
-| `dovy db diff` | Writes the next migration, for what the mapped types have that the migrations do not |
+| `dovy db status` | Shows each migration as applied, pending, changed, failed or missing, and the schema they build |
+| `dovy db validate` | Fails if an applied migration was edited or removed, or one failed |
+| `dovy db undo [n]` | Runs the `-- down` section of the last `n` migrations |
+| `dovy db baseline VERSION` | Takes an existing database as being at `VERSION` |
+| `dovy db repair` | Removes failed rows and missing files from the history, and takes the new checksum of a reviewed edit |
 | `dovy db queries` | Lists every repository method with the SQL it runs |
 
-In a program, `db.apply(migrations)` applies them at startup.
+Without a URL, these commands work on a development ledger in `target/db/applied`. With `--url` (`postgresql://`, `mysql://`, `sqlite:`, `dovydb://`), or the `[datasource] url` of `config/app.toml` and the profile's file, they work on that database through the `migrate` package of `db-drivers`.
+
+### The workflow
+
+1. Change a type: add a field, `@Renamed("old")` one, add a `@Table` type or a relation.
+2. Run `dovy db diff "add due dates" --dialect postgres`. It writes `migrations/0007_add_due_dates.sql` with the statements and, after a line `-- down`, the statements that undo them. It adds an index on each relation's key columns that has none. A column the types no longer map becomes a commented-out `drop column`, because dropping data is your decision.
+3. Read the file and edit it: backfill data, split a column, change a default.
+4. Run `dovy db migrate`, then your tests (`test.database()` applies the migrations).
+5. Deploy. The program starts with `db.schema(Mode.Migrate)` or `Mode.Validate`. Several instances can start at once: a lock lets one apply each migration while the others wait and skip it.
+
+```sql
+-- add due dates
+-- context: prod, test
+alter table todos add column due bigint;
+create index ix_todos_ownerid on todos (ownerId);
+-- down
+drop index ix_todos_ownerid;
+alter table todos drop column due;
+```
+
+### Kinds of migration
+
+| File | Applied |
+|---|---|
+| `0007_name.sql`, `0007.1_name.sql` | Once, in version order. A version lower than one already applied is refused unless `outOfOrder = true` |
+| `R_views.sql` | After the versioned ones, and again whenever its checksum changes (views, functions, grants). Its `-- down` section runs first when you undo |
+| `0008_backfill.dovy` | Once, as Dovy code: `fun up(db: Database): Result<Unit>`, with an optional `fun down`, in the same order and transaction |
+| `migrations/postgres/0007_name.sql` | Instead of `migrations/0007_name.sql` on that dialect (`postgres`, `mysql`, `sqlite`, `dovydb`, `memory`) |
+
+Comment lines at the top of a file control how it runs. `-- context: test` applies it only when a listed context is active. `-- precondition: select count(*) from users where admin` with `-- on-fail: halt|skip|mark-ran` runs it only when the query returns a value that is not zero. `-- transaction: none` runs it outside a transaction, for statements such as `create index concurrently`.
+
+### At startup
+
+```kotlin dovy no-run
+import postgres
+import migrate.{Mode, Tables, schema, schemaFromConfig}
+
+fun main(): Result<Unit> {
+    let db = postgres.connect(postgres.Config.url(url)?)?
+    // Or `db.schemaFromConfig()`, which reads `[sql] schema` from config/.
+    use session = db.schema(Mode.Validate)?
+    serve(db)
+}
+```
+
+| Mode | What it does |
+|---|---|
+| `Validate` | Compares the live schema with the migrations and the history, and stops with the differences. Use it in production |
+| `Migrate` | Applies the pending migrations, then validates |
+| `Create` | Builds the schema from the types (`tables = Tables().add<Todo>()`) or the migrations |
+| `CreateDrop` | Same as `Create`, and drops it when the session closes. Use it in tests |
+| `None` | Does nothing |
+
+Without `[sql] schema`, the default depends on the profile: dev `Migrate`, test `CreateDrop`, prod `Validate`. `Create` and `CreateDrop` are refused on a database on another machine unless `allowRemoteCreate = true`.
+
+The history is the `dovy_migrations` table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's `GET_LOCK`, or for other databases a row in `dovy_migrations_lock`, which another process takes over once it is stale.
+
+In `std/sql`, `db.apply(migrations)` and `db.migrate(dir)` still apply a list of migrations, for one more release. Use the `migrate` package for new code.
 
 ## Dovy-DB
 

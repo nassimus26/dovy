@@ -11,6 +11,9 @@
 /// A vertical list that builds only what is seen. `key` names each item
 /// for good; `label` lets `find(byLabel(...))` reach items that are not
 /// built, from the data alone.
+@Component
+@Container
+@Scrolls("height")
 pub fun LazyColumn<T, K: Hash>(
     items: List<T>,
     key: (T) -> K,
@@ -21,10 +24,13 @@ pub fun LazyColumn<T, K: Hash>(
     @CallSite site: Int = 0,
     content: (T) -> Unit,
 ) {
-    lazyContainer(items, key, label, true, 1, gap, estimate, modifier, site, content)
+    lazyContainer(items, key, label, true, 1, gap, estimate, Modifier.component("LazyColumn") + modifier, site, content)
 }
 
 /// A horizontal list that builds only what is seen.
+@Component
+@Container
+@Scrolls("width")
 pub fun LazyRow<T, K: Hash>(
     items: List<T>,
     key: (T) -> K,
@@ -35,12 +41,15 @@ pub fun LazyRow<T, K: Hash>(
     @CallSite site: Int = 0,
     content: (T) -> Unit,
 ) {
-    lazyContainer(items, key, label, false, 1, gap, estimate, modifier, site, content)
+    lazyContainer(items, key, label, false, 1, gap, estimate, Modifier.component("LazyRow") + modifier, site, content)
 }
 
 /// A grid of `columns` items a row, scrolling vertically, that builds only
 /// the rows on screen. It is a `Role.Grid`: `cell(row, column)` reaches
 /// any cell, built or not.
+@Component
+@Container
+@Scrolls("height")
 pub fun LazyGrid<T, K: Hash>(
     items: List<T>,
     columns: Int,
@@ -52,7 +61,7 @@ pub fun LazyGrid<T, K: Hash>(
     @CallSite site: Int = 0,
     content: (T) -> Unit,
 ) {
-    lazyContainer(items, key, label, true, max(1, columns), gap, estimate, modifier, site, content)
+    lazyContainer(items, key, label, true, max(1, columns), gap, estimate, Modifier.component("LazyGrid") + modifier, site, content)
 }
 
 internal fun lazyContainer<T, K: Hash>(

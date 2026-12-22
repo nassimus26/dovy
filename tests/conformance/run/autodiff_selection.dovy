@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The error function and the selecting operations in @Differentiable
+// functions (27.8): `erf`, `abs`, `exp` and the other elementary
+// functions called as methods of a scalar; `min`, `max` and `clamp` of
+// scalars; `erf`, `abs`, `gelu`, `geluExact`, `clamp`, `atLeast`,
+// `atMost`, `maximum`, `minimum`, `masked` and `select(mask, a, b)` of
+// tensors, with PyTorch's subgradients; masks (`above`, `greater`...) as
+// constants; a negative literal in a conversion (`f32(-1)`); a scalar on
+// the left of a tensor operator (`f32(1) - x`, 4.9); and a tensor made
+// inside the function (`zeros<f32>([n])`). Reverse mode (`grad`) and
+// forward mode (`jvp`) agree with each other and with central
+// differences, and `ml.huber` and `ml.GELU(exact = true)` with their
+// `@Differentiable` forms in `ml.functional`.
+
+import math.diff.{grad, jvp, valueAndGrad}
+import ml.{huber, GELU, huberLoss, geluExact}
+import tensor.{Tensor, vector, zeros, select}
+
+@Differentiable
+fun scalars(x: f64): f64 =
+    x.erf() + x.abs() * 2.0 + max(x, 0.5) + clamp(
+        x,
+        -1.0,
+        1.0,
+    ) + min(x * x, 1.0) + (x * 0.5).exp().log()
+
+@Differentiable
+fun singles(x: f32): f32 =
+    x.abs() + x.erf() + max(x, f32(0.5)) + clamp(
+        x,
+        f32(-1),
+        f32(1),
+    ) + min(x, f32(0)) + (x * f32(2)).tanh()
+
+@Differentiable
+fun tensors(x: Tensor<f64>): f64 {
+    let a = x.erf().sum().item()
+    let b = x.abs().sum().item()
+    let c = x.clamp(-0.5, 0.5).sum().item()
+    let d = x.atLeast(0.25).maximum(x * 0.5).sum().item()
+    let e = x.atMost(0.2).minimum(x * x).sum().item()
+    let m = x.above(0.0)
+    let w = select(m, x * 2.0, x * 3.0).sum().item()
+    let g = (x.geluExact() + x.gelu() + x.masked(x.greater(x * 0.5))).sum().item()
+    return a + b + c + d + e + w + g
+}
+
+@Differentiable
+fun scalarLeft(x: Tensor<f32>, s: f32): f32 {
+    let sign = f32(-1)
+    let y = f32(1) - x
+    let z = s / (x + f32(3))
+    let k = zeros<f32>([3])
+    return (y * z + k + s * x + (f32(1) + x)).sum().item() * sign
+}
+
+fun near(a: f64, b: f64, tolerance: f64): Bool = (a - b).abs() <= tolerance * (1.0 + b.abs())
+
+fun main() {
+    let e = 1e-6
+    for x in [0.3, -2.0, 0.9] {
+        let n = (scalars(x + e) - scalars(x - e)) / (2.0 * e)
+        let g = grad(scalars)(x)
+        print(
+            "scalars at ${x}: ${g}, central ${near(g, n, 1e-6)}, jvp ${near(jvp(scalars)(x, 1.0).1, g, 1e-12)}",
+        )
+    }
+    for x in [f32(0.3), f32(-0.5)] {
+        print("singles at ${x}: ${grad(singles)(x)} ${jvp(singles)(x, f32(1)).1}")
+    }
+    let v = vector([-1.0, 0.1, 0.4, 2.0])
+    let gv = grad(tensors)(v)
+    print("tensors: $gv")
+    for i in 0..<4 {
+        var basis = [0.0, 0.0, 0.0, 0.0]
+        basis[i] = 1.0
+        let step = vector(basis)
+        let n = (tensors(v + step * e) - tensors(v - step * e)) / (2.0 * e)
+        let t = jvp(tensors)(v, step).1
+        print("  ${i}: central ${near(gv.toList()[i], n, 1e-5)}, jvp ${near(t, gv.toList()[i], 1e-12)}")
+    }
+    let w = vector([f32(1), f32(2), f32(0.5)])
+    let (value, (gx, gs)) = valueAndGrad(scalarLeft)(w, f32(2))
+    print("scalarLeft ${value}: $gx $gs")
+    print("jvp ${jvp(scalarLeft)(w, f32(2), vector([f32(1), f32(0), f32(0)]), f32(0)).1}")
+
+    let p = vector([f32(0.2), f32(-3), f32(1.5), f32(0.9)])
+    let t = vector([f32(0), f32(0), f32(0), f32(0)])
+    let loss = huber(p, t, f32(1))
+    let (fv, fg) = valueAndGrad(huberLoss)(p, t, f32(1))
+    print("huber ${loss.value} ${loss.grad}")
+    print("huberLoss ${fv} ${fg.0}")
+    let gelu = GELU(exact = true)
+    let y = gelu.forward(p)
+    print("gelu exact ${y}")
+    print("functional ${geluExact(p)}")
+    print("backward ${gelu.backward(vector([f32(1), f32(1), f32(1), f32(1)]))}")
+    print("erf ${p.erf()} ${0.5.erf()} ${f32(0.5).erf()}")
+}

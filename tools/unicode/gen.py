@@ -35,6 +35,11 @@ def entries(rows):
 
 ALL = range(0x110000)
 
+# The General_Category values, in the order of the prelude's
+# `__categoryNames`.
+CATEGORIES = ["Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No", "Pc", "Pd", "Ps", "Pe", "Pi", "Pf",
+              "Po", "Sm", "Sc", "Sk", "So", "Zs", "Zl", "Zp", "Cc", "Cf", "Cs", "Co", "Cn"]
+
 
 def ranges(value):
     """Runs of equal `value(c)` over all code points: [(start, v)], the first
@@ -227,6 +232,8 @@ def main():
     table("__ucdConjunct", k, f"Indic_Conjunct_Break: (start, 0 none, 1 consonant, 2 linker, 3 extend), {len(k)} runs.")
     cc = ranges(lambda c: ud.combining(chr(c)))
     table("__ucdCombining", cc, f"Canonical_Combining_Class: (start, class), {len(cc)} runs.")
+    gc = ranges(lambda c: CATEGORIES.index(ud.category(chr(c))))
+    table("__ucdCategory", gc, f"General_Category: (start, index in {' '.join(CATEGORIES)}), {len(gc)} runs.")
     cs = ranges(lambda c: (1 if is_cased(c) else 0) + (2 if is_case_ignorable(c) else 0))
     table("__ucdCased", cs, f"Cased (1) and Case_Ignorable (2), for the final sigma: (start, bits), {len(cs)} runs.")
 

@@ -1,0 +1,43 @@
+error: the first parameter of kernel `noThread` is the `gpu.Thread` it runs as
+  --> gpu_kernels.dovy:12:5
+   |
+12 | fun noThread(xs: GpuSlice<f32>) {
+   |     ^^^^^^^^
+   |
+help: fun noThread(thread: Thread, ...)
+error: kernel `gives` returns nothing
+  --> gpu_kernels.dovy:17:5
+   |
+17 | fun gives(thread: Thread, xs: GpuSlice<f32>): f32 = xs[0]
+   |     ^^^^^
+   |
+help: write its results to a `GpuSlice`
+error: kernel `generic` cannot be generic
+  --> gpu_kernels.dovy:20:5
+   |
+20 | fun generic<T: CLayout>(thread: Thread, xs: GpuSlice<T>) {
+   |     ^^^^^^^
+   |
+help: write one kernel per element type
+error: `threads` names a parameter of `launchNamed`, so a kernel's parameter cannot
+  --> gpu_kernels.dovy:24:27
+   |
+24 | fun named(thread: Thread, threads: Int) {
+   |                           ^^^^^^^^^^^^
+   |
+help: rename it
+error: a parameter of kernel `changes` is a plain value
+  --> gpu_kernels.dovy:28:29
+   |
+28 | fun changes(thread: Thread, n: inout Int) {
+   |                             ^^^^^^^^^^^^
+   |
+help: a kernel writes through a `GpuSlice`, so it needs no `inout`
+error: `@Kernel` is not used on a type
+  --> gpu_kernels.dovy:31:1
+   |
+31 | @Kernel
+   | ^^^^^^^
+   |
+help: it is declared for a function
+error: could not compile `gpu_kernels`: 6 errors

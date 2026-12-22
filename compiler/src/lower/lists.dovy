@@ -83,11 +83,25 @@ extend Lower {
             return true
         }
         let def = hir.adts[id]
+        let args = tys.argsOf(t)
         if def.kind == AdtKind.Class {
-            return def.shared
+            // A `shared class` that holds a type parameter in a field is
+            // safe to share only when the type given for it is (11.6).
+            if not def.shared {
+                return false
+            }
+            if def.trusted or args.count == 0 {
+                return true
+            }
+            let subst = adtSubst(t)
+            for f in def.fields {
+                if not shareableIn(tys.subst(f.ty, subst), &seen) {
+                    return false
+                }
+            }
+            return true
         }
         // A value is copied, so it is safe when what it holds is.
-        let args = tys.argsOf(t)
         let subst = adtSubst(t)
         for a in args {
             if not shareableIn(a, &seen) {
@@ -1082,9 +1096,11 @@ extend FnLower {
         var result = Val.None
         if name == "count" {
             result = Val.Op(listLen(current))
-        } else if name == "get" {
+        } else if name == "get" or name == "getUnchecked" {
             let index = Operand.Copy(params[0])
-            checkIndex(current, index)
+            if name == "get" {
+                checkIndex(current, index)
+            }
             let place = elemPlace(current, index, elem)
             if place != null {
                 result = take(at(place), elem)
@@ -1208,6 +1224,46 @@ extend FnLower {
             termTo(Terminator.Goto(head), exit)
             assign(len, Rvalue.Use(end))
             termTo(Terminator.Goto(done), done)
+        } else if name == "copyRunRaw" {
+            // `n` elements of a number type copied from another list over
+            // this one's from `at`, all in range (`__setRun`): the list
+            // made unique, then one copy of memory.
+            let at = Operand.Copy(params[0])
+            let from = Operand.Copy(params[1])
+            let start = Operand.Copy(params[2])
+            let n = Operand.Copy(params[3])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, n, intOp(0, MTy.I64), s))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(positive, go, done), go)
+            reserve(slot, lt, 0)
+            let dst = elemPlace(current, at, elem)
+            let src = elemPlace(from, start, elem)
+            if dst != null and src != null {
+                let size = intOp(l.program.sizeOf(dst.ty), MTy.I64)
+                let bytes = compute(MTy.I64, Rvalue.Bin(BinOp.Mul, num, n, size, s))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CopyBytes)), [Operand.Addr(dst), Operand.Addr(src), bytes]))
+            }
+            termTo(Terminator.Goto(done), done)
+        } else if name == "appendUnset" {
+            // `n` elements of a number type, not written: one
+            // reservation, then the length moves.
+            let n = Operand.Copy(params[0])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, n, intOp(0, MTy.I64), s))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(positive, go, done), go)
+            reserveOp(slot, lt, n)
+            let block = ptrLocal(current)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let start = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let end = compute(MTy.I64, Rvalue.Bin(BinOp.Add, num, start, n, s))
+            assign(len, Rvalue.Use(end))
+            termTo(Terminator.Goto(done), done)
         } else if name == "__masked" or name == "__setMasked" {
             // Element `i & (count - 1)`, which lies in the list whenever
             // the list is not empty, so only emptiness is tested (`Map`).
@@ -1237,6 +1293,16 @@ extend FnLower {
         } else if name == "__rehashFrom" {
             reserve(slot, lt, 0)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rehash)), [current, Operand.Copy(params[0])]))
+        } else if name == "__prefetch" {
+            // The address of element `i`, unchecked, since a prefetch
+            // reads nothing, handed to the hint.
+            let emty = l.mty(elem)
+            if emty != null {
+                let size = l.program.sizeOf(emty)
+                let at = compute(MTy.Ptr, Rvalue.Offset(current, Operand.Copy(params[0]), size))
+                let addr = compute(MTy.Ptr, Rvalue.Offset(at, intOp(LIST_ELEMS, MTy.Ptr), 1))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Prefetch)), [addr]))
+            }
         } else if name == "__crc32c" {
             let out = temp(MTy.I64)
             push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.Crc32c)), [current, Operand.Copy(params[0])]))

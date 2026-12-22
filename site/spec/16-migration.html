@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16. Migration from Java, Python, PHP and Rust · Dovy specification</title>
+<meta name="description" content="Automatic migration is a Locked requirement: it is how the language gets adopted. The design below is Locked as well.">
+<link rel="canonical" href="https://dovy.cc/spec/16-migration.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/16-migration.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 16. Migration from Java, Python, PHP and Rust">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="16. Migration from Java, Python, PHP and Rust · Dovy specification">
+<meta property="og:description" content="Automatic migration is a Locked requirement: it is how the language gets adopted. The design below is Locked as well.">
+<meta property="og:url" content="https://dovy.cc/spec/16-migration.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "16. Migration from Java, Python, PHP and Rust",
+  "description": "Automatic migration is a Locked requirement: it is how the language gets adopted. The design below is Locked as well.",
+  "url": "https://dovy.cc/spec/16-migration.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "16. Migration from Java, Python, PHP and Rust", "item": "https://dovy.cc/spec/16-migration.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html" aria-current="page">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>16. Migration from Java, Python, PHP and Rust</h1>
+<p class="hero-lead">Automatic migration is a <strong>Locked</strong> requirement: it is how the language gets adopted. The design below is <strong>Locked</strong> as well.</p>
+</header>
+<p>Dovy does not write and maintain a translator for each source language. Translation is done by a large language model, the user's choice of model; what Dovy builds and keeps current is everything that makes the model's result trustworthy: the acceptance conditions of 16.1 and the harness that checks them, the analyses that guide and check each translation (16.3), the compatibility libraries (16.4), the bridges of <a href="15-interop.html">chapter 15</a>, and a porting kit that teaches Dovy to the model (16.12). When a source language gains a feature, or Dovy does, the kit changes, not a compiler (16.13).</p>
+<h2 id="161-the-promise">16.1 The promise</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy migrate ./my-spring-app --from java --out ./my-app-dovy</code></pre></div>
+<p>After migration the project's own tests pass, the program behaves the same on everything that was observed, and a report states the measured change in memory, startup time and throughput. Nothing in the result is trusted without having been tested, and the report says exactly what was tested and what was not.</p>
+<h3 id="what-behaves-the-same-means">What "behaves the same" means</h3>
+<p>A migration is <strong>accepted</strong> when all of the following hold. <code>dovy migrate</code> exits with a failure status otherwise, and the report says which condition failed.</p>
+<ol>
+<li><strong>Tests.</strong> Every test of the original project that passed before passes after. The original tests decide acceptance unchanged: they run in their original language against the migrated program, through the bridge or at its boundary (HTTP, command line, database), and are never rewritten by the model that translated the application, so an application and its tests cannot be bent the same wrong way. Translated tests (<a href="19-testing.html#1913-migrated-tests">19.13</a>) are delivered as well and must agree with the originals, but they never decide acceptance.</li>
+<li><strong>Differential runs.</strong> For every unit and every public entry point, the original and the migrated program are run on the same inputs and their observations compared: return values, failures and their kinds, and the ordered effects at the boundary (bytes written, queries sent, requests made). The inputs are those recorded while the original tests ran, plus generated edge cases for each parameter type: empty, zero, negative, extreme, non-ASCII, null where the source type allows it.</li>
+<li><strong>Controlled environment.</strong> During comparison the clock, the random source, the environment variables and the network are replaced by recorded ones, identical on both sides. Where order is not defined in the original, such as iteration of a hash map or the interleaving of threads, observations are compared as sets, and the report lists each place where this was done.</li>
+<li><strong>Coverage floor.</strong> A unit refined beyond its compatibility form (16.4) must have its changed lines executed by a test or a differential run. A refinement with no execution that could have refuted it is not kept: the absence of a failing test is not evidence.</li>
+<li><strong>Nothing silent.</strong> Every construct with no rule and no verified translation is left on the bridge and listed.</li>
+</ol>
+<p>The report keeps five things apart, and never adds them into one figure: observed equivalence (conditions 1 and 2), the coverage those observations reach, constructs left on a bridge, units kept in compatibility form, and assumptions that were not verified, such as a type seen only in profiles. Performance figures are a separate section and are never a condition of acceptance.</p>
+<h2 id="162-pipeline">16.2 Pipeline</h2>
+<ol>
+<li><strong>Index with the source language's own tools</strong>, never a front end of Dovy's: the JDK compiler API for Java, the <code>ast</code> module plus a type checker for Python, a PHP static analyser for PHP, and the Rust compiler's own front end for Rust, after macro expansion and type inference. The index holds what translation and checking need: units and their dependencies, signatures and resolved types, entry points, tests, and build files. For Java it also takes what the Native Image ecosystem already computes: the reachability metadata that GraalVM's tracing agent records while the tests run (each reflective access, proxy and resource actually used), which becomes the member table of 16.4, and, for Spring Boot, the plain Java that Spring's ahead-of-time engine generates in place of run-time dependency injection and configuration, which the model translates instead of the reflective original.</li>
+<li><strong>Profile.</strong> For Python and PHP, run the project's tests under a tracer and record the types actually seen at every function and field, and the inputs that 16.1 replays. Java and Rust are fully typed and need no profiling.<ul><li><code>dovy migrate profile --from python script.py</code> runs the program (Python 3.12 or newer, through <code>sys.monitoring</code>), writes <code>dovy-profile.json</code> and prints the Dovy signatures it suggests.</li><li>One type seen gives that type. <code>int</code> with <code>float</code> gives <code>f64</code>, <code>None</code> makes a type nullable, an integer past 64 bits gives <code>BigInt</code>, a generator gives <code>Seq&lt;T&gt;</code>, and several types stay <code>dyn</code>.</li><li>With <code>--tests FILE</code> it also writes up to three recorded calls per function or method as <code>test</code> blocks that call the translation and expect the original's result. Arguments changed in place are checked after the call.</li></ul></li>
+<li><strong>Analyse.</strong> See 16.3. The results are facts given to the model and checked afterwards.</li>
+<li><strong>Translate with a model</strong>, one unit at a time in dependency order. The model receives the unit, the facts the index and the analyses hold about it, the Dovy signatures of what it depends on, and the porting kit (16.12). It returns Dovy code and a source map to the original lines.</li>
+<li><strong>Check.</strong> The unit must compile, keep the public signatures the index records, and agree with the analyses: a parameter that can be null must be <code>T?</code>, a type shared between threads must be a <code>shared class</code>, and so on. A departure the model does not justify in a comment is rejected.</li>
+<li><strong>Verify.</strong> Run the original test suite and the differential runs of 16.1 against both versions and compare. A unit that fails is translated again with the failure in hand, up to a limit; then it falls back to its compatibility form, or stays on the bridge, and is listed.</li>
+<li><strong>Report.</strong></li>
+</ol>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> For Python, <code>dovy migrate --from python FILES... --model-command CMD</code> runs steps 1, 3, 4, 5 and part of 6.</p>
+<ul>
+<li>Each file is split into units (functions, classes, the rest of the module), translated in dependency order.</li>
+<li>The model is any command that reads a prompt and prints Dovy (<code>DOVY_MIGRATE_MODEL</code>), so no model or provider is built in. <code>--dry-run</code> writes the prompts instead.</li>
+<li>Each prompt carries the rules, the profiled types, the Dovy already written for the units it uses, and the Python.</li>
+<li>The analyses of 16.3 are given to the model as facts and checked in its answer: values, classes and shared classes, nullable parameters, <code>inout</code> parameters, <code>BigInt</code> where numbers may grow, and <code>Result</code> for caught exceptions.</li>
+<li>A unit that does not compile, breaks a fact or fails its recorded tests is translated again with the failure in the prompt, up to <code>--retries</code> times.</li>
+<li>A function that still fails stays in Python behind a typed stub (step 6). <code>--strict</code> fails instead.</li>
+<li><code>--compare</code> runs the original and the translation and requires the same output.</li>
+<li>The report (16.7) lists the share translated, tests passing, assumptions taken from the profile, coverage, and run time and memory of both.</li>
+</ul>
+<p>Not yet: compatibility fallbacks.</p>
+<p>The pipeline is deterministic everywhere except step 4, and step 4 decides nothing on its own: every unit it produces is kept only if steps 5 and 6 accept it. Two runs with different models may produce different code; both are accepted by the same conditions, and the report names the model.</p>
+</details>
+<h2 id="163-analyses">16.3 Analyses</h2>
+<div class="table"><table>
+<tr><th>Question</th><th>Evidence</th><th>Outcome</th></tr>
+<tr><td><code>value</code> or <code>class</code>?</td><td>Identity comparison, mutation through aliases, locking, cycles</td><td>Records, immutable DTOs and frozen dataclasses become values</td></tr>
+<tr><td>Can it be null?</td><td>Annotations, null checks, assignments of null, profiling</td><td><code>T</code> or <code>T?</code></td></tr>
+<tr><td>Is it shared between threads?</td><td>Escapes to executors, <code>synchronized</code>, concurrent collections</td><td><code>class</code> or <code>shared class</code></td></tr>
+<tr><td>Is this collection aliased?</td><td>Whether a reference is stored or passed while also mutated</td><td>Native value collection or a reference collection</td></tr>
+<tr><td>Interface or abstract class?</td><td><code>trait</code>, with state when it has fields</td></tr>
+<tr><td>Does the exception escape?</td><td>Checked exceptions, catch sites</td><td><code>Result</code> or the compatibility exception</td></tr>
+<tr><td>What is the real type?</td><td>Static hints, then profiling</td><td>A static type, or <code>dyn</code></td></tr>
+<tr><td>Can this integer overflow or grow?</td><td>Range analysis</td><td><code>Int</code>, wrapping arithmetic, or <code>BigInt</code></td></tr>
+</table></div>
+<h2 id="164-compatibility-libraries">16.4 Compatibility libraries</h2>
+<p>Migrated code must keep its exact behaviour. Where a native Dovy construct behaves differently, the migrator uses a compatibility type that behaves as the original did.</p>
+<div class="table"><table>
+<tr><th>Source behaviour</th><th>Compatibility form</th><th>Refined to</th></tr>
+<tr><td>Java collections with reference semantics</td><td><code>compat.java.ArrayList</code> and others</td><td><code>List&lt;T&gt;</code> where no aliasing is found</td></tr>
+<tr><td>Java <code>String</code> indexed by UTF-16 unit</td><td><code>compat.java.JString</code></td><td><code>String</code> where indexing is not used</td></tr>
+<tr><td>Java wrapping arithmetic</td><td><code>wrappingAdd</code> and the like</td><td>Checked arithmetic where the range is proven</td></tr>
+<tr><td>Java exceptions</td><td><code>compat.java.throw</code> and <code>tryCatch</code></td><td><code>Result</code> and <code>?</code></td></tr>
+<tr><td>Java <code>synchronized</code>, <code>volatile</code></td><td>Explicit locks</td><td><code>shared class</code>, <code>Atomic&lt;T&gt;</code></td></tr>
+<tr><td>Java reflection</td><td>A generated table of the members actually used</td><td>Compile-time reflection</td></tr>
+<tr><td>Python unbounded integers, and <code>//</code> and <code>%</code> on them</td><td><code>BigInt</code>, <code>compat.py.floorDivBig</code> and <code>modBig</code></td><td><code>Int</code> where the range is proven</td></tr>
+<tr><td>Python lists an object keeps and changes while its caller still reads them</td><td><code>compat.py.PyList&lt;T&gt;</code> (one list for every holder: <code>append</code>, <code>get</code> and <code>set</code> with negative indices, <code>pop</code>, <code>addAll</code>, <code>clear</code>)</td><td><code>List&lt;T&gt;</code> where no second holder reads it</td></tr>
+<tr><td>Python truthiness (<code>a or b</code>, <code>if x:</code>)</td><td><code>compat.py.truthy</code></td><td><code>??</code> or an explicit test, only where the meanings coincide</td></tr>
+<tr><td>Python and PHP dynamic objects</td><td><code>dyn</code></td><td>Static types from profiling</td></tr>
+<tr><td>Python multiple inheritance</td><td><code>compat.py</code> objects (<code>PyClass</code>, <code>PyObject</code>: C3 method resolution order, cooperative <code>super()</code>, instance and class attributes, <code>isinstance</code>)</td><td>Traits where the bases have no state</td></tr>
+<tr><td>Python <code>//</code> and <code>%</code> (floor division, the divisor's sign)</td><td><code>compat.py.floorDiv</code>, <code>mod</code>, <code>floorDivFloat</code>, <code>modFloat</code></td><td><code>/</code> and <code>%</code> where the operands are known not to be negative</td></tr>
+<tr><td>Python <code>round</code> (ties to even), negative indices, slices, <code>range</code></td><td><code>compat.py.round</code>, <code>at</code>, <code>slice</code>, <code>range</code></td><td><code>Int(x.round())</code>, <code>list[i]</code>, <code>slice</code> and <code>..&lt;</code> where the bounds are known</td></tr>
+<tr><td>Python <code>str</code> of a float (<code>4.0</code>, <code>1e-05</code>), <code>repr</code> of strings, tuples, lists, dicts, <code>None</code> and dataclasses</td><td><code>compat.py.str</code>, <code>repr</code></td><td>Dovy's own formatting where the text is not compared</td></tr>
+<tr><td>Python <code>int(text)</code> (whitespace, underscores, no <code>0x</code>), <code>text.split()</code> (runs of whitespace)</td><td><code>compat.py.int</code>, <code>split</code></td><td><code>toInt()</code>, <code>split(" ")</code> where the text is known to be plain</td></tr>
+<tr><td>Python string methods counted in characters or with their own rules (<code>find</code> and <code>rfind</code> giving -1, <code>count</code>, <code>partition</code>, <code>rpartition</code>, <code>rsplit</code> with <code>maxsplit</code>, <code>strip</code> with characters, <code>zfill</code>, <code>title</code>, <code>isdigit</code>, <code>splitlines</code>)</td><td><code>compat.py.find</code>, <code>rfind</code>, <code>count</code>, <code>partition</code>, <code>rpartition</code>, <code>rsplit</code>, <code>strip</code>, <code>lstrip</code>, <code>rstrip</code>, <code>zfill</code>, <code>title</code>, <code>isdigit</code>, <code>splitlines</code></td><td><code>indexOf</code>, <code>split</code>, <code>trim</code>, <code>padStart</code> and <code>lines</code> where the text and its uses make them agree</td></tr>
+<tr><td>Python <code>format(x, spec)</code> and f-string <code>{x:spec}</code> (rounding from the exact binary value, ties to even; fill, alignment, sign, grouping, <code>f e g %</code>, <code>d x o b</code>)</td><td><code>compat.py.format</code></td><td>Dovy's own formatting where the text is not compared</td></tr>
+<tr><td>Python exceptions a caller catches</td><td><code>Result&lt;T, compat.py.PyError&gt;</code>, the error named after the exception's class</td><td>A specific error type per failure</td></tr>
+<tr><td>PHP arrays (ordered map and list at once)</td><td><code>compat.php.Array</code></td><td><code>List&lt;T&gt;</code> or <code>Map&lt;K, V&gt;</code></td></tr>
+<tr><td>PHP loose comparison (<code>==</code>)</td><td><code>compat.php.looseEq</code></td><td><code>==</code> where the types are known</td></tr>
+<tr><td>Rust types with <code>Drop</code>, whose drop point is observable</td><td>A <code>use</code> binding that closes at the same point as in Rust</td><td>A plain binding where the drop has no observable effect</td></tr>
+<tr><td>Rust release-mode wrapping arithmetic</td><td><code>wrappingAdd</code> and the like</td><td>Checked arithmetic where the range is proven, which is what Rust's debug builds already check</td></tr>
+</table></div>
+<p><code>dovy migrate --refine</code> can be run repeatedly. Each run replaces more compatibility forms with native ones, verifies again, and updates the percentage in the report.</p>
+<h2 id="165-construct-mapping">16.5 Construct mapping</h2>
+<p>These tables are part of the porting kit (16.12). The model is told to follow them, and the check of step 5 in 16.2 rejects a translation that departs from them without a stated reason.</p>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th></tr>
+<tr><td><code>record</code>, immutable class</td><td><code>value</code></td></tr>
+<tr><td><code>class</code></td><td><code>class</code>, or <code>shared class</code></td></tr>
+<tr><td><code>interface</code>, <code>abstract class</code></td><td><code>trait</code></td></tr>
+<tr><td><code>enum</code>, <code>sealed</code> hierarchy</td><td><code>enum</code></td></tr>
+<tr><td><code>Optional&lt;T&gt;</code>, <code>@Nullable T</code></td><td><code>T?</code></td></tr>
+<tr><td>Generics with wildcards</td><td>Generics with <code>in</code>/<code>out</code></td></tr>
+<tr><td>Lambdas, streams</td><td>Lambdas, fused collection pipelines, <code>Seq</code>, <code>parallel()</code></td></tr>
+<tr><td>Reactive streams and reactive web frameworks</td><td><code>Seq</code> with concurrent stages, <code>Broadcast</code>, <code>Signal</code> (<a href="28-collections-and-streams.html">chapter 28</a>)</td></tr>
+<tr><td><code>try</code>-with-resources</td><td><code>use</code></td></tr>
+<tr><td><code>Thread</code>, <code>ExecutorService</code>, <code>CompletableFuture</code></td><td>Fibers, <code>async</code>, <code>await</code></td></tr>
+<tr><td>Annotations</td><td>Annotations</td></tr>
+<tr><td>Overloaded methods</td><td>One function with defaults, or distinct names</td></tr>
+<tr><td><code>static</code> members</td><td><code>static</code> members, or top-level functions</td></tr>
+<tr><td>Inner class</td><td>Nested type with an explicit outer field</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<div class="table"><table>
+<tr><th>Python</th><th>Dovy</th></tr>
+<tr><td><code>@dataclass(frozen=True)</code>, <code>NamedTuple</code></td><td><code>value</code></td></tr>
+<tr><td><code>class</code></td><td><code>class</code></td></tr>
+<tr><td><code>Protocol</code>, <code>ABC</code></td><td><code>trait</code></td></tr>
+<tr><td><code>Enum</code></td><td><code>enum</code></td></tr>
+<tr><td><code>Optional[T]</code></td><td><code>T?</code></td></tr>
+<tr><td>Comprehensions</td><td>Pipelines</td></tr>
+<tr><td>Generators</td><td><code>seq { yield(...) }</code></td></tr>
+<tr><td><code>with</code></td><td><code>use</code></td></tr>
+<tr><td><code>async</code>/<code>await</code>, <code>asyncio</code></td><td>Fibers; <code>await</code> only on tasks</td></tr>
+<tr><td>Decorators</td><td>Annotations with <code>wrap</code></td></tr>
+<tr><td><code>try</code>/<code>except</code></td><td><code>Result</code>, <code>match</code></td></tr>
+<tr><td><code>*args</code>, <code>**kwargs</code></td><td>Variadic and named parameters; <code>dyn</code> when truly dynamic</td></tr>
+</table></div>
+<p>PHP follows the Java mapping for classes, interfaces and visibility, and the Python mapping for dynamic typing.</p>
+<div class="table"><table>
+<tr><th>Rust</th><th>Dovy</th></tr>
+<tr><td><code>struct</code> that is <code>Copy</code> or <code>Clone</code> with no interior mutability</td><td><code>value</code></td></tr>
+<tr><td><code>struct</code> shared through <code>Rc&lt;T&gt;</code>, or with <code>RefCell</code> and <code>Cell</code></td><td><code>class</code></td></tr>
+<tr><td><code>Arc&lt;Mutex&lt;T&gt;&gt;</code>, <code>Arc&lt;RwLock&lt;T&gt;&gt;</code></td><td><code>shared class</code>, or <code>Mutex&lt;T&gt;</code> and <code>RwLock&lt;T&gt;</code> from <code>sync</code></td></tr>
+<tr><td><code>Box&lt;T&gt;</code></td><td>The value inline, or a <code>class</code> for recursive types</td></tr>
+<tr><td><code>&amp;T</code></td><td>A plain parameter; borrowing is inferred (<a href="10-memory.html">chapter 10</a>)</td></tr>
+<tr><td><code>&amp;mut T</code></td><td><code>inout</code> parameter, or <code>mut fun</code> on a value</td></tr>
+<tr><td>Lifetimes</td><td>Removed; reference counting with borrow inference makes them unnecessary</td></tr>
+<tr><td><code>Drop</code></td><td><code>Closeable</code></td></tr>
+<tr><td><code>trait</code>, <code>impl Trait for T</code></td><td><code>trait</code>, <code>extend T : Trait</code></td></tr>
+<tr><td>Associated types (<code>Iterator&lt;Item = T&gt;</code>)</td><td>Trait type parameters (<code>Iterator&lt;T&gt;</code>)</td></tr>
+<tr><td><code>dyn Trait</code>, <code>impl Trait</code></td><td>A trait used as a type; a generic parameter</td></tr>
+<tr><td><code>enum</code>, <code>match</code>, <code>if let</code></td><td><code>enum</code>, <code>match</code>, <code>if x is Pattern</code></td></tr>
+<tr><td><code>Option&lt;T&gt;</code></td><td><code>T?</code></td></tr>
+<tr><td><code>Result&lt;T, E&gt;</code> and <code>?</code></td><td><code>Result&lt;T, E&gt;</code> and <code>?</code>, unchanged</td></tr>
+<tr><td><code>panic!</code>, <code>catch_unwind</code></td><td><code>fail</code>, <code>catchFailure</code></td></tr>
+<tr><td>Iterators and adapters</td><td>Fused pipelines and <code>Seq</code> (<a href="28-collections-and-streams.html">chapter 28</a>)</td></tr>
+<tr><td><code>Vec</code>, <code>VecDeque</code>, <code>HashMap</code>, <code>HashSet</code>, <code>BTreeMap</code>, <code>BinaryHeap</code></td><td><code>List</code>, <code>Deque</code>, <code>Map</code>, <code>Set</code>, <code>SortedMap</code>, <code>PriorityQueue</code></td></tr>
+<tr><td><code>String</code>, <code>&amp;str</code>, slices</td><td><code>String</code>, string and list slices</td></tr>
+<tr><td><code>#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]</code></td><td>Generated members of <code>value</code>, or <code>@Data</code></td></tr>
+<tr><td><code>#[derive(Serialize, Deserialize)]</code></td><td><code>@Derive(Json)</code> and the other formats</td></tr>
+<tr><td><code>macro_rules!</code> and procedural macros</td><td>Expanded by the Rust front end, then translated; common macros map directly: <code>println!</code> and <code>format!</code> to <code>print</code> and interpolation, <code>vec!</code> to a list literal, <code>assert!</code> to <code>assert</code></td></tr>
+<tr><td><code>async fn</code>, <code>.await</code>, <code>tokio::spawn</code>, <code>select!</code></td><td>Plain functions on fibers, <code>async</code> in a task scope, <code>select</code> over channels</td></tr>
+<tr><td><code>unsafe</code>, raw pointers</td><td><code>unsafe</code>, <code>Ptr&lt;T&gt;</code></td></tr>
+<tr><td><code>extern "C"</code>, <code>#[repr(C)]</code>, <code>#[no_mangle]</code></td><td><code>import c</code>, <code>@Layout(C)</code>, <code>@Export</code></td></tr>
+<tr><td><code>#[cfg(...)]</code></td><td><code>@When(...)</code></td></tr>
+<tr><td>Modules and crates</td><td>Packages</td></tr>
+<tr><td><code>Cargo.toml</code>, workspaces, features</td><td><code>dovy.toml</code>, workspaces, features</td></tr>
+<tr><td>crates.io dependencies</td><td>A mapped Dovy package where one exists; otherwise kept through the Rust bridge of <a href="15-interop.html#154-rust">chapter 15</a> as a <code>[rust-dependencies]</code> entry</td></tr>
+<tr><td><code>build.rs</code></td><td><code>[c-dependencies]</code> (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>) or compile-time code</td></tr>
+</table></div>
+</details>
+<h2 id="166-libraries-and-frameworks">16.6 Libraries and frameworks</h2>
+<ul>
+<li><strong>Interop first.</strong> Migrated code keeps calling its original libraries through the Python or Java bridge. It works immediately. It keeps the cost of that runtime, so the gain is limited to the application's own code.</li>
+<li><strong>Framework mapping.</strong> The most used frameworks are mapped to native Dovy libraries one at a time, in this order: Spring Boot (web, dependency injection, configuration), JPA and JDBC, Jackson, JUnit; FastAPI, Flask, Django, SQLAlchemy, pytest; then Laravel and Symfony; for Rust, serde, tokio, axum and actix-web, sqlx and Diesel, clap, thiserror and anyhow, tracing.</li>
+<li><strong>PyTorch</strong> is mapped to the <code>tensor</code> and <code>ml</code> packages (14.7, 14.9), which keep its layouts and names so that checkpoints load unchanged:</li>
+</ul>
+<p>| PyTorch | Dovy | |---|---| | <code>torch.tensor</code>, <code>zeros</code>, <code>ones</code>, <code>arange</code>, <code>eye</code>, <code>randn</code>, <code>rand</code> | <code>tensor.tensor</code>, <code>zeros</code>, <code>ones</code>, <code>arange</code>, <code>eye</code>, <code>randn</code>, <code>uniform</code> (seeded) | | <code>x @ y</code>, <code>x.T</code>, <code>x.transpose(a, b)</code>, <code>x.reshape</code>, <code>x.view</code>, <code>x[i]</code>, <code>x[idx]</code> | <code>x @ y</code>, <code>x.t</code>, <code>x.transposed(a, b)</code>, <code>x.reshaped</code>, <code>x.reshaped</code>, <code>x.row(i)</code>, <code>x.rows(idx)</code> | | <code>x.sum(dim, keepdim)</code>, <code>mean</code>, <code>max</code>, <code>argmax</code>, <code>softmax</code> | <code>x.sum(axis, keep)</code>, <code>mean</code>, <code>max</code>, <code>argmax</code>, <code>softmax</code> | | <code>numpy.load</code>, <code>numpy.save</code>, <code>np.memmap</code> rows | <code>loadNpy</code>, <code>saveNpy</code>, <code>openNpy(path).rows</code> | | <code>nn.Linear</code>, <code>Embedding</code>, <code>LayerNorm</code>, <code>Dropout</code>, <code>Conv2d</code>, <code>BatchNorm2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>AdaptiveAvgPool2d(1)</code>, <code>Flatten</code>, <code>MultiheadAttention</code>, <code>ReLU</code>, <code>Tanh</code>, <code>GELU(approximate="tanh")</code>, <code>Sigmoid</code>, <code>Sequential</code> | <code>ml.Linear</code>, <code>Embedding</code>, <code>LayerNorm</code>, <code>Dropout</code>, <code>Conv2d</code>, <code>BatchNorm2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>GlobalAvgPool</code>, <code>Flatten</code>, <code>MultiHeadAttention</code> (batch first, separate projections), <code>ReLU</code>, <code>Tanh</code>, <code>GELU</code>, <code>Sigmoid</code>, <code>Sequential</code> | | <code>F.mse_loss</code>, <code>F.cross_entropy</code>, <code>F.binary_cross_entropy_with_logits</code> | <code>ml.mse</code>, <code>crossEntropy</code>, <code>binaryCrossEntropy</code> | | <code>optim.SGD(momentum)</code>, <code>Adam</code>, <code>AdamW</code>, <code>clip_grad_norm_</code>, <code>CosineAnnealingLR</code> with warm-up | <code>ml.SGD</code>, <code>Adam</code>, <code>Adam(weightDecay = ...)</code>, <code>clipGradients</code>, <code>cosineRate</code> | | <code>loss.backward()</code>, <code>opt.step()</code>, <code>opt.zero_grad()</code> | <code>model.backward(loss.grad)</code>, <code>opt.step()</code> (which clears the gradients) | | <code>model.train()</code>, <code>model.eval()</code>, <code>state_dict</code> | <code>model.train(true)</code>, <code>model.train(false)</code>, <code>save</code> and <code>load</code> (safetensors, the same keys) | | <code>DataLoader(shuffle=True)</code>, <code>torch.cuda.amp.GradScaler</code>, <code>torch.autocast(dtype=torch.bfloat16)</code> | <code>Batches.each(prefetch)</code> or <code>FileBatches</code>, <code>LossScaler</code>, <code>model.autocast(Precision.Bf16)</code> |</p>
+<details class="deep"><summary>More details</summary>
+<p><code>loss.backward()</code> becomes an explicit call on the model until <code>@Differentiable</code> (27.8) is compiled, and <code>nn.MultiheadAttention</code>'s packed <code>in_proj_weight</code> and <code>in_proj_bias</code> are split into <code>query</code>, <code>key</code> and <code>value</code> and its <code>out_proj</code> named <code>output</code> when a checkpoint is read with <code>ml.loadTorch</code> (or its names converted with <code>fromTorch</code>).</p>
+<ul>
+<li>A mapped framework is a Dovy library with the same concepts, plus a section of the porting kit (16.12) for its annotations, configuration and idioms. The native targets of these mappings are the built-in conveniences of <a href="24-conveniences.html">chapter 24</a>, and the annotation mapping is in <a href="13-annotations-and-comptime.html#138-migration-mapping">chapter 13</a>.</li>
+</ul>
+</details>
+<h2 id="167-the-report">16.7 The report</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Migration report: shop-service (Java 21, Spring Boot 3)
+
+Files migrated            1,284 of 1,284
+Tests passing             2,117 of 2,117
+Model                     the user's choice, named here
+Translated                99.3 %     (all verified; 2.1 % on a second attempt)
+Left on the Java bridge    0.7 %     (pdfbox, 3 call sites)
+
+Differential runs         48,210 inputs, 0 differences
+Lines executed            87.3 % of migrated lines
+Compared as sets          14 places   (HashMap iteration)
+Unverified assumptions     3          (listed below)
+
+Types   value 412   class 506   shared class 61   trait 148   enum 37
+Native collections 88 %   compatibility collections 12 %
+
+                    before      after
+Memory at rest      410 MB      96 MB
+Startup             3.8 s       0.04 s
+Throughput (p50)    11.2k rps   13.9k rps
+Latency (p99)       48 ms       9 ms</code></pre></div>
+<p>The figures above illustrate the format. They are not measurements.</p>
+<h2 id="168-source-maps">16.8 Source maps</h2>
+<p>Every migrated declaration records the file and line it came from. Stack traces, the debugger and <code>dovy blame</code> can show the original Java, Python, PHP or Rust next to the Dovy code.</p>
+<h2 id="169-expected-gains-to-be-proven-in-phase-6">16.9 Expected gains, to be proven in Phase 6</h2>
+<div class="table"><table>
+<tr><th>From</th><th>Speed</th><th>Memory</th><th>Note</th></tr>
+<tr><td>Python</td><td>10x to 100x on CPU-bound code</td><td>3x to 10x lower</td><td>Largest gain, hardest migration</td></tr>
+<tr><td>PHP</td><td>3x to 20x</td><td>Lower</td><td>PHP 8 has a JIT; measure carefully</td></tr>
+<tr><td>Java</td><td>Modest</td><td>2x to 5x lower</td><td>The gains are memory, startup and the absence of pauses. Compare against GraalVM Native Image as well</td></tr>
+<tr><td>Rust</td><td>Parity, within the 1.1x target of <a href="27-performance.html">chapter 27</a></td><td>Similar</td><td>The gains are code that is shorter and easier to change, faster dev builds and a smaller learning curve for the team. The report lists every place where reference counting was introduced and any loop that got slower</td></tr>
+</table></div>
+<h2 id="1610-order">16.10 Order</h2>
+<p>Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP (<a href="decisions.html#q9">Q9</a>) and Rust, in the same phase. Rust is fully typed and memory-safe, so its analyses are the simplest of the four: ownership already tells 16.3 what is a value, what is shared and what is mutated. The translation still makes real choices, listed in 16.5, and is verified like the others.</p>
+<h2 id="1611-the-migration-service">16.11 The migration service</h2>
+<p><code>dovy migrate</code> is open source and runs anywhere. It is also offered in two other forms, with the same tool and the same results:</p>
+<ul>
+<li><strong>A hosted website.</strong> A project is uploaded or connected from its repository, migrated with its own test suite on the service's machines, and returned with the full report, the translated tests and the history of each run.</li>
+<li><strong>A self-hosted installation</strong> of the same service, for code that may not leave a company's network.</li>
+</ul>
+<p>Both run the open-source tool unchanged: nothing that makes a migration correct exists only in the service. Uploaded code is used only for that migration, deleted on request, and never used to train models or to improve mappings without written consent. The self-hosted installation can use a model that also runs inside the network.</p>
+<h2 id="1612-the-porting-kit">16.12 The porting kit</h2>
+<p>The porting kit is what a model needs to write good Dovy from a given language, kept with the compiler and released with it:</p>
+<ul>
+<li><strong>The language, in a form a model reads well:</strong> the specification, the grammar of <a href="22-grammar.html">chapter 22</a>, and a short "Dovy for Java (Python, PHP, Rust) developers" for each source language.</li>
+<li><strong>The idiom tables</strong> of 16.5 and 13.8, and for each mapped framework (16.6) its concepts in Dovy with examples.</li>
+<li><strong>The compatibility libraries</strong> of 16.4, with when to use each form and when to refine it.</li>
+<li><strong>Pairs of original and translated code</strong>, covering every row of the tables. They are part of the conformance suite: each translated side must compile and behave like its original on every release, so a kit that falls behind the language fails the build instead of misleading a model. They live in <code>tests/porting/&lt;language&gt;/</code>, as <code>name.py</code> beside <code>name.dovy</code>, and a test runs both sides and compares what they print.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p><code>dovy migrate kit --from python</code> writes the kit for a language to a directory (<code>--out</code>, by default <code>dovy-kit-&lt;language&gt;</code>: an index telling the model what to read and the rules a translation follows, the specification, the guide for the language's developers, the compatibility library's source and the pairs; the files are compiled into <code>dovy</code>, so a kit matches the compiler that wrote it), so that any tool that drives a model can use it, and <code>dovy lsp</code> serves it to editors and agents. <code>dovy migrate</code> uses the same kit. The model is configured once (<code>dovy migrate --model</code>, or <code>[migrate] model</code> in the user's configuration): a hosted model, or a local one for code that may not leave the machine.</p>
+</details>
+<h2 id="1613-what-dovy-maintains">16.13 What Dovy maintains</h2>
+<p>Translators written by hand for each source language and framework would have to cover all of each language and follow every release of it, and of Dovy, for as long as migration is offered. Dovy maintains instead:</p>
+<div class="table"><table>
+<tr><th>Part</th><th>Changes when</th></tr>
+<tr><td>The harness of 16.1 and the report</td><td>Rarely: it compares programs at their boundary and does not depend on the source language beyond running its tests</td></tr>
+<tr><td>The index and the analyses of 16.3</td><td>A source language changes its type system; they use that language's own tools, which follow its releases</td></tr>
+<tr><td>The compatibility libraries and the bridges</td><td>A source language changes a behaviour the libraries reproduce</td></tr>
+<tr><td>The porting kit</td><td>Dovy or a source language changes; its pairs of examples fail the build until it is updated</td></tr>
+</table></div>
+<p>The work that grows with each language is therefore a kit, a compatibility library and a bridge, not a compiler. The quality of translation follows the models as they improve, at no cost to the project, while the guarantee stays where it was: nothing is kept that the original tests and the differential runs did not accept.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="15-interop.html"><small>Previous</small>15. Interoperability</a><a class="next" href="17-standard-library.html"><small>Next</small>17. Standard library</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#161-the-promise">16.1 The promise</a></li>
+<li><a href="#162-pipeline">16.2 Pipeline</a></li>
+<li><a href="#163-analyses">16.3 Analyses</a></li>
+<li><a href="#164-compatibility-libraries">16.4 Compatibility libraries</a></li>
+<li><a href="#165-construct-mapping">16.5 Construct mapping</a></li>
+<li><a href="#166-libraries-and-frameworks">16.6 Libraries and frameworks</a></li>
+<li><a href="#167-the-report">16.7 The report</a></li>
+<li><a href="#168-source-maps">16.8 Source maps</a></li>
+<li><a href="#169-expected-gains-to-be-proven-in-phase-6">16.9 Expected gains, to be proven in Phase 6</a></li>
+<li><a href="#1610-order">16.10 Order</a></li>
+<li><a href="#1611-the-migration-service">16.11 The migration service</a></li>
+<li><a href="#1612-the-porting-kit">16.12 The porting kit</a></li>
+<li><a href="#1613-what-dovy-maintains">16.13 What Dovy maintains</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

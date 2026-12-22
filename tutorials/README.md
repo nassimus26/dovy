@@ -1,6 +1,6 @@
 # Dovy tutorials
 
-Fourteen short lessons, one level each, from your first program to concurrency, multithreading, AI and user interfaces. They are also on the website, at [dovy.cc/tutorials](https://dovy.cc/tutorials/index.html).
+Sixteen short lessons, one level each, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, and scripting and web pages. They are also on the website, at [dovy.cc/tutorials](https://dovy.cc/tutorials/index.html).
 
 1. [Hello, Dovy](01-hello-dovy.md): **Level 1 · Beginner.** You install the `dovy` tool, create a project, run your first program, and learn how a Dovy program starts.
 2. [Values and types](02-values-and-types.md): **Level 2 · Beginner.** Numbers, text, truth values, conversions, and values that may be missing.
@@ -16,6 +16,8 @@ Fourteen short lessons, one level each, from your first program to concurrency, 
 12. [Multithreading](12-multithreading.md): **Level 12 · Advanced.** Using every core: parallel work, shared state that cannot race, and fast builds.
 13. [Artificial intelligence](13-artificial-intelligence.md): **Level 13 · Advanced.** Tensors, gradients the compiler writes, and training a network.
 14. [User interfaces with Dovy-UI](14-user-interfaces.md): **Level 14 · Advanced.** One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.
+15. [Calling Go](15-calling-go.md): **Level 15 · Advanced.** Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.
+16. [Scripting and web pages](16-scripting-and-web-pages.md): **Level 16 · Advanced.** Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of `.dovy` pages as PHP hosting serves `.php` files.
 
 The code of every tutorial is in [`code/`](code), one directory per tutorial, ready to run with `dovy run`. The test `crates/dovy_cli/tests/tutorials.rs` runs every example and checks that its output is the one the tutorial shows, so the tutorials stay true as the compiler changes. Pages marked **Under development** show features that are designed but not compiled yet.
 

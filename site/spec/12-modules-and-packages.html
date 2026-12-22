@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12. Modules, packages and projects · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked.">
+<link rel="canonical" href="https://dovy.cc/spec/12-modules-and-packages.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/12-modules-and-packages.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 12. Modules, packages and projects">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="12. Modules, packages and projects · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:url" content="https://dovy.cc/spec/12-modules-and-packages.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "12. Modules, packages and projects",
+  "description": "Everything in this chapter is Locked.",
+  "url": "https://dovy.cc/spec/12-modules-and-packages.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "12. Modules, packages and projects", "item": "https://dovy.cc/spec/12-modules-and-packages.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html" aria-current="page">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>12. Modules, packages and projects</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+</header>
+<h2 id="121-files-and-packages">12.1 Files and packages</h2>
+<ul>
+<li>A <strong>package</strong> is a directory. All <code>.dovy</code> files in it form one unit: they see each other's <code>internal</code> and <code>pub</code> declarations without imports, in any order. A declaration with no modifier stays private to its file (<a href="06-visibility.html">chapter 6</a>).</li>
+<li>A <strong>sub-package</strong> is a sub-directory. It is a separate package. Its name is the directory's, which is a lowercase identifier not starting with <code>__</code> (<code>orders</code>, <code>order_items</code>), so that <code>orders.Order</code> never reads as a type's member. A directory under <code>src/</code> that holds no <code>.dovy</code> file at any depth is data, not a package, and may be named anything (<code>src/EN/strings.txt</code>); one named otherwise that holds Dovy source is a build error.</li>
+<li>A <strong>project</strong> is a tree of packages under <code>src/</code>, described by <code>dovy.toml</code>.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">shop/
+├── dovy.toml
+├── dovy.lock
+├── src/
+│   ├── main.dovy                 package: shop (the root)
+│   ├── orders/
+│   │   ├── order.dovy            package: orders
+│   │   ├── pricing.dovy
+│   │   └── pricing_test.dovy     tests for the package, compiled only by `dovy test`
+│   └── storage/
+│       └── postgres/
+│           └── repo.dovy         package: storage.postgres
+├── tests/                        integration tests; `@PublicApiOnly` limits a file to the public API (19.2)
+└── benches/</code></pre></div>
+<p>Declarations may appear in any order within a file and within a package. There are no header files and no forward declarations.</p>
+<h2 id="122-imports">12.2 Imports</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import orders.Order                       // one name
+import orders.{Order, Invoice, price}     // several
+import storage.postgres as pg             // the package, under another name
+import http.Server as HttpServer          // one name, renamed
+import math.*                             // everything public; flagged by a lint outside tests
+pub import orders.Order                   // import and re-export</code></pre></div>
+<ul>
+<li>Imports go at the top of a file and apply to that file only.</li>
+<li>A project's own packages are named by their path under <code>src/</code>; its root package, by the project's name (<code>[package] name</code>), so a sub-package can import it: <code>import mongo</code> in <code>mongo/src/docs/</code>. A dependency is named as in <code>dovy.toml</code>. A dependency may not have the same name as a top-level directory of the project.</li>
+<li>An imported package name can qualify its members: <code>pg.connect(...)</code>.</li>
+<li>An unused import is a warning. The formatter sorts imports.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>The standard prelude is imported everywhere: primitives, <code>String</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, <code>Result</code>, <code>Error</code>, <code>print</code>, <code>require</code>, <code>fail</code> and the core traits. A name imported explicitly hides the prelude's name in that file, annotations included: after <code>import myorm.Repository</code>, <code>@Repository</code> is <code>myorm</code>'s. A package's own declaration hides the prelude's name in that package the same way, so a name the prelude gains later never breaks a program that already declares it (only the built-in names, the primitives, <code>print</code>, <code>require</code> and <code>fail</code>, cannot be declared).</li>
+</ul>
+<p><strong>Packages of one project may import each other in a cycle.</strong> Files inside one package refer to each other freely, and so do the packages of one project: <code>orders</code> may import <code>billing</code> while <code>billing</code> imports <code>orders</code>. Splitting a project into packages is a matter of organization, never a fight with the compiler.</p>
+<ul>
+<li><strong>How it compiles.</strong> The compiler finds each strongly connected group of packages, the packages that import each other directly or through others, and checks each group as one unit, after the groups it imports. The incremental query graph (<a href="21-implementation.html">21.3</a>) tracks each function body on its own, so a cycle costs nothing when one file changes: only the bodies that read what changed are checked again.</li>
+<li><strong>Libraries may not form a cycle.</strong> Between the projects of a dependency graph (12.4), cycles stay forbidden: <code>a</code> depending on <code>b</code> while <code>b</code> depends on <code>a</code> is an error that shows the chain, <code>a → b → a</code>. Versions, the lock file and <code>dovy release</code> need an order in which each library comes after what it depends on. Two libraries that need each other belong in one project, or share a third library.</li>
+<li><strong>Initialization cycles are compile errors.</strong> A top-level value (<code>const</code>, <code>lazy let</code>) whose initializer needs that same value, directly, through other top-level values, or through the functions their initializers call, is reported with its chain: <code></code> <code>limit</code> needs its own value to be computed: <code>limit</code> reads <code>cap</code>, which reads <code>limit</code> <code></code>. The check follows every call the compiler can see statically, across packages; a call through a trait object or a function value is not followed, and such a cycle fails at run time with the chain of values being initialized instead of overflowing the stack.</li>
+</ul>
+</details>
+<h2 id="123-the-manifest">12.3 The manifest</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[package]
+name = "shop"
+version = "0.3.0"
+edition = "2027"
+dovy = "0.1"                                                   # the toolchain versions it builds with
+description = "Order service"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+http = "github.com/dovy-lang/http@1.4"                        # newest tag compatible with 1.4
+postgres = { git = "github.com/dovy-lang/postgres", version = "0.9", features = ["tls"] }
+utils = { path = "../utils" }                                  # a local package
+metrics = { git = "https://gitlab.example.com/ops/metrics", tag = "v2.1.0" }
+
+[c-dependencies]                                               # C and C++ libraries; 12.11
+sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }
+
+[python-dependencies]                                          # PyPI; 12.11
+numpy = "&gt;=2.0"
+torch = "&gt;=2.5"
+
+[rust-dependencies]                                            # crates.io; 12.11
+serde_json = "1.0"
+
+[java-dependencies]                                            # Maven Central; 12.11
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
+
+[dev-dependencies]
+testcontainers = "github.com/dovy-lang/testcontainers@0.5"
+
+[features]
+default = ["json"]
+json = []
+tracing = ["metrics/tracing"]
+
+[profile.release]
+lto = true
+debug = false
+
+[tasks]                                                        # `dovy task dev`; 18.1
+dev = "run --watch"
+seed = ["run", "tools/seed.dovy", "--", "the first shop"]</code></pre></div>
+<p><code>dovy</code> names the versions of the toolchain the project builds with, as a requirement written like a dependency's (<code>"0.1"</code>, <code>"&gt;=0.1.1, &lt;0.3"</code>). A <code>dovy</code> outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it (<a href="18-tooling.html#185-editor-support">18.5</a>). Without it, any version builds the project.</p>
+<h2 id="124-dependencies-versions-and-resolution">12.4 Dependencies, versions and resolution</h2>
+<p>Dovy dependencies come from Git repositories, addressed by URL, with GitHub as the primary host. Libraries in other languages come from their own ecosystems (<a href="#1211-foreign-dependencies">12.11</a>). A registry adds discovery, search and a shorter form on top of the same repositories, with no server: its index is a Git repository too (see *The registry*).</p>
+<h3 id="declaring-a-dependency">Declaring a dependency</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+# Short form: repository and version requirement
+http     = "github.com/dovy-lang/http@1.4"
+
+# From the registry: a bare version
+json     = "1.2"
+
+# Long form, for everything else
+orm      = { git = "github.com/acme/orm", version = "=0.9.3" }                 # exact version
+metrics  = { git = "github.com/acme/metrics", tag = "v2.1.0" }                 # a tag, version or not
+tools    = { git = "github.com/acme/tools", branch = "main" }                  # follows a branch
+parser   = { git = "github.com/me/parser", rev = "4f1c2e9b" }                  # one commit
+core     = { git = "github.com/acme/platform", dir = "packages/core", version = "2" }   # a package in a subdirectory
+internal = { git = "git@github.com:acme/internal.git", version = "1.2" }       # private, over SSH
+utils    = { path = "../utils" }</code></pre></div>
+<ul>
+<li><strong>The key is the import name.</strong> <code>import http</code> in the code; <code>dovy add</code> uses the repository name unless told otherwise.</li>
+<li><strong>Exactly one of</strong> <code>version</code>, <code>tag</code>, <code>branch</code> or <code>rev</code> selects what to build. With none, the newest version tag is used and written into the manifest.</li>
+<li><strong>Repository URLs.</strong> <code>github.com/owner/repo</code> is short for <code>https://github.com/owner/repo</code>. Any Git host works with a full <code>https://</code> or SSH URL: GitLab, Bitbucket, GitHub Enterprise and self-hosted servers. Plain <code>http://</code> and <code>git://</code> are refused.</li>
+<li><strong>A repository may hold several packages.</strong> <code>dir</code> names the directory of the package's <code>dovy.toml</code>. The default is the repository root.</li>
+<li><code>features</code>, <code>default-features = false</code>, <code>optional = true</code>, <code>link</code> and <code>load</code> (<a href="#125-kinds-of-output">12.5</a>) apply to every form. <code>features</code> lists the features of the dependency this project asks for, <code>default-features = false</code> leaves out its <code>default</code> list, and <code>optional = true</code> makes the dependency part of a build only when a feature enables it (<a href="#127-features-and-conditional-compilation">12.7</a>).</li>
+</ul>
+<h3 id="versions-are-git-tags">Versions are Git tags</h3>
+<ul>
+<li>A tag of the form <code>v1.4.2</code> or <code>1.4.2</code> is version 1.4.2 of the package at the repository root. For a package in a subdirectory, the tag is <code>&lt;dir&gt;/v1.4.2</code>, such as <code>packages/core/v2.0.1</code>. Other tags are not versions.</li>
+<li>The <code>version</code> in the tagged commit's <code>dovy.toml</code> must equal the tag. A tag that disagrees is ignored, with a warning that names it.</li>
+<li>Pre-releases such as <code>v2.0.0-beta.1</code> are chosen only when a requirement names a pre-release.</li>
+</ul>
+<div class="table"><table>
+<tr><th>Requirement</th><th>Means</th></tr>
+<tr><td><code>"1.4"</code> or <code>"^1.4"</code></td><td>At least 1.4.0 and below 2.0.0</td></tr>
+<tr><td><code>"0.9"</code></td><td>At least 0.9.0 and below 0.10.0: before 1.0, the minor version is the breaking one</td></tr>
+<tr><td><code>"~1.4.2"</code></td><td>At least 1.4.2 and below 1.5.0</td></tr>
+<tr><td><code>"=1.4.2"</code></td><td>Exactly 1.4.2</td></tr>
+<tr><td><code>"&gt;=1.2, &lt;1.6"</code></td><td>A range</td></tr>
+</table></div>
+<h3 id="resolution">Resolution</h3>
+<ul>
+<li><strong>Identity.</strong> A package is identified by its normalized repository URL and <code>dir</code>. <code>github.com/Acme/ORM.git</code> and <code>https://github.com/acme/orm</code> are the same package; a fork is a different package unless <code>[patch]</code> says otherwise.</li>
+<li><strong>Choice.</strong> The resolver collects the requirements on each package from the whole graph and picks the newest version tag that satisfies all of them. It allows one version of a package per major version in a build (two major versions may coexist, as different packages).</li>
+<li><strong>Algorithm.</strong> Version solving is complete: if a solution exists, it is found. When none exists, the error explains the conflict as a chain: "<code>api</code> needs <code>orm ^1.2</code>, <code>billing</code> needs <code>orm ^2.0</code>, and <code>orm</code> 1.x and 2.x cannot both satisfy <code>report</code>".</li>
+</ul>
+<ul>
+<li><strong>Branches and commits.</strong> A <code>branch</code> dependency resolves to the branch's current commit when the lock file is created or updated, and stays there until <code>dovy update</code>. A library whose own dependencies use <code>branch</code> or <code>rev</code> gets a warning, because its users cannot share a version with it.</li>
+<li><strong>Tag listing</strong> uses the Git protocol, not a host's web API, so it is not subject to API rate limits and works the same on every host.</li>
+</ul>
+<h3 id="the-lock-file">The lock file</h3>
+<p><code>dovy.lock</code> pins the whole graph. It is generated, sorted and diff-friendly:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[[package]]
+name     = "http"
+source   = "git+https://github.com/dovy-lang/http"
+version  = "1.4.3"
+tag      = "v1.4.3"
+commit   = "9c52799e1b2f4a7d0c3e5b8a6f1d2c4e7a9b0c1d"
+checksum = "sha256:6f1e0c2a9d4b7e3f..."</code></pre></div>
+<ul>
+<li><strong><code>commit</code></strong> is the full commit hash, and <strong><code>checksum</code></strong> is a SHA-256 hash of the package's source files, normalized for line endings and independent of Git. Both are verified on every fetch.</li>
+<li><strong>A moved tag is an error.</strong> If a version tag now points to a different commit than the lock file records, the build stops and names the tag, the old and the new commit. Updating past it takes an explicit <code>dovy update &lt;name&gt;</code>.</li>
+<li>The lock file is committed for applications and for libraries. A library's lock file is used for its own builds and tests, and ignored when it is a dependency.</li>
+<li>The lock file holds the <code>[dev-dependencies]</code> too, whichever command writes it: <code>dovy build</code> and <code>dovy run</code> compile without them and leave their entries in place, so that building and testing in turn never changes the file.</li>
+<li>Builds with the same sources, lock file, compiler, target and build options are reproducible (<a href="23-targets-and-execution.html#234-cross-compilation">chapter 23</a>).</li>
+</ul>
+<h3 id="cache-offline-builds-and-vendoring">Cache, offline builds and vendoring</h3>
+<ul>
+<li><strong>Cache.</strong> Fetched packages are stored once per machine under <code>~/.dovy/cache</code> (<code>DOVY_HOME</code> moves it), addressed by checksum and read-only, and shared by every project. Only the locked commit is fetched, never the full history. <code>dovy cache clean</code> empties it.</li>
+<li><strong>No Git needed.</strong> <code>dovy</code> has a built-in Git client, so neither builds nor CI machines need Git installed.</li>
+<li><strong>Prefetch.</strong> <code>dovy fetch</code> downloads everything in the lock file and does nothing else, for container image layers and CI caches.</li>
+<li><strong>Offline.</strong> <code>dovy build --offline</code> uses only the cache and <code>vendor/</code>, and fails with the list of what is missing rather than reaching the network.</li>
+</ul>
+<ul>
+<li><strong>Vendoring.</strong> <code>dovy vendor</code> copies every dependency's source into <code>vendor/</code>, with the lock file's checksums. When <code>vendor/</code> exists and matches the lock file, builds use it and never touch the network. It can be committed, for air-gapped builds and audits.</li>
+<li><strong>Mirrors.</strong> <code>~/.dovy/config.toml</code> can redirect hosts for an organization: <code>[mirrors] "github.com" = "https://git.internal.example/github"</code>. The lock file keeps the original URLs, so it stays portable.</li>
+</ul>
+<h3 id="private-repositories">Private repositories</h3>
+<ul>
+<li>Fetching over HTTPS uses the system's Git credential helper, the same login <code>git</code> uses on that machine, including GitHub's and the operating system's credential stores.</li>
+<li>SSH URLs use the SSH agent and <code>~/.ssh/config</code>.</li>
+<li>In CI, <code>DOVY_GIT_TOKEN</code>, or a token per host in <code>~/.dovy/config.toml</code>, authenticates without a credential helper. Tokens are never written to the lock file, logs or build output.</li>
+</ul>
+<h3 id="overriding-a-dependency">Overriding a dependency</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[patch]
+"github.com/acme/orm" = { path = "../orm" }                          # work on a local checkout
+"github.com/dovy-lang/http" = { git = "github.com/me/http", branch = "fix-timeout" }</code></pre></div>
+<p><code>[patch]</code> replaces a package everywhere in the graph, including inside other dependencies, while keeping its identity. It applies to the project being built and is ignored when that project is itself a dependency.</p>
+<h3 id="commands">Commands</h3>
+<div class="table"><table>
+<tr><th>Command</th><th>Effect</th></tr>
+<tr><td><code>dovy add github.com/acme/orm@0.9</code></td><td>Add a dependency, resolve and update the lock file. <code>--branch</code>, <code>--rev</code>, <code>--tag</code>, <code>--dir</code>, <code>--dev</code>, <code>--features</code> and <code>--optional</code> select the other forms</td></tr>
+<tr><td><code>dovy add json</code>, <code>dovy add json@1.2</code></td><td>Add a package of the registry; without a requirement, the newest published version's line. <code>--registry</code> names another registry</td></tr>
+<tr><td><code>dovy add --c sqlite3</code>, <code>--python pandas</code>, <code>--rust serde_json</code>, <code>--java g:a:v</code>, <code>--js chart.js</code></td><td>Add a foreign library in one step, also written <code>py:pandas</code>, <code>rust:serde_json</code>: the entry, the interpreter or toolchain it needs, the lock, the build or install, and its typed bindings (12.11). A library with a native Dovy replacement adds that instead (<a href="15-interop.html#1510-native-dovy-libraries-first">15.10</a>). <code>dovy remove --python pandas</code> and the others undo it</td></tr>
+<tr><td><code>dovy search json parser</code></td><td>Search the registry by name, keyword and description</td></tr>
+<tr><td><code>dovy remove orm</code></td><td>Remove it</td></tr>
+<tr><td><code>dovy update</code>, <code>dovy update orm</code></td><td>Move to the newest versions the requirements allow, and follow branches</td></tr>
+<tr><td><code>dovy outdated</code></td><td>Show newer versions, including those outside the requirements</td></tr>
+<tr><td><code>dovy tree</code>, <code>dovy why orm</code></td><td>Show the graph, and why a package is in it</td></tr>
+<tr><td><code>dovy fetch</code>, <code>dovy vendor</code></td><td>Prefetch, or copy into <code>vendor/</code></td></tr>
+<tr><td><code>dovy release 1.5.0</code></td><td>Check the public API against the previous version tag, refuse a breaking change without a major bump, set the version in <code>dovy.toml</code>, commit it and create the tag <code>v1.5.0</code> (or <code>&lt;dir&gt;/v1.5.0</code>); <code>--push</code> pushes both.<details class="more"><summary>Details</summary><ul><li>A version that is not newer than the last tag is refused.</li><li>The API compared is every <code>pub</code> and <code>protected</code> declaration under <code>src/</code> with its signature, bodies and initial values left out: one removed or changed is a breaking change, one added is not</li></ul></details></td></tr>
+<tr><td><code>dovy publish</code></td><td>Make the registry entry of the version in <code>dovy.toml</code> from its pushed tag, and propose it to the registry (see *The registry*)</td></tr>
+</table></div>
+<h3 id="safety">Safety</h3>
+<ul>
+<li>Fetching and resolving never run code from a dependency.</li>
+<li>Compile-time code cannot reach the network or files outside the project (<a href="13-annotations-and-comptime.html">chapter 13</a>).</li>
+<li><code>dovy audit</code> checks the locked versions against an advisory database kept in a public Git repository, and reports <code>unsafe</code> and foreign code in the graph (<a href="18-tooling.html#1811-supply-chain-safety">chapter 18</a>).</li>
+</ul>
+<h3 id="the-registry">The registry</h3>
+<p>The registry adds discovery, search and a shorter form, and changes nothing above. It needs no server: its index is a public Git repository, read with the built-in Git client, added to by pull request, and searched on a static site built from it.</p>
+<ul>
+<li><strong>A bare version</strong>, <code>json = "1.2"</code>, means "the package <code>json</code> of the default registry". The long form names another registry or another package name: <code>serde = { registry = "acme", package = "json", version = "2" }</code>.</li>
+<li><strong>The index.</strong> The default registry's index is <code>github.com/nassimus26/dovy-index</code> (<code>DOVY_REGISTRY</code> replaces it). It holds one file per published version, <code>packages/&lt;ab&gt;/&lt;name&gt;/&lt;version&gt;.toml</code>, where <code>&lt;ab&gt;</code> is the name's first two characters, recording the repository, <code>dir</code>, tag, full commit hash and checksum, with the description, keywords and license. Resolution reads the package's files from the index's newest commit, fetched without history and cached like any repository, then resolves against the repository as above. Only published versions are chosen; a version whose tag has moved away from the recorded commit is skipped with a warning, and a checksum that differs from the recorded one stops the build.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Identity.</strong> A package from the registry is the repository the index names, so its lock file entry is the same as the Git form's, existing manifests and lock files stay valid, and a project can switch between the two forms without a rebuild. A name belongs to the repository that first published it.</li>
+<li><strong>Offline.</strong> The index is cached; <code>--offline</code> uses the cached index, and without one, the lock file's repository.</li>
+<li><strong>Publishing.</strong> <code>dovy release 1.5.0 --push</code> sets the version, commits, tags and pushes. <code>dovy publish</code> then fetches that tag as anyone would, checks its <code>dovy.toml</code>, computes the checksum, makes sure the name is free or already the package's and the version new, and prints the entry with a link to GitHub's page that proposes it as a new file of the index: GitHub makes the fork and the pull request. <code>--index &lt;clone&gt;</code> writes it into a local clone of the index instead.</li>
+<li><strong>Checks.</strong> The index's continuous integration checks every pull request without trusting it: the entry is well formed and at its path, merged entries are never changed except to set <code>yanked = true</code> and never removed, a package's versions keep one repository, a new name is not one character of <code>_</code> away from another, and the tag, the commit, the tagged <code>dovy.toml</code> and the checksum match the repository. The checks need only Python and Git.</li>
+<li><strong>Yanking.</strong> Setting <code>yanked = true</code> in a version's file keeps it out of new resolutions; lock files that already hold it keep building.</li>
+<li><strong>Search.</strong> <code>dovy search</code> reads the index. Each merge also publishes a search page and <code>packages.json</code> with GitHub Pages.</li>
+<li><strong>More registries.</strong> <code>[registries]</code> in <code>~/.dovy/config.toml</code> or in the manifest names other indexes, private ones included: <code>acme = "github.com/acme/dovy-index"</code>. A registry named in a dependency's own manifest is found from that manifest.</li>
+<li><strong>A package disappears with its repository.</strong> The index keeps its commit and checksum, so a mirror or a vendored copy can still be checked, but the registry does not store sources.</li>
+</ul>
+<p>The template of an index repository, with its checks and its search page, is in <code>registry/index-template</code> of the Dovy repository.</p>
+</details>
+<h2 id="125-kinds-of-output">12.5 Kinds of output</h2>
+<div class="table"><table>
+<tr><th>Kind</th><th>Declared by</th><th>Output</th></tr>
+<tr><td>Application</td><td><code>src/main.dovy</code> with <code>fun main</code></td><td>One static executable</td></tr>
+<tr><td>Library</td><td><code>src/lib.dovy</code></td><td>A package others depend on</td></tr>
+<tr><td>C library</td><td><code>[lib] type = "c"</code> and <code>src/lib.dovy</code></td><td>A <code>.a</code> and a <code>.so</code> or <code>.dylib</code> exporting the <code>@Export</code> functions, with a generated C header (15.2)</td></tr>
+<tr><td>Python module</td><td><code>[lib] type = "python"</code></td><td>An importable extension module</td></tr>
+<tr><td>Java library</td><td><code>[lib] type = "java"</code></td><td>A jar with generated Java classes over the Foreign Function and Memory API (JNI below Java 22) and the native library of each target, with its <code>pom.xml</code> (15.5)</td></tr>
+<tr><td>Dovy dynamic library</td><td><code>[lib] type = "dynamic"</code></td><td>A <code>.so</code>, <code>.dylib</code> or <code>.dll</code> loaded by Dovy programs built with the same compiler; <a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">chapter 23</a></td></tr>
+<tr><td>Plugin</td><td><code>[lib] type = "plugin"</code></td><td>A dynamic library implementing a plugin interface, loadable across compiler versions; <a href="23-targets-and-execution.html#plugins">chapter 23</a></td></tr>
+</table></div>
+<p>A project may have several executables under <code>src/bin/</code>.</p>
+<p>A dependency is linked statically unless its entry says otherwise:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+reports = { git = "github.com/acme/reports", version = "2.1", link = "dynamic" }              # loaded at startup
+pdf     = { git = "github.com/acme/pdf", version = "1.0", link = "dynamic", load = "lazy" }   # loaded on first use</code></pre></div>
+<h2 id="126-workspaces">12.6 Workspaces</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[workspace]
+members = ["api", "worker", "shared"]</code></pre></div>
+<p>A workspace builds several projects together with one lock file and one build cache.</p>
+<p><strong>One lock file.</strong> <code>dovy.lock</code> is at the workspace's root, beside the <code>dovy.toml</code> that declares the members, and pins what all of them depend on; a member has none of its own, and one found beside a member is not read. Whichever member a command is run for, and from whichever directory, the same file is read and kept:</p>
+<ul>
+<li><strong>The members agree.</strong> A package that several members depend on is locked at one version, the newest that every member's requirements accept, so a library is the same code in every program of the workspace. When no version satisfies them all (one member wants <code>=1.0.0</code>, another <code>=1.1.0</code>), each keeps a version of its own and the file holds both.</li>
+<li><strong>It moves only when asked.</strong> Adding a member, or a dependency to a member, keeps every version already locked and adds what is new. <code>dovy update</code> in a member moves what that member depends on, as far as the other members' requirements allow.</li>
+<li><strong>It holds nothing unused.</strong> A package that no member depends on any more leaves the file the next time a member is built.</li>
+<li><strong>Local packages</strong> are written by their path from the workspace's root (<code>path+db/core</code>), whichever member names them.</li>
+<li><strong>Foreign libraries</strong> (12.11) are locked for the member that declares them: their <code>[[foreign]]</code> entries carry <code>member = "apps/api"</code>, the member's path from the root, since two members may pin different interpreters or different versions of a C library.</li>
+<li><strong>Moving to it.</strong> The first build of a workspace whose members have lock files of their own starts from the versions those files pin, writes the workspace's file, and names the members' files, which can then be removed.</li>
+<li>A member built on a machine where the root is absent (its directory alone was copied) is a project of its own again, with a lock file of its own.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p><strong>One build cache.</strong> Each member's outputs stay in its own <code>target/</code>; what the compiler keeps to build faster next time, the machine code of each function by its content, is kept once in <code>target/</code> at the workspace's root, so code that several members have in common, their shared packages and what they use of the standard library, is compiled once.</p>
+<p>Groups name sets of members, so one repository can hold a core and packages built only when asked for:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[workspace]
+members = ["packages/*", "db/*"]
+
+[workspace.groups]
+drivers = ["packages/sql-postgres", "packages/sql-mysql", "packages/sql-sqlite"]
+kafka = ["packages/kafka"]
+db = ["db/*"]
+default = ["drivers"]</code></pre></div>
+<p><code>dovy build --group drivers</code> builds, <code>dovy test --group kafka</code> tests and <code>dovy check --group db</code> checks the members of one group, <code>--group a,b</code> several, <code>--group all</code> every member, and <code>-p &lt;member&gt;</code> one member. A group lists members by path, and paths may end in <code>*</code>. Without <code>--group</code> or <code>-p</code>, a build covers <code>default</code> if it is declared, and every member otherwise. <code>dovy check</code> names each member (<code>Checking &lt;member&gt;</code>) before its problems, checks every one even after one fails, and fails if any did; <code>--watch</code> and <code>--json</code> follow one program, so in a workspace they take one member (<code>-p</code>).</p>
+<p>Members are built and checked several at once, one for each processor unless <code>--jobs N</code> (<code>-j N</code>) says otherwise. Each member is still built as if alone, and what it prints is held until the members before it have ended, then shown as it comes, so the output and the result are the same whatever the number of jobs and whichever member finishes first. A failing member does not stop the others.</p>
+<p><code>dovy test</code> over several members builds their tests at once too, and runs them one member after the other, in the members' order: the tests of two members may want the same port, file or database, and <code>@Serial</code> (<a href="19-testing.html">19.1</a>) orders only the tests of one program. So a member's tests start when the members before it are done, and each member's tests run several at once as they do alone (<code>--jobs N</code> is, here, the number of tests of a member at once; <code>--jobs 1</code> also builds the members one at a time). What the member in turn prints is shown as it comes, so its tests are followed as they run, and <code>--format teamcity</code> fills a test tree live. What the members share on the machine, the downloads and the C libraries built in <code>~/.dovy</code>, is changed by one of them at a time (<a href="18-tooling.html#1810-build-cache">18.10</a>). A member a group needs that is outside the group is built as its dependency, not as a target. Dovy's own repository uses this to build by module: the language (<code>core</code>, built by Cargo) never builds the database, the UI or the AI framework, each of which is a group (<code>db</code>, <code>ui</code>, <code>ai</code>) that <code>build.sh</code> builds only when named, and a module depends only on <code>core</code> and the modules it declares (<a href="../docs/03-building-by-module.html">Building by module</a>).</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<ul>
+<li>Status:<ul><li>Done:</li><li><code>[workspace] members</code> and <code>[workspace.groups]</code>, with paths ending in <code>*</code> and groups that name other groups.</li><li><code>dovy build</code>, <code>dovy test</code>, <code>dovy check</code> and <code>dovy run</code> take <code>--group a,b</code>, <code>--group all</code> and <code>-p &lt;member&gt;</code> (by directory, path or package name). In a workspace without a package of its own, a build covers <code>default</code>, or every member.</li><li>Members build and check in parallel (<code>--jobs N</code>, by default one for each processor), with the same output in the same order as one at a time; each says what it built when it is done.</li><li>Each member builds as if built alone, so a member outside the group is built as a dependency. A package without <code>src/main.dovy</code> is checked rather than linked.</li><li>This repository's <code>dovy.toml</code> declares one group per module (<code>drivers</code>, <code>kafka</code>, <code>keystores</code>, <code>db</code>, <code>ui</code>, <code>ai</code>), and <code>build.sh</code> builds the compiler (<code>core</code>) and then the modules named, tests them with <code>--test</code>, and lists them with <code>--list</code>. <code>DOVY_MODULES</code> limits which modules <code>cargo test</code> covers, and a test checks that each module's packages depend only on <code>core</code> and the modules it declares.</li><li>One build cache at the workspace's root, shared by the members and safe for members built at once (entries are named by their content and put in place by renaming). Two programs of this repository's database have 4,024 of their 13,769 compiled functions in common.</li><li>One lock file at the workspace's root for all members: one version of a shared package wherever the requirements allow, unused entries removed, foreign entries by member, members' older lock files taken as the starting point. This repository's 16 member lock files became one.</li><li><code>dovy test</code> over several members builds their tests at once and runs them one member after the other, in the members' order, with the output of one member at a time.</li></ul></li>
+</ul>
+</details>
+<h2 id="127-features-and-conditional-compilation">12.7 Features and conditional compilation</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@When(feature = "tracing")
+import metrics.trace
+
+@When(os = "linux")
+fun pollEvents(): List&lt;Event&gt; = epollWait()
+
+@When(os = "macos")
+fun pollEvents(): List&lt;Event&gt; = kqueueWait()</code></pre></div>
+<p><code>@When</code> includes a declaration, an import or a member of a type only if its condition holds. A condition is one or more arguments, all of which must hold. A named argument tests one fact: <code>os = "linux"</code> (<code>linux</code>, <code>macos</code>, <code>ios</code>, <code>android</code>, <code>windows</code>, <code>wasi</code>, <code>web</code>), <code>arch = "arm64"</code> (<code>x64</code>, <code>arm64</code>, <code>wasm32</code>), <code>profile = "release"</code> (<code>dev</code>, or <code>release</code> with <code>--release</code>) and <code>feature = "tracing"</code>. Any other condition is an expression over <code>os</code>, <code>arch</code>, <code>profile</code>, <code>test</code> (tests are being compiled, as by <code>dovy test</code>) and <code>feature("name")</code>, combined with <code>==</code>, <code>!=</code>, <code>and</code>, <code>or</code>, <code>not</code> and parentheses:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@When(os == "linux" or os == "macos")
+fun pollEvents(): List&lt;Event&gt; = unixPoll()
+
+@When(test)
+fun resetForTests() { ... }
+
+@When(not feature("tracing"))
+fun trace(event: String) {}</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p>A name or a value <code>@When</code> does not know, such as <code>os = "linx"</code>, is a compile error rather than code that is silently never compiled. Code excluded by <code>@When</code> is still parsed, and its syntax errors are reported, so it cannot rot unnoticed; it is not type-checked, since it may call what exists only on its own target. Excluded code is left out before anything else reads the file, so two declarations of one name for different targets do not clash. An import that is left out brings nothing into the build: when its condition cannot hold for the target and the features being built, the package it names is not compiled or linked, and the header, schema or Python module of a foreign import (<a href="15-interop.html">15</a>) is not read, so <code>@When(os = "windows") import c "windows.h"</code> costs nothing elsewhere. (What depends only on <code>test</code> or <code>profile</code> is prepared in every case, and left out of the code as the build decides.)</p>
+<p>A feature is enabled by <code>--features a,b</code> on the command line or by the <code>default</code> list of <code>[features]</code>, which <code>--no-default-features</code> leaves out; each feature enables the features it lists, and <code>dep/feature</code> names a feature of a dependency. Naming a feature that <code>[features]</code> does not declare is an error listing the declared ones.</p>
+</details>
+<h3 id="features-of-dependencies">Features of dependencies</h3>
+<p>A package's features are its own. <code>[features]</code> of its manifest says which exist, and its code reads only those: <code>feature = "tls"</code> in the package <code>postgres</code> asks whether <code>postgres</code> was built with its <code>tls</code>, whatever the program's features are called. The command line and the <code>default</code> list choose the features of the project being built. Its dependencies get theirs from the packages that depend on them:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+postgres = { version = "0.9", features = ["tls"] }                 # its defaults, and `tls`
+json     = { version = "1.4", default-features = false }           # none but those asked for
+metrics  = "1.2"
+
+[features]
+default = ["json-fast"]
+json-fast = ["json/simd"]         # enabling `json-fast` here enables `simd` of `json`
+tracing   = ["metrics/tracing"]</code></pre></div>
+<ul>
+<li><code>features = [...]</code> in the entry of a dependency enables those features of it, always.</li>
+<li><code>key/feature</code> in a feature of this package enables that feature of the dependency imported as <code>key</code>, when the feature of this package is enabled.</li>
+<li>The dependency's <code>default</code> list is enabled too, unless the entry says <code>default-features = false</code>.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p>A package is compiled once for a build, however many packages depend on it, so it gets the union of what its dependents ask for: a feature is on when any of them asks for it, and the <code>default</code> list is left out only when all of them say <code>default-features = false</code>. Features therefore only add: a feature must never remove or change what the package offers without it, since another dependent may count on that. The members of a workspace are each built with their own choice, like projects apart (<a href="#126-workspaces">12.6</a>), and <code>--features</code> names features of each member it builds.</p>
+<p><code>dovy</code> checks the names when it reads the manifests: what a feature lists must be a feature of the same package or <code>key/feature</code> of one of its dependencies, and asking a dependency for a feature it does not declare is an error that names the package and lists its features. A feature's name is letters, digits, <code>_</code> and <code>-</code>, starting with a letter. Changing the features of a build rebuilds what reads them and nothing else.</p>
+</details>
+<h3 id="optional-dependencies">Optional dependencies</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+postgres = { version = "0.9", optional = true }
+redis    = { version = "2.0", optional = true }
+
+[features]
+default = ["postgres"]
+cache   = ["redis/cluster"]       # enables `redis`, with its `cluster`</code></pre></div>
+<p>A dependency marked <code>optional = true</code> is part of a build only when asked for, so a package can offer what needs a large library without making every program that uses it pay for that library. It is a feature of the package that declares it, named by its key: here <code>postgres</code> and <code>redis</code> are features beside <code>cache</code>, enabled like any other, by <code>--features redis</code>, by a feature that lists <code>redis</code> or <code>redis/cluster</code>, by the <code>default</code> list, or by a dependent's <code>features = ["redis"]</code>. <code>[features]</code> may declare a feature of the same name, to say what else it enables.</p>
+<details class="deep"><summary>More details</summary>
+<p>The code that uses an optional dependency is compiled only with it, under the same name:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@When(feature = "redis")
+import redis.Client
+
+@When(feature = "redis")
+pub fun cached(key: String): String? = Client.shared().get(key)
+
+@When(not feature("redis"))
+pub fun cached(key: String): String? = null</code></pre></div>
+<p>When no feature enables it, the dependency and what only it brings are left out: not compiled, not linked and not listed in the build's bill of materials, and the C libraries it declares (<a href="#1211-foreign-dependencies">12.11</a>) are neither fetched nor built (<a href="18-tooling.html#1812-bill-of-materials-and-provenance">18.12</a>). An import of it outside <code>@When</code> is then an error that names the feature to enable. The lock file is the same for every choice of features: it pins optional dependencies like the others, so enabling one later builds the version already locked, and <code>dovy tree</code> shows them all. A C library of an optional dependency is pinned by the first build that uses it, or by <code>dovy update</code>, and keeps its entry from then on. <code>dovy add --optional</code> writes such an entry. <code>optional</code> is for <code>[dependencies]</code>: a development dependency is already left out of what is not a test, and a script (<a href="18-tooling.html#187-repl-and-scripts">18.7</a>) has no features to enable one.</p>
+<p>Compile-time code reads the build through the prelude: <code>Feature.enabled("search")</code>, <code>Target.os()</code> (<code>linux</code>, <code>macos</code>, <code>ios</code>, <code>android</code>, <code>windows</code>, <code>wasi</code>, <code>web</code>) and <code>Target.arch()</code> (<code>x64</code>, <code>arm64</code>, <code>wasm32</code>), in a constant, an annotation's argument such as <code>@Component(when = ...)</code> (24.4), a <code>comptime</code> block, or the condition of a <code>comptime if</code> (13.4), which compiles only the branch the build takes: <code>comptime if Target.os() == "windows" { ... } else { ... }</code>; they describe the build, so calling them from run-time code is a compile error.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: <code>[features]</code>, <code>--features</code>, <code>--no-default-features</code>, <code>Feature.enabled</code>, <code>Target.os()</code> and <code>Target.arch()</code> are implemented, and used by <code>@Component(when = ...)</code>. <code>@When</code> is implemented on declarations, imports and members, with every condition above (<code>run/conditional_compilation.dovy</code>, <code>errors/conditional_compilation.dovy</code>). Features of dependencies are implemented in both compilers: <code>features</code> and <code>default-features</code> of an entry, <code>key/feature</code>, the union over dependents and the checks above. Optional dependencies are implemented in both compilers. Imports left out by <code>@When</code> are left out of what <code>dovy</code> prepares, in both compilers. Not yet: the Python packages that an optional dependency left out declares are still installed, since one resolution pins the packages of the whole graph together.</p>
+</details>
+<h2 id="128-editions">12.8 Editions</h2>
+<p><code>edition</code> in the manifest selects the version of the language syntax a package is written in. A new edition may change syntax or tighten rules. Packages of different editions link together freely, and <code>dovy fix --edition</code> rewrites a package for the next edition. This is how the language can correct mistakes without breaking existing code.</p>
+<h2 id="129-build-profiles">12.9 Build profiles</h2>
+<div class="table"><table>
+<tr><th></th><th><code>dev</code></th><th><code>release</code></th></tr>
+<tr><td>Command</td><td><code>dovy build</code>, <code>dovy run</code>, <code>dovy test</code></td><td><code>--release</code></td></tr>
+<tr><td>Backend</td><td>Cranelift</td><td>LLVM</td></tr>
+<tr><td>Optimization</td><td>None</td><td>Full, with whole-program optimization</td></tr>
+<tr><td>Debug info</td><td>Full</td><td>Off by default; <code>debug = true</code> keeps it</td></tr>
+<tr><td>Overflow, bounds, <code>assert</code></td><td>Checked</td><td>Checked</td></tr>
+<tr><td><code>debugAssert</code></td><td>Checked</td><td>Removed</td></tr>
+</table></div>
+<p>Both profiles must produce the same observable behaviour. The test suite runs in both.</p>
+<h2 id="1210-cross-compilation">12.10 Cross-compilation</h2>
+<p><code>dovy build --target linux-arm64</code> builds for another platform from any host, including WebAssembly with <code>--target wasm32-wasi</code> and <code>--target wasm32-web</code>. The list of targets and what each supports is in <a href="23-targets-and-execution.html">chapter 23</a>.</p>
+<h2 id="1211-foreign-dependencies">12.11 Foreign dependencies</h2>
+<p>Dovy binds C, C++, Rust, Python, Java and JavaScript libraries (<a href="15-interop.html">chapter 15</a>). Each comes from the place its own community publishes it, declared in <code>dovy.toml</code>, resolved by <code>dovy</code>, pinned in the same <code>dovy.lock</code> and fetched into the same cache. Nobody has to install a package manager by hand or remember a setup step.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[c-dependencies]
+sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }          # built for each target
+zstd    = { conan = "zstd/1.5.6", header = "zstd.h" }
+duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", header = "duckdb.h" }
+cuda    = { system = "cudart", version = "&gt;=12.4", header = "cuda_runtime.h", targets = ["linux-x64", "windows-x64"] }
+png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }
+
+[python]
+version = "3.13"                                    # a pinned interpreter that dovy provides; "system" to use the installed one
+
+[python-dependencies]
+numpy = "&gt;=2.0"
+torch = { version = "&gt;=2.5", index = "https://download.pytorch.org/whl/cu124" }   # served by Dovy's own `ml` where it covers the program (15.10)
+pandas = { version = "&gt;=2.2", extras = ["parquet"] }
+
+[java]
+jdk = "21"                                          # a pinned JDK that dovy provides; "system" uses JAVA_HOME
+
+[java-dependencies]
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"           # Maven Central, with its own dependencies
+
+[rust]
+version = "1.100"                                   # a pinned Rust toolchain that dovy provides; "system" uses the installed one
+
+[rust-dependencies]
+serde_json = "1.0"                                  # crates.io; bound by the generated bridge of 15.4
+tokenizers = { version = "0.21", default-features = false, features = ["onig", "http"] }
+geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
+
+[go]
+version = "1.23.4"                                  # optional: a Go release Go's toolchain management fetches; the installed go otherwise
+instantiate = ["slices.Max[[]int]"]                 # optional: instances of generic Go functions and types to bind (15.11)
+
+[go-dependencies]
+"github.com/google/uuid" = "v1.6.0"                 # a Go module, from the Go module proxy; bound by the bridge of 15.11
+"example.com/mathx"      = { path = "go/mathx" }    # a local module
+
+[js-dependencies]
+chart = "npm:chart.js@4.4"                          # for wasm32-web only</code></pre></div>
+<h3 id="where-each-kind-comes-from">Where each kind comes from</h3>
+<div class="table"><table>
+<tr><th>Kind</th><th>Sources</th><th>How <code>dovy</code> uses them</th></tr>
+<tr><td>C and C++</td><td>vcpkg (default), Conan, a Git repository or source archive built with CMake, Meson or Make, or the system</td><td>vcpkg and Conan run in manifest mode inside <code>dovy</code>'s cache, with their registry baseline pinned in the lock file, and build each library for the exact target. Static libraries are preferred, so the result is still one executable (F4)</td></tr>
+<tr><td>System libraries</td><td>Homebrew, apt, dnf, pacman, winget and other system package managers, found through pkg-config or the platform's SDK paths</td><td><code>dovy</code> finds an installed library and checks its version. It never installs into the system and never runs <code>sudo</code>: when a library is missing, the error prints the exact command for the machine, such as <code>brew install libpng</code> or <code>sudo apt install libpng-dev</code>, from the <code>install</code> table Libraries Windows carries itself are found in its SDK under their Windows names: <code>system = "sqlite3"</code> links <code>winsqlite3</code> there</td></tr>
+<tr><td>Python</td><td>PyPI or any compatible index, Git, or a path</td><td>Versions, extras and markers follow the Python packaging standards. Resolved and installed by uv, which <code>dovy</code> provides, into an environment of the project's own (<a href="15-interop.html#153-python">15.3</a>). Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with <code>allow-source = true</code></td></tr>
+<tr><td>Java</td><td>Maven Central or other Maven repositories</td><td>Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published</td></tr>
+<tr><td>Rust</td><td>crates.io, another Cargo registry, Git or a path</td><td>Resolved by Cargo's resolver and built by Cargo with the toolchain <code>[rust]</code> pins, all crates of the program into one static library with the bridge <code>dovy</code> generates for the items the program uses (<a href="15-interop.html#154-rust">15.4</a>). An entry takes Cargo's own keys: <code>version</code>, <code>features</code>, <code>default-features</code>, <code>git</code> with <code>tag</code>, <code>branch</code> or <code>rev</code>, <code>path</code>, <code>registry</code>, <code>package</code> for a renamed crate</td></tr>
+<tr><td>Go</td><td>The Go module proxy (<code>GOPROXY</code>, proxy.golang.org by default), a version-control host, or a path</td><td>Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge <code>dovy</code> generates (<a href="15-interop.html#1511-go">15.11</a>).<details class="more"><summary>Details</summary><ul><li>A value is a module version (<code>"v1.6.0"</code>) or <code>{ version = ... }</code>, <code>{ path = ... }</code> for a local module.</li><li><code>[go] version</code> pins the Go release, <code>[go] instantiate</code> names the instances of generic functions and types to bind.</li><li>Checksums are <code>[[foreign]]</code> entries of kind <code>go</code> in <code>dovy.lock</code>; <code>dovy vendor</code> copies the modules into <code>vendor/go</code></li></ul></details></td></tr>
+<tr><td>JavaScript</td><td>npm</td><td>For <code>wasm32-web</code>: modules are resolved and bundled with the generated loader</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>One step.</strong> <code>dovy add --&lt;kind&gt; &lt;name&gt;</code> adds any of these: it writes the entry, pins the interpreter or toolchain the kind needs when the manifest has none, resolves, locks, builds or installs, and makes the typed bindings, and prints the <code>import</code> to write. Editing <code>dovy.toml</code> by hand and building does the same. The kinds are <code>--c</code> (vcpkg by default; <code>--conan</code>, <code>--git</code>, <code>--url</code> and <code>--system</code> choose another source), <code>--python</code>, <code>--rust</code>, <code>--java</code> and <code>--js</code>.</li>
+<li><strong>Native replacements.</strong> Any foreign entry may carry <code>native</code>: the name of the Dovy package that serves it (written by <code>dovy add</code>, <a href="15-interop.html#1510-native-dovy-libraries-first">15.10</a>), <code>"only"</code> to refuse the foreign library for anything the native one lacks, or <code>false</code> to keep the foreign library. The foreign library is then installed only for the names the program uses that the native package does not cover.</li>
+</ul>
+<ul>
+<li><strong>The Rust toolchain.</strong> <code>[rust] version</code> pins a Rust release, which <code>dovy</code> downloads with the standard library of each target into its cache (<code>~/.dovy/cache/rust</code>) and records in the lock file as a <code>[[foreign]]</code> entry of kind <code>toolchain</code>, one archive and its hash per host. Its LLVM is the major version of Dovy's release backend, so release builds optimize across the boundary. <code>"system"</code> uses the installed <code>cargo</code> and <code>rustc</code>.</li>
+<li><strong>Interpreters and runtimes.</strong> <code>[python] version</code> and <code>[java] jdk</code> pin a relocatable CPython and a JDK, which <code>dovy</code> downloads into its cache like any other dependency and records in the lock file. The release build ships them next to the executable (<code>lib/cpython/</code> beside the packages of <code>lib/python/</code>, and <code>lib/java/</code>), with the JDK reduced by <code>jlink</code> to the modules the jars use, so the target machine needs nothing installed. Java dependencies in the default <code>native</code> mode ship no runtime at all: GraalVM Native Image, pinned the same way, compiles them into a native library linked into the program (15.5). <code>"system"</code> uses the installed one instead.</li>
+<li><strong>C libraries built from Git.</strong> <code>git</code> names the repository, with <code>tag</code>, <code>branch</code> or <code>rev</code>; without one, the newest version tag is built. <code>build</code> is <code>cmake</code>, <code>meson</code>, <code>configure</code> or <code>make</code>, found from the files at the repository's root when not given. <code>options</code> are passed as <code>-D</code> definitions to CMake and Meson, as <code>--name=value</code> to <code>configure</code> and as variables to Make: <code>options = { ZSTD_LEGACY_SUPPORT = false }</code>. The library is built static and position-independent, installed into its own prefix in the cache, and reused for the same commit, options and target. Its headers are what <code>import c</code> reads; its static libraries are linked, all of them or those <code>libs</code> names, with the system libraries its pkg-config files ask for. Git submodules are not fetched yet.</li>
+<li><strong>C libraries from source archives.</strong> <code>url</code> names a <code>.tar.gz</code>, <code>.tgz</code> or <code>.tar</code> archive over HTTPS, <code>sha256</code> the checksum it must have: <code>lua = { url = "https://www.lua.org/ftp/lua-5.4.7.tar.gz", sha256 = "9fbf5e28...", build = "make" }</code>. The checksum is written to the lock file, so a changed archive fails the build even when the manifest gives none. A single directory at the top of the archive is left out, and the sources are built as a Git repository's are.</li>
+<li><strong>C libraries from vcpkg and Conan.</strong> <code>vcpkg = "port"</code> installs the port in manifest mode, with its <code>features</code>, at least <code>version</code> when given, for the machine's static triplet (<code>x64-linux</code>, <code>arm64-osx</code>, <code>x64-windows-static-md</code>, ...). The registry's commit is the baseline written to the lock file; <code>VCPKG_ROOT</code> chooses a vcpkg already installed, and otherwise <code>dovy</code> clones and bootstraps its own in <code>~/.dovy/tools/vcpkg</code>. <code>conan = "name/version"</code> installs the reference and its graph, static and in release, with <code>options</code> given to the package (<code>-o name/*:key=value</code>), in a Conan home of <code>dovy</code>'s own (<code>~/.dovy/cache/conan</code>); the lock file lists every reference of the graph with its recipe revision, and later builds install exactly those. Conan is the machine's Conan 2, or one that <code>dovy</code> installs with Python's <code>venv</code>. Both download sources and binaries, so they run with network access, outside the build sandbox.</li>
+<li><strong>Private sources.</strong> Private Python indexes, Cargo registries, Maven repositories, vcpkg and Conan registries and npm registries take credentials the same way as Git: the system's credential store, or a token per host in <code>~/.dovy/config.toml</code> or the environment. Tokens never reach the lock file.</li>
+</ul>
+</details>
+<h3 id="locking">Locking</h3>
+<p>Every foreign artifact is pinned in <code>dovy.lock</code>, per target where it differs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[[foreign]]
+kind     = "python"
+name     = "numpy"
+version  = "2.1.3"
+artifacts = [
+    { target = "linux-x64", file = "numpy-2.1.3-cp313-cp313-manylinux_2_17_x86_64.whl", sha256 = "4b9d2..." },
+    { target = "macos-arm64", file = "numpy-2.1.3-cp313-cp313-macosx_14_0_arm64.whl", sha256 = "e07c1..." },
+]
+
+[[foreign]]
+kind     = "rust"
+name     = "serde_json"
+source   = "registry+https://github.com/rust-lang/crates.io-index"
+version  = "1.0.133"
+sha256   = "c7fce..."
+
+[[foreign]]
+kind     = "java"
+name     = "org.apache.pdfbox:pdfbox"
+version  = "3.0.3"
+sha256   = "a1f5c..."
+
+[[foreign]]
+kind     = "c"
+name     = "sqlite3"
+source   = "vcpkg"
+version  = "3.46.1"
+baseline = "c82f74667287d3dc386bce81e44964370c91a289"
+sha256   = "e2c7a..."                                # the port's source archive
+
+[[foreign]]
+kind     = "go"
+name     = "github.com/google/uuid"
+source   = "go"
+version  = "v1.6.0"
+sha256   = "h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0="    # Go's hash of the module's files
+gomod    = "h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="    # and of its go.mod</code></pre></div>
+<p>A Go module has one entry per version Go's <code>go.sum</code> names, the modules Go only read the <code>go.mod</code> of included, with Go's own <code>h1:</code> hashes (<a href="15-interop.html#1511-go">15.11</a>).</p>
+<p>Every crate of the Cargo graph has its own entry, which <code>dovy</code> writes back into the bridge crate's <code>Cargo.lock</code> before each build, so Cargo builds exactly the locked graph. A checksum mismatch fails the build, as for Dovy packages. <code>dovy fetch</code>, <code>dovy vendor</code> and <code>--offline</code> cover foreign artifacts too: <code>vendor/</code> then holds wheels, jars, source archives and interpreters, everything except system libraries, which are checked but never copied.</p>
+<h3 id="targets-and-cross-compilation">Targets and cross-compilation</h3>
+<p>Each foreign dependency is resolved for every target the build asks for, and the answer is known before any code is compiled.</p>
+<div class="table"><table>
+<tr><th>Kind</th><th>Native targets, cross-compiled</th><th><code>wasm32-wasi</code></th><th><code>wasm32-web</code></th></tr>
+<tr><td>C and C++ from vcpkg, Conan, Git or archives</td><td>Built for the target with the bundled toolchain</td><td>Built for WebAssembly with the bundled WASI sysroot, if the library builds there</td><td>Same as <code>wasm32-wasi</code>, without threads or sockets</td></tr>
+<tr><td>System libraries</td><td>Only for the host, or with <code>--sysroot</code> pointing at the target's files</td><td>Not available</td><td>Not available</td></tr>
+<tr><td>Python</td><td>Wheels for the target's platform tag</td><td>CPython for WASI with pure-Python wheels only</td><td>Not available</td></tr>
+<tr><td>Java</td><td><code>native</code> mode: the targets GraalVM Native Image builds for (Linux, macOS and Windows, x86-64 and Arm); <code>jvm</code> mode: any native target the JDK supports</td><td>Not available</td><td>Not available</td></tr>
+<tr><td>Rust</td><td>Built for the target</td><td>Built for WebAssembly</td><td>Built for WebAssembly</td></tr>
+<tr><td>JavaScript</td><td>Not available</td><td>Not available</td><td>Bundled</td></tr>
+</table></div>
+<ul>
+<li><strong><code>targets</code></strong> on a dependency restricts it to some targets, and code that uses it is excluded on the others with <code>@When</code> (<a href="#127-features-and-conditional-compilation">12.7</a>).</li>
+<li><strong>Clear failure.</strong> If a build for a target needs a foreign dependency that cannot exist there, such as a JVM on WebAssembly, a wheel with no build for <code>linux-arm64</code>, or a system library while cross-compiling, <code>dovy</code> stops before compiling and prints one table: the dependency, the target, the reason, and the two fixes (restrict it with <code>targets</code> and <code>@When</code>, or choose another source). Nothing fails later at run time.</li>
+</ul>
+<h3 id="safety">Safety</h3>
+<ul>
+<li>Fetching and resolving foreign dependencies never runs their code.</li>
+<li>Building C, C++ and Rust sources, and Python source distributions where allowed, runs their build systems. They run with no network access and may write only to their build directory, using the operating system's sandbox where it has one (namespaces on Linux, the sandbox on macOS, job objects and AppContainer on Windows).</li>
+<li><code>dovy audit</code> checks foreign packages against their ecosystems' advisory databases as well, and lists every foreign dependency with its source and licence.</li>
+</ul>
+<ul>
+<li>Status of foreign dependencies:<ul><li>C libraries: system ones, and from Git or source archives (CMake, Meson, <code>configure</code>, Make), vcpkg and Conan. They are locked as <code>[[foreign]]</code> entries, moved by <code>dovy update</code>, and built for every native target (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>). <code>targets = [...]</code> limits one to some targets.</li><li>On Windows, CMake, Meson and vcpkg build with MSVC.</li><li>Builds from Git and archives run without network on Linux and macOS.</li><li>Python: <code>[python] version = "3.13"</code> pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. <code>"system"</code> uses the installed one.</li><li><code>[python-dependencies]</code> installs wheels into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.</li><li>Not yet: <code>dovy audit</code>, Java, Rust and JavaScript dependencies, <code>dovy add --&lt;kind&gt;</code>, uv, and <code>native</code> replacements (15.10).</li></ul></li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="11-concurrency.html"><small>Previous</small>11. Concurrency</a><a class="next" href="13-annotations-and-comptime.html"><small>Next</small>13. Annotations and compile-time code</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#121-files-and-packages">12.1 Files and packages</a></li>
+<li><a href="#122-imports">12.2 Imports</a></li>
+<li><a href="#123-the-manifest">12.3 The manifest</a></li>
+<li><a href="#124-dependencies-versions-and-resolution">12.4 Dependencies, versions and resolution</a></li>
+<li><a href="#125-kinds-of-output">12.5 Kinds of output</a></li>
+<li><a href="#126-workspaces">12.6 Workspaces</a></li>
+<li><a href="#127-features-and-conditional-compilation">12.7 Features and conditional compilation</a></li>
+<li><a href="#128-editions">12.8 Editions</a></li>
+<li><a href="#129-build-profiles">12.9 Build profiles</a></li>
+<li><a href="#1210-cross-compilation">12.10 Cross-compilation</a></li>
+<li><a href="#1211-foreign-dependencies">12.11 Foreign dependencies</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

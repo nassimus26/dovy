@@ -1,0 +1,26 @@
+{# The bottom of every demo page: dovy.cc's footer. #}
+      <p class="demo-time">Made by Dovy in {{ time.nowMillis() - started }} ms of page time, on the shared hosting plan PHP runs on.</p>
+    </div>
+  </section>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="/img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/dovy-vs-php.html">Dovy instead of PHP</a>
+      <a href="/docs/26-scripting-and-hosting.html">Scripting and hosting</a>
+      <a href="/docs/27-moving-from-php.html">Moving from PHP</a>
+      <a href="/community/">Community</a>
+      <a href="/faq.html">FAQ</a>
+      <a href="https://github.com/nassimus26/dovy/tree/main/hosting/serve/demo">This demo's source</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="/common.js?v=20261218ex" defer></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+palette: 13x9x3 40405 876
+  written and read back: true
+interlaced: 13x9x3 40960 829
+  written and read back: true
+rgba: 13x9x4 52894 1133
+  written and read back: true
+16-bit gray: 13x9x1 13154 302
+  written and read back: true
+1-bit: 13x9x1 13260 158
+  written and read back: true
+jpeg 4:2:0: 13x9x3, within 2 of libjpeg: true
+jpeg 4:2:2 restarts: 13x9x3, within 2 of libjpeg: true
+jpeg gray: 13x9x1, within 2 of libjpeg: true
+image: not a PNG or JPEG file
+image: the chunk `IDAT` is cut short
+[76, 0, 0, 0, 0, 0, 0, 10]
+255
+[0, 0, 0, 0, 0, 90]
+255
+[0, 0, 200, 200]
+[0, 50, 150, 200]
+[0, 200]
+[100]
+[2, 4, 3]
+[3, 2, 4]
+true
+true
+[0, 128, 255]

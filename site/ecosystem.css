@@ -4,7 +4,7 @@
 .p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name { --p: #0088c8; --p2: #00b8f0; }
 :root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #468cd3; --p2: #00a8f0; }
 
-.p-name { font-weight: 800; letter-spacing: -.01em; color: var(--p); }
+.p-name { font-weight: 800; letter-spacing: -.01em; color: #0dabbd; }
 .p-grad { background: linear-gradient(90deg, var(--p), var(--p2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 /* Hero chips on the home page */
@@ -69,7 +69,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 @media (max-width: 900px) { .product-head { grid-template-columns: 1fr; gap: 20px; } }
 .product .kicker { display: inline-flex; align-items: center; gap: 10px; font-size: .78rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--p); }
 .product .kicker::before { content: ""; width: 26px; height: 3px; border-radius: 3px; background: var(--p); }
-.product h2 { font-size: clamp(2rem, 4vw, 3rem); margin: .25em 0 .2em; }
+.product h2, .product h1.as-h2 { font-size: clamp(2rem, 4vw, 3rem); margin: .25em 0 .2em; }
 .product .tagline { font-size: clamp(1.15rem, 2vw, 1.4rem); font-weight: 600; margin: 0 0 .6em; color: var(--ink); }
 .product .pitch { color: var(--ink-2); font-size: 1.05rem; margin: 0; max-width: 680px; }
 
@@ -120,12 +120,12 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .stack { display: grid; gap: 10px; margin-top: 10px; }
 .stack-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
 .stack-row > div { border-radius: 12px; padding: 14px; text-align: center; font-weight: 700; }
-.stack-row.products > div { color: #fff; background: linear-gradient(135deg, var(--p), var(--p2)); }
+.stack-row.products > div { color: #d6d8de; background: linear-gradient(135deg, var(--p), var(--p2)); }
 .stack-row.base > div { background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-weight: 600; font-size: .92rem; }
 .stack-row .span3 { grid-column: span 3; }
 .stack-row .span2 { grid-column: span 2; }
 .stack-row .span5 { grid-column: span 5; }
-.stack-row.lang > div { background: var(--navy); color: #fff; }
+.stack-row.lang > div { background: var(--navy); color: #d6d8de; }
 :root:not([data-theme="light"]) .stack-row.lang > div { background: linear-gradient(90deg, #00b8f0, #0088c8); color: #04122e; }
 .stack-row small { display: block; font-weight: 500; opacity: .85; font-size: .78rem; margin-top: 2px; }
 @media (max-width: 700px) {
@@ -135,7 +135,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 
 /* Coloured names: products in the roadmap row, and each library its own colour. */
 .ph-poc .poc-title { font-size: 1.02rem; margin-right: 4px; white-space: nowrap; }
-.lib-name { color: var(--p); font-weight: 700; }
+.lib-name { color: #31947f; font-weight: 700; }
 .hero .poc-chips { gap: 6px; font-size: .84rem; }
 .hero .poc-chip { padding: 3px 9px; }
 .links a.p-name, :root:not([data-theme="light"]) .links a.p-name { color: var(--p); }
@@ -173,3 +173,21 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .cache-chart .cc-fill { fill: var(--cyan); }
 .cache-chart .cc-bar:hover .cc-fill { fill: var(--cyan-deep); }
 .cache-chart .cc-redis { stroke: var(--ink-2); stroke-dasharray: 4 3; stroke-width: 1.5; }
+
+/* A product's page: its documentation, guide by guide. */
+.product-guides h3 { margin: 28px 0 12px; font-size: 1rem; text-transform: uppercase; letter-spacing: .12em; color: var(--ink-2); }
+.product-guides a.card { display: flex; flex-direction: column; gap: 6px; text-decoration: none; color: inherit; }
+.product-guides a.card strong { color: var(--ink); }
+.product-guides a.card span { color: var(--ink-2); font-size: .95rem; }
+.product-guides a.card:hover { border-color: var(--cyan); }
+
+/* The showcase band of the home page has a style of its own: the cards use
+   --poc and --poc2 only, so changing them changes nothing else on the site
+   (links, buttons and the ecosystem page keep their colours). */
+.poc-band { --poc: #00abc9; --poc2: #005697; }
+:root:not([data-theme="light"]) .poc-band { --poc: #00abc9; --poc2: #005697; }
+.poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui),
+:root:not([data-theme="light"]) .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui) { --p: var(--poc); --p2: var(--poc2); }
+/* Home cards only: the percentage bars run the other way (--poc2 to --poc). */
+.poc-band .poc-meter .track i { background: linear-gradient(90deg, var(--p2), var(--p)); }
+.poc-band a.poc-tile, .poc-band a.poc-tile:visited { color: var(--ink); }

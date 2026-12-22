@@ -1,0 +1,8 @@
+rows 192x64x192: true
+columns 6x512x1024: true
+filled 1024x8x640: true
+stacks [32, 64, 64]: true
+bias: true
+Int [200, 210]: true
+f64: true
+gelu 120000: true

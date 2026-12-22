@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>5. Traits and inheritance · Dovy specification</title>
+<meta name="description" content="In many object-oriented languages, extends and implements do several jobs at once. Dovy gives each job one tool.">
+<link rel="canonical" href="https://dovy.cc/spec/05-traits-and-inheritance.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/05-traits-and-inheritance.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 5. Traits and inheritance">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="5. Traits and inheritance · Dovy specification">
+<meta property="og:description" content="In many object-oriented languages, extends and implements do several jobs at once. Dovy gives each job one tool.">
+<meta property="og:url" content="https://dovy.cc/spec/05-traits-and-inheritance.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "5. Traits and inheritance",
+  "description": "In many object-oriented languages, extends and implements do several jobs at once. Dovy gives each job one tool.",
+  "url": "https://dovy.cc/spec/05-traits-and-inheritance.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "5. Traits and inheritance", "item": "https://dovy.cc/spec/05-traits-and-inheritance.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html" aria-current="page">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>5. Traits and inheritance</h1>
+<p class="hero-lead">In many object-oriented languages, <code>extends</code> and <code>implements</code> do several jobs at once. Dovy gives each job one tool.</p>
+</header>
+<h2 id="51-the-model-in-one-table">5.1 The model in one table</h2>
+<div class="table"><table>
+<tr><th>Need</th><th>Tool</th><th>Usable by</th></tr>
+<tr><td>An abstract type: a contract, shared behaviour, and optionally shared state</td><td><code>trait</code></td><td>values, classes, enums</td></tr>
+<tr><td>A closed set of alternatives</td><td><code>enum</code></td><td></td></tr>
+<tr><td>Reuse another object's implementation</td><td>Delegation with <code>by</code></td><td>values, classes</td></tr>
+<tr><td>Specialize a concrete class</td><td><code>open class</code></td><td>classes</td></tr>
+<tr><td>Build a type out of several parts</td><td>Many traits, and delegation to several parts</td><td>values, classes</td></tr>
+</table></div>
+<p><strong>A class has at most one superclass.</strong> There is no multiple inheritance of classes. Composing many classes is done with traits and with delegation to several parts, and <a href="#57-inheritance-and-composition">5.7</a> states the whole model and the reasons in one place.</p>
+<p><strong>Interfaces and abstract classes are one construct: <code>trait</code>.</strong> *(Locked, 2026-12-06)* There is no <code>interface</code> keyword and no <code>abstract</code> keyword. An interface with default methods and an abstract class differ only in whether they hold fields, and a Dovy trait may do either.</p>
+<p>Everything else in this chapter is <strong>Locked</strong> as well.</p>
+<h2 id="52-traits">5.2 Traits</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
+    get name: String                                  // required property
+    fun area(): f64                                   // required method: no body
+    fun describe() = "$name with area ${area()}"      // default method: has a body
+}
+
+value Circle(radius: f64) : Shape {
+    get name = "circle"
+    fun area() = PI * radius * radius
+}</code></pre></div>
+<p>A trait may contain:</p>
+<div class="table"><table>
+<tr><th>Member</th><th>Form</th><th>Implementing type</th></tr>
+<tr><td>Required method</td><td><code>fun area(): f64</code></td><td>Must provide it</td></tr>
+<tr><td>Default method</td><td><code>fun describe() = ...</code></td><td>May replace it with <code>override</code></td></tr>
+<tr><td>Required property</td><td><code>get name: String</code></td><td>Provides a field or a <code>get</code> of that name</td></tr>
+<tr><td>Default property</td><td><code>get label = name.upper()</code></td><td>May replace it</td></tr>
+<tr><td>Required static function</td><td><code>static fun parse(s: String): Self?</code></td><td>Must provide it</td></tr>
+<tr><td>Required static property</td><td><code>static get symbol: String</code></td><td>Provides a <code>static get</code> of that name</td></tr>
+<tr><td>Fields</td><td>In the trait's header</td><td>Inherits them; see below</td></tr>
+<tr><td>Constants</td><td><code>static const MAX: Int = 12</code>, <code>static lazy let</code></td><td>Shares the trait's one value</td></tr>
+<tr><td>Nested types</td><td>nested declarations</td><td>Names them <code>Trait.Name</code></td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p>Rules:</p>
+<ul>
+<li>A trait cannot be instantiated.</li>
+<li>A type lists the traits it implements after <code>:</code>, and may implement any number.</li>
+<li>A trait may extend other traits: <code>trait Sortable&lt;T&gt; : Eq, Ord</code>. Implementing it implements them too, so the type provides their required members as well; a bound or an <code>any</code> of the trait reaches every inherited member, and an <code>any</code> of a trait converts to an <code>any</code> of a trait it extends. A trait extends another at most once, and never itself.</li>
+<li>A required method that changes its receiver is declared <code>mut fun</code>. A value type implements it with a <code>mut fun</code>, so calling it needs a <code>var</code> or an <code>inout</code> parameter; a class implements it with a plain method. A member declared without <code>mut</code> cannot be implemented by a <code>mut fun</code>, since code holding the trait may call it on a <code>let</code>.</li>
+<li>A trait member that returns <code>any T</code> may be implemented by a method returning a concrete type that implements <code>T</code>: <code>fun iterator(): any Iterator&lt;T&gt;</code> is met by <code>fun iterator(): ListIterator&lt;T&gt;</code>, so code using the concrete type keeps the concrete result and pays no box.</li>
+<li>A trait may have type parameters: <code>trait Repository&lt;T, Id&gt;</code>.</li>
+<li>A member that must not be replaced is written as an extension function on the types that implement the trait, <code>fun T.id&lt;T: Shape&gt;() = name.lower()</code>, which is dispatched statically (<a href="03-bindings-and-functions.html#38-extension-functions">3.8</a>).</li>
+<li>A static function of a trait is called on a type: on the implementing type, <code>Celsius.parse(s)</code>; on a type parameter bound by the trait, <code>T.parse(s)</code>, which a generic function calls once per type it is expanded for; and on <code>Self</code> in the trait's own default members, <code>Self.parse(s)</code>, or by its bare name. It has no <code>self</code>, so it is never <code>mut</code>, and a value of the trait does not reach it: <code>x.parse(s)</code> on a <code>T</code> is refused, and a trait with a static function cannot be used with <code>any</code>. A static function with a body is a default, which an implementing type may replace with <code>override static fun</code>.</li>
+<li>A static property, <code>static get symbol: String</code>, is read like a static function is called, without parentheses: <code>Meters.symbol</code>, <code>T.symbol</code>, <code>Self.symbol</code> or <code>symbol</code> in the trait's own members. A type provides it with a <code>static get</code> of its own; one with a body is a default, replaced with <code>override static get</code>. On a type parameter, the names reflection reads (<code>T.name</code>, <code>T.kind</code>, <code>T.fields</code> and the others of <a href="13-annotations-and-comptime.html#135-reflection">13.5</a>) are reflection's, so a static property cannot take them.</li>
+<li>A type declared inside a trait (<code>pub enum Kind { Round, Angular }</code>) is namespaced by it as by a type (4.6): the trait's own members and the types nested in it name it by its short name, <code>Kind</code>; everywhere else, the types implementing the trait included, it is <code>Shape.Kind</code>, in types, constructor calls, variants and patterns. Without <code>pub</code> it is private to the trait, so a type that a required member's signature names is usually <code>pub</code>. It does not see the trait's type parameters or <code>Self</code>.</li>
+<li>A trait's <code>static const</code> and <code>static lazy let</code> are values of the trait itself, the same whatever implements it, so their type cannot name the trait's type parameters or <code>Self</code>. As in a type (4.5), the trait's own members name them by their short name and code elsewhere through the trait, <code>Shape.MAX_SIDES</code>; one without <code>pub</code> or <code>internal</code> is private to the trait. A trait extending it reads its visible ones by their short name too. An implementing type does not inherit them: <code>Square.MAX_SIDES</code> is not a member. They are computed once and never assigned, and there is no <code>static var</code> or <code>static let</code>.</li>
+<li>Status: implemented: required members, defaults, properties, <code>mut fun</code>s, traits extending traits, type parameters, static functions (<code>run/trait_static_functions.dovy</code>, <code>errors/trait_static_functions.dovy</code>), static properties (<code>run/trait_static_properties.dovy</code>, <code>errors/trait_static_properties.dovy</code>), constants (<code>run/trait_constants.dovy</code>, <code>errors/trait_constants.dovy</code>) and nested types (<code>run/trait_nested_types.dovy</code>, <code>errors/trait_nested_types.dovy</code>). Not yet: traits with fields (5.3).</li>
+</ul>
+</details>
+<h2 id="53-traits-with-state">5.3 Traits with state</h2>
+<p>A trait may declare fields in a header, exactly like a class. This is what other languages call an abstract class.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Entity(id: Int, var version: Int = 0) {
+    fun table(): String                               // required
+
+    mut fun touch() {
+        version += 1
+    }
+
+    init {
+        require(id &gt; 0, "invalid id")
+    }
+}
+
+class Customer(id: Int, var name: String) : Entity(id), Auditable {
+    fun table() = "customers"
+}
+
+value Sku(id: Int, code: String) : Entity(id) {
+    fun table() = "skus"
+}</code></pre></div>
+<ul>
+<li>The implementing type passes the trait's header arguments after the trait name.</li>
+<li>The trait's fields become part of the implementing type's own layout, placed first. Access is as fast as for the type's own fields.</li>
+<li>Values may implement a trait with state. This is something an abstract class cannot offer to a record in most languages.</li>
+<li>A trait with state may have <code>init</code> blocks. Its fields are private to the trait unless marked <code>protected</code> or <code>pub</code> (<a href="06-visibility.html#62-rules">chapter 6</a>).</li>
+<li>A trait method that changes the trait's fields is a <code>mut fun</code>. On a value it needs a <code>var</code>, like any <code>mut fun</code>: <code>var s = Sku(1, "A"); s.touch()</code>. On a class it is an ordinary method.</li>
+</ul>
+<p><strong>One line of state.</strong> A type may implement many traits, but may inherit fields from only one parent: either one trait with state or, for a class, one superclass. That parent may itself have a single parent with state, forming a line. This keeps field offsets fixed and removes the diamond problem.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class A : Entity(1), Auditable, Ord                // fine: one parent with state
+class B : Entity(1), Timestamped(now())            // error if both Entity and Timestamped have fields</code></pre></div>
+<h3 id="traits-from-lambdas">Traits from lambdas</h3>
+<p>A trait with exactly one required method and no state can be implemented by a lambda wherever that trait is the expected type:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Comparator&lt;T&gt; {
+    fun compare(a: T, b: T): Int
+}
+
+let byName: any Comparator&lt;User&gt; = { a, b -&gt; a.name.compare(b.name) }
+users.sortedWith(byName)</code></pre></div>
+<p>The lambda becomes a small hidden type that implements the trait, so callers that take the trait accept both lambdas and full implementations.</p>
+<h2 id="54-implementing-and-overriding">5.4 Implementing and overriding</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Greeter {
+    fun name(): String
+    fun greet() = "Hello, ${name()}"
+}
+
+class Pirate : Greeter {
+    fun name() = "Anne"                           // implementing: no keyword
+    override fun greet() = "Ahoy, ${name()}"      // replacing a default: `override`
+}</code></pre></div>
+<ul>
+<li>Providing a required member needs no keyword.</li>
+<li>Replacing an existing implementation requires <code>override</code>. That covers a trait default, a delegated method and a superclass method. A reader can see every place where inherited behaviour is changed.</li>
+<li><code>super.greet()</code> calls the implementation being replaced.</li>
+</ul>
+<h3 id="when-two-parents-supply-the-same-member">When two parents supply the same member</h3>
+<p>A type can receive an implementation of a member from several places: a superclass, the defaults of its traits, and its delegates (5.5). The rules are the same for every combination, and none of them depends on the order in which parents are listed:</p>
+<ol>
+<li><strong>A requirement never conflicts.</strong> A required member with no body is satisfied by any one implementation that reaches the type, from any parent.</li>
+<li><strong>A more specific implementation wins.</strong> If trait <code>B</code> extends trait <code>A</code> and overrides <code>A</code>'s default, a type that has both gets <code>B</code>'s. The same holds for a superclass method that overrides a trait default.</li>
+<li><strong>Otherwise, two implementations are a conflict, and the type must override the member.</strong> The compiler names both sources. Inside the override, <code>super&lt;Greeter&gt;.greet()</code> calls one trait's default, <code>super.greet()</code> calls the superclass, and a delegate is called through its field.</li>
+<li><strong>Two members with the same name and different signatures</strong> cannot both be implemented, because one name means one function (<a href="03-bindings-and-functions.html#35-overloading">3.5</a>). The type implements one trait itself and offers the other through a small adapter: <code>fun asPlayer(): any Player = PlayerView(self)</code>.</li>
+</ol>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Swimmer {
+    fun move() = "swims"
+}
+
+trait Walker {
+    fun move() = "walks"
+}
+
+class Duck : Swimmer, Walker {
+    override fun move() = "${super&lt;Walker&gt;.move()}, then ${super&lt;Swimmer&gt;.move()}"   // required: both supply move()
+}</code></pre></div>
+<h2 id="55-delegation">5.5 Delegation</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Repo {
+    fun find(id: Int): User?
+    fun save(user: User)
+    fun count(): Int
+}
+
+class CachedRepo(inner: any Repo, cache: Cache) : Repo by inner {
+    override fun find(id: Int) = cache.get(id) ?? inner.find(id)
+}</code></pre></div>
+<p><code>Repo by inner</code> implements <code>Repo</code> by forwarding every member to <code>inner</code>, except those overridden. It covers most uses of "extend a class to reuse its code" with no coupling to a base class, and works for values as well as classes.</p>
+<p>A type may delegate several traits, each to its own part, which is how one type is composed out of many classes:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Drivable {
+    fun start()
+    fun speed(): f64
+    fun status() = "moving at ${speed()} km/h"
+}
+
+trait Playable {
+    fun play(station: String)
+    fun status() = "radio on"
+}
+
+class Engine(var rpm: Int = 0) : Drivable {
+    fun start() { rpm = 800 }
+    fun speed() = f64(rpm) / 40.0
+}
+
+class Radio(var station: String = "") : Playable {
+    fun play(station: String) { self.station = station }
+}
+
+pub class Car(engine: Engine, radio: Radio) : Drivable by engine, Playable by radio {
+    override fun status() = "${engine.status()}, ${radio.status()}"     // both parts supply status()
+}
+
+let car = Car(Engine(), Radio())
+car.start()                     // forwarded to the engine
+car.play("Jazz FM")             // forwarded to the radio
+print(car.status())             // moving at 20 km/h, radio on</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p>Rules:</p>
+<ul>
+<li><strong>What may be delegated.</strong> <code>T by x</code> requires <code>T</code> to be a trait and <code>x</code> to be a header field of the type, not <code>var</code>, whose type implements <code>T</code>. A class is never delegated as such: delegation forwards a trait, so the parts are always reached through a contract. The field may have a concrete type, <code>engine: Engine</code>, and then forwarding calls are direct and inlined; or a trait type, <code>inner: any Repo</code>, and then they go through the part's method table.</li>
+<li><strong>What is forwarded.</strong> Every member of <code>T</code>, and of the traits <code>T</code> extends, that the type does not implement itself. Members of the part that are not in <code>T</code> are not forwarded: <code>Car</code> gets <code>start()</code>, not <code>Engine.rpm</code>.</li>
+<li><strong>Overriding.</strong> An <code>override</code> in the type replaces a forwarded member. The part is still reached through its field, <code>engine.status()</code>, so the override can add to the part's behaviour rather than replace it.</li>
+<li><strong>Conflicts.</strong> When two parts, or a part and a trait default or a superclass, supply the same member, the type must override it (rule 3 of 5.4). There is no implicit winner.</li>
+<li><strong>Delegation is not inheritance.</strong> A part keeps its own <code>self</code>. When <code>Engine.status()</code> calls <code>speed()</code>, it calls the engine's <code>speed()</code>, never an override written in <code>Car</code>. This is what keeps a part's behaviour the same wherever it is used, and it is the difference from a superclass, whose <code>open</code> methods can be overridden from below.</li>
+<li><strong>Visibility.</strong> Forwarded members are the members of <code>T</code>, so they have the visibility <code>T</code>'s members have in the type (chapter 6). The field holding the part keeps its own visibility, private by default: callers of <code>Car</code> can call <code>car.start()</code> but cannot reach <code>car.engine</code> unless it is marked.</li>
+<li><strong>State and layout.</strong> Each part keeps its own fields. A class part is a reference; a value part is stored inline in the type. Since parts are separate, any number of them may have state, which the one line of inherited state (5.3) does not allow.</li>
+<li><strong>Subtyping.</strong> <code>Car</code> is a subtype of <code>Drivable</code> and <code>Playable</code>, not of <code>Engine</code> or <code>Radio</code>.</li>
+<li>Status: implemented: forwarding to a part of a concrete type, of an <code>any</code> type or of a value type, the traits the delegated trait extends, properties, generic traits, <code>override</code>, and the conflict between two parts (<code>run/delegation.dovy</code>, <code>errors/delegation.dovy</code>). A field of a value is never <code>var</code>, so any field of a value may hold a part. Not yet: forwarding a member with type parameters of its own, or with an <code>inout</code>, <code>lazy</code>, variadic or default parameter; a part whose type does not implement the trait is reported at the type's name as the member the part lacks.</li>
+</ul>
+</details>
+<h2 id="56-class-inheritance">5.6 Class inheritance</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Account(id: Int, var balance: Money) {
+    open fun fee(): Money = Money(0)
+
+    pub fun withdraw(amount: Money) {            // final: cannot be overridden
+        balance -= amount + fee()
+    }
+}
+
+class PremiumAccount(id: Int, balance: Money, limit: Money) : Account(id, balance) {
+    override fun fee() = Money(0)
+}
+
+class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
+    override fun fee() = Money(1)
+}</code></pre></div>
+<ul>
+<li><strong>Single inheritance.</strong> A class has at most one superclass, and any number of traits.</li>
+<li><strong>Closed by default.</strong> A class can be extended only if it is <code>open</code>. A method or property of a class can be overridden only if it is <code>open</code>. Everything else is final, which lets the compiler call it directly and inline it.</li>
+<li><strong>A class is always concrete.</strong> A type that leaves members unimplemented is a trait.</li>
+<li><strong>Values and enums cannot be extended.</strong> A value's size must be known to store it inline.</li>
+<li><strong>A subclass of a <code>shared class</code> is shared.</strong></li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Construction.</strong> The superclass's constructor runs first, with the arguments in the header, <code>: Account(id, balance)</code>. A header parameter named like an inherited field passes the value on; it cannot be <code>var</code> again.</li>
+<li><strong>Overriding.</strong> <code>override</code> must name an <code>open</code> member with the same signature, and keeps its visibility. Replacing a member without <code>override</code> is an error. In an <code>open</code> class an override stays open below. A method with type parameters of its own cannot be <code>open</code>. <code>super.fee()</code> calls the superclass's version directly; <code>super&lt;Polite&gt;.greet()</code> picks a trait's default when two parents supply one. <code>protected</code> members are visible in every descendant.</li>
+<li><strong>Dispatch.</strong> A call to an <code>open</code> method that something below overrides goes through the class's method table; every other call is direct. A subclass converts to its superclass implicitly, and an open class keeps its overrides when used as <code>any Trait</code>.</li>
+<li><strong>Closing.</strong> A <code>Closeable</code> line closes once: <code>close()</code> overridden below runs once even when it calls <code>super.close()</code>.</li>
+<li>Status: implemented: open classes and members, inherited fields, parent construction, overrides, <code>super</code> and <code>super&lt;T&gt;</code> calls, virtual dispatch, upcasts and closing along a line. The subclass's field initializers and <code>init</code> blocks read an inherited field that is not private by its name, and change it when it is a <code>var</code>; a header parameter of the same name wins (<code>run/inherited_fields.dovy</code>). <code>show()</code>, and so <code>print</code> and string templates, name the instance's own class: the generated <code>show()</code> of an open class is open, and each subclass's, generated or written, replaces it (<code>run/dynamic_show.dovy</code>).</li>
+</ul>
+</details>
+<h2 id="57-inheritance-and-composition">5.7 Inheritance and composition</h2>
+<p>This section is normative and states the whole model in one place.</p>
+<div class="table"><table>
+<tr><th>A type may have</th><th>How many</th><th>State</th></tr>
+<tr><td>A superclass (<code>open class</code>)</td><td>At most one, and only a class may have one</td><td>Yes</td></tr>
+<tr><td>Traits without state</td><td>Any number</td><td>No</td></tr>
+<tr><td>A trait with state</td><td>At most one, and not together with a superclass (one line of state, 5.3)</td><td>Yes</td></tr>
+<tr><td>Delegated parts (<code>T by field</code>)</td><td>Any number</td><td>Yes, each part its own</td></tr>
+</table></div>
+<p><strong>There is no multiple inheritance of classes.</strong> <code>class C : A(), B()</code> with two classes is a compile error, whose message points to traits and delegation.</p>
+<p>Why one superclass, and not several:</p>
+<ul>
+<li><strong>No ambiguity to resolve.</strong> With two superclasses that share an ancestor, a call may reach the same method along two paths, and the ancestor's fields may exist once or twice. Languages that allow it need a linearization rule to decide which method runs, and the answer changes when a base class adds a method far away. Dovy's conflict rule (5.4) has no order: two implementations of one member are always a compile error until the type says which one it wants.</li>
+<li><strong>Fixed layout, fast code.</strong> With one line of state, every field sits at an offset known at compile time, in the type and in all its subtypes, so a field read is one load and a non-<code>open</code> call is direct. Several state-carrying bases would need adjusted pointers or a lookup on every access.</li>
+<li><strong>Less fragility.</strong> A subclass depends on how its superclass calls its own methods. Each extra superclass multiplies those hidden dependencies. Parts reached by delegation keep their own <code>self</code>, so changing one part cannot change how another behaves.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p>What multiple superclasses are usually wanted for, and the Dovy form:</p>
+<div class="table"><table>
+<tr><th>Need</th><th>Dovy</th></tr>
+<tr><td>Shared behaviour from several sources, as with mixins</td><td>Several traits with default methods and properties (5.2)</td></tr>
+<tr><td>Reuse of several existing classes, each with its own state</td><td>Delegation to several parts (5.5): <code>class Car(engine: Engine, radio: Radio) : Drivable by engine, Playable by radio</code></td></tr>
+<tr><td>One reusable base with fields, specialized</td><td>One <code>open class</code>, or one trait with state</td></tr>
+<tr><td>Shared fields declared once for unrelated types</td><td>One trait with state; if a second set is needed, a part holding it</td></tr>
+</table></div>
+<p>Delegation gives the composition of many classes that several superclasses promise, with each part's state and behaviour intact, every conflict resolved explicitly, and no change in cost: a forwarded call to a part of a concrete type compiles to a direct call.</p>
+</details>
+<h2 id="58-closed-hierarchies">5.8 Closed hierarchies</h2>
+<p>A set of alternatives known in advance is an <code>enum</code>, not a class hierarchy. <code>match</code> then checks that every case is handled.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Payment {
+    Card(number: String, expiry: YearMonth)
+    Transfer(iban: String)
+    Cash
+}</code></pre></div>
+<p>An enum variant may wrap an existing type when the alternatives are large or defined elsewhere: <code>enum Shape { Round(Circle), Boxy(Rect) }</code>.</p>
+<h2 id="59-using-a-trait-as-a-type-any">5.9 Using a trait as a type: <code>any</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun render(shapes: List&lt;any Shape&gt;) { ... }           // any mix of shapes; dynamic dispatch
+fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concrete type; static dispatch</code></pre></div>
+<ul>
+<li>As a bound on a type parameter, a trait costs nothing at run time.</li>
+<li>As a type, written <code>any Shape</code>, it accepts any implementing type and dispatches through a method table. A value stored as <code>any Shape</code> is boxed. The bare trait name is never a type, so the cost is always visible (<a href="02-types.html#214-traits">2.14</a>).</li>
+<li><code>x is Circle</code> narrows, <code>x as Circle</code> fails on mismatch, <code>x as? Circle</code> gives null.</li>
+<li>An <code>any</code> is read-only: its <code>mut</code> members cannot be called through it. Copies of an <code>any</code> share one box, so changing a value inside it would change every copy, which value semantics forbids. Code that changes a value through a trait takes a type parameter, <code>fun fill&lt;L: MutableIndexed&lt;Int&gt;&gt;(xs: inout L)</code>, which is also faster. The cursor a <code>for</code> loop makes for itself is the one exception, since nothing else holds it.</li>
+</ul>
+<h2 id="510-cost">5.10 Cost</h2>
+<p>A call to an overridable method goes through the type's method table. A Dovy program is compiled as a whole into one binary, so a release build knows every implementation that exists and turns the call into a direct one whenever there is only one candidate. A virtual machine needs a JIT and a run-time guard to do the same.</p>
+<h2 id="511-migration-mapping">5.11 Migration mapping</h2>
+<div class="table"><table>
+<tr><th>Source</th><th>Dovy</th></tr>
+<tr><td>Java <code>interface</code>, PHP <code>interface</code>, Python <code>Protocol</code> or <code>ABC</code> without fields</td><td><code>trait</code></td></tr>
+<tr><td>Java <code>abstract class</code>, PHP <code>abstract class</code>, Python <code>ABC</code> with fields</td><td><code>trait</code> with state</td></tr>
+<tr><td>Java <code>class A extends B</code> where <code>B</code> is concrete</td><td><code>open class B</code>, <code>class A : B(...)</code></td></tr>
+<tr><td>Java <code>final</code> method or class</td><td>The default; nothing to write</td></tr>
+<tr><td>Java <code>sealed interface</code> with records, Kotlin <code>sealed class</code></td><td><code>enum</code></td></tr>
+<tr><td>Python mixin with no state, PHP <code>trait</code> without properties</td><td><code>trait</code></td></tr>
+<tr><td>PHP <code>trait</code> with properties</td><td><code>trait</code> with state where the one-line rule allows it, delegation otherwise</td></tr>
+<tr><td>Python multiple inheritance with state</td><td>Delegation to one part per base class when the bases do not override each other; otherwise <code>compat.py</code> objects with Python's method resolution order</td></tr>
+</table></div>
+<p>The compiler lints an <code>open class</code> that has no fields and is never instantiated, and suggests a trait.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="04-type-members.html"><small>Previous</small>4. Type members</a><a class="next" href="06-visibility.html"><small>Next</small>6. Visibility</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#51-the-model-in-one-table">5.1 The model in one table</a></li>
+<li><a href="#52-traits">5.2 Traits</a></li>
+<li><a href="#53-traits-with-state">5.3 Traits with state</a></li>
+<li><a href="#54-implementing-and-overriding">5.4 Implementing and overriding</a></li>
+<li><a href="#55-delegation">5.5 Delegation</a></li>
+<li><a href="#56-class-inheritance">5.6 Class inheritance</a></li>
+<li><a href="#57-inheritance-and-composition">5.7 Inheritance and composition</a></li>
+<li><a href="#58-closed-hierarchies">5.8 Closed hierarchies</a></li>
+<li><a href="#59-using-a-trait-as-a-type-any">5.9 Using a trait as a type: any</a></li>
+<li><a href="#510-cost">5.10 Cost</a></li>
+<li><a href="#511-migration-mapping">5.11 Migration mapping</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

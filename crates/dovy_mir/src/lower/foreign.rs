@@ -732,13 +732,24 @@ impl FnLower<'_, '_> {
             "offset" => {
                 let elem = self.l.tys.adt_of(self.local_tys[self.body.params[0].0 as usize]).map(|(_, a)| a[0]);
                 let size = elem.and_then(|t| self.l.mty(t)).map_or(1, |m| self.l.program.size_of(m)) as i64;
+                // Unchecked, as everything about a raw pointer is: an
+                // address computed in place, which optimized code folds
+                // into the loads and stores that use it. A count may be
+                // negative.
                 let count = Operand::Copy(param(self, 0));
-                let site = self.l.program.add_data(Vec::new());
-                let num = Num::Int { bits: 64, signed: true };
-                let scale = self.int(size, MTy::I64);
-                let bytes = self.compute(MTy::I64, Rvalue::Bin(BinOp::Mul, num, count, scale, site));
-                let unsigned = Num::Int { bits: 64, signed: false };
-                Val::Op(self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Add, unsigned, ptr, bytes, site)))
+                let bytes = if size == 1 {
+                    count
+                } else {
+                    let site = self.l.program.add_data(Vec::new());
+                    let num = Num::Int { bits: 64, signed: true };
+                    let scale = self.int(size, MTy::I64);
+                    self.compute(MTy::I64, Rvalue::Bin(BinOp::MulWrap, num, count, scale, site))
+                };
+                Val::Op(self.compute(MTy::Ptr, Rvalue::Offset(ptr, bytes, 1)))
+            }
+            "prefetch" => {
+                self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Prefetch), args: vec![ptr] });
+                Val::None
             }
             other => panic!("no intrinsic `{other}` on `Ptr`"),
         };

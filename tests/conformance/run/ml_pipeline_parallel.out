@@ -1,0 +1,5 @@
+same as the whole model: true
+learns: true
+the step with the lost node was taken again: true
+stages moved to their copies after the loss: 1
+the stages' parameters equal the whole model's: true

@@ -1,0 +1,2106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Java libraries, `[lib] type = "java"` (chapter 15.5), as
+// crates/dovy_cli/src/java.rs makes them: the C library of 15.2, whose
+// exports are generated wrappers taking and giving one buffer (the format
+// of `std/javalib`), and a jar of generated Java classes that call them
+// through the Foreign Function and Memory API, with the native library
+// inside, and its `pom.xml`. The glue and the Java sources are the same,
+// byte for byte, as `dovy`'s.
+
+import fs
+import os
+import syntax.{parse, Tree, Kind}
+
+// A type as an exported signature writes it (`Ty` of java.rs).
+const J_PRIM: Int = 0
+const J_STR: Int = 1
+const J_BYTES: Int = 2
+const J_NULLABLE: Int = 3
+const J_LIST: Int = 4
+const J_MAP: Int = 5
+const J_VALUE: Int = 6
+const J_UNIT: Int = 7
+const J_ENUM: Int = 8
+const J_CLASS: Int = 9
+// A list of numbers as Java's primitive array, in the array form of a
+// function (`Ty::Array` of java.rs); `name` is the number.
+const J_ARRAY: Int = 10
+// A function Java passes as a callback, as a parameter only (`Ty::Fn` of
+// java.rs): `args` its parameters then its result, `name` its interface.
+const J_FN: Int = 11
+// `Bytes` as Java's `ByteBuffer`, in the buffer form of a function
+// (`Ty::Buffer` of java.rs): a direct buffer is read in place.
+const J_BUFFER: Int = 12
+
+// What a wire function is to Java (`Kind` of java.rs): a function of the
+// library's class, the constructor, a method (the object first) or a
+// static function of an exported class, or the function that forgets the
+// handle of one of its objects.
+const K_STATIC: Int = 0
+const K_CONSTRUCTOR: Int = 1
+const K_METHOD: Int = 2
+const K_STATIC_OF: Int = 3
+const K_DROP: Int = 4
+
+const J_PRIMS: List<String> = ["Int", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8", "f64", "f32", "Bool", "Char", "c.Int"]
+
+internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
+    // The Dovy type.
+    pub fun dovy(): String {
+        if kind == J_PRIM or kind == J_VALUE or kind == J_ENUM or kind == J_CLASS {
+            return name
+        }
+        if kind == J_STR {
+            return "String"
+        }
+        if kind == J_BYTES or kind == J_BUFFER {
+            return "Bytes"
+        }
+        if kind == J_NULLABLE {
+            return "${args[0].dovy()}?"
+        }
+        if kind == J_LIST {
+            return "List<${args[0].dovy()}>"
+        }
+        if kind == J_ARRAY {
+            return "List<$name>"
+        }
+        if kind == J_MAP {
+            return "Map<${args[0].dovy()}, ${args[1].dovy()}>"
+        }
+        if kind == J_FN {
+            return "(${jJoined(fnArgs(), { t -> t.dovy() }, ", ")}) -> ${fnRet().dovy()}"
+        }
+        return "Unit"
+    }
+
+    // The name of the helpers that read and write it.
+    pub fun mangle(): String {
+        if kind == J_PRIM {
+            return name.replace(".", "_")
+        }
+        if kind == J_STR {
+            return "String"
+        }
+        if kind == J_BYTES or kind == J_BUFFER {
+            return "Bytes"
+        }
+        if kind == J_NULLABLE {
+            return "N${args[0].mangle()}"
+        }
+        if kind == J_LIST {
+            return "L${args[0].mangle()}"
+        }
+        if kind == J_MAP {
+            return "M${args[0].mangle()}_${args[1].mangle()}"
+        }
+        if kind == J_VALUE {
+            return "V$name"
+        }
+        if kind == J_ENUM {
+            return "E$name"
+        }
+        if kind == J_CLASS {
+            return "C$name"
+        }
+        if kind == J_ARRAY {
+            return "A$name"
+        }
+        if kind == J_FN {
+            return "F${args.count - 1}_${jJoined(fnArgs(), { t -> t.mangle() }, "_")}_R${fnRet().mangle()}"
+        }
+        return "Unit"
+    }
+
+    // The `Reader` and `Writer` method of a number, `Bool`, `Char`,
+    // `String` or `Bytes`, or empty.
+    pub fun method(): String {
+        if kind == J_STR {
+            return "String"
+        }
+        if kind == J_BYTES {
+            return "Bytes"
+        }
+        if kind != J_PRIM {
+            return ""
+        }
+        return match name {
+            "Int" -> "Int"
+            "c.Int" -> "I32"
+            "i64" -> "I64"
+            "u64" -> "U64"
+            "i32" -> "I32"
+            "u32" -> "U32"
+            "i16" -> "I16"
+            "u16" -> "U16"
+            "i8" -> "I8"
+            "u8" -> "U8"
+            "f64" -> "F64"
+            "f32" -> "F32"
+            "Bool" -> "Bool"
+            else -> "Char"
+        }
+    }
+
+    // The Java type; `boxed` where a reference is needed.
+    pub fun java(boxed: Bool): String {
+        if kind == J_PRIM {
+            let pair = match name {
+                "Int" -> ("long", "Long")
+                "i64" -> ("long", "Long")
+                "u64" -> ("long", "Long")
+                "u32" -> ("long", "Long")
+                "i32" -> ("int", "Integer")
+                "u16" -> ("int", "Integer")
+                "Char" -> ("int", "Integer")
+                "c.Int" -> ("int", "Integer")
+                "i16" -> ("short", "Short")
+                "u8" -> ("short", "Short")
+                "i8" -> ("byte", "Byte")
+                "f64" -> ("double", "Double")
+                "f32" -> ("float", "Float")
+                else -> ("boolean", "Boolean")
+            }
+            return if boxed then pair.1 else pair.0
+        }
+        if kind == J_STR {
+            return "String"
+        }
+        if kind == J_BYTES {
+            return "byte[]"
+        }
+        if kind == J_BUFFER {
+            return "java.nio.ByteBuffer"
+        }
+        if kind == J_NULLABLE {
+            return args[0].java(true)
+        }
+        if kind == J_LIST {
+            return "java.util.List<${args[0].java(true)}>"
+        }
+        if kind == J_MAP {
+            return "java.util.Map<${args[0].java(true)}, ${args[1].java(true)}>"
+        }
+        if kind == J_VALUE or kind == J_ENUM or kind == J_CLASS or kind == J_FN {
+            return name
+        }
+        if kind == J_ARRAY {
+            return "${JTy(J_PRIM, name).java(false)}[]"
+        }
+        return "void"
+    }
+
+    // The Kotlin type, with its nullability (`kotlin` of java.rs).
+    pub fun kotlin(): String {
+        if kind == J_PRIM {
+            let j = java(true)
+            return if j == "Integer" then "Int" else j
+        }
+        if kind == J_STR {
+            return "String"
+        }
+        if kind == J_BYTES {
+            return "ByteArray"
+        }
+        if kind == J_BUFFER {
+            return "java.nio.ByteBuffer"
+        }
+        if kind == J_NULLABLE {
+            return "${args[0].kotlin()}?"
+        }
+        if kind == J_LIST {
+            return "List<${args[0].kotlin()}>"
+        }
+        if kind == J_MAP {
+            return "Map<${args[0].kotlin()}, ${args[1].kotlin()}>"
+        }
+        if kind == J_VALUE or kind == J_ENUM or kind == J_CLASS {
+            return name
+        }
+        if kind == J_ARRAY {
+            return match JTy(J_PRIM, name).java(false) {
+                "long" -> "LongArray"
+                "int" -> "IntArray"
+                "short" -> "ShortArray"
+                "double" -> "DoubleArray"
+                else -> "FloatArray"
+            }
+        }
+        if kind == J_FN {
+            return "(${jJoined(fnArgs(), { t -> t.kotlin() }, ", ")}) -> ${fnRet().kotlin()}"
+        }
+        return "Unit"
+    }
+
+    pub fun isUnit(): Bool = kind == J_UNIT
+
+    // A callback's parameters, and its result.
+    pub fun fnArgs(): List<JTy> {
+        var out: List<JTy> = []
+        var i = 0
+        while i + 1 < args.count {
+            out.add(args[i])
+            i += 1
+        }
+        return out
+    }
+
+    pub fun fnRet(): JTy = args[args.count - 1]
+}
+
+// The types of `ts`, by `f`, joined by `sep`.
+fun jJoined(ts: List<JTy>, f: (JTy) -> String, sep: String): String {
+    var out: List<String> = []
+    for t in ts {
+        out.add(f(t))
+    }
+    return out.join(sep)
+}
+
+// A type written in a signature: `List<Int>`, `Span?`.
+fun jTyOf(tree: Tree, node: Int, values: List<String>, enums: List<String>, classes: List<String>): Result<JTy, String> {
+    let k = tree.kinds[node]
+    if k == Kind.NULLABLE_TYPE {
+        let inner = tree.firstNode(node)
+        if inner < 0 {
+            return Err("a nullable type without its type")
+        }
+        let t = jTyOf(tree, inner, values, enums, classes)?
+        if t.kind == J_NULLABLE {
+            return Err("`${tree.textOf(node)}` is nullable twice")
+        }
+        return Ok(JTy(J_NULLABLE, "", [t]))
+    }
+    if k == Kind.PATH_TYPE {
+        let path = tree.child(node, Kind.PATH)
+        let name = if path >= 0 then spaceWords(tree.textOf(path)).join("") else ""
+        var args: List<Int> = []
+        let targs = tree.child(node, Kind.TYPE_ARGS)
+        if targs >= 0 {
+            for t in tree.nodes(targs) {
+                args.add(t)
+            }
+        }
+        if args.count == 0 {
+            if name == "String" {
+                return Ok(JTy(J_STR))
+            }
+            if name == "Bytes" {
+                return Ok(JTy(J_BYTES))
+            }
+            if name == "Unit" {
+                return Ok(JTy(J_UNIT))
+            }
+            if J_PRIMS.contains(name) {
+                return Ok(JTy(J_PRIM, name))
+            }
+            if values.contains(name) {
+                return Ok(JTy(J_VALUE, name))
+            }
+            if enums.contains(name) {
+                return Ok(JTy(J_ENUM, name))
+            }
+            if classes.contains(name) {
+                return Ok(JTy(J_CLASS, name))
+            }
+        }
+        if name == "List" and args.count == 1 {
+            return Ok(JTy(J_LIST, "", [jTyOf(tree, args[0], values, enums, classes)?]))
+        }
+        if name == "Map" and args.count == 2 {
+            return Ok(JTy(J_MAP, "", [jTyOf(tree, args[0], values, enums, classes)?, jTyOf(tree, args[1], values, enums, classes)?]))
+        }
+        return Err("`${tree.textOf(node)}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values, exported enums and exported shared classes")
+    }
+    return Err("`${tree.textOf(node)}` does not cross to Java yet")
+}
+
+// An exported function: its Dovy name, its Java name, its parameters and
+// its result, with whether it is a `Result` (whose `Err` Java throws).
+internal class JFun(pub name: String, pub java: String) {
+    pub var params: List<(String, JTy)> = []
+    pub var ret: JTy = JTy(J_UNIT)
+    pub var result: Bool = false
+    // `K_STATIC` and the others, with the exported class it belongs to.
+    pub var kind: Int = K_STATIC
+    pub var owner: String = ""
+}
+
+// The type of a parameter: what `jTyOf` reads, or a function type, which
+// Java passes as a callback through the interface `iface` (`param_ty_of`).
+fun jParamTyOf(tree: Tree, node: Int, values: List<String>, enums: List<String>, classes: List<String>, iface: String): Result<JTy, String> {
+    if tree.kinds[node] != Kind.FUN_TYPE {
+        return jTyOf(tree, node, values, enums, classes)
+    }
+    var types: List<JTy> = []
+    for c in tree.nodes(node) {
+        if tree.kinds[c] == Kind.FUN_TYPE {
+            return Err("`${tree.textOf(node)}`: a callback does not take or give functions")
+        }
+        types.add(jTyOf(tree, c, values, enums, classes)?)
+    }
+    if types.count == 0 {
+        return Err("`${tree.textOf(node)}` has no result type")
+    }
+    var k = 0
+    while k + 1 < types.count {
+        if types[k].isUnit() {
+            return Err("`${tree.textOf(node)}`: a callback's parameter cannot be `Unit`")
+        }
+        k += 1
+    }
+    return Ok(JTy(J_FN, iface, types))
+}
+
+// `name` with its first letter in capitals (`capitalized`).
+fun jCapitalized(name: String): String {
+    if name.byteCount == 0 {
+        return ""
+    }
+    return name.__slice(0, 1).upper() + name.__slice(1, name.byteCount)
+}
+
+// The parameters and result of the function declaration `decl`, into `e`;
+// a callback parameter's interface is named `<prefix><Param>`.
+fun jSignatureOf(tree: Tree, decl: Int, e: JFun, at: String, names: List<String>, enumNames: List<String>, classNames: List<String>, prefix: String): Result<Unit, String> {
+    let list = tree.child(decl, Kind.PARAM_LIST)
+    if list >= 0 {
+        for p in tree.nodes(list) {
+            if tree.kinds[p] != Kind.PARAM {
+                continue
+            }
+            let t = typedNodeOf(tree, p) ?? return Err("${at}an exported function needs a written type for each parameter")
+            let ty = match jParamTyOf(tree, t.1, names, enumNames, classNames, "$prefix${jCapitalized(javaName(t.0))}") {
+                Ok(x) -> x
+                Err(m) -> return Err("$at$m")
+            }
+            e.params.add((t.0, ty))
+        }
+    }
+    let r = tree.child(decl, Kind.RET_TYPE)
+    let rt = if r >= 0 then tree.firstNode(r) else -1
+    if rt >= 0 {
+        let path = if tree.kinds[rt] == Kind.PATH_TYPE then tree.child(rt, Kind.PATH) else -1
+        if path >= 0 and tree.textOf(path) == "Result" {
+            let targs = tree.child(rt, Kind.TYPE_ARGS)
+            let ok = if targs >= 0 then tree.firstNode(targs) else -1
+            if ok < 0 {
+                return Err("${at}a `Result` without its type")
+            }
+            e.ret = match jTyOf(tree, ok, names, enumNames, classNames) {
+                Ok(x) -> x
+                Err(m) -> return Err("$at$m")
+            }
+            e.result = true
+        } else {
+            e.ret = match jTyOf(tree, rt, names, enumNames, classNames) {
+                Ok(x) -> x
+                Err(m) -> return Err("$at$m")
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// Whether the node at `n` holds the modifier token `kind`, directly or in
+// its modifiers.
+fun hasModifier(tree: Tree, n: Int, kind: Kind): Bool {
+    if tree.token(n, kind) >= 0 {
+        return true
+    }
+    let mods = tree.child(n, Kind.MODIFIERS)
+    return mods >= 0 and tree.token(mods, kind) >= 0
+}
+
+// An exported value: its name and its fields.
+internal class JValue(pub name: String) {
+    pub var fields: List<(String, JTy)> = []
+}
+
+// An exported enum without payloads: its name and its variants.
+internal class JEnum(pub name: String) {
+    pub var variants: List<String> = []
+}
+
+// The words Java reserves, which a name gets `_` after.
+const JAVA_KEYWORDS: List<String> = [
+    "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "default",
+    "do", "double", "else", "enum", "extends", "final", "finally", "float", "for", "goto", "if", "implements",
+    "import", "instanceof", "int", "interface", "long", "native", "new", "package", "private", "protected", "public",
+    "return", "short", "static", "strictfp", "super", "switch", "synchronized", "this", "throw", "throws", "transient",
+    "try", "void", "volatile", "while", "true", "false", "null",
+]
+
+fun javaName(n: String): String = if JAVA_KEYWORDS.contains(n) then "${n}_" else n
+
+// The `@Export` annotation of a declaration, or -1.
+fun exportOf(tree: Tree, decl: Int): Int {
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            let p = tree.child(a, Kind.PATH)
+            if p >= 0 and tree.textOf(p) == "Export" {
+                return a
+            }
+        }
+    }
+    return -1
+}
+
+// A parameter's or field's name and the node of its written type.
+fun typedNodeOf(tree: Tree, n: Int): (String, Int)? {
+    let name = tree.child(n, Kind.NAME)
+    if name < 0 {
+        return null
+    }
+    for c in tree.nodes(n) {
+        let k = tree.kinds[c]
+        if k != Kind.NAME and k != Kind.ANNOTATION and k != Kind.LITERAL {
+            return (tree.textOf(name), c)
+        }
+    }
+    return null
+}
+
+// The `@Export` functions and values of the library's own files.
+fun javaExportedOf(files: List<SourceFile>, funs: inout List<JFun>, values: inout List<JValue>, enums: inout List<JEnum>, classNames: inout List<String>): Result<Unit, String> {
+    var trees: List<Tree> = []
+    for f in files {
+        trees.add(parse(f.text))
+    }
+    // The values and enums first: signatures name them.
+    var names: List<String> = []
+    var enumNames: List<String> = []
+    for tree in trees {
+        if tree.count == 0 {
+            continue
+        }
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] == Kind.VALUE_DECL and exportOf(tree, decl) >= 0 {
+                let n = tree.child(decl, Kind.NAME)
+                names.add(if n >= 0 then tree.textOf(n) else "")
+            }
+            if tree.kinds[decl] == Kind.ENUM_DECL and exportOf(tree, decl) >= 0 {
+                let n = tree.child(decl, Kind.NAME)
+                enumNames.add(if n >= 0 then tree.textOf(n) else "")
+            }
+            if tree.kinds[decl] == Kind.CLASS_DECL and exportOf(tree, decl) >= 0 {
+                let n = tree.child(decl, Kind.NAME)
+                classNames.add(if n >= 0 then tree.textOf(n) else "")
+            }
+        }
+    }
+    var drops: List<JFun> = []
+    var fi = 0
+    while fi < files.count {
+        let f = files[fi]
+        let tree = trees[fi]
+        fi += 1
+        if tree.count == 0 {
+            continue
+        }
+        for decl in tree.nodes(0) {
+            let export = exportOf(tree, decl)
+            if export < 0 {
+                continue
+            }
+            let nameAt = tree.child(decl, Kind.NAME)
+            let name = if nameAt >= 0 then tree.textOf(nameAt) else ""
+            let at = "${shownOf(f)}: `$name`: "
+            let kind = tree.kinds[decl]
+            if kind == Kind.FUN_DECL {
+                let lit = tokenInside(tree, export, Kind.STR_TEXT)
+                let e = JFun(name, javaName(if lit >= 0 then tree.textOf(lit) else name))
+                jSignatureOf(tree, decl, e, at, names, enumNames, classNames, jCapitalized(e.java))?
+                funs.add(e)
+            } else if kind == Kind.CLASS_DECL {
+                if not hasModifier(tree, decl, Kind.SHARED_KW) {
+                    return Err("${at}an exported class is a `shared class`: Java calls it from any thread")
+                }
+                let me = JTy(J_CLASS, name)
+                let header = tree.child(decl, Kind.HEADER)
+                if header >= 0 {
+                    let e = JFun(name, name)
+                    e.kind = K_CONSTRUCTOR
+                    e.owner = name
+                    e.ret = me
+                    for p in tree.nodes(header) {
+                        if tree.kinds[p] != Kind.FIELD {
+                            continue
+                        }
+                        let t = typedNodeOf(tree, p) ?? return Err("${at}an exported class needs a written type for each field")
+                        let ty = match jTyOf(tree, t.1, names, enumNames, classNames) {
+                            Ok(x) -> x
+                            Err(m) -> return Err("$at$m")
+                        }
+                        e.params.add((t.0, ty))
+                    }
+                    funs.add(e)
+                }
+                let body = tree.child(decl, Kind.BODY)
+                if body >= 0 {
+                    for m in tree.nodes(body) {
+                        if tree.kinds[m] != Kind.FUN_DECL {
+                            continue
+                        }
+                        let vis = tree.child(m, Kind.VISIBILITY)
+                        if vis < 0 or tree.textOf(vis).trim() != "pub" {
+                            continue
+                        }
+                        let mAt = tree.child(m, Kind.NAME)
+                        let mname = if mAt >= 0 then tree.textOf(mAt) else ""
+                        let atM = "${shownOf(f)}: `$name.$mname`: "
+                        let isStatic = hasModifier(tree, m, Kind.STATIC_KW)
+                        let java = javaName(mname)
+                        if not isStatic and ["close", "handle", "read", "write"].contains(java) {
+                            return Err("${atM}the Java class of an exported class has its own `$java`; name the method otherwise")
+                        }
+                        let e = JFun(mname, java)
+                        e.owner = name
+                        if isStatic {
+                            e.kind = K_STATIC_OF
+                        } else {
+                            e.kind = K_METHOD
+                            e.params.add(("__self", me))
+                        }
+                        jSignatureOf(tree, m, e, atM, names, enumNames, classNames, "$name${jCapitalized(java)}")?
+                        funs.add(e)
+                    }
+                }
+                let d = JFun(name, "drop")
+                d.kind = K_DROP
+                d.owner = name
+                d.params.add(("__id", JTy(J_PRIM, "Int")))
+                drops.add(d)
+            } else if kind == Kind.VALUE_DECL {
+                let v = JValue(name)
+                let header = tree.child(decl, Kind.HEADER)
+                if header >= 0 {
+                    for p in tree.nodes(header) {
+                        if tree.kinds[p] != Kind.FIELD {
+                            continue
+                        }
+                        let t = typedNodeOf(tree, p) ?? return Err("${at}an exported value needs a written type for each field")
+                        let ty = match jTyOf(tree, t.1, names, enumNames, classNames) {
+                            Ok(x) -> x
+                            Err(m) -> return Err("$at$m")
+                        }
+                        v.fields.add((t.0, ty))
+                    }
+                }
+                values.add(v)
+            } else if kind == Kind.ENUM_DECL {
+                let e = JEnum(name)
+                let body = tree.child(decl, Kind.BODY)
+                let list = if body >= 0 then tree.child(body, Kind.VARIANT_LIST) else -1
+                if list >= 0 {
+                    for v in tree.nodes(list) {
+                        if tree.kinds[v] != Kind.VARIANT {
+                            continue
+                        }
+                        if tree.child(v, Kind.VARIANT_FIELD) >= 0 {
+                            return Err("${at}an exported enum crosses to Java as a Java enum, so its variants carry no fields")
+                        }
+                        let vn = tree.child(v, Kind.NAME)
+                        e.variants.add(if vn >= 0 then tree.textOf(vn) else "")
+                    }
+                }
+                enums.add(e)
+            } else {
+                return Err("${shownOf(f)}: `@Export` in a Java library goes on functions, values, enums and shared classes (chapter 15.5)")
+            }
+        }
+    }
+    funs.addAll(drops)
+    return Ok(Unit)
+}
+
+// Every type that has helpers, inner ones first, each once.
+fun collectJTy(t: JTy, out: inout List<JTy>) {
+    if t.kind == J_NULLABLE or t.kind == J_LIST {
+        collectJTy(t.args[0], &out)
+    } else if t.kind == J_MAP or t.kind == J_FN {
+        for a in t.args {
+            collectJTy(a, &out)
+        }
+    }
+    if t.kind == J_NULLABLE or t.kind == J_LIST or t.kind == J_MAP or t.kind == J_FN {
+        let m = t.mangle()
+        for o in out {
+            if o.mangle() == m {
+                return
+            }
+        }
+        out.add(t)
+    }
+}
+
+fun compositeOf(funs: List<JFun>, values: List<JValue>): List<JTy> {
+    var out: List<JTy> = []
+    for v in values {
+        for f in v.fields {
+            collectJTy(f.1, &out)
+        }
+    }
+    for f in funs {
+        for p in f.params {
+            collectJTy(p.1, &out)
+        }
+        collectJTy(f.ret, &out)
+    }
+    return out
+}
+
+// Dovy code that reads a `t` from the reader `__r`.
+fun dovyRead(t: JTy): String {
+    let m = t.method()
+    return if m != "" then "__r.get$m()" else "__javaRead${t.mangle()}(__r)"
+}
+
+// A Dovy statement that writes `e`, a `t`, with the writer `__w`.
+fun dovyWrite(t: JTy, e: String): String {
+    let m = t.method()
+    return if m != "" then "__w.put$m($e)" else "__javaWrite${t.mangle()}(__w, $e)"
+}
+
+// The Dovy glue: a reader and a writer for each value and composite type,
+// and for each function a body and its C wrapper.
+fun javaGlue(lib: String, funs: List<JFun>, values: List<JValue>, enums: List<JEnum>, classes: List<String>): String {
+    var out = StringBuilder()
+    out.append("// Generated by `dovy`: the Java library `$lib` (chapter 15.5). Do not edit.\n\nimport javalib\nimport javalib.{Reader, Writer}\n\n")
+    let composite = compositeOf(funs, values)
+    for v in values {
+        let n = v.name
+        out.append("fun __javaReadV$n(__r: Reader): $n {\n")
+        var fields: List<String> = []
+        for f in v.fields {
+            out.append("    let ${f.0} = ${dovyRead(f.1)}\n")
+            fields.add(f.0)
+        }
+        out.append("    return $n(${fields.join(", ")})\n}\n\n")
+        out.append("fun __javaWriteV$n(__w: Writer, __v: $n) {\n")
+        for f in v.fields {
+            out.append("    ${dovyWrite(f.1, "__v.${f.0}")}\n")
+        }
+        out.append("}\n\n")
+    }
+    for e in enums {
+        let n = e.name
+        out.append("fun __javaReadE$n(__r: Reader): $n {\n    return match Int(__r.getI32()) {\n")
+        var k = 0
+        for v in e.variants {
+            out.append("        $k -> $n.$v\n")
+            k += 1
+        }
+        out.append("        else -> fail(\"Java passed no variant of `$n`\")\n    }\n}\n\n")
+        out.append("fun __javaWriteE$n(__w: Writer, __v: $n) {\n    let k = match __v {\n")
+        k = 0
+        for v in e.variants {
+            out.append("        $n.$v -> $k\n")
+            k += 1
+        }
+        out.append("    }\n    __w.putI32(i32(k))\n}\n\n")
+    }
+    for n in classes {
+        // The objects Java holds, by their handles.
+        out.append("shared class __JavaHandles$n {\n    var items: Map<Int, $n> = [:]\n    var next = 1\n\n    pub fun put(v: $n): Int {\n        let id = next\n        next += 1\n        items[id] = v\n        return id\n    }\n\n    pub fun get(id: Int): $n? = items[id]\n\n    pub fun drop(id: Int) {\n        items.remove(id)\n    }\n}\n\nlazy let __javaHandles$n = __JavaHandles$n()\n\n")
+        out.append("fun __javaReadC$n(__r: Reader): $n = __javaHandles$n.get(__r.getInt()) ?? fail(\"Java used a closed `$n`\")\n\nfun __javaWriteC$n(__w: Writer, __v: $n) {\n    __w.putInt(__javaHandles$n.put(__v))\n}\n\n")
+    }
+    for t in composite {
+        let m = t.mangle()
+        let d = t.dovy()
+        if t.kind == J_NULLABLE {
+            out.append("fun __javaRead$m(__r: Reader): $d {\n    if __r.has() {\n        return ${dovyRead(t.args[0])}\n    }\n    return null\n}\n\n")
+            out.append("fun __javaWrite$m(__w: Writer, __v: $d) {\n    if __v != null {\n        __w.has(true)\n        ${dovyWrite(t.args[0], "__v")}\n    } else {\n        __w.has(false)\n    }\n}\n\n")
+        } else if t.kind == J_LIST {
+            out.append("fun __javaRead$m(__r: Reader): $d {\n    let n = __r.count()\n    var out: $d = []\n    out.reserve(n)\n    for _ in 0..<n {\n        out.add(${dovyRead(t.args[0])})\n    }\n    return out\n}\n\n")
+            out.append("fun __javaWrite$m(__w: Writer, __v: $d) {\n    __w.count(__v.count)\n    for x in __v {\n        ${dovyWrite(t.args[0], "x")}\n    }\n}\n\n")
+        } else if t.kind == J_MAP {
+            out.append("fun __javaRead$m(__r: Reader): $d {\n    let n = __r.count()\n    var out: $d = [:]\n    for _ in 0..<n {\n        let k = ${dovyRead(t.args[0])}\n        out[k] = ${dovyRead(t.args[1])}\n    }\n    return out\n}\n\n")
+            out.append("fun __javaWrite$m(__w: Writer, __v: $d) {\n    __w.count(__v.count)\n    for (k, x) in __v {\n        ${dovyWrite(t.args[0], "k")}\n        ${dovyWrite(t.args[1], "x")}\n    }\n}\n\n")
+        } else if t.kind == J_FN {
+            // A callback: a Dovy function that calls Java's through its id.
+            let fargs = t.fnArgs()
+            let ret = t.fnRet()
+            var ps: List<String> = []
+            var k = 0
+            while k < fargs.count {
+                ps.add("a$k")
+                k += 1
+            }
+            let head = if ps.count == 0 then "{ ->" else "{ ${ps.join(", ")} ->"
+            var body = StringBuilder()
+            body.append("        let __w = Writer()\n")
+            k = 0
+            while k < fargs.count {
+                body.append("        ${dovyWrite(fargs[k], "a$k")}\n")
+                k += 1
+            }
+            out.append("fun __javaRead$m(__r: Reader): $d {\n    let __id = __r.getInt()\n    return $head\n${body.build()}        __javaAnswer$m(javalib.__callback(__id, __w))\n    }\n}\n\n")
+            if ret.isUnit() {
+                out.append("fun __javaAnswer$m(__r: Reader) {\n    _ = __r\n}\n\n")
+            } else {
+                out.append("fun __javaAnswer$m(__r: Reader): ${ret.dovy()} = ${dovyRead(ret)}\n\n")
+            }
+        }
+    }
+    let c = cIdentOf(lib)
+    var i = 0
+    for f in funs {
+        out.append("fun __javaBody$i(__r: Reader, __w: Writer): String? {\n")
+        var args: List<String> = []
+        for p in f.params {
+            out.append("    let ${p.0} = ${dovyRead(p.1)}\n")
+            args.add(p.0)
+        }
+        var rest: List<String> = []
+        var k = 1
+        while k < args.count {
+            rest.add(args[k])
+            k += 1
+        }
+        var call = "${f.name}(${args.join(", ")})"
+        if f.kind == K_STATIC_OF {
+            call = "${f.owner}.${f.name}(${args.join(", ")})"
+        } else if f.kind == K_METHOD {
+            call = "${args[0]}.${f.name}(${rest.join(", ")})"
+        } else if f.kind == K_DROP {
+            call = "__javaHandles${f.owner}.drop(__id)"
+        }
+        if f.result {
+            out.append("    let __v = match $call {\n        Ok(x) -> x\n        Err(e) -> return e.message\n    }\n")
+        } else if f.ret.isUnit() {
+            out.append("    $call\n")
+        } else {
+            out.append("    let __v = $call\n")
+        }
+        if not f.ret.isUnit() {
+            out.append("    ${dovyWrite(f.ret, "__v")}\n")
+        }
+        out.append("    return null\n}\n\n")
+        out.append("@Export(\"dovy_java_${c}_$i\")\nfun __java$i(input: Ptr<u8>?, length: Int): Ptr<u8>? =\n    javalib.__call(input, length, { r, w -> __javaBody$i(r, w) })\n\n")
+        i += 1
+    }
+    out.append("@Export(\"dovy_java_${c}_free\")\nfun __javaFree(p: Ptr<u8>?) {\n    javalib.__free(p)\n}\n\n@Export(\"dovy_java_${c}_dispatch\")\nfun __javaDispatch(f: @Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?) {\n    javalib.__setDispatch(f)\n}\n")
+    return out.build()
+}
+
+// The Java class name of an artifact: `text-kit` is `TextKit`.
+fun javaClassName(artifact: String): String {
+    var out = StringBuilder()
+    var word = true
+    var any = false
+    var first = ""
+    var i = 0
+    while i < artifact.byteCount {
+        let b = artifact.__byte(i)
+        let s = artifact.__slice(i, i + 1)
+        if isAsciiAlpha(b) or isAsciiDigit(b) {
+            if not any {
+                first = s
+            }
+            out.append(if word then s.upper() else s)
+            word = false
+            any = true
+        } else {
+            word = true
+        }
+        i += 1
+    }
+    let built = out.build()
+    if not any or isAsciiDigit(first.__byte(0)) {
+        return "Lib$built"
+    }
+    return built
+}
+
+// The Java package of the classes: the group, then the artifact.
+fun javaPackageOf(group: String, artifact: String): String {
+    let part = { s: String ->
+        var p = StringBuilder()
+        var i = 0
+        while i < s.byteCount {
+            let b = s.__byte(i)
+            if isAsciiAlpha(b) or isAsciiDigit(b) or b == 95 {
+                p.append(s.__slice(i, i + 1).lower())
+            }
+            i += 1
+        }
+        let t = p.build()
+        if t == "" or isAsciiDigit(t.__byte(0)) or JAVA_KEYWORDS.contains(t) then "_$t" else t
+    }
+    var parts: List<String> = []
+    for s in group.split(".") {
+        if s != "" {
+            parts.add(part(s))
+        }
+    }
+    parts.add(part(artifact))
+    return parts.join(".")
+}
+
+// Java code that reads a `t` from the reader `__r`; the helpers are
+// methods of the class `native`.
+fun javaRead(t: JTy, native: String): String {
+    if t.kind == J_ARRAY {
+        return "__r.get${arrayWordOf(t.name)}s()"
+    }
+    if t.kind == J_VALUE or t.kind == J_ENUM or t.kind == J_CLASS {
+        return "${t.name}.read(__r)"
+    }
+    let m = t.method()
+    return if m != "" then "__r.get$m()" else "$native.read${t.mangle()}(__r)"
+}
+
+// A Java statement that writes `e`, a `t`, with the writer `__w`.
+fun javaWrite(t: JTy, e: String, native: String): String {
+    if t.kind == J_BUFFER {
+        return "__w.putBuffer($e);"
+    }
+    if t.kind == J_ARRAY {
+        return "__w.put${arrayWordOf(t.name)}s($e);"
+    }
+    if t.kind == J_VALUE or t.kind == J_ENUM or t.kind == J_CLASS {
+        return "$e.write(__w);"
+    }
+    if t.kind == J_FN {
+        let cls = if native.endsWith("Native") then native.dropLast(6) else native
+        return "__w.putInt(__callbacks.add(java.util.Objects.requireNonNull($e, \"$e\"), $cls::__run${t.name}));"
+    }
+    let m = t.method()
+    return if m != "" then "__w.put$m($e);" else "$native.write${t.mangle()}(__w, $e);"
+}
+
+// The numbers a list of which Java also passes and takes as a primitive
+// array, with the word of the `In`/`Out` methods that copy it in one block.
+const ARRAY_PRIMS: List<(String, String)> = [("Int", "Long"), ("i64", "Long"), ("i32", "Int"), ("i16", "Short"), ("f64", "Double"), ("f32", "Float")]
+
+fun arrayWordOf(p: String): String {
+    for a in ARRAY_PRIMS {
+        if a.0 == p {
+            return a.1
+        }
+    }
+    return "Long"
+}
+
+// A list of numbers that crosses as an array too, or null.
+fun asArrayOf(t: JTy): JTy? {
+    if t.kind != J_LIST or t.args[0].kind != J_PRIM {
+        return null
+    }
+    for a in ARRAY_PRIMS {
+        if a.0 == t.args[0].name {
+            return JTy(J_ARRAY, a.0)
+        }
+    }
+    return null
+}
+
+// The method `javaMethodOf` writes, and its array form when a parameter or
+// the result is a list of numbers: the lists as primitive arrays, under the
+// same name, or `<name>Array` when the result is one (`java_methods`).
+fun javaMethodsOf(f: JFun, i: Int, cls: String, native: String, modifiers: String): String {
+    var s = javaMethodOf(f, i, f.java, f.ret, cls, native, modifiers)
+    let a = JFun(f.name, f.java)
+    a.kind = f.kind
+    a.owner = f.owner
+    a.result = f.result
+    var changed = false
+    for p in f.params {
+        let arr = asArrayOf(p.1)
+        if arr != null {
+            a.params.add((p.0, arr))
+            changed = true
+        } else {
+            a.params.add(p)
+        }
+    }
+    var name = f.java
+    var ret = f.ret
+    let r = asArrayOf(f.ret)
+    if r != null {
+        ret = r
+        name = "${f.java}Array"
+        changed = true
+    }
+    if changed {
+        s = s + javaMethodOf(a, i, name, ret, cls, native, modifiers)
+    }
+    let b = bufferFormOf(f)
+    if b != null {
+        s = s + javaMethodOf(b, i, f.java, f.ret, cls, native, modifiers)
+    }
+    return s
+}
+
+// The buffer form of a function that takes `Bytes`: the same function with
+// `ByteBuffer` for each, read in place when the buffer is direct
+// (`buffer_form` of java.rs).
+fun bufferFormOf(f: JFun): JFun? {
+    var any = false
+    let b = JFun(f.name, f.java)
+    b.kind = f.kind
+    b.owner = f.owner
+    b.result = f.result
+    b.ret = f.ret
+    for p in f.params {
+        if p.1.kind == J_BYTES {
+            b.params.add((p.0, JTy(J_BUFFER)))
+            any = true
+        } else {
+            b.params.add(p)
+        }
+    }
+    return if any then b else null
+}
+
+// Kotlin's hard keywords, which a name must quote.
+const KOTLIN_KEYWORDS: List<String> = ["as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when", "while"]
+
+fun kotlinNameOf(n: String): String {
+    var j = javaName(n)
+    if j.endsWith("_") {
+        let b = j.dropLast(1)
+        if KOTLIN_KEYWORDS.contains(b) or javaName(b) != b {
+            j = b
+        }
+    }
+    return if KOTLIN_KEYWORDS.contains(j) then "`$j`" else j
+}
+
+// The Kotlin interface of a Java library (`kotlin_interface` of java.rs):
+// the library's functions with Kotlin's types, and `kotlin.Result` for one
+// that may fail.
+fun kotlinInterfaceOf(lib: String, pkg: String, cls: String, funs: List<JFun>): String {
+    var s = StringBuilder()
+    s.append("// Generated by `dovy` from the Dovy library `$lib` (chapter 15.5). Do not edit.\n@file:JvmName(\"${cls}Kotlin\")\n\npackage $pkg\n")
+    var seen: List<String> = []
+    for f in funs {
+        if f.kind != K_STATIC {
+            continue
+        }
+        var forms: List<(List<(String, JTy)>, JTy, String)> = [(f.params, f.ret, f.java)]
+        var arrayed: List<(String, JTy)> = []
+        var changed = false
+        for p in f.params {
+            let arr = asArrayOf(p.1)
+            if arr != null {
+                arrayed.add((p.0, arr))
+                changed = true
+            } else {
+                arrayed.add(p)
+            }
+        }
+        var ret = f.ret
+        var java = f.java
+        let r = asArrayOf(f.ret)
+        if r != null {
+            ret = r
+            java = "${f.java}Array"
+            changed = true
+        }
+        if changed {
+            forms.add((arrayed, ret, java))
+        }
+        let b = bufferFormOf(f)
+        if b != null {
+            forms.add((b.params, b.ret, b.java))
+        }
+        for form in forms {
+            var sig: List<String> = []
+            var args: List<String> = []
+            var types: List<String> = []
+            for p in form.0 {
+                sig.add("${kotlinNameOf(p.0)}: ${p.1.kotlin()}")
+                // A callback: the Kotlin function, in its Java interface.
+                if p.1.kind == J_FN {
+                    var xs: List<String> = []
+                    var k = 0
+                    while k + 1 < p.1.args.count {
+                        xs.add("a$k")
+                        k += 1
+                    }
+                    if xs.count == 0 {
+                        args.add("${p.1.name} { ${kotlinNameOf(p.0)}() }")
+                    } else {
+                        args.add("${p.1.name} { ${xs.join(", ")} -> ${kotlinNameOf(p.0)}(${xs.join(", ")}) }")
+                    }
+                } else {
+                    args.add(kotlinNameOf(p.0))
+                }
+                types.add(p.1.kotlin())
+            }
+            let key = "${form.2}(${types.join(",")})"
+            if seen.contains(key) {
+                continue
+            }
+            seen.add(key)
+            let call = "$cls.${form.2}(${args.join(", ")})"
+            let name = kotlinNameOf(form.2)
+            s.append("\n/** `${f.name}` of the Dovy library `$lib`. */\n")
+            if f.result {
+                let body = if form.1.isUnit() then "$call\n        Result.success(Unit)" else "Result.success($call)"
+                s.append("fun $name(${sig.join(", ")}): Result<${form.1.kotlin()}> =\n    try {\n        $body\n    } catch (e: ${cls}Exception) {\n        Result.failure(e)\n    }\n")
+            } else {
+                s.append("fun $name(${sig.join(", ")}): ${form.1.kotlin()} = $call\n")
+            }
+        }
+    }
+    return s.build()
+}
+
+// A Java method named `name`, answering a `ret`, that calls wire function
+// `i`; for a method of an exported class, the object is `this`
+// (`java_method` of java.rs).
+fun javaMethodOf(f: JFun, i: Int, name: String, ret: JTy, cls: String, native: String, modifiers: String): String {
+    let receiver = f.kind == K_METHOD
+    var own: List<(String, JTy)> = []
+    var k = if receiver then 1 else 0
+    while k < f.params.count {
+        own.add(f.params[k])
+        k += 1
+    }
+    var params: List<String> = []
+    for p in own {
+        params.add("${p.1.java(false)} ${javaName(p.0)}")
+    }
+    let throws = if f.result then " throws ${cls}Exception" else ""
+    var s = StringBuilder()
+    s.append("\n    $modifiers ${ret.java(false)} $name(${params.join(", ")})$throws {\n")
+    // A call that passes callbacks keeps them while it runs, and throws
+    // again what one of them threw.
+    var callbacks = false
+    for p in own {
+        if p.1.kind == J_FN {
+            callbacks = true
+        }
+    }
+    var lines: List<String> = ["$native.Out __w = new $native.Out();"]
+    if receiver {
+        lines.add("write(__w);")
+    }
+    for p in own {
+        lines.add(javaWrite(p.1, javaName(p.0), native))
+    }
+    if callbacks {
+        lines.add("$native.In __r;")
+        lines.add("try {\n    __r = $native.call($i, __w);\n} catch (${cls}Failure __e) {\n    throw __callbacks.rethrow(__e);\n}")
+    } else {
+        lines.add("$native.In __r = $native.call($i, __w);")
+    }
+    // A direct buffer is read in place: it stays reachable until then.
+    for p in own {
+        if p.1.kind == J_BUFFER {
+            lines.add("java.lang.ref.Reference.reachabilityFence(${javaName(p.0)});")
+        }
+    }
+    if f.result {
+        lines.add("if (__r.status == 1) {\n    throw new ${cls}Exception(__r.getString());\n}")
+    }
+    if not ret.isUnit() {
+        lines.add("return ${javaRead(ret, native)};")
+    }
+    let indent = if callbacks then "            " else "        "
+    if callbacks {
+        s.append("        try ($native.Callbacks __callbacks = new $native.Callbacks()) {\n")
+    }
+    for l in lines {
+        for part in l.split("\n") {
+            s.append("$indent$part\n")
+        }
+    }
+    if callbacks {
+        s.append("        }\n")
+    }
+    s.append("    }\n")
+    return s.build()
+}
+
+// A read for a nullable's inner type, boxed for the conditional.
+fun boxedRead(t: JTy, native: String): String = if t.kind == J_PRIM then "(${t.java(true)}) ${javaRead(t, native)}" else javaRead(t, native)
+
+// The Java sources, by their path under the source root: the class of the
+// library's functions, a record for each value, its two exceptions, and
+// the native glue.
+fun javaSourcesOf(lib: String, group: String, artifact: String, version: String, funs: List<JFun>, values: List<JValue>, enums: List<JEnum>, classes: List<String>, jni: Bool): List<(String, String)> {
+    let cls = javaClassName(artifact)
+    let pkg = javaPackageOf(group, artifact)
+    let dir = pkg.replace(".", "/")
+    let head = "// Generated by `dovy` from the Dovy library `$lib` (chapter 15.5). Do not edit.\npackage $pkg;\n\n"
+    let native = "${cls}Native"
+    var out: List<(String, String)> = []
+    // The functions.
+    var s = StringBuilder()
+    s.append("$head/** The functions of the Dovy library `$lib`. */\npublic final class $cls {\n    private $cls() {}\n")
+    var i = 0
+    for f in funs {
+        if f.kind == K_STATIC {
+            s.append(javaMethodsOf(f, i, cls, native, "public static"))
+        }
+        i += 1
+    }
+    // The callbacks: an interface each, and here what runs one on the
+    // arguments Dovy passed.
+    var seen: List<String> = []
+    for f in funs {
+        for p in f.params {
+            if p.1.kind != J_FN or seen.contains(p.1.name) {
+                continue
+            }
+            let n = p.1.name
+            seen.add(n)
+            let fargs = p.1.fnArgs()
+            let ret = p.1.fnRet()
+            var names: List<String> = []
+            var decl: List<String> = []
+            var k = 0
+            while k < fargs.count {
+                names.add("a$k")
+                decl.add("${fargs[k].java(false)} a$k")
+                k += 1
+            }
+            let owner = if f.kind == K_STATIC then "`${f.name}`" else "`${f.owner}.${f.name}`"
+            out.add(("$dir/$n.java", "$head/** The callback `${p.0}` of $owner: Dovy calls it, on a thread of its own, while that call runs. */\n@FunctionalInterface\npublic interface $n {\n    ${ret.java(false)} call(${decl.join(", ")});\n}\n"))
+            s.append("\n    static void __run$n($n __f, $native.In __r, $native.Out __w) {\n")
+            k = 0
+            while k < fargs.count {
+                s.append("        ${fargs[k].java(false)} a$k = ${javaRead(fargs[k], native)};\n")
+                k += 1
+            }
+            if ret.isUnit() {
+                s.append("        __f.call(${names.join(", ")});\n")
+            } else {
+                s.append("        ${ret.java(false)} __v = __f.call(${names.join(", ")});\n")
+                s.append("        ${javaWrite(ret, "__v", native)}\n")
+            }
+            s.append("    }\n")
+        }
+    }
+    s.append("}\n")
+    out.add(("$dir/$cls.java", s.build()))
+    out.add(("kotlin/$dir/$cls.kt", kotlinInterfaceOf(lib, pkg, cls, funs)))
+    // The exported classes.
+    for n in classes {
+        var drop = 0
+        var at = 0
+        for f in funs {
+            if f.kind == K_DROP and f.owner == n {
+                drop = at
+            }
+            at += 1
+        }
+        var c = StringBuilder()
+        c.append("$head/**\n * The Dovy object `$n`: a handle to it, which $lib forgets when the object is closed or no longer\n * reachable.\n */\npublic final class $n implements AutoCloseable {\n    private final long handle;\n    private final Release release;\n    private final java.lang.ref.Cleaner.Cleanable cleanable;\n\n    private $n(long handle, Void owned) {\n        this.handle = handle;\n        this.release = new Release(handle);\n        this.cleanable = $native.Cleaning.CLEANER.register(this, release);\n    }\n")
+        var j = 0
+        for f in funs {
+            if f.owner == n and f.kind == K_CONSTRUCTOR {
+                var params: List<String> = []
+                var args: List<String> = []
+                for p in f.params {
+                    params.add("${p.1.java(false)} ${javaName(p.0)}")
+                    args.add(javaName(p.0))
+                }
+                c.append("\n    public $n(${params.join(", ")}) {\n        this(make(${args.join(", ")}), (Void) null);\n    }\n")
+                c.append(javaMethodOf(f, j, "make", JTy(J_PRIM, "Int"), cls, native, "private static"))
+            } else if f.owner == n and f.kind == K_METHOD {
+                c.append(javaMethodsOf(f, j, cls, native, "public"))
+            } else if f.owner == n and f.kind == K_STATIC_OF {
+                c.append(javaMethodsOf(f, j, cls, native, "public static"))
+            }
+            j += 1
+        }
+        c.append("\n    static $n read($native.In __r) {\n        return new $n(__r.getInt(), (Void) null);\n    }\n\n    void write($native.Out __w) {\n        if (release.closed) {\n            throw new IllegalStateException(\"this $n is closed\");\n        }\n        __w.putInt(handle);\n    }\n\n    /** Forgets the Dovy object; this object can no longer be used. */\n    @Override\n    public void close() {\n        cleanable.clean();\n    }\n\n    private static final class Release implements Runnable {\n        private final long handle;\n        volatile boolean closed;\n\n        Release(long handle) {\n            this.handle = handle;\n        }\n\n        @Override\n        public void run() {\n            closed = true;\n            $native.Out __w = new $native.Out();\n            __w.putInt(handle);\n            $native.call($drop, __w);\n        }\n    }\n}\n")
+        out.add(("$dir/$n.java", c.build()))
+    }
+    // The values.
+    for v in values {
+        var fields: List<String> = []
+        for f in v.fields {
+            fields.add("${f.1.java(false)} ${javaName(f.0)}")
+        }
+        var r = StringBuilder()
+        r.append("$head/** The Dovy value `${v.name}`. */\npublic record ${v.name}(${fields.join(", ")}) {\n")
+        r.append("    static ${v.name} read($native.In __r) {\n")
+        var names: List<String> = []
+        for f in v.fields {
+            let n = "${javaName(f.0)}_"
+            r.append("        ${f.1.java(false)} $n = ${javaRead(f.1, native)};\n")
+            names.add(n)
+        }
+        r.append("        return new ${v.name}(${names.join(", ")});\n    }\n\n")
+        r.append("    void write($native.Out __w) {\n")
+        for f in v.fields {
+            r.append("        ${javaWrite(f.1, javaName(f.0), native)}\n")
+        }
+        r.append("    }\n}\n")
+        out.add(("$dir/${v.name}.java", r.build()))
+    }
+    // The enums.
+    for e in enums {
+        let n = e.name
+        var variants: List<String> = []
+        for v in e.variants {
+            variants.add(javaName(v))
+        }
+        out.add(("$dir/$n.java", "$head/** The Dovy enum `$n`. */\npublic enum $n {\n    ${variants.join(", ")};\n\n    private static final $n[] ALL = values();\n\n    static $n read($native.In __r) {\n        return ALL[__r.getI32()];\n    }\n\n    void write($native.Out __w) {\n        __w.putI32(ordinal());\n    }\n}\n"))
+    }
+    // The exceptions.
+    out.add(("$dir/${cls}Exception.java", "$head/** The `Err` of a function of `$lib` that gives a `Result`: the text of its error. */\npublic class ${cls}Exception extends Exception {\n    public ${cls}Exception(String message) {\n        super(message);\n    }\n}\n"))
+    out.add(("$dir/${cls}Failure.java", "$head/** A failure of a function of `$lib`: its message, then Dovy's stack. */\npublic class ${cls}Failure extends RuntimeException {\n    public ${cls}Failure(String message) {\n        super(message);\n    }\n\n    public ${cls}Failure(String message, Throwable cause) {\n        super(message, cause);\n    }\n}\n"))
+    // The native glue and the helpers of the composite types.
+    var helpers = StringBuilder()
+    for t in compositeOf(funs, values) {
+        let m = t.mangle()
+        let j = t.java(true)
+        if t.kind == J_NULLABLE {
+            helpers.append("    static $j read$m(In __r) {\n        return __r.has() ? ${boxedRead(t.args[0], native)} : null;\n    }\n\n    static void write$m(Out __w, $j __v) {\n        if (__v == null) {\n            __w.has(false);\n        } else {\n            __w.has(true);\n            ${javaWrite(t.args[0], "__v", native)}\n        }\n    }\n\n")
+        } else if t.kind == J_LIST {
+            let e = t.args[0].java(true)
+            helpers.append("    static $j read$m(In __r) {\n        int n = __r.count();\n        java.util.ArrayList<$e> out = new java.util.ArrayList<>(n);\n        for (int k = 0; k < n; k++) {\n            out.add(${javaRead(t.args[0], native)});\n        }\n        return out;\n    }\n\n    static void write$m(Out __w, $j __v) {\n        __w.count(__v.size());\n        for ($e x : __v) {\n            ${javaWrite(t.args[0], "x", native)}\n        }\n    }\n\n")
+        } else if t.kind == J_MAP {
+            let k = t.args[0].java(true)
+            let v = t.args[1].java(true)
+            helpers.append("    static $j read$m(In __r) {\n        int n = __r.count();\n        java.util.LinkedHashMap<$k, $v> out = new java.util.LinkedHashMap<>();\n        for (int i = 0; i < n; i++) {\n            $k k = ${javaRead(t.args[0], native)};\n            out.put(k, ${javaRead(t.args[1], native)});\n        }\n        return out;\n    }\n\n    static void write$m(Out __w, $j __v) {\n        __w.count(__v.size());\n        for (java.util.Map.Entry<$k, $v> e : __v.entrySet()) {\n            ${javaWrite(t.args[0], "e.getKey()", native)}\n            ${javaWrite(t.args[1], "e.getValue()", native)}\n        }\n    }\n\n")
+        }
+    }
+    let libC = cIdentOf(lib)
+    var symbols: List<String> = []
+    var n = 0
+    while n < funs.count {
+        symbols.add("\"dovy_java_${libC}_$n\"")
+        n += 1
+    }
+    // Through JNI, the loading and the call differ; the wire is the same.
+    var template = NATIVE_JAVA
+    if jni {
+        let tail = NATIVE_JAVA.indexOf(WIRE_START) ?? StrIndex(0)
+        template = "$NATIVE_JNI${NATIVE_JAVA.slice(tail)}"
+    }
+    let text = template
+        .replace("%COUNT%", "${funs.count}")
+        .replace("%NATIVE%", native)
+        .replace("%CLASS%", cls)
+        .replace("%LIBC%", libC)
+        .replace("%LIB%", lib)
+        .replace("%ARTIFACT%", artifact)
+        .replace("%VERSION%", version)
+        .replace("%SYMBOLS%", symbols.join(", "))
+        .replace("%HELPERS%", helpers.build())
+    out.add(("$dir/$native.java", "$head$text"))
+    return out
+}
+
+// The glue of a Java library (a file of the root package) and its Java
+// sources (`add_glue`).
+internal fun addJavaGlue(unit: BuildUnit, group: String?, artifact: String?, version: String, release: Int, targets: List<String>): Result<Unit, String> {
+    let lib = unit.name
+    var own: List<SourceFile> = []
+    var i = 0
+    while i < unit.files.count and i < unit.fileScope.count {
+        if unit.fileScope[i] == 0 and not unit.files[i].generated {
+            own.add(unit.files[i])
+        }
+        i += 1
+    }
+    var package = ""
+    for f in own {
+        if package == "" and fileName(f.path) == "lib.dovy" {
+            package = f.package
+        }
+    }
+    var funs: List<JFun> = []
+    var values: List<JValue> = []
+    var enums: List<JEnum> = []
+    var classes: List<String> = []
+    javaExportedOf(own, &funs, &values, &enums, &classes)?
+    if funs.isEmpty {
+        printError("warning: the Java library `$lib` exports nothing; mark the functions Java calls `@Export`")
+    }
+    let a = artifact ?? lib.replace("_", "-")
+    let g = group ?? a.replace("-", "")
+    let file = SourceFile("<java>/$lib.dovy", javaGlue(lib, funs, values, enums, classes), package)
+    file.generated = true
+    unit.files.add(file)
+    unit.fileScope.add(0)
+    unit.javaGroup = g
+    unit.javaArtifact = a
+    unit.javaVersion = version
+    unit.javaRelease = release
+    // Android's runtime has no Foreign Function and Memory API, and the
+    // AAR of a library that lists an Android target shares the jar's
+    // classes, so such a library calls through JNI everywhere.
+    var jni = release < FFM_RELEASE or isAndroid(unit.target)
+    for t in targets {
+        if t.startsWith("android-") {
+            jni = true
+        }
+    }
+    unit.javaTargets = targets
+    unit.javaSources = javaSourcesOf(lib, g, a, version, funs, values, enums, classes, jni)
+    unit.javaJni = if jni then jniGlueOf(lib, g, a, funs.count) else ""
+    return Ok(Unit)
+}
+
+// The first release whose classes call through the Foreign Function and
+// Memory API; below it they call through JNI glue.
+const FFM_RELEASE: Int = 22
+
+// Where the wire classes of `NATIVE_JAVA` start, which the JNI template
+// shares.
+const WIRE_START: String = "    /** Closes the Dovy objects Java no longer reaches"
+
+// The JNI glue of a Java library in C (`jni_glue` of java.rs): one native,
+// `callNative(index, args, size)` of `<Class>Native`, which copies the
+// arguments out of the Java array, calls the library's function `index`,
+// and gives the answer back as a Java array. Every JNI call is made there,
+// on the Java thread.
+fun jniGlueOf(lib: String, group: String, artifact: String, count: Int): String {
+    let libC = cIdentOf(lib)
+    let cls = "${javaClassName(artifact)}Native"
+    let pkg = javaPackageOf(group, artifact)
+    let name = "Java_${pkg.replace("_", "_1").replace(".", "_")}_${cls.replace("_", "_1")}_callNative"
+    var c = StringBuilder()
+    c.append("/* The JNI glue of the Dovy library `$lib` (chapter 15.5), generated by `dovy`. Do not edit. */\n#include <jni.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n")
+    var fns: List<String> = []
+    var i = 0
+    while i < count {
+        c.append("extern uint8_t *dovy_java_${libC}_$i(uint8_t *input, int64_t length);\n")
+        fns.add("dovy_java_${libC}_$i")
+        i += 1
+    }
+    c.append("extern void dovy_java_${libC}_free(uint8_t *answer);\n")
+    c.append("extern void dovy_java_${libC}_dispatch(uint8_t *(*f)(int64_t, uint8_t *, int64_t));\n\n")
+    // Callbacks: Dovy calls `dispatch_c` on a thread of its own, attached
+    // to the JVM for the call, which calls the static `dispatch(long,
+    // byte[])` of the class (`jni_glue` of java.rs).
+    c.append("static JavaVM *VM;\nstatic jclass CLASS;\nstatic jmethodID DISPATCH;\n\nstatic uint8_t *dispatch_c(int64_t id, uint8_t *input, int64_t length) {\n    JNIEnv *env = NULL;\n    if ((*VM)->GetEnv(VM, (void *)&env, JNI_VERSION_1_6) != JNI_OK) {\n        if ((*VM)->AttachCurrentThreadAsDaemon(VM, (void *)&env, NULL) != JNI_OK) {\n            return NULL;\n        }\n    }\n    jbyteArray args = (*env)->NewByteArray(env, (jsize)length);\n    if (args == NULL) {\n        (*env)->ExceptionClear(env);\n        return NULL;\n    }\n    (*env)->SetByteArrayRegion(env, args, 0, (jsize)length, (const jbyte *)input);\n    jbyteArray got = (jbyteArray)(*env)->CallStaticObjectMethod(env, CLASS, DISPATCH, (jlong)id, args);\n    (*env)->DeleteLocalRef(env, args);\n    if ((*env)->ExceptionCheck(env) || got == NULL) {\n        (*env)->ExceptionClear(env);\n        return NULL;\n    }\n    jsize n = (*env)->GetArrayLength(env, got);\n    uint8_t *out = malloc(n > 0 ? (size_t)n : 1);\n    if (out != NULL) {\n        (*env)->GetByteArrayRegion(env, got, 0, n, (jbyte *)out);\n    }\n    (*env)->DeleteLocalRef(env, got);\n    return out;\n}\n\n")
+    c.append("typedef uint8_t *(*Function)(uint8_t *, int64_t);\n\n")
+    c.append("static const Function FUNCTIONS[] = {${if fns.isEmpty then "0" else fns.join(", ")}};\n\n")
+    let address = "Java_${pkg.replace("_", "_1").replace(".", "_")}_${cls.replace("_", "_1")}_bufferAddress"
+    c.append("JNIEXPORT jlong JNICALL $address(JNIEnv *env, jclass cls, jobject buffer) {\n    (void)cls;\n    return (jlong)(intptr_t)(*env)->GetDirectBufferAddress(env, buffer);\n}\n\n")
+    c.append("JNIEXPORT jbyteArray JNICALL $name(JNIEnv *env, jclass cls, jint index, jbyteArray args, jint size) {\n    if (index < 0 || index >= $count || size < 0) {\n        return NULL;\n    }\n    if (DISPATCH == NULL) {\n        (*env)->GetJavaVM(env, &VM);\n        CLASS = (jclass)(*env)->NewGlobalRef(env, cls);\n        DISPATCH = (*env)->GetStaticMethodID(env, cls, \"dispatch\", \"(J[B)[B\");\n        dovy_java_${libC}_dispatch(dispatch_c);\n    }\n    uint8_t *input = malloc(size > 0 ? (size_t)size : 1);\n    if (input == NULL) {\n        return NULL;\n    }\n    (*env)->GetByteArrayRegion(env, args, 0, size, (jbyte *)input);\n    uint8_t *answer = FUNCTIONS[index](input, size);\n    free(input);\n    if (answer == NULL) {\n        return NULL;\n    }\n    int64_t n;\n    memcpy(&n, answer, 8);\n    jbyteArray out = (*env)->NewByteArray(env, (jsize)n);\n    if (out != NULL) {\n        (*env)->SetByteArrayRegion(env, out, 0, (jsize)n, (const jbyte *)answer);\n    }\n    dovy_java_${libC}_free(answer);\n    return out;\n}\n")
+    return c.build()
+}
+
+// The JNI glue built into `lib<name>_jni` beside the library `native`,
+// which it links to and finds in its own directory, with the target's C
+// compiler and the JDK's headers (the NDK's own for Android); `jni_library`
+// of java.rs.
+pub fun jniLibraryOf(unit: BuildUnit, native: String, bin: String, dir: String): Result<String, String> {
+    let tc = toolchainFor(unit.target)?
+    let triple = tc.triple
+    let name = unit.name
+    let source = joinPath(dir, "${name}_jni.c")
+    writeAll(source, unit.javaJni)?
+    let libDir = parentOf(native) ?? "."
+    let apple = triple.contains("apple")
+    let windows = triple.contains("windows")
+    let file = if apple then "lib${name}_jni.dylib" else if windows then "${name}_jni.dll" else "lib${name}_jni.so"
+    let out = joinPath(libDir, file)
+    let linker = os.env("DOVY_LINKER")
+    var args: List<String> = []
+    if linker == null and tc.cross {
+        args.addAll(tc.targetFlags())
+        args.addAll(tc.linkFlags())
+    }
+    if not isAndroid(triple) {
+        let include = joinPath(if bin == "" then "." else parentOf(bin) ?? ".", "include")
+        let osDir = if apple then "darwin" else if windows then "win32" else "linux"
+        args.addAll(["-I$include", "-I${joinPath(include, osDir)}"])
+    }
+    if apple {
+        args.addAll(["-dynamiclib", "-Wl,-install_name,@rpath/$file", "-Wl,-rpath,@loader_path"])
+    } else {
+        args.addAll(["-shared", "-fPIC"])
+        if not windows {
+            args.add("-Wl,-rpath,\$ORIGIN")
+        }
+    }
+    args.addAll(["-O2", source, "-L$libDir", "-l$name", "-o", out])
+    let cc = linker ?? (if tc.cross then tc.clang else "cc")
+    let done = match os.run(cc, args) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run the C compiler for the JNI glue: ${e.message}")
+    }
+    if not done.success {
+        return Err("building the JNI glue of the Java library failed\n${done.stdout}${done.stderr}")
+    }
+    return Ok(out)
+}
+
+// The JDK's `bin` directory: `DOVY_JAVA_HOME`, else `JAVA_HOME`, else the
+// one of `javac` on the PATH (empty); it must compile for `release`: 22 or
+// newer for the Foreign Function and Memory API, 17 or newer through JNI.
+pub fun jdkBin(release: Int): Result<String, String> {
+    let home = os.env("DOVY_JAVA_HOME") ?? os.env("JAVA_HOME")
+    let javac = if home != null then joinPath(joinPath(home, "bin"), if WINDOWS then "javac.exe" else "javac") else "javac"
+    let ran = match os.run(javac, ["-version"]) {
+        Ok(o) -> o
+        Err(e) -> return Err("a Java library needs a JDK ${if release < 17 then 17 else release} or newer, and `$javac` could not be run (${e.message}); install one, or set JAVA_HOME")
+    }
+    let text = "${ran.stdout}${ran.stderr}"
+    let words = spaceWords(text)
+    var major = 0
+    if words.count > 1 {
+        var digits = ""
+        var i = 0
+        let w = words[1]
+        while i < w.byteCount and isAsciiDigit(w.__byte(i)) {
+            digits = digits + w.__slice(i, i + 1)
+            i += 1
+        }
+        major = digits.toInt() ?? 0
+    }
+    if major < release {
+        return Err("a Java library for release $release needs a JDK $release or newer; `$javac` is ${text.trim()}; set JAVA_HOME to a newer one")
+    }
+    return Ok(if home != null then joinPath(home, "bin") else "")
+}
+
+internal fun jdkTool(bin: String, name: String): String {
+    if bin == "" {
+        return name
+    }
+    return joinPath(bin, if WINDOWS then "$name.exe" else name)
+}
+
+// The `pom.xml` of the jar.
+fun pomOf(unit: BuildUnit): String =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>${unit.javaGroup}</groupId>\n  <artifactId>${unit.javaArtifact}</artifactId>\n  <version>${unit.javaVersion}</version>\n  <packaging>jar</packaging>\n  <name>${unit.name}</name>\n  <description>The Dovy library ${unit.name}, called through ${if unit.javaJni != "" then "JNI" else "the Foreign Function and Memory API"}.</description>\n  <properties>\n    <maven.compiler.release>${unit.javaRelease}</maven.compiler.release>\n  </properties>\n</project>\n"
+
+internal fun writeAll(path: String, text: String): Result<Unit, String> {
+    let dir = parentOf(path) ?? "."
+    match fs.createDir(dir, parents = true) {
+        Ok(_) -> {}
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+    }
+    if fs.writeText(path, text).ok() == null {
+        return Err("cannot write $path")
+    }
+    return Ok(Unit)
+}
+
+// Build the jar (`build_jar`): the Java sources compiled for the release,
+// the native library under `META-INF/native/<target>/`, and the pom, at
+// `<out>/java/<artifact>-<version>.jar` with the pom beside it.
+pub fun buildJavaJar(unit: BuildUnit, natives: List<(String, List<String>)>, out: String): Result<List<String>, String> {
+    let bin = jdkBin(unit.javaRelease)?
+    let dir = joinPath(out, "java")
+    let src = joinPath(dir, "src")
+    let classes = joinPath(dir, "classes")
+    for d in [src, classes, joinPath(dir, "kotlin")] {
+        if fs.exists(d) {
+            match fs.removeAll(d) {
+                Ok(_) -> {}
+                Err(e) -> return Err("cannot clear $d: ${e.message}")
+            }
+        }
+    }
+    var files: List<String> = []
+    var kotlin: List<String> = []
+    for s in unit.javaSources {
+        // The Kotlin interface goes to `<out>/java/kotlin/`, beside the jar.
+        if s.0.startsWith("kotlin/") {
+            let p = joinPath(dir, s.0)
+            writeAll(p, s.1)?
+            kotlin.add(p)
+            continue
+        }
+        let p = joinPath(src, s.0)
+        writeAll(p, s.1)?
+        files.add(p)
+    }
+    let javac = jdkTool(bin, "javac")
+    var args = ["--release", "${unit.javaRelease}", "-encoding", "UTF-8", "-nowarn", "-d", classes]
+    args.addAll(files)
+    let done = match os.run(javac, args) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $javac: ${e.message}")
+    }
+    if not done.success {
+        return Err("compiling the Java classes failed\n${done.stdout}${done.stderr}")
+    }
+    for each in natives {
+        let nativeDir = joinPath(joinPath(joinPath(classes, "META-INF"), "native"), each.0)
+        match fs.createDir(nativeDir, parents = true) {
+            Ok(_) -> {}
+            Err(e) -> return Err("cannot create $nativeDir: ${e.message}")
+        }
+        for f in each.1 {
+            let bytes = match fs.readBytes(f) {
+                Ok(b) -> b
+                Err(e) -> return Err("cannot copy $f: ${e.message}")
+            }
+            if fs.writeBytes(joinPath(nativeDir, fileName(f)), bytes).ok() == null {
+                return Err("cannot copy $f")
+            }
+        }
+    }
+    let pom = pomOf(unit)
+    writeAll(joinPath(joinPath(joinPath(joinPath(joinPath(classes, "META-INF"), "maven"), unit.javaGroup), unit.javaArtifact), "pom.xml"), pom)?
+    let jar = joinPath(dir, "${unit.javaArtifact}-${unit.javaVersion}.jar")
+    let pomFile = joinPath(dir, "${unit.javaArtifact}-${unit.javaVersion}.pom")
+    writeAll(pomFile, pom)?
+    _ = fs.remove(jar)
+    let jarTool = jdkTool(bin, "jar")
+    let made = match os.run(jarTool, ["--create", "--file", jar, "-C", classes, "."]) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $jarTool: ${e.message}")
+    }
+    if not made.success {
+        return Err("writing the jar failed\n${made.stderr}")
+    }
+    var all = [jar, pomFile]
+    all.addAll(kotlin)
+    return Ok(all)
+}
+
+// The Android ABI of a Dovy target: `android-arm64` is `arm64-v8a`.
+fun androidAbiOf(t: String): String = if t == "android-x64" then "x86_64" else "arm64-v8a"
+
+// The Android library `<out>/java/<artifact>-<version>.aar` (`build_aar`
+// of java.rs): the classes `buildJavaJar` compiled, each Android target's
+// native files under `jni/<abi>/`, a manifest and the keep rule for the
+// classes JNI binds to by name.
+pub fun buildJavaAar(unit: BuildUnit, natives: List<(String, List<String>)>, out: String): Result<String, String> {
+    let bin = jdkBin(unit.javaRelease)?
+    let dir = joinPath(out, "java")
+    let classes = joinPath(dir, "classes")
+    let staging = joinPath(dir, "aar")
+    if fs.exists(staging) {
+        match fs.removeAll(staging) {
+            Ok(_) -> {}
+            Err(e) -> return Err("cannot clear $staging: ${e.message}")
+        }
+    }
+    let pkg = javaPackageOf(unit.javaGroup, unit.javaArtifact)
+    let top = pkg.split(".")[0]
+    let jarTool = jdkTool(bin, "jar")
+    match fs.createDir(staging, parents = true) {
+        Ok(_) -> {}
+        Err(e) -> return Err("cannot create $staging: ${e.message}")
+    }
+    let packed = match os.run(jarTool, ["--create", "--file", joinPath(staging, "classes.jar"), "--no-manifest", "-C", classes, top]) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $jarTool: ${e.message}")
+    }
+    if not packed.success {
+        return Err("writing the AAR's classes failed\n${packed.stderr}")
+    }
+    writeAll(joinPath(staging, "AndroidManifest.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"$pkg\">\n    <uses-sdk android:minSdkVersion=\"26\" />\n</manifest>\n")?
+    writeAll(joinPath(staging, "R.txt"), "")?
+    writeAll(joinPath(staging, "proguard.txt"), "# The Dovy library ${unit.javaArtifact}: JNI finds these classes and methods by name.\n-keep class $pkg.** { *; }\n")?
+    for each in natives {
+        let abi = joinPath(joinPath(staging, "jni"), androidAbiOf(each.0))
+        match fs.createDir(abi, parents = true) {
+            Ok(_) -> {}
+            Err(e) -> return Err("cannot create $abi: ${e.message}")
+        }
+        for f in each.1 {
+            let bytes = match fs.readBytes(f) {
+                Ok(b) -> b
+                Err(e) -> return Err("cannot copy $f: ${e.message}")
+            }
+            if fs.writeBytes(joinPath(abi, fileName(f)), bytes).ok() == null {
+                return Err("cannot copy $f")
+            }
+        }
+    }
+    let aar = joinPath(dir, "${unit.javaArtifact}-${unit.javaVersion}.aar")
+    _ = fs.remove(aar)
+    let made = match os.run(jarTool, ["--create", "--file", aar, "--no-manifest", "-C", staging, "."]) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $jarTool: ${e.message}")
+    }
+    if not made.success {
+        return Err("writing the AAR failed\n${made.stderr}")
+    }
+    return Ok(aar)
+}
+
+// The loading and the call of `NATIVE_JAVA` through JNI, for a release
+// below 22 and Android (`NATIVE_JNI` of java.rs); the wire classes follow.
+const NATIVE_JNI: String = r"""import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.zip.CRC32;
+
+/** Loads the native library of `%LIB%` and its JNI glue and calls its functions. */
+final class %NATIVE% {
+    private %NATIVE%() {}
+
+    private static final int FUNCTIONS = %COUNT%;
+
+    static {
+        String given = System.getProperty("dovy.library.%ARTIFACT%");
+        if (given != null) {
+            // The library, and its glue in the same directory.
+            Path lib = java.nio.file.Paths.get(given);
+            System.load(lib.toAbsolutePath().toString());
+            System.load(lib.toAbsolutePath().resolveSibling(System.mapLibraryName("%LIB%_jni")).toString());
+        } else if (System.getProperty("java.vm.name", "").contains("Dalvik")) {
+            // Android: the app's own libraries, from its lib/<abi> folder.
+            System.loadLibrary("%LIB%");
+            System.loadLibrary("%LIB%_jni");
+        } else {
+            Path dir = extract();
+            System.load(dir.resolve(System.mapLibraryName("%LIB%")).toString());
+            System.load(dir.resolve(System.mapLibraryName("%LIB%_jni")).toString());
+        }
+    }
+
+    /** The glue: the address of the direct buffer `b`, from its start. */
+    private static native long bufferAddress(ByteBuffer b);
+
+    /** The address of the next byte of the direct buffer `b`. */
+    static long address(ByteBuffer b) {
+        return bufferAddress(b) + b.position();
+    }
+
+    /** The system and processor, as Dovy names its targets: `linux-x64`. */
+    static String target() {
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String arch = System.getProperty("os.arch", "").toLowerCase(java.util.Locale.ROOT);
+        String o = os.startsWith("mac") || os.startsWith("darwin") ? "macos" : os.startsWith("windows") ? "windows" : "linux";
+        String a = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
+        return o + "-" + a;
+    }
+
+    private static byte[] resource(String file) {
+        String resource = "/META-INF/native/" + target() + "/" + file;
+        try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new UnsatisfiedLinkError("%ARTIFACT% %VERSION% has no native library for " + target());
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UnsatisfiedLinkError("cannot read the native library of %ARTIFACT%: " + e);
+        }
+    }
+
+    /**
+     * The jar's native library and its glue for this machine, extracted once into a cache directory named by the
+     * library's checksum, which the glue finds its library beside.
+     */
+    private static Path extract() {
+        String file = System.mapLibraryName("%LIB%");
+        String glue = System.mapLibraryName("%LIB%_jni");
+        byte[] bytes = resource(file);
+        byte[] glueBytes = resource(glue);
+        CRC32 crc = new CRC32();
+        crc.update(bytes);
+        crc.update(glueBytes);
+        String base = System.getProperty("dovy.cache");
+        Path root = base != null ? java.nio.file.Paths.get(base) : java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"), "dovy-java-" + System.getProperty("user.name", "user"));
+        Path dir = root.resolve("%ARTIFACT%-%VERSION%-jni-" + Long.toHexString(crc.getValue()));
+        try {
+            Files.createDirectories(dir);
+            write(dir, file, bytes);
+            write(dir, glue, glueBytes);
+        } catch (IOException e) {
+            throw new UnsatisfiedLinkError("cannot extract the native library of %ARTIFACT% to " + dir + ": " + e);
+        }
+        return dir;
+    }
+
+    private static void write(Path dir, String file, byte[] bytes) throws IOException {
+        Path path = dir.resolve(file);
+        if (Files.isRegularFile(path) && Files.size(path) == bytes.length) {
+            return;
+        }
+        Path part = Files.createTempFile(dir, file, ".part");
+        Files.write(part, bytes);
+        try {
+            Files.move(part, path, StandardCopyOption.ATOMIC_MOVE);
+        } catch (FileAlreadyExistsException e) {
+            Files.deleteIfExists(part);
+        }
+    }
+
+    /** The glue (lib%LIB%_jni): calls function `index` with `size` bytes of `args`; the answer, or null. */
+    private static native byte[] callNative(int index, byte[] args, int size);
+
+    /** Calls function `index` with the arguments written in `w`; a failure throws `%CLASS%Failure`. */
+    static In call(int index, Out w) {
+        if (index < 0 || index >= FUNCTIONS) {
+            throw new %CLASS%Failure("no function " + index + " in %LIB%");
+        }
+        byte[] answer = callNative(index, w.buf, w.size);
+        if (answer == null) {
+            throw new %CLASS%Failure("the Dovy function gave no answer");
+        }
+        In r = new In(answer);
+        r.at = 8;
+        r.status = r.getU8();
+        if (r.status == 2) {
+            throw new %CLASS%Failure(r.getString());
+        }
+        return r;
+    }
+
+"""
+
+// The class that loads the native library and calls it, with the wire
+// format's reader and writer (`NATIVE` of java.rs).
+const NATIVE_JAVA: String = r"""import java.io.IOException;
+import java.io.InputStream;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.zip.CRC32;
+
+/** Loads the native library of `%LIB%` from the jar and calls its functions. */
+final class %NATIVE% {
+    private %NATIVE%() {}
+
+    private static final String[] SYMBOLS = {%SYMBOLS%};
+    private static final MethodHandle[] HANDLES = new MethodHandle[SYMBOLS.length];
+    private static final MethodHandle FREE;
+
+    static {
+        SymbolLookup lib = SymbolLookup.libraryLookup(library(), Arena.global());
+        Linker linker = Linker.nativeLinker();
+        FunctionDescriptor call = FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG);
+        for (int i = 0; i < SYMBOLS.length; i++) {
+            HANDLES[i] = linker.downcallHandle(find(lib, SYMBOLS[i]), call);
+        }
+        FREE = linker.downcallHandle(find(lib, "dovy_java_%LIBC%_free"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        // Callbacks: Dovy calls them through an upcall stub of `upcall`, and the answer is a buffer of `malloc`.
+        MALLOC = linker.downcallHandle(linker.defaultLookup().find("malloc").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        try {
+            MethodHandle up = java.lang.invoke.MethodHandles.lookup().findStatic(%NATIVE%.class, "upcall",
+                    java.lang.invoke.MethodType.methodType(MemorySegment.class, long.class, MemorySegment.class, long.class));
+            MemorySegment stub = linker.upcallStub(up,
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG), Arena.global());
+            MethodHandle install = linker.downcallHandle(find(lib, "dovy_java_%LIBC%_dispatch"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+            install.invokeExact(stub);
+        } catch (Throwable t) {
+            throw new ExceptionInInitializerError(t);
+        }
+    }
+
+    private static final MethodHandle MALLOC;
+
+    /** The upcall Dovy calls a callback through: `dispatch`, its answer copied to a buffer of `malloc`. */
+    private static MemorySegment upcall(long id, MemorySegment input, long length) {
+        try {
+            byte[] answer = dispatch(id, input.reinterpret(length).toArray(ValueLayout.JAVA_BYTE));
+            MemorySegment out = ((MemorySegment) MALLOC.invokeExact((long) answer.length)).reinterpret(answer.length);
+            MemorySegment.copy(answer, 0, out, ValueLayout.JAVA_BYTE, 0, answer.length);
+            return out;
+        } catch (Throwable t) {
+            return MemorySegment.NULL;
+        }
+    }
+
+    private static MemorySegment find(SymbolLookup lib, String name) {
+        return lib.find(name).orElseThrow(() -> new UnsatisfiedLinkError("the native library of %LIB% has no " + name));
+    }
+
+    /** The address of the next byte of the direct buffer `b`. */
+    static long address(ByteBuffer b) {
+        return MemorySegment.ofBuffer(b).address();
+    }
+
+    /** The system and processor, as Dovy names its targets: `linux-x64`. */
+    static String target() {
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String arch = System.getProperty("os.arch", "").toLowerCase(java.util.Locale.ROOT);
+        String o = os.startsWith("mac") || os.startsWith("darwin") ? "macos" : os.startsWith("windows") ? "windows" : "linux";
+        String a = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
+        return o + "-" + a;
+    }
+
+    /**
+     * The native library: the file the system property `dovy.library.%ARTIFACT%` names, else the jar's copy for
+     * this machine, extracted once into a cache directory named by its checksum.
+     */
+    private static Path library() {
+        String given = System.getProperty("dovy.library.%ARTIFACT%");
+        if (given != null) {
+            return Path.of(given);
+        }
+        String file = System.mapLibraryName("%LIB%");
+        String resource = "/META-INF/native/" + target() + "/" + file;
+        byte[] bytes;
+        try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new UnsatisfiedLinkError("%ARTIFACT% %VERSION% has no native library for " + target());
+            }
+            bytes = in.readAllBytes();
+        } catch (IOException e) {
+            throw new UnsatisfiedLinkError("cannot read the native library of %ARTIFACT%: " + e);
+        }
+        CRC32 crc = new CRC32();
+        crc.update(bytes);
+        String base = System.getProperty("dovy.cache");
+        Path root = base != null ? Path.of(base) : Path.of(System.getProperty("java.io.tmpdir"), "dovy-java-" + System.getProperty("user.name", "user"));
+        Path dir = root.resolve("%ARTIFACT%-%VERSION%-" + Long.toHexString(crc.getValue()));
+        Path path = dir.resolve(file);
+        try {
+            if (Files.isRegularFile(path) && Files.size(path) == bytes.length) {
+                return path;
+            }
+            Files.createDirectories(dir);
+            Path part = Files.createTempFile(dir, file, ".part");
+            Files.write(part, bytes);
+            try {
+                Files.move(part, path, StandardCopyOption.ATOMIC_MOVE);
+            } catch (FileAlreadyExistsException e) {
+                Files.deleteIfExists(part);
+            }
+        } catch (IOException e) {
+            throw new UnsatisfiedLinkError("cannot extract the native library of %ARTIFACT% to " + dir + ": " + e);
+        }
+        return path;
+    }
+
+    /** Calls function `index` with the arguments written in `w`; a failure throws `%CLASS%Failure`. */
+    static In call(int index, Out w) {
+        byte[] answer;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment args = arena.allocate(Math.max(1, w.size));
+            MemorySegment.copy(w.buf, 0, args, ValueLayout.JAVA_BYTE, 0, w.size);
+            MemorySegment got = (MemorySegment) HANDLES[index].invokeExact(args, (long) w.size);
+            if (got.address() == 0) {
+                throw new %CLASS%Failure("the Dovy function gave no answer");
+            }
+            long n = got.reinterpret(8).get(ValueLayout.JAVA_LONG_UNALIGNED, 0);
+            answer = got.reinterpret(n).toArray(ValueLayout.JAVA_BYTE);
+            FREE.invokeExact(got);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new %CLASS%Failure("calling %LIB% failed: " + t, t);
+        }
+        In r = new In(answer);
+        r.at = 8;
+        r.status = r.getU8();
+        if (r.status == 2) {
+            throw new %CLASS%Failure(r.getString());
+        }
+        return r;
+    }
+
+    /** Closes the Dovy objects Java no longer reaches, made with the first one. */
+    static final class Cleaning {
+        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    }
+
+    /** A Dovy answer, read in order. */
+    static final class In {
+        private final ByteBuffer b;
+        int at;
+        int status;
+
+        In(byte[] bytes) {
+            b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        }
+
+        long getInt() {
+            long v = b.getLong(at);
+            at += 8;
+            return v;
+        }
+
+        long getI64() { return getInt(); }
+        long getU64() { return getInt(); }
+        int getI32() { int v = b.getInt(at); at += 4; return v; }
+        long getU32() { return getI32() & 0xFFFFFFFFL; }
+        short getI16() { short v = b.getShort(at); at += 2; return v; }
+        int getU16() { return getI16() & 0xFFFF; }
+        byte getI8() { return b.get(at++); }
+        short getU8() { return (short) (getI8() & 0xFF); }
+        boolean getBool() { return getI8() != 0; }
+        int getChar() { return getI32(); }
+        double getF64() { return Double.longBitsToDouble(getInt()); }
+        float getF32() { return Float.intBitsToFloat(getI32()); }
+        boolean has() { return getBool(); }
+        int count() { return getI32(); }
+
+        byte[] getBytes() {
+            int n = getI32();
+            byte[] out = new byte[n];
+            System.arraycopy(b.array(), at, out, 0, n);
+            at += n;
+            return out;
+        }
+
+        String getString() {
+            return new String(getBytes(), StandardCharsets.UTF_8);
+        }
+
+        private ByteBuffer block(int bytes) {
+            ByteBuffer d = b.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+            d.position(at);
+            at += bytes;
+            return d;
+        }
+
+        long[] getLongs() { long[] v = new long[count()]; block(v.length * 8).asLongBuffer().get(v); return v; }
+        int[] getInts() { int[] v = new int[count()]; block(v.length * 4).asIntBuffer().get(v); return v; }
+        short[] getShorts() { short[] v = new short[count()]; block(v.length * 2).asShortBuffer().get(v); return v; }
+        double[] getDoubles() { double[] v = new double[count()]; block(v.length * 8).asDoubleBuffer().get(v); return v; }
+        float[] getFloats() { float[] v = new float[count()]; block(v.length * 4).asFloatBuffer().get(v); return v; }
+    }
+
+    /** The arguments of a call, written in order. */
+    static final class Out {
+        byte[] buf = new byte[64];
+        int size;
+
+        private ByteBuffer room(int n) {
+            if (size + n > buf.length) {
+                buf = java.util.Arrays.copyOf(buf, Math.max(buf.length * 2, size + n));
+            }
+            ByteBuffer b = ByteBuffer.wrap(buf, size, n).order(ByteOrder.LITTLE_ENDIAN);
+            size += n;
+            return b;
+        }
+
+        void putInt(long v) { room(8).putLong(v); }
+        void putI64(long v) { putInt(v); }
+        void putU64(long v) { putInt(v); }
+        void putI32(int v) { room(4).putInt(v); }
+        void putU32(long v) { putI32((int) v); }
+        void putI16(short v) { room(2).putShort(v); }
+        void putU16(int v) { putI16((short) v); }
+        void putI8(byte v) { room(1).put(v); }
+        void putU8(short v) { putI8((byte) v); }
+        void putBool(boolean v) { putI8((byte) (v ? 1 : 0)); }
+        void putChar(int v) { putI32(v); }
+        void putF64(double v) { putInt(Double.doubleToRawLongBits(v)); }
+        void putF32(float v) { putI32(Float.floatToRawIntBits(v)); }
+        void has(boolean v) { putBool(v); }
+        void count(int n) { putI32(n); }
+
+        void putBytes(byte[] v) {
+            putI32(v.length);
+            room(v.length).put(v);
+        }
+
+        void putString(String v) {
+            putBytes(v.getBytes(StandardCharsets.UTF_8));
+        }
+
+        /** `Bytes` from a buffer, its remaining bytes: a direct one by its address, read in place. */
+        void putBuffer(ByteBuffer v) {
+            if (v.isDirect()) {
+                putI32(-1);
+                putInt(address(v));
+                putInt(v.remaining());
+            } else {
+                byte[] a = new byte[v.remaining()];
+                v.duplicate().get(a);
+                putBytes(a);
+            }
+        }
+
+        void putLongs(long[] v) { count(v.length); room(v.length * 8).asLongBuffer().put(v); }
+        void putInts(int[] v) { count(v.length); room(v.length * 4).asIntBuffer().put(v); }
+        void putShorts(short[] v) { count(v.length); room(v.length * 2).asShortBuffer().put(v); }
+        void putDoubles(double[] v) { count(v.length); room(v.length * 8).asDoubleBuffer().put(v); }
+        void putFloats(float[] v) { count(v.length); room(v.length * 4).asFloatBuffer().put(v); }
+    }
+
+    /** What runs a callback of a call on its arguments, writing its result. */
+    interface Adapter<T> {
+        void run(T f, In r, Out w);
+    }
+
+    /** A callback Java passed, with the call that passed it. */
+    private static final class Entry {
+        final Callbacks owner;
+        final java.util.function.BiConsumer<In, Out> run;
+
+        Entry(Callbacks owner, java.util.function.BiConsumer<In, Out> run) {
+            this.owner = owner;
+            this.run = run;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Entry> CALLBACKS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_CALLBACK = new java.util.concurrent.atomic.AtomicLong(1);
+
+    /** The callbacks one call passed, by their ids, forgotten when it returns; what one of them threw. */
+    static final class Callbacks implements AutoCloseable {
+        private final java.util.ArrayList<Long> ids = new java.util.ArrayList<>();
+        private volatile Throwable thrown;
+
+        <T> long add(T f, Adapter<T> adapter) {
+            long id = NEXT_CALLBACK.getAndIncrement();
+            CALLBACKS.put(id, new Entry(this, (r, w) -> adapter.run(f, r, w)));
+            ids.add(id);
+            return id;
+        }
+
+        /** What to throw for the call's failure `e`: what a callback threw, else `e`. */
+        RuntimeException rethrow(%CLASS%Failure e) {
+            Throwable t = thrown;
+            if (t instanceof RuntimeException) {
+                return (RuntimeException) t;
+            }
+            if (t instanceof Error) {
+                throw (Error) t;
+            }
+            return t != null ? new %CLASS%Failure("a callback threw " + t, t) : e;
+        }
+
+        @Override
+        public void close() {
+            for (Long id : ids) {
+                CALLBACKS.remove(id);
+            }
+        }
+    }
+
+    /**
+     * Runs callback `id` on `args`, for the Dovy side: the answer starts with its length (8 bytes) and a status, 0
+     * then the result, or 1 then the text of what the callback threw, or of why it cannot run.
+     */
+    static byte[] dispatch(long id, byte[] args) {
+        Out w = new Out();
+        w.putInt(0);
+        w.putU8((short) 0);
+        Entry e = CALLBACKS.get(id);
+        try {
+            if (e == null) {
+                throw new IllegalStateException("this callback's call has returned");
+            }
+            e.run.accept(new In(args), w);
+        } catch (Throwable t) {
+            if (e != null) {
+                e.owner.thrown = t;
+            }
+            w = new Out();
+            w.putInt(0);
+            w.putU8((short) 1);
+            w.putString(String.valueOf(t));
+        }
+        byte[] out = java.util.Arrays.copyOf(w.buf, w.size);
+        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putLong(0, w.size);
+        return out;
+    }
+
+%HELPERS%}
+"""

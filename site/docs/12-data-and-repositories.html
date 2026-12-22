@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy talks to databases through the sql package and repositories that the compiler writes from your types. The same code runs on PostgreSQL, MySQL, SQLite, the in-memory database used by tests, and Dovy-DB, the database written in Dovy. Every complete program on this page is part of the compiler'…">
 <meta property="og:url" content="https://dovy.cc/docs/12-data-and-repositories.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html" aria-current="page">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -349,6 +359,7 @@ select id, name, addressStreet, addressCity, vip, credit, nickname from customer
 Ada: [10, 20]
 Alan: [5]</div></div>
 <p>Relations are declared on fields: <code>@HasMany(by = "customerId") orders: Rel&lt;List&lt;Order&gt;&gt;</code>, <code>@HasOne</code>, <code>@BelongsTo</code>, <code>@ManyToMany</code> and <code>@Embedded</code>. Which relations a query loads is tracked by the type checker, so reading a relation that was not loaded is a compile error.</p>
+<p>A key of several columns is an <code>@Embedded</code> value marked <code>@Id</code>: <code>@Id @Embedded key: LineKey</code> makes <code>Crud&lt;OrderLine, LineKey&gt;</code> read and write by every column of <code>LineKey</code>. A relation to such a row names in <code>by</code> an <code>@Embedded</code> field of the key's type on the side holding the other's key: the line has <code>@HasMany(by = "line") notes: Rel&lt;List&lt;LineNote&gt;&gt;</code>, the note <code>@Embedded line: LineKey</code> and <code>@BelongsTo(by = "line") owner: Rel&lt;OrderLine&gt;</code>, and both load in one query.</p>
 <h2 id="paging-and-streaming">Paging and streaming</h2>
 <p><code>Paging(page, size)</code> reads one page; a derived query can return a <code>Slice</code> (a page and whether there is a next one) or a <code>PageOf</code> (with the total count, which costs a <code>count</code> query). A <code>Sort</code> is checked against the row type when it runs, so a client-supplied sort field that does not exist is an error, not SQL. For large results, a <code>RowStream</code> reads rows in batches instead of holding them all:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
@@ -778,6 +789,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7 Ada 2 none [2 x pen, 1 x ink]
 call first</div></div>
+<p>A mapper is a component: <code>wire</code> provides its generated class wherever the trait is asked for, so a service takes <code>any OrderMapper</code> and never names <code>OrderMapperImpl</code>.</p>
 <h2 id="transactions">Transactions</h2>
 <p><code>@Transactional</code> on a method commits when it returns <code>Ok</code> and rolls back on <code>Err</code>. A transactional method called inside another joins it; <code>Propagation.Nested</code> makes a savepoint, <code>readOnly = true</code> refuses writes, and <code>Propagation.Mandatory</code> requires a transaction around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
@@ -861,16 +873,65 @@ Err(a write in a read-only transaction: update accounts set balance = 0)
 Err(a `Mandatory` transactional method was called outside a transaction)
 false</div></div>
 <h2 id="migrations">Migrations</h2>
-<p>Schema changes are SQL files under <code>migrations/</code>, applied in order and recorded in a ledger.</p>
+<p>Schema changes are SQL files under <code>migrations/</code>, applied in order and recorded in a history table. The model is Flyway's: a file is never edited once applied, and the next change is a new file. Like Hibernate, Dovy writes those files from the mapped types, but only for you to review, never straight into a live database. Like Liquibase, it has rollback, preconditions and contexts, written as comments in plain SQL.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy db new add_orders</code></td><td>Creates the next file, <code>migrations/NNNN_add_orders.sql</code></td></tr>
+<tr><td><code>dovy db diff [name] [--dialect D]</code></td><td>Writes the next migration from what the mapped types have that the migrations do not, with its <code>-- down</code> section</td></tr>
 <tr><td><code>dovy db migrate</code></td><td>Checks the migrations and applies the pending ones</td></tr>
-<tr><td><code>dovy db status</code></td><td>Shows each migration, applied or pending, and the schema they build</td></tr>
-<tr><td><code>dovy db diff</code></td><td>Writes the next migration, for what the mapped types have that the migrations do not</td></tr>
+<tr><td><code>dovy db status</code></td><td>Shows each migration as applied, pending, changed, failed or missing, and the schema they build</td></tr>
+<tr><td><code>dovy db validate</code></td><td>Fails if an applied migration was edited or removed, or one failed</td></tr>
+<tr><td><code>dovy db undo [n]</code></td><td>Runs the <code>-- down</code> section of the last <code>n</code> migrations</td></tr>
+<tr><td><code>dovy db baseline VERSION</code></td><td>Takes an existing database as being at <code>VERSION</code></td></tr>
+<tr><td><code>dovy db repair</code></td><td>Removes failed rows and missing files from the history, and takes the new checksum of a reviewed edit</td></tr>
 <tr><td><code>dovy db queries</code></td><td>Lists every repository method with the SQL it runs</td></tr>
 </table></div>
-<p>In a program, <code>db.apply(migrations)</code> applies them at startup.</p>
+<p>Without a URL, these commands work on a development ledger in <code>target/db/applied</code>. With <code>--url</code> (<code>postgresql://</code>, <code>mysql://</code>, <code>sqlite:</code>, <code>dovydb://</code>), or the <code>[datasource] url</code> of <code>config/app.toml</code> and the profile's file, they work on that database through the <code>migrate</code> package of <code>db-drivers</code>.</p>
+<h3 id="the-workflow">The workflow</h3>
+<ol>
+<li>Change a type: add a field, <code>@Renamed("old")</code> one, add a <code>@Table</code> type or a relation.</li>
+<li>Run <code>dovy db diff "add due dates" --dialect postgres</code>. It writes <code>migrations/0007_add_due_dates.sql</code> with the statements and, after a line <code>-- down</code>, the statements that undo them. It adds an index on each relation's key columns that has none. A column the types no longer map becomes a commented-out <code>drop column</code>, because dropping data is your decision.</li>
+<li>Read the file and edit it: backfill data, split a column, change a default.</li>
+<li>Run <code>dovy db migrate</code>, then your tests (<code>test.database()</code> applies the migrations).</li>
+<li>Deploy. The program starts with <code>db.schema(Mode.Migrate)</code> or <code>Mode.Validate</code>. Several instances can start at once: a lock lets one apply each migration while the others wait and skip it.</li>
+</ol>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- add due dates
+-- context: prod, test
+alter table todos add column due bigint;
+create index ix_todos_ownerid on todos (ownerId);
+-- down
+drop index ix_todos_ownerid;
+alter table todos drop column due;</code></pre></div>
+<h3 id="kinds-of-migration">Kinds of migration</h3>
+<div class="table"><table>
+<tr><th>File</th><th>Applied</th></tr>
+<tr><td><code>0007_name.sql</code>, <code>0007.1_name.sql</code></td><td>Once, in version order. A version lower than one already applied is refused unless <code>outOfOrder = true</code></td></tr>
+<tr><td><code>R_views.sql</code></td><td>After the versioned ones, and again whenever its checksum changes (views, functions, grants). Its <code>-- down</code> section runs first when you undo</td></tr>
+<tr><td><code>0008_backfill.dovy</code></td><td>Once, as Dovy code: <code>fun up(db: Database): Result&lt;Unit&gt;</code>, with an optional <code>fun down</code>, in the same order and transaction</td></tr>
+<tr><td><code>migrations/postgres/0007_name.sql</code></td><td>Instead of <code>migrations/0007_name.sql</code> on that dialect (<code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>dovydb</code>, <code>memory</code>)</td></tr>
+</table></div>
+<p>Comment lines at the top of a file control how it runs. <code>-- context: test</code> applies it only when a listed context is active. <code>-- precondition: select count(*) from users where admin</code> with <code>-- on-fail: halt|skip|mark-ran</code> runs it only when the query returns a value that is not zero. <code>-- transaction: none</code> runs it outside a transaction, for statements such as <code>create index concurrently</code>.</p>
+<h3 id="at-startup">At startup</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import postgres
+import migrate.{Mode, Tables, schema, schemaFromConfig}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = postgres.connect(postgres.Config.url(url)?)?
+    // Or `db.schemaFromConfig()`, which reads `[sql] schema` from config/.
+    use session = db.schema(Mode.Validate)?
+    serve(db)
+}</code></pre></div>
+<div class="table"><table>
+<tr><th>Mode</th><th>What it does</th></tr>
+<tr><td><code>Validate</code></td><td>Compares the live schema with the migrations and the history, and stops with the differences. Use it in production</td></tr>
+<tr><td><code>Migrate</code></td><td>Applies the pending migrations, then validates</td></tr>
+<tr><td><code>Create</code></td><td>Builds the schema from the types (<code>tables = Tables().add&lt;Todo&gt;()</code>) or the migrations</td></tr>
+<tr><td><code>CreateDrop</code></td><td>Same as <code>Create</code>, and drops it when the session closes. Use it in tests</td></tr>
+<tr><td><code>None</code></td><td>Does nothing</td></tr>
+</table></div>
+<p>Without <code>[sql] schema</code>, the default depends on the profile: dev <code>Migrate</code>, test <code>CreateDrop</code>, prod <code>Validate</code>. <code>Create</code> and <code>CreateDrop</code> are refused on a database on another machine unless <code>allowRemoteCreate = true</code>.</p>
+<p>The history is the <code>dovy_migrations</code> table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's <code>GET_LOCK</code>, or for other databases a row in <code>dovy_migrations_lock</code>, which another process takes over once it is stale.</p>
+<p>In <code>std/sql</code>, <code>db.apply(migrations)</code> and <code>db.migrate(dir)</code> still apply a list of migrations, for one more release. Use the <code>migrate</code> package for new code.</p>
 <h2 id="dovy-db">Dovy-DB</h2>
 <p>Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so <code>psql</code> and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.</p>
 <h3 id="embedded-with-sql-live-queries-and-keys">Embedded, with SQL, live queries and keys</h3>
@@ -1002,12 +1063,12 @@ user/43 = Bob</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

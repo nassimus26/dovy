@@ -12,7 +12,18 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 ui = { path = "../core" }
+# The GPU renderer, on by default (Vulkan opened at run time, the CPU
+# when there is none): `--no-default-features` leaves it out, and
+# DOVY_UI_RENDERER=cpu turns it off for a run.
+uivulkan = { path = "../vulkan", optional = true }
+
+[features]
+default = ["uivulkan"]
 
 [c-dependencies]
 x11 = { system = "x11", install = { apt = "libx11-dev", dnf = "libX11-devel" } }
+xi = { system = "xi", install = { apt = "libxi-dev", dnf = "libXi-devel" } }
 xtst = { system = "xtst", install = { apt = "libxtst-dev", dnf = "libXtst-devel" } }
+wayland = { system = "wayland-client", install = { apt = "libwayland-dev", dnf = "wayland-devel" } }
+xkbcommon = { system = "xkbcommon", install = { apt = "libxkbcommon-dev", dnf = "libxkbcommon-devel" } }
+dbus = { system = "dbus-1", install = { apt = "libdbus-1-dev", dnf = "dbus-devel" } }

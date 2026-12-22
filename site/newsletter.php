@@ -173,7 +173,7 @@ try {
 ?>
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?= $admin ? 'Newsletter admin | Dovy' : 'Dovy newsletter' ?></title><link rel="stylesheet" href="/style.css?v=20261215mid"></head>
+<title><?= $admin ? 'Newsletter admin | Dovy' : 'Dovy newsletter' ?></title><link rel="stylesheet" href="/style.css?v=20261220docsr"></head>
 <body><main class="wrap news-page">
 <a href="/index.html">← Dovy</a>
 <h1><?= $signedIn ? 'Newsletter subscribers' : ($admin ? 'Newsletter admin' : 'Dovy newsletter') ?></h1>
@@ -213,6 +213,6 @@ try {
 <?php if ($admin): ?>
 <?php if (!$passwordPage && !$signedIn && $key === null): ?><p>Only the site owner can view subscribers. Open the email titled “Dovy newsletter - Sign in” within 15 minutes, then select Sign in.</p><?php endif ?>
 <?php else: ?>
-<p><a href="index.html#newsletter">Subscribe</a> · <a href="newsletter.php?unsubscribe">Unsubscribe</a> · <a href="/DvAdmin/">Newsletter admin</a></p>
+<p><a href="newsletter.html">Subscribe</a> · <a href="newsletter.php?unsubscribe">Unsubscribe</a> · <a href="/DvAdmin/">Newsletter admin</a></p>
 <?php endif ?>
 </main></body></html>

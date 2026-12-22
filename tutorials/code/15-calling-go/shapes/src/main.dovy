@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Calling Go" (tutorials/15-calling-go.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: shapes/src/main.dovy
+import go "example.com/geom"
+import go "strings"
+import go "bytes"
+
+fun main() {
+    print(strings.Map({ c -> if c == 'o' { '0' } else { c } }, "go dovy go"))
+
+    let shapes: List<geom.Shape?> = [geom.NewShape("square", 4, 2.0), geom.NewShape("hexagon", 6, 1.0)]
+    let factor = 1.5
+    geom.Scale(shapes, { name, side -> if name == "square" { side * factor } else { side } })
+    print(shapes.map { it?.Side() ?? 0.0 })
+
+    var total = 0
+    for n in geom.Sides(shapes) {
+        total += n
+    }
+    print("$total sides")
+
+    let data = "hello, go".bytes()
+    let reader = bytes.NewReader(data) ?? fail("no reader")
+    var buf = Bytes.zeros(5)
+    print(reader.Read(&buf))
+    print(buf.decodeUtf8() ?? "")
+}

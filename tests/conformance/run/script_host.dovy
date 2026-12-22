@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts in a running program (chapter 31: 31.3, 31.4, 31.5, 31.6): a
+// host's API, the checks made when a script is loaded, the sandbox, the
+// limits of a call, formulas and a folder reloaded when a file changes.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, RunState, HostCall, FileGrant}
+import fs
+import os
+
+fun tagged(call: HostCall): Result<ScriptValue, String> {
+    let id = call.string(0)?
+    let label = call.string(1)?
+    call.run.values["tag:$id"] = ScriptValue.text(label)
+    return Ok(ScriptValue.Null)
+}
+
+fun deal(id: String, amount: Int, stage: String): ScriptValue =
+    ScriptValue.record("Deal", ["id": ScriptValue.text(id), "owner": ScriptValue.text("ada"), "amount": ScriptValue.int(amount), "stage": ScriptValue.variant("Stage", stage)])
+
+fun main() {
+    let api = ScriptApi("crm", version = 2)
+        .record("Deal", ["id", "owner", "amount", "stage"])
+        .enumType("Stage", ["Lead", "Negotiation", "Won"])
+        .function("tag", ["id: String", "label: String"], call = tagged)
+        .function("notify", ["user: String", "text: String"]) { call -> Ok(ScriptValue.Null) }
+    let host = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 200ms, memory = 1000000, depth = 50, output = 200))
+
+    print("-- a rule calling the host")
+    let rule = host.compile("big-deals.dovy", """
+        // script: crm 2
+        import crm
+
+        pub fun onDealChanged(deal: Deal) {
+            if deal.amount > 50_000 and deal.stage == Stage.Negotiation {
+                crm.tag(deal.id, "big")
+                crm.notify(deal.owner, "Deal \${deal.id} needs a review")
+            }
+        }
+        """)
+    match rule {
+        Ok(s) -> {
+            let run = RunState()
+            print(s.call("onDealChanged", [deal("d1", 80000, "Negotiation")], run))
+            print(s.call("onDealChanged", [deal("d2", 10, "Negotiation")], run))
+            print(run.values)
+            match s.call("onDealChanged", [ScriptValue.int(3)]) {
+                Ok(_) -> print("called?!")
+                Err(e) -> print(e.text)
+            }
+        }
+        Err(e) -> print(e.message)
+    }
+
+    print("-- checked before it runs")
+    for src in [
+        "import os\nprint(1)",
+        "import json\nprint(1)",
+        "print(totl)\nfun total(): Int = 1",
+        "class A()",
+        "import crm\ncrm.tag(\"a\")",
+        "import crm\ncrm.delete(\"a\")",
+        "let x = 1\nx = 2",
+        "// script: crm 3\nprint(1)",
+        "fun f(a: Int): Int = a\nprint(f(1, 2))",
+        "print(\"unclosed)",
+    ] {
+        match host.compile("bad.dovy", src) {
+            Ok(_) -> print("loaded?!")
+            Err(e) -> print(e.message)
+        }
+    }
+
+    print("-- limits")
+    let patient = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 60s, memory = 1000000, depth = 50, output = 200))
+    for src in [
+        "var i = 0\nwhile true {\n    i += 1\n}",
+        "var xs: List<Int> = []\nwhile true {\n    xs.add(1)\n}",
+        "fun down(n: Int): Int = down(n + 1)\nprint(down(0))",
+        "while true {\n    print(\"spam\")\n}",
+        "print([1, 2][5])",
+        "print(9223372036854775807 + 1)",
+        "fail(\"stopped by the rule\")",
+    ] {
+        // Only the time limit is measured against 200 ms: the others get a
+        // minute, so a slow machine or the reference interpreter (which runs
+        // this program some fifty times slower) reaches them first.
+        let h = if src.startsWith("var i = 0") then host else patient
+        let s = h.compile("limit.dovy", src).ok() ?? fail("not loaded")
+        let run = RunState()
+        run.echo = false
+        match s.run([], run) {
+            Ok(_) -> print("finished?!")
+            Err(e) -> print("${e.kind}: ${e.text} (line ${e.trace.first?.line ?? 0})")
+        }
+    }
+
+    print("-- formulas")
+    print(host.eval("base * (1.0 + margin) - discount", ["base": ScriptValue.float(100.0), "margin": ScriptValue.float(0.2), "discount": ScriptValue.float(5.0)]))
+
+    print("-- files inside the grant")
+    let base = fs.join(os.tempDir(), "dovy-script-test-${__monotonicNanos()}")
+    let site = fs.join(base, "site")
+    let rules = fs.join(base, "rules")
+    _ = fs.createDir(fs.join(site, "data"), parents = true)
+    let files = ScriptHost(allow = Allow(packages = ["fs"], files = [FileGrant("data", write = true)]), root = site)
+    let fsScript = files.compile("files.dovy", """
+        import fs
+        print(fs.writeText("data/count.txt", "3"))
+        print(fs.readText("data/count.txt"))
+        print(fs.readText("../etc/passwd"))
+        """).ok() ?? fail("files")
+    print(fsScript.run())
+
+    print("-- hot reload")
+    _ = fs.createDir(rules, parents = true)
+    let rulePath = fs.join(rules, "a.dovy")
+    _ = fs.writeText(rulePath, "fun f(): Int = 1")
+    let folder = host.watch(rules).ok() ?? fail("watch")
+    print(folder.get(rulePath)?.call("f"))
+    sleep(20ms)
+    _ = fs.writeText(rulePath, "fun f(): Int = oops")
+    let c1 = folder.refresh()
+    print("rejected ${c1.rejected.count}, still ${folder.get(rulePath)?.call("f")}")
+    sleep(20ms)
+    _ = fs.writeText(rulePath, "fun f(): Int = 2")
+    let c2 = folder.refresh()
+    print("loaded ${c2.loaded.count}, now ${folder.get(rulePath)?.call("f")}")
+    _ = fs.removeAll(base)
+
+    print("-- reading a list or map in place copies nothing")
+    let counts = patient.compile("counts.dovy", "var m: Map<String, Int> = [:]\nvar xs: List<Int> = []\nfor i in 0..<20000 {\n    let k = \"k\${i % 100}\"\n    m[k] = (m[k] ?? 0) + 1\n    xs.add(xs.count)\n}\nprint(\"\${m.count} \${m[\"k7\"]} \${xs[19999]}\")").ok() ?? fail("counts")
+    print(counts.run())
+
+    print("-- tasks and durations")
+    let tasks = host.compile("tasks.dovy", "fun load(n: Int): Int {\n    sleep(5ms)\n    return n * 2\n}\nlet a = async { load(1) }\nlet b = async { load(2) }\nprint([await a, await b].parMap { it + 1 })\nprint(1500ms + 2min)\nprint(3 * 1s > 2s)").ok() ?? fail("tasks")
+    print(tasks.run())
+}

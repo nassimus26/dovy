@@ -101,6 +101,20 @@ fn repositories_are_checked_against_the_migrations() {
     write_tree(root, &[("src/main.dovy", &MAIN.replace("@Table(\"todos\")", "@Table(\"tasks\")"))]);
     let err = stderr(&dovy(root, &["check"]));
     assert!(err.contains("`Todo` is mapped to the table `tasks`, which no migration creates"), "{err}");
+
+    // The condition of a named filter is SQL on the row's table.
+    write_tree(
+        root,
+        &[(
+            "src/main.dovy",
+            &MAIN.replace("@Table(\"todos\")", "@Filter(\"open\", \"doen = false\")\n@Table(\"todos\")"),
+        )],
+    );
+    let err = stderr(&dovy(root, &["check"]));
+    assert!(
+        err.contains("the condition of `@Filter` on `Todo`, `doen = false`: the table `todos` has no column `doen`; did you mean `done`?"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -178,7 +192,32 @@ fn db_diff_writes_the_next_migration() {
          alter table todos add column ownerName text;\n\
          alter table todos add column ownerEmail text;\n\
          create table todo_tags (todoId integer not null, tagId integer not null);\n\
-         create table tags (id integer primary key, label text not null);\n"
+         create index ix_todo_tags_todoid on todo_tags (todoId);\n\
+         create index ix_todo_tags_tagid on todo_tags (tagId);\n\
+         create table tags (id integer primary key, label text not null);\n\
+         -- down\n\
+         drop table tags;\n\
+         drop index ix_todo_tags_tagid;\n\
+         drop index ix_todo_tags_todoid;\n\
+         drop table todo_tags;\n\
+         alter table todos drop column ownerEmail;\n\
+         alter table todos drop column ownerName;\n\
+         alter table todos drop column due;\n\
+         alter table todos rename column label to title;\n"
     );
     assert_eq!(stdout(&dovy(root, &["db", "diff"])), "the migrations match the mapped types\n");
+
+    // In a dialect's own types: `--dialect`, or `[sql] dialect` in dovy.toml.
+    std::fs::remove_file(root.join("migrations/0003_tags_and_owners.sql")).unwrap();
+    let mysql = dovy(root, &["db", "diff", "for mysql", "--dialect", "mysql"]);
+    assert!(mysql.status.success(), "{}", stderr(&mysql));
+    let written = std::fs::read_to_string(root.join("migrations/0003_for_mysql.sql")).unwrap();
+    assert!(written.contains("alter table todos add column due bigint;\n"), "{written}");
+    assert!(written.contains("create table todo_tags (todoId bigint not null, tagId bigint not null);\n"), "{written}");
+    assert!(written.contains("create table tags (id bigint primary key, label varchar(255) not null);\n"), "{written}");
+    assert!(written.contains("drop index ix_todo_tags_tagid on todo_tags;\n"), "{written}");
+    std::fs::remove_file(root.join("migrations/0003_for_mysql.sql")).unwrap();
+    let bad = dovy(root, &["db", "diff", "--dialect", "oracle"]);
+    assert!(!bad.status.success());
+    assert!(stderr(&bad).contains("`oracle` is not a dialect"), "{}", stderr(&bad));
 }

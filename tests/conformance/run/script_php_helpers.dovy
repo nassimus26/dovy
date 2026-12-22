@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What PHP pages reach for, in the script editions of `text` and `time`
+// (chapter 31, 31.1): `printf`-style formatting, numbers with thousands,
+// patterns, tags, slugs, hashes, base64, and dates in a time zone.
+
+import script.{ScriptHost, Allow}
+
+fun run(host: ScriptHost, name: String, src: String) {
+    print("-- $name")
+    match host.compile("$name.dovy", src) {
+        Ok(s) -> {
+            match s.run() {
+                Ok(_) -> {}
+                Err(e) -> print("failed: ${e.message}")
+            }
+        }
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let host = ScriptHost(allow = Allow(packages = ["text", "time"], clock = false))
+    run(host, "format", """
+        import text
+        print(text.format("%s has %d items at %.2f each", "Ada", 3, 2.5))
+        print(text.format("[%5d] [%-5d] [%05d] [%+d]", 42, 42, -42, 7))
+        print(text.format("[%8.3f] [%x] [%X] [%o] [%b] [%%]", 3.14159, 255, 255, 8, 5))
+        print(text.format("[%.3s] [%10s] [%e] [%c]", "abcdef", "right", 12345.678, 65))
+        print(text.formatNumber(1234567.891, 2))
+        print(text.formatNumber(1234567.891, 2, ",", " "))
+        print(text.formatNumber(-0.5))
+        print(text.formatNumber(999.995, 2))
+        """)
+    run(host, "format errors", """
+        import text
+        print(text.format("%d and %d", 1))
+        """)
+    run(host, "markup", """
+        import text
+        print(text.stripTags("<p>Hello <b>world</b><!-- note --><script>alert(1)</script>!</p>"))
+        print(text.newlinesToBr("one\\ntwo"))
+        print(text.slug("Héllo, Wörld! 2026"))
+        """)
+    run(host, "patterns", """
+        import text
+        print(text.isMatch("2026-12-18", "\\\\d{4}-\\\\d{2}-\\\\d{2}"))
+        print(text.search("order #42 for Ada", "#(\\\\d+) for (\\\\w+)"))
+        print(text.search("nothing", "\\\\d+"))
+        print(text.searchAll("a1 b22 c333", "([a-z])(\\\\d+)"))
+        print(text.replacePattern("2026-12-18", "(\\\\d+)-(\\\\d+)-(\\\\d+)", "\\\$3/\\\$2/\\\$1"))
+        print(text.splitPattern("a, b;c  d", "[,; ]+"))
+        """)
+    run(host, "bad pattern", """
+        import text
+        print(text.search("x", "(unclosed"))
+        """)
+    run(host, "hashes", """
+        import text
+        print(text.md5("hello"))
+        print(text.sha1("hello"))
+        print(text.sha256("hello"))
+        print(text.hmacSha256("hello", "key"))
+        print(text.base64Encode("Dovy ✓"))
+        print(text.base64Decode(text.base64Encode("Dovy ✓")))
+        print(text.base64Decode("***"))
+        print(text.randomToken(16).byteCount)
+        """)
+    run(host, "dates", """
+        import text
+        import time
+        let t = 1766053800000
+        print(text.format("%d", t))
+        print(time.format(t, "yyyy-MM-dd HH:mm"))
+        print(time.format(t, "EEEE d MMMM yyyy, HH:mm z", "Europe/Paris"))
+        print(time.parse("18/12/2025 10:30", "dd/MM/yyyy HH:mm", "Europe/Paris"))
+        print(time.parse("2025-12-18", "yyyy-MM-dd"))
+        print(time.parse("not a date", "yyyy-MM-dd"))
+        print(time.format(time.nowMillis(), "yyyy"))
+        """)
+    run(host, "bad zone", """
+        import time
+        print(time.format(0, "yyyy", "Mars/Olympus"))
+        """)
+}

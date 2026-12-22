@@ -1,0 +1,5 @@
+// Benchmark page: the smallest dynamic page.
+import page
+
+let name = page.query("name") ?? "world"
+print("<!doctype html><title>Hello</title><p>Hello, ${page.escape(name)}!</p>")

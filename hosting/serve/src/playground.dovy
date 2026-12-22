@@ -1,0 +1,251 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A playground: an address of the site that runs the Dovy script a
+// visitor sends and answers with what it printed. The code is the
+// visitor's, so it runs with nothing: no `page` API, no files, no
+// network, no environment, no tasks, and limits far below a page's.
+// Each run starts from nothing and keeps nothing. Runs are counted by
+// visitor (by a hash of the address) and for the whole site, in a file
+// under `.playground/`, so the counts hold across CGI processes.
+
+import fs
+import json
+import json.{JsonValue}
+import time.{Instant}
+import script.{ScriptHost, Allow, Limits, RunState, FailureKind, ScriptFailure, sourceHash}
+
+// `[playground]` of `site.toml`.
+pub value PlaygroundConfig(
+    // The address that runs scripts, relative to the site ("" when off).
+    pub path: String = "",
+    pub time: Duration = Duration(200000000),
+    pub memory: Int = 8 * 1024 * 1024,
+    pub output: Int = 64 * 1024,
+    pub depth: Int = 64,
+    // Bytes of source a run may send.
+    pub source: Int = 16 * 1024,
+    // Runs a visitor may start in a minute, and the whole site.
+    pub perVisitor: Int = 20,
+    pub perSite: Int = 300,
+) {
+    pub get enabled: Bool = not path.isEmpty
+}
+
+// The pure packages a playground script may import.
+pub const PLAYGROUND_PACKAGES: List<String> = ["math", "text", "json", "time"]
+
+// What one run gave, as the playground's JSON answer.
+pub value PlayResult(
+    pub ok: Bool,
+    pub output: String,
+    pub error: String,
+    pub millis: Int,
+    pub limited: Bool = false,
+)
+
+pub fun playResultJson(r: PlayResult): String =
+    "{\"ok\":${r.ok},\"output\":${quoteJson(r.output)},\"error\":${quoteJson(r.error)},\"ms\":${r.millis},\"limited\":${r.limited}}"
+
+fun quoteJson(s: String): String = quote(s)
+
+// Runs `source` with nothing granted, inside `cfg`'s limits.
+pub fun runPlayground(source: String, cfg: PlaygroundConfig): PlayResult {
+    let t0 = __monotonicNanos()
+    if source.byteCount > cfg.source {
+        return PlayResult(false, "", "The script is longer than ${cfg.source / 1024} KB.", 0, true)
+    }
+    if source.contains("\u{0}") {
+        return PlayResult(false, "", "The script holds a NUL character.", 0)
+    }
+    let host = ScriptHost(
+        allow = Allow(packages = PLAYGROUND_PACKAGES, clock = true, files = []),
+        limits = Limits(time = cfg.time, memory = cfg.memory, tasks = 0, depth = cfg.depth, output = cfg.output),
+        root = "/nonexistent-playground-root",
+        cache = false,
+    )
+    let run = RunState()
+    run.echo = false
+    // A bug in the interpreter must not take the server down with it.
+    let outcome = catchFailure<Result<Unit, String>> {
+        match host.compile("playground.dovy", source) {
+            Err(e) -> Err(e.message)
+            Ok(s)  -> match s.run([], run) {
+                // A program written with `fun main()` runs it, as `dovy run` does,
+                // unless its top level already called it.
+                Ok(_)  -> if s.arity("main") == 0 and not callsMain(source) {
+                    match s.call("main", [], run) {
+                        Ok(_)  -> Ok(())
+                        Err(f) -> Err(failureText(f))
+                    }
+                } else {
+                    Ok(())
+                }
+                Err(f) -> Err(failureText(f))
+            }
+        }
+    }
+    let ms = (__monotonicNanos() - t0) / 1000000
+    let out = run.output
+    return match outcome {
+        Ok(Ok(_))  -> PlayResult(true, out, "", ms)
+        Ok(Err(e)) -> PlayResult(false, out, e, ms)
+        Err(f)     -> PlayResult(false, out, "The run stopped: ${f.message}", ms)
+    }
+}
+
+fun failureText(f: ScriptFailure): String = match f.kind {
+    FailureKind.Limit(_) -> "Stopped: ${f.text}"
+    else                 -> f.message
+}
+
+// Whether a line of `source` starts with a call of `main()`.
+fun callsMain(source: String): Bool {
+    for line in source.split("\n") {
+        if line.trim().startsWith("main(") {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether `visitor` may start a run now: at most `perVisitor` runs a
+// minute for one visitor and `perSite` for the whole site. The counts are
+// kept in `dir/.playground/rate.json`, under a lock on `dir/.playground/lock`.
+pub fun admit(dir: String, visitor: String, cfg: PlaygroundConfig): Bool {
+    let folder = fs.join(dir, ".playground")
+    _ = fs.createDir(folder, parents = true)
+    use lock = fs.File.append(fs.join(folder, "lock")).ok() ?? return false
+    if lock.lock().ok() == null {
+        return false
+    }
+    let file = fs.join(folder, "rate.json")
+    let minute = Instant.now().nanos / 60000000000
+    var counts: Map<String, Int> = [:]
+    let text = fs.readText(file).ok() ?? ""
+    let parsed = json.parse(text).ok()
+    if parsed != null and intAt(parsed, "minute") == minute {
+        match parsed.get("counts") ?? JsonValue.Null {
+            JsonValue.Object(entries) -> {
+                for (k, v) in entries {
+                    counts[k] = match v {
+                        JsonValue.Integer(n) -> n
+                        else                 -> 0
+                    }
+                }
+            }
+            else                      -> {}
+        }
+    }
+    let key = sourceHash(visitor)
+    let all = counts["*"] ?? 0
+    let mine = counts[key] ?? 0
+    if all >= cfg.perSite or mine >= cfg.perVisitor {
+        _ = lock.unlock()
+        return false
+    }
+    counts["*"] = all + 1
+    counts[key] = mine + 1
+    let sb = StringBuilder()
+    sb.append("{\"minute\":$minute,\"counts\":{")
+    var first = true
+    for (k, v) in counts {
+        if not first {
+            sb.append(",")
+        }
+        first = false
+        sb.append(quote(k))
+        sb.append(":$v")
+    }
+    sb.append("}}")
+    let tmp = "$file.tmp"
+    if fs.writeText(tmp, sb.build()).ok() != null {
+        _ = fs.rename(tmp, file)
+    }
+    _ = lock.unlock()
+    return true
+}
+
+fun intAt(v: JsonValue, key: String): Int? = match v.get(key) {
+    JsonValue.Integer(n) -> n
+    else                 -> null
+}
+
+// ---- Which snippets of a web site the playground runs ----
+
+// The `<pre><code class="dovy">` blocks of every `.html` file under
+// `dir`, each run as the playground would: the hashes (`sourceHash` of the
+// block's text) of those that run without a problem, as the JSON
+// `{"runnable": [...], "checked": N}` the site's pages read to show a Run
+// button. A block that does not compile as a script or fails is left out.
+pub fun runnableSnippets(dir: String, cfg: PlaygroundConfig, report: Bool = false): (String, Int, Int) {
+    var seen: Set<String> = []
+    var runnable: List<String> = []
+    var checked = 0
+    for file in htmlFiles(dir) {
+        let text = fs.readText(file).ok() ?? continue
+        for block in dovyBlocks(text) {
+            let hash = sourceHash(block)
+            if seen.contains(hash) {
+                continue
+            }
+            seen.add(hash)
+            checked += 1
+            let r = runPlayground(block, cfg)
+            // A block that prints nothing (declarations only) gets no button.
+            if r.ok and not r.output.isEmpty {
+                runnable.add(hash)
+            } else if report and r.ok {
+                printError("$file\t$hash\t(prints nothing)")
+            } else if report {
+                let first = r.error.split("\n")[0]
+                printError("$file\t$hash\t$first")
+            }
+        }
+    }
+    runnable.sort()
+    let body = runnable.map { quote(it) }.join(",")
+    return ("{\"checked\":$checked,\"runnable\":[$body]}\n", checked, runnable.count)
+}
+
+fun htmlFiles(dir: String): List<String> {
+    var out: List<String> = []
+    var names = fs.list(dir).ok() ?? []
+    names.sort()
+    for name in names {
+        if name.startsWith(".") {
+            continue
+        }
+        let path = fs.join(dir, name)
+        if fs.isLink(path) {
+            continue
+        }
+        if fs.isDirectory(path) {
+            for f in htmlFiles(path) {
+                out.add(f)
+            }
+        } else if name.endsWith(".html") {
+            out.add(path)
+        }
+    }
+    return out
+}
+
+// The text of each `<pre><code class="dovy">` block, as a browser's
+// `textContent` gives it.
+pub fun dovyBlocks(html: String): List<String> {
+    let open = "<pre><code class=\"dovy\">"
+    var out: List<String> = []
+    var rest = html
+    while true {
+        let at = rest.indexOf(open) ?? break
+        rest = rest.__slice(at.byte + open.byteCount, rest.byteCount)
+        let end = rest.indexOf("</code>") ?? break
+        out.add(unescapeHtml(rest.__slice(0, end.byte)))
+        rest = rest.__slice(end.byte, rest.byteCount)
+    }
+    return out
+}
+
+fun unescapeHtml(s: String): String =
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&amp;", "&")

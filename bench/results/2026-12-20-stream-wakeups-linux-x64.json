@@ -1,0 +1,139 @@
+{
+ "date": "2026-12-20",
+ "machine": "x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz)",
+ "what": "Dovy-Stream before and after the preemption ticker lingers 100 ms after busy queues (crates/dovy_runtime/src/fiber.rs). Same broker objects linked with both runtimes. bench/stream/run.sh, 8 partitions, median of 3 runs by rate; raw in bench/stream/raw/dovy-{1,3}-ticker-{before,after}-*.txt",
+ "futex_trace": {
+  "what": "3 nodes, 100 B acks=all, perf record of sys_enter_futex for 8 s",
+  "before": {
+   "total": 241147,
+   "ticker": 26942
+  },
+  "after": {
+   "total": 215862,
+   "ticker": 21234
+  }
+ },
+ "fdatasync": {
+  "per_node_per_s": 245,
+  "avg_ms": 1.77,
+  "file": "raft/shared.log, one per Raft loop round for all groups"
+ },
+ "results": {
+  "dovy-1-ticker-before": {
+   "p100-all": {
+    "rate": 650195.058518,
+    "p50": 71.0,
+    "p99": 189.0,
+    "max_of_runs": 423.0
+   },
+   "c100": {
+    "rate": 1054296.2572
+   },
+   "p1k-all": {
+    "rate": 90777.051561,
+    "p50": 310.0,
+    "p99": 700.0,
+    "max_of_runs": 754.0
+   },
+   "p100-one": {
+    "rate": 739918.608953,
+    "p50": 41.0,
+    "p99": 219.0,
+    "max_of_runs": 674.0
+   },
+   "lat": {
+    "rate": 4998.0008,
+    "p50": 1.0,
+    "p99": 24.0,
+    "max_of_runs": 310.0
+   }
+  },
+  "dovy-1-ticker-after": {
+   "p100-all": {
+    "rate": 632911.392405,
+    "p50": 116.0,
+    "p99": 244.0,
+    "max_of_runs": 451.0
+   },
+   "c100": {
+    "rate": 1182033.0969
+   },
+   "p1k-all": {
+    "rate": 82617.31659,
+    "p50": 345.0,
+    "p99": 756.0,
+    "max_of_runs": 792.0
+   },
+   "p100-one": {
+    "rate": 650618.087183,
+    "p50": 285.0,
+    "p99": 450.0,
+    "max_of_runs": 548.0
+   },
+   "lat": {
+    "rate": 4998.167339,
+    "p50": 1.0,
+    "p99": 52.0,
+    "max_of_runs": 376.0
+   }
+  },
+  "dovy-3-ticker-before": {
+   "p100-all": {
+    "rate": 468274.408804,
+    "p50": 410.0,
+    "p99": 690.0,
+    "max_of_runs": 1039.0
+   },
+   "c100": {
+    "rate": 1953125.0
+   },
+   "p1k-all": {
+    "rate": 48952.418249,
+    "p50": 607.0,
+    "p99": 1539.0,
+    "max_of_runs": 2158.0
+   },
+   "p100-one": {
+    "rate": 378644.452859,
+    "p50": 534.0,
+    "p99": 880.0,
+    "max_of_runs": 2252.0
+   },
+   "lat": {
+    "rate": 4997.834272,
+    "p50": 1.0,
+    "p99": 188.0,
+    "max_of_runs": 328.0
+   }
+  },
+  "dovy-3-ticker-after": {
+   "p100-all": {
+    "rate": 451569.20298,
+    "p50": 387.0,
+    "p99": 645.0,
+    "max_of_runs": 905.0
+   },
+   "c100": {
+    "rate": 1782531.1943
+   },
+   "p1k-all": {
+    "rate": 48694.974679,
+    "p50": 547.0,
+    "p99": 1696.0,
+    "max_of_runs": 1805.0
+   },
+   "p100-one": {
+    "rate": 421762.969211,
+    "p50": 464.0,
+    "p99": 750.0,
+    "max_of_runs": 1344.0
+   },
+   "lat": {
+    "rate": 4998.167339,
+    "p50": 2.0,
+    "p99": 202.0,
+    "max_of_runs": 340.0
+   }
+  }
+ }
+}

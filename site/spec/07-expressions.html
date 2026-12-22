@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>7. Expressions and operators · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked.">
+<link rel="canonical" href="https://dovy.cc/spec/07-expressions.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/07-expressions.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 7. Expressions and operators">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="7. Expressions and operators · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:url" content="https://dovy.cc/spec/07-expressions.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "7. Expressions and operators",
+  "description": "Everything in this chapter is Locked.",
+  "url": "https://dovy.cc/spec/07-expressions.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "7. Expressions and operators", "item": "https://dovy.cc/spec/07-expressions.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html" aria-current="page">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>7. Expressions and operators</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+</header>
+<h2 id="71-everything-useful-is-an-expression">7.1 Everything useful is an expression</h2>
+<p>Blocks, <code>if</code> and <code>match</code> produce values. Assignment, loops and declarations are statements and produce nothing.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let fee = if premium then 0 else 5
+
+let size = {
+    let base = width * height
+    base + margin * 2            // the value of the block
+}</code></pre></div>
+<h2 id="72-precedence">7.2 Precedence</h2>
+<p>From tightest to loosest. Operators on one level associate left to right unless noted.</p>
+<div class="table"><table>
+<tr><th>Level</th><th>Operators</th><th>Notes</th></tr>
+<tr><td>1</td><td><code>.</code> <code>?.</code> <code>()</code> <code>[]</code> <code>?[]</code> postfix <code>?</code></td><td>Access, call, index, propagation</td></tr>
+<tr><td>2</td><td><code>??</code></td><td>Right-associative. <strong>Locked: binds tighter than every other binary operator</strong></td></tr>
+<tr><td>3</td><td><code>**</code></td><td>Right-associative. Its right operand may start with a unary <code>-</code></td></tr>
+<tr><td>4</td><td>unary <code>-</code> <code>~</code></td><td></td></tr>
+<tr><td>5</td><td><code>as</code> <code>as?</code></td><td></td></tr>
+<tr><td>6</td><td><code>*</code> <code>/</code> <code>%</code> <code>@</code> <code>&lt;&lt;</code> <code>&gt;&gt;</code> <code>&amp;</code></td><td></td></tr>
+<tr><td>7</td><td><code>+</code> <code>-</code> <code>\|</code> <code>^</code></td><td></td></tr>
+<tr><td>8</td><td><code>..</code> <code>..&lt;</code></td><td>Not associative</td></tr>
+<tr><td>9</td><td><code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code> <code>not in</code> <code>is</code> <code>is not</code></td><td>Not associative</td></tr>
+<tr><td>10</td><td><code>==</code> <code>!=</code> <code>===</code> <code>!==</code></td><td>Not associative</td></tr>
+<tr><td>11</td><td><code>not</code></td><td></td></tr>
+<tr><td>12</td><td><code>and</code></td><td></td></tr>
+<tr><td>13</td><td><code>or</code></td><td></td></tr>
+</table></div>
+<ul>
+<li><code>??</code> is evaluated before every other binary operator, arithmetic and comparison included. Only access, call, index and postfix <code>?</code> bind tighter, so <code>a.b? ?? c</code> means <code>(a.b?) ?? c</code>.</li>
+<li>The level of <code>??</code> is the deliberate difference from C#, Swift and Kotlin. There, <code>a ?? "x" + m</code> silently drops <code>m</code> when <code>a</code> is not null. In Dovy it means <code>(a ?? "x") + m</code>, and <code>a ?? 1 + 2</code> means <code>(a ?? 1) + 2</code>. It also binds tighter than unary minus, so <code>-a ?? 0</code> means <code>-(a ?? 0)</code>.</li>
+<li>A default can be compared directly. <code>varx ?? 5 &gt; 3</code> means <code>(varx ?? 5) &gt; 3</code>:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">if varx ?? 5 &gt; 3 {
+    print("big enough")
+}</code></pre></div>
+<ul>
+<li><code>-x ** 2</code> means <code>-(x ** 2)</code>, as in mathematics.</li>
+<li>Bitwise operators bind tighter than comparison, so <code>flags &amp; MASK == 0</code> means <code>(flags &amp; MASK) == 0</code>. C gets this wrong.</li>
+<li><code>a &lt; b &lt; c</code> and <code>a == b == c</code> are compile errors; write <code>a &lt; b and b &lt; c</code>.</li>
+</ul>
+<h2 id="73-arithmetic">7.3 Arithmetic</h2>
+<p><code>+ - * / %</code> work on numbers of the same type. Mixed types need a conversion: <code>f64(count) * rate</code>. Overflow, division and remainder are specified in <a href="02-types.html#22-primitive-types">chapter 2</a>. <code>+</code> also concatenates strings and lists. <code>**</code> is power and <code>@</code> is the matrix product. On integers, <code>**</code> multiplies exactly and a negative exponent fails; on <code>f64</code> and <code>f32</code> it is the C library's <code>pow</code> (<code>x.pow(y)</code>), so <code>2.0 ** 0.5</code> is √2 and <code>x **= y</code> works on a variable, a field and an element; the float types implement the <code>Pow</code> trait, so a generic <code>a ** b</code> with <code>T: Pow</code> works on them too. All of them can be given to user types through operator traits (<a href="02-types.html#operator-traits">chapter 2</a>).</p>
+<h2 id="74-comparison-equality-and-identity">7.4 Comparison, equality and identity</h2>
+<div class="table"><table>
+<tr><th>Operator</th><th>Meaning</th><th>Requires</th></tr>
+<tr><td><code>==</code> <code>!=</code></td><td>Structural equality</td><td><code>Eq</code></td></tr>
+<tr><td><code>===</code> <code>!==</code></td><td>Same object</td><td>A class type</td></tr>
+<tr><td><code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td><td>Ordering</td><td><code>Ord</code></td></tr>
+</table></div>
+<p><code>==</code> between unrelated types is a compile error. A <code>T?</code> compares with a <code>T</code>: the <code>T</code> is taken as a <code>T?</code>, so null is unequal to every value and <code>name == "Ada"</code> needs no null check first (<code>run/nullable_equality.dovy</code>). Numeric array types may define these operators element-wise instead, through <code>Equal</code> and <code>Compare</code> (<a href="14-numerics-and-ai.html">chapter 14</a>).</p>
+<h2 id="75-logic">7.5 Logic</h2>
+<p><code>and</code>, <code>or</code> and <code>not</code> work on <code>Bool</code> only and short-circuit. There is no truthiness: <code>if list</code> is an error; write <code>if not list.isEmpty</code>.</p>
+<h2 id="76-bitwise">7.6 Bitwise</h2>
+<p><code>&amp;</code>, <code>|</code>, <code>^</code>, <code>~</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code> work on integers. <code>&gt;&gt;</code> is arithmetic on signed types and logical on unsigned types. A shift by a negative amount, or by the width of the type or more, fails; bits shifted out are not checked.</p>
+<h2 id="77-null-and-error-operators-locked">7.7 Null and error operators *(Locked)*</h2>
+<div class="table"><table>
+<tr><th>Form</th><th>Meaning</th></tr>
+<tr><td><code>a ?? b</code></td><td><code>a</code> if it is not null, otherwise <code>b</code>. <code>a</code> must be a <code>T?</code>: on a <code>Result</code>, the error is dropped only on purpose, with <code>r.ok() ?? b</code> (<a href="09-errors.html#handling-a-result">9.3</a>)</td></tr>
+<tr><td><code>a?.m()</code></td><td>Call <code>m</code> if <code>a</code> is not null, otherwise null</td></tr>
+<tr><td><code>a?[i]</code></td><td>Element <code>i</code>, or null if <code>a</code> is null, the index is out of range or the key is absent</td></tr>
+<tr><td><code>a?</code></td><td>The value of <code>a</code>, or leave the function with the null or the <code>Err</code></td></tr>
+<tr><td><code>a ??= b</code></td><td>Assign <code>b</code> to <code>a</code> if <code>a</code> is null</td></tr>
+</table></div>
+<p>Details are in <a href="09-errors.html">chapter 9</a>.</p>
+<h2 id="78-ranges">7.8 Ranges</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">1..10          // 1 to 10 inclusive
+0..&lt;n          // 0 to n-1
+(0..&lt;100).step(10)
+'a'..'z'
+x in 1..10
+2..            // from 2, no upper bound
+..&lt;5           // up to 4, no lower bound
+..             // everything; used as an index</code></pre></div>
+<p>A range is a value of type <code>Range&lt;T&gt;</code>. It is iterable when <code>T</code> is an integer or a <code>Char</code> and it has a lower bound. Open-ended ranges are used for slicing and in patterns, where the arms <code>..&lt;0</code>, <code>0</code> and <code>1..</code> cover every <code>Int</code>. In a pattern, each bound is a literal or the name of a <code>const</code> (<a href="08-control-flow.html#82-match">8.2</a>).</p>
+<p><code>Range&lt;T&gt;</code> is a prelude <code>value</code> with <code>lower: T?</code>, <code>upper: T?</code> and <code>inclusive: Bool</code>, a bound left out being null; it shows as written (<code>1..5</code>, <code>0..&lt;n</code>, <code>2..</code>, <code>..</code>). On integers and characters it has <code>contains</code>, <code>iterator()</code> (so <code>for x in r</code> works on a range held in a variable) and <code>toList()</code>; on integers also <code>step(n)</code>, which iterates every <code>n</code>-th value from the lower bound, <code>size()</code> and <code>isEmpty()</code>. Iterating a range without a lower bound fails. <code>..</code> alone has no type of its own, so it needs one written where it is used as a value: <code>let all: Range&lt;Int&gt; = ..</code>. In <code>for</code>, <code>in</code>, slicing and patterns, a range written out is compiled to comparisons and a counting loop, with no <code>Range</code> made. Status: implemented (<code>run/range_values.dovy</code>, <code>errors/range_values.dovy</code>).</p>
+<h2 id="79-membership">7.9 Membership</h2>
+<p><code>x in c</code> and <code>x not in c</code> work on ranges, lists, sets, map keys, strings (<code>"at" in "cat"</code>) and any type with a <code>contains(x): Bool</code> method: <code>x in c</code> is <code>c.contains(x)</code>, and <code>c.containsKey(x)</code> on a map, with <code>x</code> evaluated first. On a range, closed or open (<code>x in 1..</code>, <code>x in ..&lt;0</code>), it is one or two comparisons. A type without <code>contains</code>, or whose <code>contains</code> gives something other than a <code>Bool</code>, is a compile error. Status: implemented (<code>run/membership.dovy</code>).</p>
+<h2 id="710-indexing-and-slicing">7.10 Indexing and slicing</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">list[0]                // fails if out of range
+list?[0]               // T?, null if out of range
+map["key"]             // V?, null if absent
+list[2..5]             // elements 2 to 5, as a list of their own
+list[2..&lt;5]            // elements 2 to 4
+list[2..]              // from index 2 to the end
+list[..&lt;3]             // the first three
+matrix[i, j]           // several indices form a tuple
+tensor[0..&lt;3, .., 2]   // `..` alone is the whole axis</code></pre></div>
+<p>A range as the index is a call of the type's <code>slice(from, until)</code>: a missing start is 0, a missing end is <code>null</code> (to the end), and <code>a..b</code> is <code>a..&lt;b + 1</code>. <code>List</code>, <code>Bytes</code> and <code>String</code> have it (a string's positions are <code>StrIndex</code> values, so its slice names its start and uses <code>..&lt;</code>); a slice outside the collection fails like an index out of range. A type of the program is sliced the same way once it declares <code>slice</code> with two parameters.</p>
+<p><code>a?[i]</code> reads one element that may be missing: it calls the type's <code>getOrNull(i)</code> where there is one (every <code>Indexed</code> collection has it, giving <code>null</code> out of range), and otherwise its <code>get(i)</code> when that already gives a <code>T?</code> (<code>Keyed</code> collections, so <code>map?[k]</code> is <code>map[k]</code>). On an <code>a</code> that may be null it reads the value inside, like <code>?.</code>, and gives <code>null</code> when <code>a</code> is null. It cannot be assigned to (<code>a?[i] = v</code> is an error: there may be no element to change), nor take a range. Status: implemented.</p>
+<p>On <code>List</code>, negative indices do not count from the end; <code>first</code>, <code>last</code>, <code>dropFirst(n)</code> and <code>dropLast(n)</code> say it in words. A numeric library is free to give negative indices that meaning in its own <code>Index</code> implementation.</p>
+<h2 id="711-calls-and-member-access">7.11 Calls and member access</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">connect("db", timeout = 2s)       // positional, then named
+Point(1, 2)                       // construction is a call
+list.map { it * 2 }               // trailing lambda
+Color.BLACK                       // static member
+user?.address?.city               // safe chain</code></pre></div>
+<p>Arguments are evaluated left to right, in the order written.</p>
+<h2 id="712-type-tests-and-casts">7.12 Type tests and casts</h2>
+<p><code>x is T</code>, <code>x is not T</code>, <code>x as T</code>, <code>x as? T</code>; see <a href="02-types.html#216-type-tests-and-casts">chapter 2</a>. <code>is</code> also takes a pattern: <code>if result is Ok(v) { use(v) }</code>.</p>
+<h2 id="713-assignment">7.13 Assignment</h2>
+<p>Assignment is a statement. <code>a = b = c</code> and <code>if (x = y)</code> do not compile.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">x = 1
+x += 1                      // and -= *= /= %= **= @= &amp;= |= ^= &lt;&lt;= &gt;&gt;=
+name ??= "anonymous"
+(a, b) = (b, a)             // destructuring assignment
+list[i] = v
+list[i] += v                // list[i] = list[i] + v, the index computed once
+point.x = 3
+points[i].x = 3             // the element is taken out, changed and stored again</code></pre></div>
+<p><code>c[i] op= v</code> reads the element with <code>get</code> and stores the result with <code>set</code>, so it works on any type that has both; on a <code>Map</code>, whose <code>get</code> gives <code>V?</code>, there is nothing to add to when the key is absent, so <code>counts[word] += 1</code> is refused with that advice: the program says what an absent key counts as, <code>counts[word] = (counts[word] ?? 0) + 1</code>, which finds the entry once (<a href="27-performance.html">27.4</a>). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (<code>points[i].x = 3</code>, <code>lines[i].to.y += 1</code>) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.</p>
+<details class="deep"><summary>More details</summary>
+<p><code>a ??= v</code> assigns <code>v</code> when <code>a</code> is null: a <code>T?</code> variable, field or element, <code>v</code> being a <code>T</code>. <code>v</code> is evaluated only then. On a map, <code>cache[key] ??= compute(key)</code> adds an absent key and leaves a present one, the key computed once; a target that is never null is a compile error. Status: implemented (<code>run/null_assign.dovy</code>, <code>errors/null_assign.dovy</code>).</p>
+<p>On a type with an operator trait, and for <code>**=</code> on floats, <code>a.b op= v</code> is <code>a.b = a.b.op(v)</code>: the field is read again, which has no effect since the left side is a variable and its fields. Status: implemented (<code>run/compound_fields.dovy</code>).</p>
+<p>The left side must be a <code>var</code>, a mutable field, an index expression or a property with a setter. There is no <code>++</code> or <code>--</code>.</p>
+</details>
+<h2 id="714-string-interpolation">7.14 String interpolation</h2>
+<p><code>"$name"</code> and <code>"${expr}"</code> call <code>show()</code> on the value. <code>"${x:spec}"</code> passes a format specification:</p>
+<div class="table"><table>
+<tr><th>Spec</th><th>Example</th><th>Result</th></tr>
+<tr><td><code>.N</code></td><td><code>"${3.14159:.2}"</code></td><td><code>3.14</code></td></tr>
+<tr><td><code>0N</code></td><td><code>"${7:03}"</code></td><td><code>007</code></td></tr>
+<tr><td><code>&gt;N</code> <code>&lt;N</code> <code>^N</code></td><td><code>"${name:&gt;10}"</code></td><td>Right, left, centre aligned in 10 columns</td></tr>
+<tr><td><code>x</code> <code>b</code> <code>o</code></td><td><code>"${255:x}"</code></td><td><code>ff</code></td></tr>
+<tr><td><code>,</code></td><td><code>"${1234567:,}"</code></td><td><code>1,234,567</code></td></tr>
+</table></div>
+<p>A specification is <code>[[fill]align][0][width][,][.decimals][x|X|b|o]</code>, its parts in that order, each optional:</p>
+<ul>
+<li><strong>Width and alignment.</strong> The text is padded to <code>width</code> characters with <code>fill</code> (a space unless given before the alignment), on the left for <code>&gt;</code>, the right for <code>&lt;</code>, both sides for <code>^</code> (the extra one on the right); without an alignment, numbers go right and everything else left. Text longer than the width is kept whole. A width is at most 10,000.</li>
+<li><strong><code>0</code></strong> pads a number with zeros after its sign (<code>"${-7:05}"</code> is <code>-0007</code>); it needs a width and takes no alignment, since <code>0&gt;5</code> already says "zeros on the left".</li>
+<li><strong><code>,</code></strong> puts a comma between each three digits of a number's integer part, for integers and floats.</li>
+<li><strong><code>.N</code></strong> gives a float <code>N</code> decimals (0 to 100), rounded from its exact binary value with ties to even, so <code>"${2.675:.2}"</code> is <code>2.67</code> and <code>"${0.125:.2}"</code> is <code>0.12</code>, on every platform; NaN and the infinities are written as <code>show()</code> writes them. An <code>f32</code> is formatted from its own value (<code>"${f32(0.1):.10}"</code> is <code>0.1000000015</code>).</li>
+<li><strong><code>x</code>, <code>X</code>, <code>b</code>, <code>o</code></strong> write an integer in base 16 (lowercase or uppercase), 2 or 8, with a <code>-</code> before a negative one; a <code>u64</code> keeps its full range.</li>
+</ul>
+<p>Everything else is a compile error that names the part: <code>.N</code> on an integer (convert it first: <code>${f64(n):.2}</code>), a base on a float, <code>0</code> or <code>,</code> on text, <code>,</code> with a base, or a text that is not a specification. The value is formatted by functions of the prelude the compiler calls, so the result is the same compiled, interpreted and at compile time. Status: implemented.</p>
+<h2 id="715-evaluation-order">7.15 Evaluation order</h2>
+<p>Operands, arguments and initializers are evaluated left to right. <code>and</code>, <code>or</code>, <code>??</code> and <code>?.</code> evaluate their right side only when needed. There is no undefined order of evaluation.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="06-visibility.html"><small>Previous</small>6. Visibility</a><a class="next" href="08-control-flow.html"><small>Next</small>8. Control flow and pattern matching</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#71-everything-useful-is-an-expression">7.1 Everything useful is an expression</a></li>
+<li><a href="#72-precedence">7.2 Precedence</a></li>
+<li><a href="#73-arithmetic">7.3 Arithmetic</a></li>
+<li><a href="#74-comparison-equality-and-identity">7.4 Comparison, equality and identity</a></li>
+<li><a href="#75-logic">7.5 Logic</a></li>
+<li><a href="#76-bitwise">7.6 Bitwise</a></li>
+<li><a href="#77-null-and-error-operators-locked">7.7 Null and error operators *(Locked)*</a></li>
+<li><a href="#78-ranges">7.8 Ranges</a></li>
+<li><a href="#79-membership">7.9 Membership</a></li>
+<li><a href="#710-indexing-and-slicing">7.10 Indexing and slicing</a></li>
+<li><a href="#711-calls-and-member-access">7.11 Calls and member access</a></li>
+<li><a href="#712-type-tests-and-casts">7.12 Type tests and casts</a></li>
+<li><a href="#713-assignment">7.13 Assignment</a></li>
+<li><a href="#714-string-interpolation">7.14 String interpolation</a></li>
+<li><a href="#715-evaluation-order">7.15 Evaluation order</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

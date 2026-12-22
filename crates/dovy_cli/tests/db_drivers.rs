@@ -30,17 +30,23 @@ fn text(bytes: &[u8]) -> String {
 
 /// A project in a temporary directory holding `program`, as `src/main.dovy`
 /// when it runs and as `src/<name>.dovy` when it is only checked, that
-/// depends on `driver`.
+/// depends on `driver`, and on the other packages of `db-drivers` a line
+/// `// with: sqlite, postgres` of the program names.
 fn project(driver: &Path, program: &Path, runs: bool) -> tempfile::TempDir {
     let name = program.file_stem().unwrap().to_str().unwrap();
     let key = driver.file_name().unwrap().to_str().unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    let path = driver.display().to_string().replace('\\', "/");
+    let dep = |p: &Path| p.display().to_string().replace('\\', "/");
+    let mut deps = format!("{key} = {{ path = \"{}\" }}\n", dep(driver));
+    let source = std::fs::read_to_string(program).unwrap_or_default();
+    for line in source.lines().filter_map(|l| l.strip_prefix("// with:")) {
+        for other in line.split(',').map(str::trim).filter(|o| !o.is_empty()) {
+            deps.push_str(&format!("{other} = {{ path = \"{}\" }}\n", dep(&drivers().join(other))));
+        }
+    }
     std::fs::write(
         tmp.path().join("dovy.toml"),
-        format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{key} = {{ path = \"{path}\" }}\n"
-        ),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{deps}"),
     )
     .unwrap();
     std::fs::create_dir(tmp.path().join("src")).unwrap();

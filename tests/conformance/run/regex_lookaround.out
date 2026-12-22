@@ -1,0 +1,20 @@
+[hi, there]
+[three]
+[42, 5]
+[17]
+[2]
+true
+false
+2
+a look-behind whose width is not fixed at byte 0
+a look-behind whose width is not fixed at byte 0
+a look-around that is not closed at byte 4
+quit Qat Qi
+[ab, cd, gh]
+big
+none
+true
+2
+4
+7
+10

@@ -15,7 +15,12 @@
 <meta property="og:description" content="How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites). Commits pass one at a tim…">
 <meta property="og:url" content="https://dovy.cc/dovy-db/replication.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -87,6 +92,7 @@
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
 <li><a href="replication.html" aria-current="page">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="operations.html">Operations</a></li>
@@ -104,17 +110,28 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Replication and distribution</h1>
 <p class="hero-lead">How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (<code>Transaction.prepare</code>), proposes its writes to the group, and once a majority holds them every replica applies them in log order (<code>Database.applyWrites</code>). Commits pass one at a time through the leader's commit gate, so each is validated against every commit agreed before it, and a new leader first commits an empty entry of its term so it never validates against a state it has not caught up to.</p>
 </header>
-<div class="note">Status: specified on 2026-12-10. The full-copy case runs: <code>db/replica</code> (<code>ReplicatedDatabase</code>) keeps the whole database on 3 or 5 nodes as one Raft group over the cluster runtime, and is tested with three nodes in one process (writes reach every replica, replicas refuse writes with 25006 and name the leader, concurrent transfers keep their total on every replica, and no acknowledged commit is lost when the leader's node goes). Raft logs are kept on disk under the database's <code>raft/</code> folder, and a replica that restarts at the same address keeps its copy, skips the entries it applied (each replica stores its applied index in the same commit as the entry's writes) and catches up. Read replicas run as Raft learners (<code>RaftPeer(id, node, learner = true)</code>): they apply every commit, never vote, lead or take a write (25006), and serve read-your-writes by waiting for the commit token the leader returned (<code>waitFor(token)</code>); <code>behind()</code> tells how many agreed entries they have not applied. The replication factor changes online from the leader: <code>addReplica(RaftPeer(id, node))</code> (the new node starts with <code>join = true</code> and catches up from the log), <code>removeReplica(id)</code>, and <code>promote(id)</code> for a read replica; the members' nodes are agreed like a commit first, then the membership changes by joint consensus. Still to come: seeding a new replica from table files once Raft logs are compacted, a factor per table (it needs ranges), ranges and balancing (D2). See the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status (2026-12-10).</strong> The full-copy case runs: <code>db/replica</code> (<code>ReplicatedDatabase</code>) keeps the whole database on 3 or 5 nodes as one Raft group.</p>
+<ul>
+<li>No acknowledged commit is lost when the leader's node goes. Followers refuse writes with 25006 and name the leader.</li>
+<li>Raft logs are kept on disk under <code>raft/</code>. A replica that restarts keeps its copy and catches up.</li>
+<li>Read replicas are Raft learners. They never vote or take writes, and serve read-your-writes with <code>waitFor(token)</code>.</li>
+<li>The replication factor changes online: <code>addReplica</code>, <code>removeReplica</code> and <code>promote</code>.</li>
+</ul>
+<p>Still to come: seeding a new replica from table files, a factor per table, and ranges and balancing (D2). See the <a href="../spec/roadmap.html">roadmap</a>.</p>
+</div>
 <p>Dovy-DB has <strong>one</strong> replication design, not a menu of topologies: the key space is split into ranges, each range is copied on as many nodes as its replication factor (3 by default, set per database and per table) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.</p>
+</details>
 <h2 id="one-design-every-size">One design, every size</h2>
 <div class="table"><table>
 <tr><th>Cluster</th><th>What it is</th><th>Like</th></tr>
@@ -172,7 +189,7 @@
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="security.html"><small>Previous</small>Security: encryption at rest</a><a class="next" href="cross-database-replication.html"><small>Next</small>Replicating between databases</a></nav>
+<nav class="pager"><a class="prev" href="security.html"><small>Previous</small>Security: encryption at rest</a><a class="next" href="sharing-tables-between-services.html"><small>Next</small>Sharing a table between services</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
@@ -193,12 +210,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

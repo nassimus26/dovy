@@ -1,0 +1,225 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `assertCompiles(source)`, `assertCompileError(source, contains, at)`
+// and `assertCompileWarning(source, contains, at)` (13.9): the snippet is
+// compiled while the test is checked, with the declarations of the
+// test's package in scope, so an annotation's checks and generated code
+// are tested like any code. The call becomes `__compileAssertion(ok,
+// message)`, which fails the test with `message` when `ok` is false. It
+// follows crates/dovy_hir/src/check/compiles.rs.
+
+import syntax.{Kind, Tree, parse}
+import types.{BOOL, STR}
+import hir.{collected, Problem, SOURCE_FUN, SOURCE_CONST, SOURCE_CTOR, SOURCE_LAZY, SOURCE_DEFAULT, SOURCE_TEST}
+
+// A message of the compiler and the text of the snippet it points at.
+internal value Reported(message: String, at: String)
+
+extend BodyCk {
+    internal fun compileAssertion(name: String, args: List<Int>, start: Int, end: Int): Int {
+        var source: String? = null
+        var contains = ""
+        var at: String? = null
+        var positional = 0
+        let names = ["source", "contains", "at"]
+        for a in args {
+            let e = argExpr(a)
+            if e < 0 {
+                continue
+            }
+            let n = tree.child(a, Kind.NAME)
+            var which = ""
+            if n >= 0 {
+                which = tree.textOf(n)
+            } else {
+                positional += 1
+                which = if positional <= names.count then names[positional - 1] else ""
+            }
+            let x = expr(e, want(STR))
+            let text = self.knownText(x)
+            if which == "source" {
+                source = text
+            } else if which == "contains" and name != "assertCompiles" {
+                contains = text ?? ""
+            } else if which == "at" and name != "assertCompiles" {
+                at = text
+            } else {
+                errorAt(e, "`$name` takes no argument `$which`")
+                return errorExpr(start, end)
+            }
+        }
+        let code = source
+        if code == null {
+            error(start, "`$name` takes the code to compile as text the compiler knows", end, "write it as a string: `assertCompiles(\"\"\" ... \"\"\")`")
+            return errorExpr(start, end)
+        }
+        let (errors, warnings) = self.compileSnippet(code)
+        var ok = true
+        var message = ""
+        if name == "assertCompiles" {
+            if errors.count > 0 {
+                ok = false
+                message = "expected the code to compile, but:\n${shownReports(errors)}"
+            }
+        } else {
+            let list = if name == "assertCompileError" then errors else warnings
+            let what = if name == "assertCompileError" then "error" else "warning"
+            var hit = false
+            for r in list {
+                if r.message.contains(contains) {
+                    let a = at
+                    if a == null or r.at.trim() == a.trim() or r.at.contains(a) {
+                        hit = true
+                    }
+                }
+            }
+            let a = at
+            let wanted = if a != null then "a compile $what containing `$contains` at `$a`" else "a compile $what containing `$contains`"
+            if not hit {
+                ok = false
+                message = if list.count == 0 then "expected $wanted, but the code compiled without one" else "expected $wanted, but got:\n${shownReports(list)}"
+            }
+        }
+        let okLit = alloc(E_LIT, BOOL, start, end)
+        okLit.lit = boolLit(ok)
+        let okId = body.exprs.count - 1
+        let m = alloc(E_LIT, STR, start, end)
+        m.lit = strLit(message)
+        let mId = body.exprs.count - 1
+        let call = self.preludeCall("__compileAssertion", [okId, mId], start, end)
+        return if call >= 0 then call else errorExpr(start, end)
+    }
+
+    // The errors and the warnings of `source` compiled with the
+    // declarations of this package's other code, each with the text it
+    // points at.
+    fun compileSnippet(source: String): (List<Reported>, List<Reported>) {
+        let snippet = parse(source)
+        var declared: Set<String> = []
+        for d in snippet.nodes(0) {
+            let n = snippet.child(d, Kind.NAME)
+            if n >= 0 {
+                declared.add(snippet.textOf(n))
+            }
+        }
+        let cx = ck.cx
+        let pkg = cx.pkgOf(file)
+        var wanted: Set<Int> = []
+        var f = 0
+        while f < program.funcs.count {
+            let src = cx.source(f)
+            let k = src.kind
+            if (k == SOURCE_FUN or k == SOURCE_CONST or k == SOURCE_CTOR or k == SOURCE_LAZY or k == SOURCE_DEFAULT or k == SOURCE_TEST) and src.file >= 0 and src.file < cx.files.count {
+                wanted.add(src.file)
+            }
+            f += 1
+        }
+        for af in cx.applyFiles() {
+            wanted.add(af)
+        }
+        var context = StringBuilder()
+        var preludes: List<Tree> = []
+        var i = 0
+        while i < cx.files.count {
+            if cx.isPrelude(i) {
+                preludes.add(cx.files[i])
+            } else if wanted.contains(i) and cx.pkgOf(i) == pkg and not cx.isRunner(i) {
+                let t = cx.files[i]
+                for d in t.nodes(0) {
+                    let kind = t.kinds[d]
+                    if kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL or kind == Kind.IMPORT or kind == Kind.ERROR {
+                        continue
+                    }
+                    let n = t.child(d, Kind.NAME)
+                    if n >= 0 {
+                        let dn = t.textOf(n)
+                        if declared.contains(dn) or dn == "main" {
+                            continue
+                        }
+                    }
+                    context.append(t.textOf(d))
+                    context.append("\n")
+                }
+            }
+            i += 1
+        }
+        // A program, so that every declaration is checked: with a `main`
+        // when the snippet has none.
+        if not declared.contains("main") {
+            context.append("fun main() {}\n")
+        }
+        // One file, the snippet first: what is private to a file of the
+        // package is in scope, and the snippet keeps its positions.
+        var trees = [parse("$source\n${context.build()}")]
+        for p in preludes {
+            trees.add(p)
+        }
+        let (errors, warnings) = snippetProblems(trees)
+        return (reportsOf(errors, source), reportsOf(warnings, source))
+    }
+}
+
+// The errors and the warnings of the program `files`, the prelude last,
+// as `check_view` of the compiler written in Rust gives them.
+fun snippetProblems(files: List<Tree>): (List<Problem>, List<Problem>) {
+    let cx = collected(files)
+    let ck = Checker(cx)
+    ck.start()
+    let declared = cx.program.funcs.count
+    var f = 0
+    while f < declared {
+        if cx.source(f).kind != 0 {
+            ck.ensure(f)
+        }
+        f += 1
+    }
+    lintOpen(ck)
+    var errors: List<Problem> = []
+    for p in cx.program.problems {
+        errors.add(p)
+    }
+    for e in ck.errors {
+        errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
+    }
+    let known = errors.count
+    for e in afterBodies(ck, known, true) {
+        errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
+    }
+    let warnings = finishWarnings(ck, errors.count)
+    var mine: List<Problem> = []
+    for w in warnings {
+        if w.file == 0 {
+            mine.add(w)
+        }
+    }
+    return (errors, mine)
+}
+
+// Each problem with the text of `source` it points at, in the order of
+// the code, then of the messages, each once.
+fun reportsOf(list: List<Problem>, source: String): List<Reported> {
+    var keyed: Map<String, Reported> = [:]
+    for p in list {
+        let end = if p.end < 0 then p.start else p.end
+        let at = if p.file == 0 and end <= source.byteCount and p.start >= 0 then source.__slice(p.start, end) else ""
+        let key = "${"${p.start}".padStart(12, '0')} ${p.message}\u{1} $at"
+        keyed[key] = Reported(p.message, at)
+    }
+    var out: List<Reported> = []
+    for k in keyed.keys.sorted() {
+        let r = keyed[k]
+        if r != null {
+            out.add(r)
+        }
+    }
+    return out
+}
+
+fun shownReports(list: List<Reported>): String {
+    var lines: List<String> = []
+    for r in list {
+        lines.add("  ${r.message} (at `${r.at}`)")
+    }
+    return lines.join("\n")
+}

@@ -26,6 +26,12 @@ pub(super) enum Meta {
     /// A field of the variant `variant` of the enum `owner`, from
     /// `variant.fields`.
     VariantField { owner: Ty, adt: AdtId, variant: usize, index: usize },
+    /// A trait `owner` implements, from `T.traits`.
+    Trait { tr: crate::TraitId },
+    /// A method of `owner`, from `T.methods`.
+    Method { owner: Ty, func: FuncId },
+    /// A parameter of `func`, from `T.constructor` or `method.params`.
+    Param { owner: Ty, func: FuncId, index: usize },
 }
 
 impl BodyCk<'_> {
@@ -70,12 +76,19 @@ impl BodyCk<'_> {
                 // Only these members give meta-objects; checking the name
                 // first keeps a long chain `a.b.c...` linear.
                 let name = child(node, NAME_REF)?.text().to_string();
-                if !matches!(name.as_str(), "inner" | "type") {
+                if !matches!(name.as_str(), "inner" | "type" | "supertype" | "returnType") {
                     return None;
                 }
                 let base = node.children().next()?;
                 match (self.meta_of(&base)?, name.as_str()) {
                     (Meta::Type(t), "inner") => self.inner_type(t).map(Meta::Type),
+                    (Meta::Type(t), "supertype") => self.supertype_of(t).map(Meta::Type),
+                    (Meta::Method { owner, func }, "returnType") => {
+                        let ret = self.cx.hir.funcs[func.0 as usize].ret;
+                        let s = self.cx.hir.adt_subst(owner);
+                        Some(Meta::Type(self.cx.hir.subst(ret, &s)))
+                    }
+                    (Meta::Param { owner, func, index }, "type") => Some(Meta::Type(self.param_ty(owner, func, index))),
                     (Meta::Field { owner, adt, index }, "type") => {
                         Some(Meta::Type(self.reflected_field_ty(owner, adt, index)))
                     }
@@ -96,6 +109,65 @@ impl BodyCk<'_> {
         }
         let (adt, args) = self.cx.hir.adt_of(t)?;
         (Some(adt) == self.cx.hir.list).then(|| args.first().copied()).flatten()
+    }
+
+    /// The superclass of `t`, with `t`'s type arguments put in.
+    fn supertype_of(&mut self, t: Ty) -> Option<Ty> {
+        let (adt, _) = self.cx.hir.adt_of(t)?;
+        let parent = self.cx.hir.adts[adt.0 as usize].parent?;
+        let s = self.cx.hir.adt_subst(t);
+        Some(self.cx.hir.subst(parent, &s))
+    }
+
+    fn param_ty(&mut self, owner: Ty, func: FuncId, index: usize) -> Ty {
+        let ty = self.cx.hir.funcs[func.0 as usize].params[index].ty;
+        let s = self.cx.hir.adt_subst(owner);
+        self.cx.hir.subst(ty, &s)
+    }
+
+    /// The parameters of `func` that a caller writes: not the hidden
+    /// ones the compiler fills (a call's site, a component's own).
+    fn reflected_params(&self, owner: Ty, func: FuncId) -> Vec<Meta> {
+        let def = &self.cx.hir.funcs[func.0 as usize];
+        (0..def.params.len())
+            .filter(|&i| {
+                let p = &def.params[i];
+                p.name != crate::wrap::SITE_PARAM && !crate::wrap::is_view_param(self.cx, p)
+            })
+            .map(|index| Meta::Param { owner, func, index })
+            .collect()
+    }
+
+    /// The methods and static functions written in the body of `t`'s
+    /// type, in the order they are written, that reflection sees: not
+    /// those the compiler generates, such as `show`.
+    fn reflected_methods(&mut self, t: Ty) -> Vec<Meta> {
+        let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Vec::new() };
+        let site = self.reflect_site();
+        let mut found: Vec<(FuncId, String)> = self.cx.members[adt.0 as usize]
+            .iter()
+            .filter_map(|(name, m)| match m {
+                crate::collect::Member::Method(f) | crate::collect::Member::Static(f) => Some((*f, name.clone())),
+                _ => None,
+            })
+            .filter(|(f, name)| {
+                !name.starts_with("__")
+                    && matches!(self.cx.sources[f.0 as usize], crate::collect::Source::Fun { .. })
+                    && matches!(
+                        self.cx.hir.funcs[f.0 as usize].kind,
+                        crate::FuncKind::Method { adt: a, .. } | crate::FuncKind::Static { adt: a } if a == adt
+                    )
+            })
+            .collect();
+        found.retain(|(_, name)| self.reflection_sees(site, adt, name));
+        found.sort_by_key(|(f, _)| f.0);
+        found.into_iter().map(|(func, _)| Meta::Method { owner: t, func }).collect()
+    }
+
+    /// A method's own name, without its type's.
+    fn method_name(&self, func: FuncId) -> String {
+        let n = &self.cx.hir.funcs[func.0 as usize].name;
+        n.rsplit('.').next().unwrap_or(n).to_string()
     }
 
     fn variant_field_ty(&mut self, owner: Ty, adt: AdtId, variant: usize, index: usize) -> Ty {
@@ -170,6 +242,9 @@ impl BodyCk<'_> {
             Meta::Type(t) => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
             Meta::Field { adt, index, .. } => crate::Annotated::Field(adt, index),
             Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
+            Meta::Method { func, .. } => crate::Annotated::Func(func),
+            Meta::Param { func, index, .. } => crate::Annotated::Param(func, index),
+            Meta::Trait { tr } => crate::Annotated::Trait(tr),
             Meta::VariantField { .. } => return None,
         };
         let range = call.text_range();
@@ -248,13 +323,23 @@ impl BodyCk<'_> {
     }
 
     /// `T.fields` and the like, which `comptime for` goes over.
-    fn meta_list(&mut self, node: &SyntaxNode) -> Option<Vec<Meta>> {
+    pub(super) fn meta_list(&mut self, node: &SyntaxNode) -> Option<Vec<Meta>> {
         if node.kind() != FIELD_EXPR {
             return None;
         }
         let base = node.children().next()?;
         let name = child(node, NAME_REF)?.text().to_string();
+        // `T.constructor.params`, the same as `T.constructor`.
+        if name == "params"
+            && base.kind() == FIELD_EXPR
+            && child(&base, NAME_REF).is_some_and(|n| n.text() == "constructor")
+        {
+            return self.meta_list(&base);
+        }
         let meta = self.meta_of(&base)?;
+        if let (Meta::Method { owner, func }, "params") = (meta, name.as_str()) {
+            return Some(self.reflected_params(owner, func));
+        }
         if let (Meta::Variant { owner, adt, index }, "fields") = (meta, name.as_str()) {
             let n = self.cx.hir.adts[adt.0 as usize].variants[index].fields.len();
             return Some((0..n).map(|i| Meta::VariantField { owner, adt, variant: index, index: i }).collect());
@@ -262,6 +347,26 @@ impl BodyCk<'_> {
         let Meta::Type(t) = meta else { return None };
         match name.as_str() {
             "fields" => Some(self.reflected_fields(t)),
+            "methods" => Some(self.reflected_methods(t)),
+            "constructor" => {
+                let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Some(Vec::new()) };
+                let def = &self.cx.hir.adts[adt.0 as usize];
+                if def.kind == AdtKind::Enum || self.cx.hir.tuple_arity(t).is_some() {
+                    return Some(Vec::new());
+                }
+                let ctor = def.ctor;
+                Some(self.reflected_params(t, ctor))
+            }
+            "traits" => {
+                let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Some(Vec::new()) };
+                let mut seen = Vec::new();
+                for i in &self.cx.hir.adts[adt.0 as usize].impls {
+                    if !seen.contains(&i.trait_ref.trait_) {
+                        seen.push(i.trait_ref.trait_);
+                    }
+                }
+                Some(seen.into_iter().map(|tr| Meta::Trait { tr }).collect())
+            }
             "variants" => {
                 let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Some(Vec::new()) };
                 let def = &self.cx.hir.adts[adt.0 as usize];
@@ -326,6 +431,81 @@ impl BodyCk<'_> {
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
             }
             (Meta::Type(t), "kind") => self.type_kind(t, range),
+            (Meta::Type(t), "isNullable") => {
+                let yes = matches!(t, Ty::Nullable(_) | Ty::Null);
+                self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
+            }
+            (Meta::Type(t), "isResult") => {
+                let yes = self.cx.hir.result_of(t).is_some();
+                self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
+            }
+            (Meta::Type(t), "hasSupertype") => {
+                let has = self.supertype_of(t).is_some();
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
+            }
+            (Meta::Type(t), "supertype") => {
+                let shown = self.show(t);
+                self.error_help(
+                    name_node.text_range(),
+                    format!("`{shown}` has no superclass"),
+                    "ask first with `comptime if T.hasSupertype`",
+                );
+                self.error_expr(range)
+            }
+            (Meta::Trait { tr }, "name") => {
+                let n = self.cx.hir.trait_def(tr).name.clone();
+                self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            (Meta::Method { func, .. }, "name") => {
+                let n = self.method_name(func);
+                self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            (Meta::Method { func, .. }, "isMut" | "isStatic") => {
+                let kind = self.cx.hir.funcs[func.0 as usize].kind;
+                let yes = match name.as_str() {
+                    "isMut" => matches!(kind, crate::FuncKind::Method { mutates: true, .. }),
+                    _ => matches!(kind, crate::FuncKind::Static { .. }),
+                };
+                self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
+            }
+            (Meta::Param { func, index, .. }, "name") => {
+                let n = self.cx.hir.funcs[func.0 as usize].params[index].name.clone();
+                self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            (Meta::Param { func, index, .. }, "hasDefault" | "isInout" | "isLazy" | "isVariadic") => {
+                let p = &self.cx.hir.funcs[func.0 as usize].params[index];
+                let yes = match name.as_str() {
+                    "hasDefault" => p.default.is_some(),
+                    "isInout" => p.inout,
+                    "isLazy" => p.lazy,
+                    _ => p.variadic,
+                };
+                self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
+            }
+            (Meta::Trait { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("a trait has no `{name}` at compile time"),
+                    "a trait gives `name`, and `annotation<A>()`",
+                );
+                self.error_expr(range)
+            }
+            (Meta::Method { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("a method has no `{name}` at compile time"),
+                    "a method gives `name`, `params`, `returnType`, `isMut` and `isStatic`; call it with `x.call(method, args...)`",
+                );
+                self.error_expr(range)
+            }
+            (Meta::Param { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("a parameter has no `{name}` at compile time"),
+                    "a parameter gives `name`, `type`, `hasDefault`, `isInout`, `isLazy` and `isVariadic`",
+                );
+                self.error_expr(range)
+            }
             (Meta::Field { adt, index, .. }, "name") => {
                 let n = self.cx.hir.adts[adt.0 as usize].fields[index].name.clone();
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
@@ -391,8 +571,7 @@ impl BodyCk<'_> {
                 );
                 self.error_expr(range)
             }
-            (Meta::Type(_), "constructor" | "methods" | "traits" | "supertype")
-            | (Meta::Field { .. }, "visibility" | "annotations") => {
+            (Meta::Field { .. }, "visibility" | "annotations") => {
                 self.not_yet(name_node.text_range(), &format!("reflection's `{name}`"));
                 self.error_expr(range)
             }
@@ -401,7 +580,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a type has no `{name}` at compile time (here `{shown}`)"),
-                    "a type gives `name`, `qualifiedName`, `kind`, `fields`, `variants`, `typeArgs` and `inner`",
+                    "a type gives `name`, `qualifiedName`, `kind`, `fields`, `constructor`, `methods`, `variants`, `traits`, `supertype`, `hasSupertype`, `typeArgs` and `inner`",
                 );
                 self.error_expr(range)
             }
@@ -409,7 +588,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a field has no `{name}` at compile time"),
-                    "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)`",
+                    "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)` and set it with `x.set(field, value)`",
                 );
                 self.error_expr(range)
             }
@@ -487,9 +666,8 @@ impl BodyCk<'_> {
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
                 (_, "annotation") => return self.reflect_annotation(call),
-                (Meta::Field { .. }, "call") => {
-                    self.not_yet(name_node.text_range(), &format!("reflection's `{name}`"));
-                    self.error_expr(range)
+                (m, "error" | "warning") if !matches!(m, Meta::Type(t) if self.cx.hir.adt_of(t).is_none()) => {
+                    return Some(self.decl_diagnostic(m, &name, args, range));
                 }
                 _ => {
                     self.error(name_node.text_range(), format!("`{name}` cannot be called on what reflection gives"));
@@ -497,11 +675,14 @@ impl BodyCk<'_> {
                 }
             });
         }
-        if !matches!(name.as_str(), "get" | "set" | "isVariant") {
+        if !matches!(name.as_str(), "get" | "set" | "isVariant" | "call") {
             return None;
         }
         let first = args.first().and_then(|a| a.expr())?;
         match self.meta_of(&first) {
+            Some(Meta::Method { owner, func }) if name == "call" => {
+                return Some(self.reflect_method_call(&base, owner, func, &args[1..], range));
+            }
             Some(Meta::Variant { owner, adt, index }) if name == "isVariant" => {
                 return Some(self.reflect_is_variant(&base, owner, adt, index, range));
             }
@@ -511,9 +692,11 @@ impl BodyCk<'_> {
             _ => {}
         }
         let Some(Meta::Field { owner, adt, index }) = self.meta_of(&first) else { return None };
+        if name == "call" {
+            return None;
+        }
         if name == "set" {
-            self.not_yet(name_node.text_range(), "reflection's `set`");
-            return Some(self.error_expr(range));
+            return Some(self.reflect_set(&base, owner, adt, index, args, range));
         }
         if args.len() != 1 {
             self.error(range, "`get` takes the field only");
@@ -527,13 +710,192 @@ impl BodyCk<'_> {
             let (o, r) = (self.show(owner), self.show(rt));
             self.error_help(
                 self.range(recv),
-                format!("this field belongs to `{o}`, and this is {}", super::a(&format!("`{r}`"))),
+                format!("this field belongs to `{o}`, and this is {}", super::a(&r)),
                 "read a field from the type it was listed from",
             );
             return Some(self.error_expr(range));
         }
         let ty = self.reflected_field_ty(owner, adt, index);
         Some(self.alloc(ExprKind::Field { base: recv, index }, ty, range))
+    }
+
+    /// Where the declaration reflection gives is written: its name.
+    fn decl_location(&self, m: Meta) -> Option<(usize, TextRange)> {
+        let name_in = |node: &SyntaxNode| node.children().find(|n| n.kind() == NAME).map(|n| n.text_range());
+        let ctor_node = |adt: AdtId| match &self.cx.sources[self.cx.hir.adts[adt.0 as usize].ctor.0 as usize] {
+            crate::collect::Source::Ctor { file, node } => Some((*file, node.clone())),
+            _ => None,
+        };
+        let fun_node = |f: FuncId| match &self.cx.sources[f.0 as usize] {
+            crate::collect::Source::Fun { file, node } => Some((*file, node.clone())),
+            _ => None,
+        };
+        match m {
+            Meta::Type(t) => {
+                let (file, node) = ctor_node(self.cx.hir.adt_of(t)?.0)?;
+                Some((file, name_in(&node)?))
+            }
+            Meta::Field { adt, index, .. } => {
+                let (file, node) = ctor_node(adt)?;
+                let fname = &self.cx.hir.adts[adt.0 as usize].fields[index].name;
+                let found = node
+                    .descendants()
+                    .filter(|n| matches!(n.kind(), FIELD | BODY_FIELD))
+                    .find(|n| n.children().find(|c| c.kind() == NAME).is_some_and(|c| c.text() == fname.as_str()))
+                    .and_then(|n| name_in(&n));
+                Some((file, found.or_else(|| name_in(&node))?))
+            }
+            Meta::Variant { adt, index, .. } | Meta::VariantField { adt, variant: index, .. } => {
+                let (file, node) = ctor_node(adt)?;
+                let vname = &self.cx.hir.adts[adt.0 as usize].variants[index].name;
+                let found = node
+                    .descendants()
+                    .filter(|n| n.kind() == VARIANT)
+                    .find(|n| n.children().find(|c| c.kind() == NAME).is_some_and(|c| c.text() == vname.as_str()))
+                    .and_then(|n| name_in(&n));
+                Some((file, found.or_else(|| name_in(&node))?))
+            }
+            Meta::Method { func, .. } => {
+                let (file, node) = fun_node(func)?;
+                Some((file, name_in(&node)?))
+            }
+            Meta::Param { func, index, .. } => {
+                let def = &self.cx.hir.funcs[func.0 as usize];
+                if let crate::FuncKind::Ctor { adt } = def.kind {
+                    let fname = def.params[index].name.clone();
+                    let (file, node) = ctor_node(adt)?;
+                    let found = node
+                        .descendants()
+                        .filter(|n| n.kind() == FIELD)
+                        .find(|n| n.children().find(|c| c.kind() == NAME).is_some_and(|c| c.text() == fname.as_str()))
+                        .and_then(|n| name_in(&n));
+                    return Some((file, found.or_else(|| name_in(&node))?));
+                }
+                let (file, node) = fun_node(func)?;
+                let pname = &def.params[index].name;
+                let found = node
+                    .descendants()
+                    .filter(|n| n.kind() == PARAM)
+                    .find(|n| n.children().find(|c| c.kind() == NAME).is_some_and(|c| c.text() == pname.as_str()))
+                    .and_then(|n| name_in(&n));
+                Some((file, found.or_else(|| name_in(&node))?))
+            }
+            Meta::Trait { .. } => None,
+        }
+    }
+
+    /// `target.error(message)` and `field.warning(message)` in an
+    /// annotation's check (13.9): a diagnostic at the declaration, with
+    /// text the compiler knows.
+    fn decl_diagnostic(&mut self, m: Meta, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let Some(arg) = args.first().and_then(|a| a.expr()).filter(|_| args.len() == 1) else {
+            self.error_help(range, format!("`{name}` takes the message"), format!("write `decl.{name}(\"...\")`"));
+            return self.error_expr(range);
+        };
+        let e = self.expr(&arg, Expect::Ty(Ty::Str));
+        let Some(text) = self.known_text(e).or_else(|| self.compile_time_text(e)) else {
+            self.error_help(
+                range,
+                format!("`{name}` takes text the compiler knows"),
+                "write a string, with reflection such as `${f.name}` inside",
+            );
+            return self.error_expr(range);
+        };
+        let (file, at) = self.decl_location(m).unwrap_or((self.file, range));
+        let d = crate::Diagnostic { file, range: at, message: text, help: None };
+        if name == "warning" {
+            if !self.cx.hir.warnings.iter().any(|w| w.file == d.file && w.range == d.range && w.message == d.message) {
+                self.cx.hir.warnings.push(d);
+            }
+        } else if self.cx.in_generated_body || self.in_check() {
+            // Reported as the declaration's own error, not as a failure
+            // of the check's expansion.
+            if !self.cx.held_diags.iter().any(|w| w.file == d.file && w.range == d.range && w.message == d.message) {
+                self.cx.held_diags.push(d);
+            }
+        } else {
+            self.cx.diags.push(d);
+        }
+        self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range)
+    }
+
+    /// `x.set(field, value)`: the field assigned, as `x.field = value`
+    /// would be, with the same checks.
+    fn reflect_set(
+        &mut self,
+        base: &SyntaxNode,
+        owner: Ty,
+        adt: AdtId,
+        index: usize,
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> ExprId {
+        let Some(value_node) = args.get(1).and_then(|a| a.expr()).filter(|_| args.len() == 2) else {
+            self.error_help(range, "`set` takes the field and its value", "write `x.set(field, value)`");
+            return self.error_expr(range);
+        };
+        let recv = self.expr(base, Expect::Hint(owner));
+        let rt = self.ty(recv);
+        if rt == Ty::Error {
+            return self.error_expr(range);
+        }
+        if rt != owner {
+            let (o, r) = (self.show(owner), self.show(rt));
+            self.error_help(
+                self.range(recv),
+                format!("this field belongs to `{o}`, and this is {}", super::a(&r)),
+                "set a field on the type it was listed from",
+            );
+            return self.error_expr(range);
+        }
+        let ty = self.reflected_field_ty(owner, adt, index);
+        let target = self.alloc(ExprKind::Field { base: recv, index }, ty, range);
+        let ok = self.check_assignable(target);
+        let value = self.expr(&value_node, Expect::Ty(ty));
+        if !ok {
+            return self.error_expr(range);
+        }
+        self.alloc(ExprKind::Block { stmts: vec![Stmt::Assign { target, value }], tail: None }, Ty::Unit, range)
+    }
+
+    /// `x.call(method, args...)`: the method called on `x`, checked as
+    /// `x.method(args...)` would be; a static function is called on the
+    /// type.
+    fn reflect_method_call(
+        &mut self,
+        base: &SyntaxNode,
+        owner: Ty,
+        func: FuncId,
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> ExprId {
+        let recv = self.expr(base, Expect::Hint(owner));
+        let rt = self.ty(recv);
+        if rt == Ty::Error {
+            return self.error_expr(range);
+        }
+        if rt != owner {
+            let (o, r) = (self.show(owner), self.show(rt));
+            self.error_help(
+                self.range(recv),
+                format!("this method belongs to `{o}`, and this is {}", super::a(&r)),
+                "call a method on the type it was listed from",
+            );
+            return self.error_expr(range);
+        }
+        let kind = self.cx.hir.funcs[func.0 as usize].kind;
+        if let crate::FuncKind::Method { mutates: true, .. } = kind
+            && let Err((msg, help)) = self.changeable(recv, func)
+        {
+            let n = self.method_name(func);
+            let msg = format!("`{n}` is a `mut fun`: {msg}");
+            match help {
+                Some(h) => self.error_help(range, msg, h),
+                None => self.error(range, msg),
+            }
+        }
+        let receiver = if matches!(kind, crate::FuncKind::Static { .. }) { None } else { Some(recv) };
+        self.finish_call(func, receiver, args, range, Expect::Infer)
     }
 
     /// The receiver of a reflective call on an enum value, checked to be
@@ -548,7 +910,7 @@ impl BodyCk<'_> {
             let (o, r) = (self.show(owner), self.show(rt));
             self.error_help(
                 self.range(recv),
-                format!("this variant belongs to `{o}`, and this is {}", super::a(&format!("`{r}`"))),
+                format!("this variant belongs to `{o}`, and this is {}", super::a(&r)),
                 "ask about a variant of the type it was listed from",
             );
             return None;
@@ -680,7 +1042,7 @@ impl BodyCk<'_> {
             return Some(self.error_expr(range));
         };
         let def = self.cx.hir.adts[adt.0 as usize].clone();
-        if def.kind == AdtKind::Enum || self.cx.hir.tuple_arity(t).is_some() {
+        if def.kind == AdtKind::Enum {
             let shown = self.show(t);
             self.error_help(
                 range,
@@ -790,7 +1152,7 @@ impl BodyCk<'_> {
             self.error_help(
                 list.text_range(),
                 "`comptime for` goes over what reflection lists",
-                "use `T.fields`, `T.variants` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`",
+                "use `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`",
             );
             return self.error_expr(range);
         };
@@ -806,6 +1168,9 @@ impl BodyCk<'_> {
                 Meta::VariantField { owner, adt, variant, index } => {
                     (name.clone(), self.variant_field_ty(owner, adt, variant, index), true)
                 }
+                Meta::Param { owner, func, index } => (name.clone(), self.param_ty(owner, func, index), true),
+                // A trait or a method names no type.
+                Meta::Trait { .. } | Meta::Method { .. } => (name.clone(), Ty::Error, true),
             };
             self.cx.meta_types.push(named);
             let e = self.block(body, Expect::Discard);
@@ -857,6 +1222,62 @@ impl BodyCk<'_> {
             }
             None => self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range),
         }
+    }
+
+    /// The text of a string expression, computed now; `None` when it
+    /// cannot be, such as text read from a variable.
+    pub(super) fn compile_time_text(&mut self, e: ExprId) -> Option<String> {
+        if self.ty(e) != Ty::Str {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut work: Vec<FuncId> = self.calls_in(&self.body);
+        while let Some(f) = work.pop() {
+            if !seen.insert(f) || f == self.func {
+                continue;
+            }
+            ensure_body(self.cx, f);
+            if let Some(b) = self.cx.hir.funcs[f.0 as usize].body.as_ref() {
+                work.extend(self.calls_in(b));
+            }
+        }
+        let is_const: Vec<bool> =
+            self.cx.sources.iter().map(|s| matches!(s, crate::collect::Source::Const { .. })).collect();
+        let func = self.func;
+        self.cx.hir.funcs[func.0 as usize].body = Some(self.body.clone());
+        let hir = &mut self.cx.hir;
+        let result = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .name("dovy-comptime-text".into())
+                .stack_size(crate::comptime::STACK_SIZE)
+                .spawn_scoped(s, move || {
+                    let mut it =
+                        Interp::new(hir, Box::new(move |f| is_const.get(f.0 as usize).copied().unwrap_or(false)));
+                    match it.eval_in(func, e) {
+                        Ok(V::Str(t)) => Some(t.to_string()),
+                        _ => None,
+                    }
+                })
+                .expect("the compile-time interpreter's thread starts")
+                .join()
+        });
+        self.cx.hir.funcs[func.0 as usize].body = None;
+        match result {
+            Ok(r) => r,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    /// In an annotation's check (13.9), a parameter of the annotation
+    /// reads the argument of the use being checked: the function that
+    /// computes it.
+    pub(super) fn check_arg(&self, name: &str) -> Option<FuncId> {
+        let x = self.cx.reflect.expansions.get(&self.func)?;
+        if !self.cx.check_templates.contains(&x.template) {
+            return None;
+        }
+        let (adt, _) = self.cx.hir.adt_of(x.bindings.first()?.1)?;
+        self.cx.check_args.get(&(x.template, adt))?.iter().find(|(n, _)| n == name).map(|(_, f)| *f)
     }
 
     /// The value of a condition, computed now.

@@ -1,0 +1,250 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// SASL authentication, as Kafka's brokers do it (KIP-43, KIP-152): a
+// client sends SaslHandshake (17) to pick a mechanism, then the
+// mechanism's messages in SaslAuthenticate (36) requests until the broker
+// accepts or refuses it. With `StreamOptions.sasl` set, a connection may
+// send nothing else before it has authenticated; it then acts as
+// `User:NAME` for the ACLs.
+//
+// Mechanisms: SCRAM-SHA-256 and SCRAM-SHA-512 (RFC 5802, RFC 7677)
+// against the credentials kept by AlterUserScramCredentials (scram.dovy),
+// and PLAIN (RFC 4616), whose password is checked against the same
+// credentials, so one set of users serves both. PLAIN sends the password
+// itself and belongs on a TLS listener only.
+
+import crypto
+import crypto.{Hash}
+
+internal const API_SASL_HANDSHAKE: Int = 17
+internal const API_SASL_AUTHENTICATE: Int = 36
+
+internal const ERR_ILLEGAL_SASL_STATE: Int = 34
+internal const ERR_SASL_AUTHENTICATION_FAILED: Int = 58
+
+internal const MECH_PLAIN: String = "PLAIN"
+internal const MECH_SCRAM_256: String = "SCRAM-SHA-256"
+internal const MECH_SCRAM_512: String = "SCRAM-SHA-512"
+
+// The mechanisms a broker offers by default.
+pub fun saslMechanisms(): List<String> = [MECH_SCRAM_256, MECH_SCRAM_512, MECH_PLAIN]
+
+// Where one connection is in its authentication.
+internal class SaslSession() {
+    // The mechanism picked by SaslHandshake, until it is done.
+    internal var mechanism: String? = null
+    // The principal once authenticated.
+    internal var principal: String? = null
+    // SCRAM between its two rounds: the client's first message without
+    // its header, the server's first message, the header, the nonce and
+    // the credential.
+    internal var clientFirstBare = ""
+    internal var serverFirst = ""
+    internal var gs2Header = ""
+    internal var nonce = ""
+    internal var credential: ScramCredential? = null
+    internal var failed = false
+    // After a SaslHandshake v0 the mechanism's messages come as bare
+    // frames (a size and the bytes), not as SaslAuthenticate requests.
+    internal var raw = false
+
+    internal get authenticated: Bool = principal != null
+}
+
+// The SCRAM mechanism code of `name`, or 0.
+internal fun scramCode(name: String): Int = match name {
+    MECH_SCRAM_256 -> SCRAM_SHA_256
+    MECH_SCRAM_512 -> SCRAM_SHA_512
+    else -> 0
+}
+
+internal fun hashOf(mechanism: Int): Hash = if mechanism == SCRAM_SHA_512 { Hash.Sha512 } else { Hash.Sha256 }
+
+// SaslHandshake (17): the mechanisms offered, and the one picked if it is
+// among them.
+internal fun saslHandshake(b: Broker, h: Header, r: Reader, s: SaslSession): Bytes {
+    let req = readSaslHandshakeRequest(r, h.version)
+    let offered = if b.options.sasl { b.options.saslMechanisms } else { [] }
+    var error = ERR_NONE
+    if not b.options.sasl or not offered.contains(req.mechanism) {
+        error = ERR_UNSUPPORTED_SASL_MECHANISM
+    } else if s.authenticated or s.mechanism != null {
+        error = ERR_ILLEGAL_SASL_STATE
+    } else {
+        s.mechanism = req.mechanism
+        s.raw = h.version == 0
+    }
+    let w = Writer()
+    writeSaslHandshakeResponse(w, h.version, SaslHandshakeResponse(errorCode = error, mechanisms = offered))
+    return w.toBytes()
+}
+
+// One message of the mechanism picked.
+internal fun saslStep(b: Broker, s: SaslSession, message: Bytes): SaslStep = match s.mechanism {
+    null -> SaslStep.Fail(ERR_ILLEGAL_SASL_STATE, "SaslAuthenticate came before SaslHandshake")
+    MECH_PLAIN -> plainStep(b, s, message)
+    else -> scramStep(b, s, message)
+}
+
+// A bare frame after SaslHandshake v0: the mechanism's answer, also bare;
+// null when it refused (the connection is then closed, as Kafka does).
+internal fun saslRawStep(b: Broker, s: SaslSession, message: Bytes): Bytes? = match saslStep(b, s, message) {
+    SaslStep.Continue(out) -> out
+    SaslStep.Done(principal, out) -> {
+        s.principal = principal
+        s.mechanism = null
+        s.raw = false
+        out
+    }
+    SaslStep.Fail(_, _) -> {
+        s.failed = true
+        null
+    }
+}
+
+// SaslAuthenticate (36): one message of the mechanism picked. A refusal
+// marks the session failed; the connection is closed after the answer.
+internal fun saslAuthenticate(b: Broker, h: Header, r: Reader, s: SaslSession): Bytes {
+    let req = readSaslAuthenticateRequest(r, h.version)
+    let step = saslStep(b, s, req.authBytes)
+    let response = match step {
+        SaslStep.Continue(out) -> SaslAuthenticateResponse(errorCode = ERR_NONE, errorMessage = null, authBytes = out)
+        SaslStep.Done(principal, out) -> {
+            s.principal = principal
+            s.mechanism = null
+            SaslAuthenticateResponse(errorCode = ERR_NONE, errorMessage = null, authBytes = out)
+        }
+        SaslStep.Fail(code, message) -> {
+            s.failed = true
+            SaslAuthenticateResponse(errorCode = code, errorMessage = message, authBytes = Bytes.empty())
+        }
+    }
+    let w = Writer()
+    writeSaslAuthenticateResponse(w, h.version, response)
+    return w.toBytes()
+}
+
+internal enum SaslStep {
+    Continue(out: Bytes)
+    Done(principal: String, out: Bytes)
+    Fail(code: Int, message: String)
+}
+
+internal fun refused(mechanism: String): SaslStep =
+    SaslStep.Fail(ERR_SASL_AUTHENTICATION_FAILED, "Authentication failed during authentication due to invalid credentials with SASL mechanism $mechanism")
+
+// PLAIN: `authzid NUL user NUL password`, the password checked against
+// the user's SCRAM credentials (either mechanism).
+internal fun plainStep(b: Broker, s: SaslSession, message: Bytes): SaslStep {
+    let text = message.decodeUtf8() ?? return refused(MECH_PLAIN)
+    let parts = text.split("\u{0}")
+    if parts.count != 3 {
+        return SaslStep.Fail(ERR_SASL_AUTHENTICATION_FAILED, "Invalid SASL/PLAIN message")
+    }
+    let authzid = parts[0]
+    let user = parts[1]
+    let password = parts[2]
+    if user.isEmpty or (not authzid.isEmpty and authzid != user) {
+        return refused(MECH_PLAIN)
+    }
+    for c in b.scram.ofUser(user) {
+        let length = if c.mechanism == SCRAM_SHA_512 { 64 } else { 32 }
+        let salted = crypto.pbkdf2(password.bytes(), c.salt, c.iterations, length, hashOf(c.mechanism)).ok() ?? continue
+        if crypto.equal(salted, c.saltedPassword) {
+            return SaslStep.Done("User:$user", Bytes.empty())
+        }
+    }
+    return refused(MECH_PLAIN)
+}
+
+// SCRAM's two rounds: the client's first message gets the server's
+// (nonce, salt, iterations), the client's final message with its proof
+// gets the server's signature.
+internal fun scramStep(b: Broker, s: SaslSession, message: Bytes): SaslStep {
+    let name = s.mechanism ?? ""
+    let mechanism = scramCode(name)
+    let text = message.decodeUtf8() ?? return refused(name)
+    if s.credential == null and s.serverFirst.isEmpty {
+        // client-first-message = gs2-header client-first-message-bare
+        // gs2-header = "n," [ "a=" authzid ] ","
+        if not text.startsWith("n,") and not text.startsWith("y,") {
+            return SaslStep.Fail(ERR_SASL_AUTHENTICATION_FAILED, "SCRAM channel binding is not supported")
+        }
+        let parts = text.split(",")
+        if parts.count < 3 {
+            return refused(name)
+        }
+        s.gs2Header = "${parts[0]},${parts[1]},"
+        s.clientFirstBare = text.slice(StrIndex(s.gs2Header.bytes().count))
+        var user: String? = null
+        var clientNonce: String? = null
+        for attr in s.clientFirstBare.split(",") {
+            if attr.startsWith("n=") {
+                user = saslName(attr.slice(StrIndex(2)))
+            } else if attr.startsWith("r=") {
+                clientNonce = attr.slice(StrIndex(2))
+            } else if attr.startsWith("m=") {
+                return SaslStep.Fail(ERR_SASL_AUTHENTICATION_FAILED, "SCRAM extension m= is not supported")
+            }
+        }
+        let u = user ?? return refused(name)
+        let cn = clientNonce ?? return refused(name)
+        let authzid = parts[1]
+        if not authzid.isEmpty and (not authzid.startsWith("a=") or saslName(authzid.slice(StrIndex(2))) != u) {
+            return refused(name)
+        }
+        let found = b.scram.ofUser(u).filter({ c -> c.mechanism == mechanism })
+        if found.isEmpty {
+            return refused(name)
+        }
+        let c = found[0]
+        s.credential = c
+        s.nonce = cn + crypto.random(24).base64()
+        s.serverFirst = "r=${s.nonce},s=${c.salt.base64()},i=${c.iterations}"
+        return SaslStep.Continue(s.serverFirst.bytes())
+    }
+    let c = s.credential ?? return refused(name)
+    // client-final-message = "c=" base64(gs2-header) ",r=" nonce ["," ext] ",p=" proof
+    let at = text.lastIndexOf(",p=") ?? return refused(name)
+    let withoutProof = text.slice(StrIndex(0), at)
+    let proof = Bytes.fromBase64(text.slice(StrIndex(at.byte + 3))) ?? return refused(name)
+    var binding = ""
+    var finalNonce = ""
+    for attr in withoutProof.split(",") {
+        if attr.startsWith("c=") {
+            binding = attr.slice(StrIndex(2))
+        } else if attr.startsWith("r=") {
+            finalNonce = attr.slice(StrIndex(2))
+        }
+    }
+    // Kafka's broker accepts a final nonce that ends with its own, as
+    // some clients (librdkafka up to 2.3) send the client's part twice.
+    if binding != s.gs2Header.bytes().base64() or not finalNonce.endsWith(s.nonce) {
+        return refused(name)
+    }
+    let hash = hashOf(mechanism)
+    let authMessage = "${s.clientFirstBare},${s.serverFirst},$withoutProof".bytes()
+    let clientKey0 = crypto.hmac(c.saltedPassword, "Client Key".bytes(), hash)
+    let storedKey = crypto.digest(clientKey0, hash)
+    let signature = crypto.hmac(storedKey, authMessage, hash)
+    if proof.count != signature.count {
+        return refused(name)
+    }
+    var key = List<u8>()
+    for i in 0..<proof.count {
+        key.add(u8(Int(proof[i]) ^ Int(signature[i])))
+    }
+    if not crypto.equal(crypto.digest(Bytes.of(key), hash), storedKey) {
+        return refused(name)
+    }
+    let serverKey = crypto.hmac(c.saltedPassword, "Server Key".bytes(), hash)
+    let serverFinal = "v=${crypto.hmac(serverKey, authMessage, hash).base64()}"
+    let user = c.user
+    s.credential = null
+    s.serverFirst = ""
+    return SaslStep.Done("User:$user", serverFinal.bytes())
+}
+
+// A SCRAM `saslname`: "=2C" stands for "," and "=3D" for "=".
+internal fun saslName(s: String): String = s.replace("=2C", ",").replace("=3D", "=")

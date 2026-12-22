@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's GPU rasterizer on Vulkan (roadmap 5.5, chapter 30.3): the
+# display list `ui/core` builds, drawn by the GPU into an image, with the
+# same pixels as the CPU reference rasterizer. Tested in the cloud on
+# lavapipe, Mesa's Vulkan on the CPU (`apt-get install
+# mesa-vulkan-drivers`); without a Vulkan driver the tests say so and pass.
+[package]
+name = "uivulkan"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+
+# The Vulkan loader (libvulkan.so.1) is opened at run time, not linked: a
+# program built with this package starts where there is no Vulkan.

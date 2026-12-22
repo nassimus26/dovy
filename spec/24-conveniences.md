@@ -39,7 +39,15 @@ value SignUp(
 | `@Pattern(r"...")` | Strings | The whole string matches; the pattern is checked at compile time |
 | `@Email`, `@Url` | Strings | A syntactically valid address |
 | `@Past`, `@Future` | Dates and times | Relative to the clock in context |
+| `@PastOrPresent`, `@FutureOrPresent` | Dates and times | Like `@Past` and `@Future`, now included |
+| `@Positive`, `@NonNegative`, `@Negative` | Numbers, `Decimal`, `Duration` | Above zero, zero or above, below zero |
+| `@Digits(integer = i, fraction = f)` | Integers, `Decimal` | At most `i` digits before the point and `f` after it |
+| `@NotEmpty` | Strings, collections, maps | At least one character, element or entry |
+| `@Distinct` | Lists | No two elements equal |
+| `@OneOf("eur", "usd")` | Strings, numbers | One of the constants listed; for a closed set, an enum is better |
+| `@Uuid`, `@IpAddress`, `@Hostname` | Strings | A syntactically valid identifier or address |
 
+- Every constraint also takes `message =` and `groups =` (below).
 - A constraint on a field of type `T?` applies only when the value is not null. A nullable field is how a value is made optional.
 - `check(cond, "message", field = "name")` in an `init` block states a rule that involves several fields.
 - **Two ways to build, one set of rules.** A direct constructor call treats a broken constraint as a bug: it fails like `require`. `SignUp.checked(...)`, generated for every type with constraints, takes the same arguments and returns `Result<SignUp, ValidationErrors>` with every violation, not only the first.
@@ -51,7 +59,182 @@ value SignUp(
 - **Time-relative constraints are checked when the value is made or written, not kept.** `@Past` and `@Future` compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call `x.validate()`, which every constrained type has and which returns `Result<Unit, ValidationErrors>`.
 - A rule that a whole program relies on deserves a type: `value Email(@Email raw: String)` is validated once, and every function that takes an `Email` can trust it.
 
-- Status: the constraints `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` are declared in the prelude, and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read. `@Range` takes `Int` bounds, also for floating-point fields. Not yet: constraints checked by the constructor and by assignment, `T.checked(...)`, `check(..., field = )` in `init`, copy-in, copy-out for `inout`, the compile-time checks of constant arguments and of `@Pattern`'s expression, `@Past` and `@Future`, and bounds on `Decimal` and `Duration`.
+
+### Inside lists, maps and nested values
+
+```kotlin dovy
+value Order(
+    @NotEmpty @Length(max = 100) lines: List<OrderLine>,
+    @Length(max = 10) notify: List<@Email String>,
+    prices: Map<@Length(3..3) String, @Positive Decimal>,
+)
+
+value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)
+```
+
+- A constraint written on a type argument applies to each element, key or value: `List<@Email String>`, `Set<@Uuid String>`, `Map<@NotBlank String, @Range(1..10) Int>`. On `List<@Email String?>` it applies to the elements that are not null. Only constraints may be written on a type argument ([13.3](13-annotations-and-comptime.md#133-declaring-an-annotation), target `TypeArgument`).
+- **Nested values are always checked.** A field whose type has constraints is validated with the value that holds it, at any depth: in lists, maps, nullable fields and enum variants. There is no `@Valid` to forget, as there is in Jakarta Validation. Since a constrained value stays valid for its whole life (above), an `Order` cannot hold an invalid `OrderLine`.
+- Each violation names its place: `lines[2].quantity`, `notify[0]`, `prices["eur"]` for a value and `prices.keys["eu"]` for a key.
+
+### Your own constraints
+
+**Composed from others**, as Jakarta's composed constraints:
+
+```kotlin dovy
+annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+
+@ReportAs("must be 3 to 30 lowercase letters, digits or _")
+annotation Handle = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+
+value Account(@Username name: String, @Handle handle: String)
+```
+
+- `@Username` is the same as writing each constraint it lists (13.6, *composed annotations*), and each reports its own violation. With `@ReportAs`, a composed constraint reports one violation with its own message.
+
+**With a rule of its own.** A constraint is an annotation that implements `Constraint<T>` from the `validation` package:
+
+```kotlin dovy
+annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint<Int> {
+    comptime fun apply(target: Decl) {
+        if n <= 0 { target.error("@MultipleOf needs a positive number") }
+    }
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+value Pack(@MultipleOf(6) bottles: Int, sizes: List<@MultipleOf(250) Int>)
+```
+
+- The compiler calls `isValid` wherever it checks the built-in constraints: in the constructor, on assignment, in `checked`, in decoders and when a function is called (below). `message` has a default, `"is not valid"`.
+- `T` decides where the constraint may be written: `@MultipleOf` on a `String` field is a compile error at the annotation. A constraint that accepts several types implements `Constraint` once for each (`Constraint<String>`, `Constraint<Bytes>`), as Jakarta registers one validator per type.
+- **`isValid` is pure.** The compiler refuses I/O, the clock and mutable state in it, because it runs every time the value is made or changed. A rule that needs a database or another service is a `Check` (below).
+- `apply` (13.9) can check the annotation's own arguments at compile time, so `@MultipleOf(0)` never builds.
+- The built-in constraints are written the same way: `@Email` is an annotation implementing `Constraint<String>` in the prelude. Nothing is reserved.
+
+**On a whole type.** A constraint written `on Type` receives the whole value, and reports against one of its fields:
+
+```kotlin dovy
+trait HasPeriod { fun start(): Date; fun end(): Date }
+
+annotation ValidPeriod on Type : Constraint<HasPeriod> {
+    fun isValid(value: HasPeriod): Bool = value.start() <= value.end()
+    fun message(): String = "must not be before the start"
+    fun field(): String = "end"
+}
+
+@ValidPeriod value Booking(start: Date, end: Date) : HasPeriod { ... }
+@ValidPeriod value Contract(start: Date, end: Date, holder: String) : HasPeriod { ... }
+```
+
+- A rule for one type stays an `init` block with `check` (above). A constraint on a type is for a rule shared by several types: it names a trait, so it can only be written on a type that implements that trait, and it reads fields through the trait, not through names in strings.
+
+### Groups
+
+One type sometimes serves several actions, such as a form used both to create and to update. Groups choose which constraints apply to an action:
+
+```kotlin dovy
+object OnCreate : Group
+object OnUpdate : Group
+
+value UserForm(
+    @Range(min = 1, groups = [OnUpdate]) id: Long?,
+    @NotBlank name: String,
+    @Length(min = 12, groups = [OnCreate]) password: String?,
+)
+
+form.validate(OnCreate)                          // Default and OnCreate
+UserForm.checked(id, name, password, groups = [OnUpdate])
+
+@Post("/users") fun create(@Validated(OnCreate) body: UserForm): User { ... }
+```
+
+- A group is an object implementing `Group`, so a misspelled group is a compile error. A constraint without `groups` is in `Default`. `validate(G)` checks `Default` and `G`; `validate(only = [G])` checks only `G`.
+- **Group constraints are not kept by the value.** The constructor and assignment check only `Default`, since a value does not know which action it is for. Other groups are checked where an action names them: `validate`, `checked`, a decoder's `groups =`, and `@Validated(G)` on an HTTP parameter or a function parameter.
+- **Sequences.** `validate(sequence = [Basic, Costly])` checks the groups in order and stops after the first one with violations, as Jakarta's `@GroupSequence` does, so a costly constraint never runs on a value already refused.
+- When two actions differ by more than a field or two, two types (`CreateUser`, `UpdateUser`) are clearer than groups.
+
+### Function parameters and results
+
+Constraints can be written on the parameters and the result of any function, as Spring's method validation does for beans:
+
+```kotlin dovy
+pub fun transfer(
+    @Length(max = 34) to: String,
+    @Positive amount: Decimal,
+    @Length(max = 140) note: String = "",
+): @NotEmpty List<Receipt> { ... }
+```
+
+- **Parameters are checked when the function is called**, before its body runs, with every violation at once. A broken one fails like `require`, naming the function and the parameter (`transfer: amount: must be greater than 0`): the caller broke a precondition.
+- If the function returns `Result<T, E>` and `E` can be made from `ValidationErrors` (`From<ValidationErrors>`), the violations become an `Err` instead of a failure.
+- **The result is checked when the function returns**, in every build. The optimizer removes a check it can prove always holds, and a check on a parameter whose type already carries the constraint (an `Email`) costs nothing. A constant argument is checked at compile time.
+- **No proxies.** The check is part of the function, so a method that calls another method of its own object is checked too. In Spring a call from the same bean bypasses method validation.
+- **Traits.** Constraints on a trait method's parameters apply to every implementation. An implementation cannot add constraints to its parameters, since a caller through the trait could not know them, but it can add constraints to its result. Jakarta Validation has the same rule.
+
+### Rules that need the outside world
+
+Some rules depend on more than the value: a user name must not be taken, a product must exist. They are checks, not constraints:
+
+```kotlin dovy
+@Component
+class UsernameFree(users: UserRepository) : Check<SignUp> {
+    override fun check(value: SignUp, errors: inout ValidationErrors) {
+        if users.existsByUsername(value.username) { errors.add("username", "is already taken", code = "username.taken") }
+    }
+}
+```
+
+- A `Check<T>` may read a database, call a service or read the clock. It **never runs in the constructor, on assignment or in a decoder**, so making a value never does I/O.
+- Checks run where they are asked for: an HTTP controller runs every `Check<T>` component of the parameter's type (found by injection, 24.4) after the constraints passed, and adds their violations to the same 400 response. Elsewhere, `validation.validate(x, checks = [usernameFree])` runs them.
+- Checks run only on a value whose constraints passed, so a check never sees a blank user name. Several checks of one value run at once, each on its own fiber, under the request's deadline.
+
+### Messages, translations and errors
+
+- **`ValidationErrors`** is a list of `Violation`s, each with its `path`, a `code` (`length.min`, `email`, `username.taken`), the `message`, the constraint's `args` and the `rejected` value as text. `rejected` is left out for `@Hidden` and `@Secret` fields, so a password never reaches a log or a response.
+- **Messages.** Each built-in constraint has an English message. `message = "between {min} and {max} characters"` replaces it; the braces name the constraint's arguments and are filled when the message is reported, in the reader's language. `messageKey = "signup.username"` takes it from the program's catalogue instead.
+- **Translations.** A message is looked up by its code in the `i18n` catalogue for the locale in context (chapter 17). The `validation` package ships catalogues for the common languages, and a program's own catalogue overrides them.
+- **HTTP.** A request that fails validation gets a 400 response in the Problem Details format (RFC 9457), with an `errors` list of path, code and message, translated for the request's `Accept-Language`.
+- **Forms.** `errors.byField()` and `errors.of("email")` give what a form shows under each field; the UI's forms (chapter 30) use them.
+- `validate(x, failFast = true)` stops at the first violation, for a hot path that only needs a yes or no.
+
+### The rules outside the program
+
+- `validation.rules<T>()` describes a type's constraints at compile time. From it, the build writes JSON Schema and the OpenAPI document of each `@Controller` (24.5): `minLength`, `maxLength`, `pattern`, `minimum`, `format: email`, and `x-dovy-constraint` with the message for a constraint of your own.
+- The same rules run in the browser: a type shared by a server and a WebAssembly front end (23.5) checks the same constraints on both sides, so the form and the server never disagree.
+
+### In the language, and in a package
+
+- The constraint annotations, `Constraint<T>`, `Check<T>`, groups and `ValidationErrors` are in the prelude and the `validation` package of the standard library. Decoders, configuration, HTTP and forms all rely on them, and a type's constraints must mean the same in every package.
+- Rules tied to countries, or to data that changes, are in the registry package **`validators`**, written with `Constraint<T>` like any constraint of your own and updated on their own schedule: `@Phone(region = "FR")` from libphonenumber's metadata, `@Iban`, `@Bic`, `@PostalCode("DE")`, `@VatId`, `@CardNumber`, `@Isbn` and national identifiers. `dovy add validators` brings them in.
+
+### Coming from Spring and Jakarta Validation
+
+| Jakarta Validation, Hibernate Validator, Spring | Dovy |
+|---|---|
+| `@NotNull` | A non-nullable type |
+| `@Size(min, max)` | `@Length` |
+| `@Min`, `@Max`, `@DecimalMin`, `@DecimalMax` | `@Range`, also for `Decimal` and `Duration` |
+| `@Positive`, `@PositiveOrZero`, `@Negative` | `@Positive`, `@NonNegative`, `@Negative` |
+| `@NotEmpty`, `@NotBlank`, `@Pattern`, `@Email`, `@Digits` | The same names; the pattern is checked at compile time |
+| `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
+| Hibernate's `@URL`, `@UUID`, `@Length`, `@Range` | `@Url`, `@Uuid`, `@Length`, `@Range` |
+| Hibernate's `@CreditCardNumber`, `@ISBN`, `@EAN` | `@CardNumber`, `@Isbn` and the others in `validators` |
+| `@AssertTrue` on a getter | `check(...)` in `init` |
+| `@Valid` to cascade | Always on; nothing to write |
+| Container elements, `List<@Email String>` | The same |
+| `@Constraint` with a `ConstraintValidator` | An annotation implementing `Constraint<T>` |
+| Composed constraints, `@ReportAsSingleViolation` | `annotation X = [...]`, `@ReportAs` |
+| Class-level constraints | A constraint `on Type` over a trait, or `init` |
+| Groups, `@GroupSequence`, `@ConvertGroup` | Group objects, `sequence = [...]`; `@Validated(G)` on a nested field |
+| `@Validated` on a bean, method validation | Constraints on any function's parameters and result, with no proxy, calls from the same object included |
+| A `ConstraintValidator` with injected beans | A `Check<T>` component |
+| `ValidationMessages.properties`, `MessageInterpolator` | Message codes in the `i18n` catalogue, `{arg}` placeholders |
+| `BindingResult`, `MethodArgumentNotValidException` | `ValidationErrors`; a 400 Problem Details response |
+| `Validator.validate(obj, groups)` | `x.validate()`, `validation.validate(x, groups, checks)` |
+
+What Dovy adds: constant arguments are checked at compile time; a value is valid for its whole life, not only when a validator is called; and nothing is looked up by reflection at run time.
+
+- Status: the constraints `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` are declared in the prelude, and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read. `@Range` takes `Int` bounds, also for floating-point fields. Not yet: constraints checked by the constructor and by assignment, `T.checked(...)`, `check(..., field = )` in `init`, copy-in, copy-out for `inout`, the compile-time checks of constant arguments and of `@Pattern`'s expression, `@Past` and `@Future`, bounds on `Decimal` and `Duration`, and what was designed on 21 December: the constraints added to the table that day, constraints on type arguments, `Constraint<T>`, composed constraints and `@ReportAs`, constraints on types, groups and sequences, constraints on function parameters and results, `Check<T>`, message codes, `{arg}` messages and translations, Problem Details responses, `rules<T>()` with JSON Schema and OpenAPI, and the `validators` package (roadmap 7.4).
 
 ## 24.2 Serialization
 
@@ -93,11 +276,11 @@ let pretty = json.encode(order, pretty = true)
 | `@AsObject` on a value of one field | Written as an object of that field, not as the field itself |
 
 - A missing field takes its default from the header, and a missing `T?` field is null. Anything else missing is a `DecodeError` naming the path.
-- An enum without fields is written as its variant name. A one-field `value` is written as its field, so `OrderId(7)` is `7`.
+- An enum without fields is written as its variant name. A one-field `value` is written as its field, so `OrderId(7)` is `7`. A tuple is written as an array of its items: `(7, "seven")` is `[7,"seven"]`.
 - Defaults that need no annotation: `Instant` and dates as ISO 8601, `Duration` as ISO 8601, `Decimal` as a string so no precision is lost, bytes as Base64, `Map<String, V>` as an object.
 - `json.parse(text)` returns a `JsonValue` tree for data with no fixed shape. It can be used as `dyn`.
 - Encoders and decoders are generated per type and stream: a large array is read element by element, never through an intermediate tree.
-- Status: the `json` package is implemented: `json.encode` (with `pretty`), `json.decode<T>`, `json.parse`, `json.fromJson`, `json.toJson` and `JsonValue`, for numbers, `Bool`, `String`, `Char`, nullable types, `List`, `Set`, `Map`, values and classes, one-field values and enums without fields, with `@Name`, `@Skip`, `@Naming` and `@Strict`. Not yet: `@Flatten`, `@Tagged` and enum variants with fields, `Instant`, `Duration`, `Decimal` and bytes, validation while decoding (24.1), and streaming: a document is parsed into a `JsonValue` first. The `toml`, `yaml`, `csv` and `xml` packages are implemented too, each with `parse`, `decode<T>` and `encode`: TOML and YAML read into a `JsonValue` and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a `List<T>` with a header row (`separator` chooses the separator); XML reads into `XmlElement`s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.
+- Status: the `json` package is implemented: `json.encode` (with `pretty`), `json.decode<T>`, `json.parse`, `json.fromJson`, `json.toJson` and `JsonValue`, for numbers, `Bool`, `String`, `Char`, nullable types, `List`, `Set`, `Map`, tuples, values and classes, one-field values, and enums, a variant with fields as `{"Card": {...}}`, with `@Name`, `@Skip`, `@Naming` and `@Strict`. Not yet: `@Flatten`, `@Tagged`, `Instant`, `Duration`, `Decimal` and bytes, validation while decoding (24.1), and streaming: a document is parsed into a `JsonValue` first. The `toml`, `yaml`, `csv` and `xml` packages are implemented too, each with `parse`, `decode<T>` and `encode`: TOML and YAML read into a `JsonValue` and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a `List<T>` with a header row (`separator` chooses the separator); XML reads into `XmlElement`s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.
 
 ### Partial updates
 
@@ -242,7 +425,15 @@ Every value remembers where it came from, so every message, `Config.explain` and
 | `@RefreshScope` (Spring Cloud) | `Config.watch<T>()` and `Live<T>`, validated before it replaces the last good value, `@Fixed` for settings that need a restart |
 | `@ConditionalOnProperty` | `@Component(whenConfig = ...)`, both graphs checked |
 
-Status: the `config` package implements this as `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()`, spelled with the package's name until compile-time reflection works in static methods; `config.Sources` chooses the directory, file name, profiles, prefix, extra files, secrets directory and overrides, and gives tests their own environment and options. Implemented in the package: files in TOML, YAML, JSON and properties, one name in two formats refused, `dovy.import` with `?` and cycles reported, several profiles in order from `--profile` or `DOVY_PROFILE`, with `dovy.profiles.groups` and `dovy.profiles.include`, extra files from `Sources.files`, `DOVY_CONFIG` and `--config`, relaxed keys in files, options and overrides, `@Renamed` keys read with a warning in `explain`, enum variants by relaxed name, `Duration` settings, lists by index in variables, placeholders (`${key}`, `${key:default}`, `${env:...}`, `${file:...}`, `$${`) with cycles reported, the secrets directory (`Sources.secrets`, `DOVY_CONFIG_SECRETS`) masked in `explain`, `@ConfigRoot`, `${random.uuid}`, `${random.value}`, `${random.int}`, `${random.long}` and bounded `int(...)` and `long(...)` from the system's secure source, `--config-explain`, which prints `explain` and stops the program before it starts, and `Live<T>` with `current`, `reload()`, `reloadIfChanged()`, `follow(scope, every)`, `onChange` and `@Fixed` settings listed in `needsRestart`, the reading done outside the lock that guards the current value (`run/config.dovy`, `run/config_sources.dovy`, `run/config_live.dovy`). `@Prefix`, `@ConfigRoot`, `@Renamed` and `@Fixed` are declared in the prelude, and `dovy run` sets `DOVY_PROFILE=dev` when it is not set. `dovy check`, `dovy build` and `dovy test` check the files of `config/` against every `@Derive(Config)` type of the program and its dependencies: syntax, unknown keys with the nearest known one suggested, `dovy.ignore`, the reserved `dovy` table, value types, enum names, durations, `@Range`, placeholders that name nothing, renamed and deprecated keys, plain-text secrets and two formats of one name. `dovy lsp` reports the same in open configuration files, with the required settings that no file of a profile sets (a warning), and completes keys (by table, with documentation, type and default) and values (enum variants, `true` and `false`, durations, the default, `${env:...}` for secrets), with hover (the setting's documentation, the value each file and profile gives it, its environment variable) and go to definition from a key to its field; find references from a field to every key that sets it and from a key to its field and the other files; renaming a field, from the program or from a key, renames its key in every file in the style each file writes it; quick fixes rename an unknown key to the suggested one or a renamed key to its new name, move a plain-text secret to `${env:...}` and add a missing required setting; and hover on a field in the program lists where it is set (the `lsp` tests `configuration_files_are_checked_and_completed` and `configuration_keys_have_usages_renames_fixes_and_profiles`); the VS Code extension and the IntelliJ plugin send `config/` files to it. `dovy config metadata` and `dovy config schema` write the metadata and the JSON Schema. Not yet: unknown keys under its root reported by `load` at run time, `@Length` and `@Pattern` in the files, files imported from outside the configuration directory in `reloadIfChanged`'s look, `ByteSize`, `Url`, `Path`, `Regex`, `Date`, `Instant` and `parse` types as settings, the package name as the default prefix (it is `APP`), the provider `wire` adds for configuration types and `Live<T>` injection, `whenConfig`, and `sql.DataSourceConfig`. `dovyc lsp` and `dovyc build` give the same answers and problems as `dovy` (the `selfhost_lsp` and `selfhost_test` comparisons).
+**Status.** The `config` package implements this as `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()`.
+
+- **Sources:** TOML, YAML, JSON and properties files, `dovy.import`, profiles (`--profile`, `DOVY_PROFILE`, groups and includes), extra files (`DOVY_CONFIG`, `--config`), a secrets directory masked in `explain`, and environment variables with relaxed keys.
+- **Values:** placeholders (`${key:default}`, `${env:...}`, `${file:...}`, `${random.uuid}`...), enums, durations and lists; `@Renamed`, `@ConfigRoot`, `@Prefix` and `@Fixed`.
+- **Live reload:** `Live<T>` with `current`, `reload()`, `follow(scope, every)` and `onChange`; `@Fixed` settings are reported as needing a restart.
+- **Checked at build time:** `dovy check`, `build` and `test` check every file of `config/` against the program's `@Derive(Config)` types: syntax, unknown keys (with the nearest one suggested), types, ranges, secrets in plain text.
+- **In the editor:** diagnostics, completion, hover, go to definition, find references, rename and quick fixes in configuration files, in VS Code and IntelliJ.
+- **Tools:** `--config-explain`, `dovy config metadata` and `dovy config schema`.
+- **Not yet:** unknown keys reported by `load` at run time, `@Length` and `@Pattern` in files, `ByteSize`, `Url`, `Path`, `Date` and `Instant` settings, injecting `Live<T>` with `wire`, and `sql.DataSourceConfig`.
 
 ## 24.4 Dependency injection
 
@@ -315,7 +506,15 @@ class ReportJob(builder: Lazy<ReportBuilder>, exporters: List<any Exporter>)
 - **Choosing among several.** Where two components implement one trait, `@Primary` marks the one injected by default, and a parameter can name the other with `@Named("smtp")`; this complements one-field `value` types, which remain the recommended way for values such as pools.
 - **Seeing the graph.** `dovy inject graph` prints the graph of each profile, and the editor shows, on a parameter, which component it receives.
 
-Status: `@Component` (with `scope = Shared` or `Each`), `@Provides`, `@Primary` and `wire<T>()` are implemented: each `wire<T>()` becomes a generated function of plain constructor and provider calls in dependency order, returning `Result<T>` when a provider can fail; a component is bound under its type and every trait it implements, a parameter with a default that nothing provides keeps its default, `T?` is `null` when nothing provides `T`, and a missing binding, an ambiguous one and a cycle are compile errors with the chain of dependencies. Profiles are implemented for components and providers (`profile = "dev"`, `"!prod"`, `"dev, test"`), with the profile chosen by `--profile` or `[inject] profile` in dovy.toml, and the graph of every other profile named checked as well, so a binding missing or ambiguous in one is an error naming it (`errors/inject_profiles.dovy`); `@Init` methods run once their component is built, and one returning a `Result` makes the wiring fallible; `List<any T>` receives every component implementing `T`, ordered by `@Order`, and `Map<String, any T>` each under its `@Named` name or else its type's name; `@Named("name")` names a component and, on a parameter, picks it; a `Lazy<T>` parameter receives a `Lazy` whose first `get()` builds `T` and what it needs that is not built yet ; `wire<T>(with = [...])` replaces the binding of each replacement's type and of every trait it implements, each written so its type shows, as a constructor call or a call with its type argument (`mock<Mailer>()`); and `wireClosing<T>()` gives a `Wired<T>`, `Closeable`, whose `value` is the `T` and whose `close()` runs the `@Destroy` methods of the components built and closes the `Closeable` components and provided values, in reverse order of creation, once, so `use wired = wireClosing<App>()` releases the graph (`run/inject_profiles.dovy`). A plain `wire` closes nothing: the language has no release hook for it to run on. The components, providers and `@Init` methods must be visible where `wire` is called. Conditions are implemented: `when` takes a `Bool` that the compiler computes while wiring, made of literals, the program's constants, `Feature.enabled("name")` (the features of `[features]` with their defaults, `--features` and `--no-default-features`, 12.7), `Target.os()`, `Target.arch()`, `not`, `and`, `or`, `==` and `!=`; a component whose condition is false is left out, a `T?` that wanted it gets `null`, and a `T` that needed it fails the build naming the condition (`run/inject_conditions.dovy`, `errors/inject_conditions.dovy`). `Feature` and `Target` exist only at compile time: in a constant, an annotation's argument or a `comptime` block. The `Request` and `Fiber` scopes are implemented: each such component gets, per wired graph, a slot of instances by scope and a function giving the current scope's instance, built at its first use with what it needs and closed (its `@Destroy` methods, then `close()`) when its scope ends. A request is what `inRequest { ... }` runs, which the HTTP server does around each request (HTTP/1.1, HTTP/2, WebSocket and server-sent events) and the events package around each handler; tasks started inside it belong to it. A fiber's scope is created at its first `Fiber` component and closed when the fiber ends. A component may hold directly only what lives at least as long: `Shared` and `Each` anywhere, `Request` only in `Request`, `Fiber` only in `Fiber`; anything else is a compile error that suggests `Provider<T>`, a value safe to share whose `get()` gives the current instance (`run/inject_scopes.dovy`, `errors/inject_scopes.dovy`). `Lazy<T>` breaks a cycle: a lazy value reaching back to a component still being built gets it once it is built. Not yet: replacements in `with` held in variables, `wire<T>(profile = ...)`, closing what was built when an `@Init` fails, `Lazy<T>` building from a provider that can fail, making a component a `shared class`, and `dovy inject graph`.
+**Status.** `@Component` (`scope = Shared` or `Each`), `@Provides`, `@Primary` and `wire<T>()` are implemented. Each `wire<T>()` becomes generated code of plain constructor calls in dependency order; a missing or ambiguous binding, or a cycle, is a compile error showing the chain.
+
+- **Profiles:** `profile = "dev"`, `"!prod"`, chosen by `--profile` or `[inject] profile`; every profile's graph is checked.
+- **Conditions:** `when` with features, `Target.os()`, `Target.arch()` and constants, evaluated at compile time.
+- **Collections and names:** `List<any T>` (ordered by `@Order`), `Map<String, any T>`, and `@Named`.
+- **Lifecycle:** `@Init` methods; `wireClosing<T>()` returns a `Closeable` that runs `@Destroy` methods and closes components in reverse order.
+- **Scopes:** `Request` (each HTTP request or event handler) and `Fiber`, with `Provider<T>` to reach a shorter-lived component; holding one directly is a compile error.
+- **Laziness and tests:** `Lazy<T>` (which also breaks cycles), and `wire<T>(with = [mock<Mailer>()])` to replace bindings.
+- **Not yet:** replacements held in variables, `wire<T>(profile = ...)`, cleanup when an `@Init` fails, `shared class` components, and `dovy inject graph`.
 
 ## 24.5 HTTP endpoints and clients
 
@@ -351,7 +550,12 @@ fun main(): Result<Unit> = Server(port = 8080).serve(wire<TodoApi>()?)
 - **OpenAPI is generated** from the same declarations at compile time, with documentation comments as descriptions. `Server(openapi = true)` serves it at `/openapi.json`, and `dovy doc --openapi` writes it to a file.
 - Each request runs on its own fiber, as in [chapter 17](17-standard-library.md#175-a-web-service). The `Router` API there remains for code that builds routes dynamically. Both produce the same route table.
 
-Status: controllers are implemented with the `web` package, which a file declaring one imports. A `shared class` marked `@Controller("/path")` gets a generated `router()` method that returns an `http.Router`, so `Server(...).serve(api.router())` serves it. Routes come from `@Get`, `@Post`, `@Put`, `@Patch` and `@Delete`. Path parameters bind by name, `@Query` and `@Body` bind as written, and a header binds with `@RequestHeader("name")`, since `Header` is already the name of `http`'s type. Results become responses as listed above, an `Err` of `web.HttpStatus` uses its status, and two routes answering the same requests are a compile error. A controller is a shared component, so `wire<TodoApi>()` builds it with its dependencies, and `Server.serve` and `Listening.serve` take a controller as they take a `Router` (`run/controllers_wire.dovy`). Every controller also gets `openApi()`, an OpenAPI 3.1 document of its routes, served at `/openapi.json` (`run/openapi.dovy`), and `dovy doc --openapi [--out file] [--title t]` writes one document of every controller of the project, with the manifest's version and operation ids made unique. Not yet: `@Cookie`, the constraints of 24.1 on parameters (a body is validated) and middleware.
+**Status.** Controllers are implemented in the `web` package. A `shared class` marked `@Controller("/path")` gets a generated `router()`, so `Server(...).serve(api.router())` serves it, and `wire` builds it with its dependencies.
+
+- Routes come from `@Get`, `@Post`, `@Put`, `@Patch` and `@Delete`; parameters bind by name, `@Query`, `@Body` and `@RequestHeader("name")`.
+- Two routes answering the same requests are a compile error.
+- Every controller gets `openApi()`, an OpenAPI 3.1 document served at `/openapi.json`; `dovy doc --openapi` writes one for the whole project.
+- **Not yet:** `@Cookie`, parameter constraints (bodies are validated) and middleware.
 
 ### Middleware
 
@@ -359,7 +563,7 @@ Middleware is a wrapping annotation on a controller or a route, or a value passe
 
 | Middleware | Annotation |
 |---|---|
-| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")` |
+| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")` (24.12) |
 | Rate limiting | `@RateLimit(100, per = 1min)` |
 | Request time limit | `@Timeout(5s)` |
 | CORS | `@Cors(origins = ["https://app.example.com"])` |
@@ -448,7 +652,14 @@ trait Shop {
 }
 ```
 
-Status: a `shared class` marked `@GraphQL` (which imports `graphql`, `json` and `http`) gets `execute(query, variables, operationName)`, `graphqlRouter(path = "/graphql")` serving POST and GET requests, `subscribe(query, ...)` giving a `Seq` of responses (one per event of a subscription, the one response of a query or mutation), and a static `graphqlSchema()`; `graphqlRouter` also serves subscriptions over WebSocket at the same path (`graphql-transport-ws`: `connection_init` and `connection_ack`, `ping` and `pong`, `subscribe` and `complete` by id, `next` per event, close codes 4400, 4401, 4409 and 4429) and over server-sent events at `path/stream` (`next` events, then `complete`). `dovy doc --graphql` writes the schema of every such class (`run/graphql.dovy`). Its `@Query`, `@Mutation` and `@Subscription` methods are the root fields; arguments are read from the query by their types, with the methods' defaults; documents are read with operations, aliases, variables and their defaults, fragments, inline fragments, `@skip` and `@include`; results are written with only the selected fields by compile-time reflection, `__typename` included; a field whose type is `any Trait` is an interface, implemented by every type of the program that implements the trait (reflection's `T.implementations`, 13.5), with the fields they all have; its value is written as the type it is, and `... on` selects in it; an `Err` of `graphql.GraphQLFailure` gives its message and path, any other error "internal error". The schema comes from the types: values and classes are object types (input types `<Name>Input` as arguments), enums are enums, `T?` is nullable, lists are lists, maps are a `JSON` scalar, and an enum whose variants hold one object each is a union (`... on Todo` selects in it). Before anything runs, the operation is checked against the schema: a field the type does not have, an argument the field does not declare or a required one left out, a selection on a leaf or none on an object, and a fragment on a type that can never be there are errors with their paths. Queries deeper than `maxDepth` (15) or selecting more than `maxCost` fields (1000) are refused before running, both arguments of `execute` and `graphqlRouter`. Not yet: `@Derive(GraphQL)` as the only way in (any type is accepted), `of = T` on `@Field` (the parent type is the method's first parameter: `@Field fun shout(todo: Todo, times: Int = 1)`, or with `@Batch` a `List<Todo>` answered by a `Map` from each parent's `@Key` field or `id`, one call per level of a response), constraints on arguments, `@Cost`, persisted queries, descriptions from comments, turning introspection off in production profiles (`__schema` and `__type` are answered from the schema, with `@skip` and `@include` as its directives), and a fragment on an interface inside a field whose type is one of its implementations (it is accepted and selects nothing). A subscription returns a `Seq<T, E>`; an `Err` of its sequence ends it with that error. It only starts the sequence, so in a class with a `var` field it counts as `@ParksLocked` (11.6), as do the generated members that serve it. A trait marked `@GraphQLClient(schema = "file.graphql")` gets a generated class `<Trait>Client(url, headers)`; each method marked `@Operation("...")` posts its operation with the method's parameters as its variables and reads its one root field as the method's result (`run/graphql_client.dovy`). While the program is compiled, `graphql.checkOperation` reads the schema file (any SDL: descriptions, directives, `schema` blocks, interfaces, unions, enums and input types; `extend` is not read yet) and checks each operation: its fields and arguments against the schema, its variables against the method's parameters, and its selection against the result type, which must select every field the type needs, not be null where the schema allows null, and be a list where the schema's field is one (`errors/graphql_client.dovy`).
+**Status.** A `shared class` marked `@GraphQL` gets `execute(...)`, `graphqlRouter()` and `subscribe(...)`, and a schema derived from its types.
+
+- **Serving:** queries and mutations over POST and GET; subscriptions over WebSocket (`graphql-transport-ws`) and server-sent events.
+- **Schema from types:** values and classes are object types, enums are enums, `T?` is nullable, `any Trait` is an interface, an enum of objects is a union. `dovy doc --graphql` writes it.
+- **Queries:** variables, fragments, aliases, `@skip`, `@include`, `__typename` and introspection; each operation is checked against the schema before it runs, and depth and cost limits refuse heavy queries.
+- **Batching:** `@Field` resolvers, with `@Batch` answering a whole level in one call.
+- **Client:** a trait marked `@GraphQLClient(schema = "file.graphql")` gets a generated client, and each `@Operation` is checked against the schema at compile time.
+- **Not yet:** `@Cost`, persisted queries, descriptions from comments, constraints on arguments, and turning introspection off in production.
 
 ### gRPC
 
@@ -466,7 +677,13 @@ class Orders(repo: any OrderRepo) : orders.OrderService {
 - `Server(...).serve(orders)` serves the service over HTTP/2 with deadlines, cancellation, metadata, compression and status codes; gRPC-Web is served on the same port for browsers, and reflection and health checking are on by default.
 - `grpc.client<orders.OrderService>(target)` gives a typed client with deadlines, retries (24.7), load balancing over the addresses DNS returns, and trace context.
 
-Status: `import proto` reads proto3 files (and proto2's `optional` and `required`), with the files they import: each message is a value (a class when it contains itself, nested ones named `OuterInner`) with `encode(): Bytes` and `static decode(data)`, written by the `grpc` package's `ProtoWriter` and read by its `ProtoReader` (varints, zigzag, fixed widths, packed and unpacked lists, maps, unknown fields passed over); each enum is an `enum X: Int` with prefixes like `STATUS_` dropped from its variants (`run/proto_messages.dovy`); each oneof is an enum held as `T?`; each service is a trait with its calls, a stream being a `Seq<T, any Error>` in both directions (over HTTP/2 each message is sent as soon as it is pulled and read as soon as it arrives: a server stream may go on without end and stops when the client cancels, and a request of a both-way call may wait for the answer to the one before, the client pulling its requests on a task of their own; over HTTP/1.1, for gRPC-Web, a streaming call is answered whole), a class `<Service>Client(target, metadata, timeout)` calling them on one kept HTTP/2 connection (`close()` closes it; `http.Client(priorKnowledge = true)` speaks HTTP/2 to `http` URLs), and `<service>Router(service)` serving an implementation through `http.Server.serve`, over HTTP/2 in the clear (prior knowledge) or over TLS, with `grpc-status` and `grpc-message` trailers, `grpc-timeout`, and `grpc.GrpcStatus` as the error that carries a status (any other error is `UNKNOWN`; `run/grpc_unary.dovy`). The same routes answer gRPC-Web (`application/grpc-web+proto`, the status in a last frame of the body) over HTTP/1.1, and `grpc.health.v1.Health/Check` answers `SERVING`. Reflection is served by every generated router (`grpc.reflection.v1.ServerReflection` and its `v1alpha` name): `import proto` writes each file's `FileDescriptorProto`, as `protoc` would, into the package's `descriptors()`, so grpcurl lists, describes and calls a Dovy server without its `.proto` files. HTTP/2 responses now carry `trailers`, and `http.sendHttp2` sends a request over HTTP/2 with prior knowledge for `http` URLs. Not yet: compression, the JSON mapping's enum names, the well-known types, gRPC-Web's text encoding, and extensions in reflection.
+**Status.** `import proto` reads proto3 files (and proto2's `optional` and `required`):
+
+- each message is a value with `encode()` and `decode()`; each enum an `enum`; each oneof an enum held as `T?`;
+- each service is a trait, with a generated `<Service>Client` over HTTP/2 and a `<service>Router` that serves an implementation, streams in both directions included;
+- gRPC-Web over HTTP/1.1, the health check, and server reflection, so `grpcurl` can list, describe and call a Dovy server without its `.proto` files.
+
+**Not yet:** compression, the JSON mapping, the well-known types, gRPC-Web's text encoding, and extensions in reflection.
 
 ## 24.6 Databases
 
@@ -486,7 +703,28 @@ Status: in a project with a `migrations/` directory, the schema is built from it
 
 Migration files live in `migrations/`, named `0001_create_todos.sql`, `0002_add_due_date.sql`, and so on. `db.migrate()?` applies the pending ones, each in a transaction, and records them in the database. `dovy db new <name>`, `dovy db migrate` and `dovy db status` do the same from the command line.
 
-Status: `db.migrate(dir)` and `db.apply(migrations)` are implemented in the `sql` package, recording what they applied in `dovy_migrations`. `dovy db new <name>` writes the next numbered file, `dovy db migrate` checks that the migrations build a schema and applies the pending ones, and `dovy db status` lists each as applied, pending or changed since applied, then the schema's tables; `dovy db queries` lists every repository method with the SQL it runs. Until a driver reaches a database outside the program, the database these commands apply to is a development ledger in `target/db/applied`, holding each applied migration's name and hash, so an applied migration edited afterwards is refused. `dovy db diff [name]` compares the `@Table` types with the schema the migrations build and writes the next migration: a table for a type or `@ManyToMany` link that has none, the columns added, a column renamed when the field says `@Renamed("old")`, and a column no longer mapped as a commented `drop column`, since dropping data is written by hand. Not yet: indexes for relation keys.
+A migration may end with a line `-- down` followed by the statements that undo it; only the part before it is applied and checksummed. `R_name.sql` is a repeatable migration, applied after the versioned ones and again whenever its checksum changes. `0008_backfill.dovy` is a code migration: `fun up(db: Database): Result<Unit>` and an optional `fun down`, run in the same order and transaction. A file in `migrations/<dialect>/` (`postgres`, `mysql`, `sqlite`, `dovydb`, `memory`) replaces the file of the same name on that dialect. Comment lines at a file's top control it: `-- context: a, b` (applied only when one of them is active), `-- precondition: QUERY` with `-- on-fail: halt|skip|mark-ran`, and `-- transaction: none`.
+
+**The `migrate` package.** The engine is the `migrate` package of the `db-drivers` group. `Migrator(db, dir, outOfOrder, contexts, code)` has `status()`, `migrate()`, `validate()`, `baseline(version)`, `repair()` and `undo(n)`. The history is the table `dovy_migrations` (name, version, description, kind, checksum, installed_on, execution_ms, success). A migration edited after it was applied is refused, and so is a version below one already applied unless `outOfOrder = true`. Each migration is applied under a lock, and the history is read again under it, so instances starting together apply each migration once: a PostgreSQL advisory lock taken in the migration's transaction, MySQL's `GET_LOCK`, and for every other driver a row in `dovy_migrations_lock`, taken over once stale. Each driver's part sits behind the `Dialect` trait (`dialectFor(driver)`, from `Driver.dialect()`). `db.schema(mode)` (and `db.schemaFromConfig()`, from `[sql] schema`) brings the schema to a startup mode: `Validate` compares the live schema with the migrations and the history and stops with the differences; `Migrate` applies, then validates; `Create` and `CreateDrop` build the schema from `Tables().add<T>()` or the migrations, `CreateDrop` dropping it when its session closes, both refused on a database on another machine unless `allowRemote`; `None`. Without `[sql] schema` the mode follows the profile: dev `Migrate`, test `CreateDrop`, prod `Validate`. In `std/sql`, `db.apply(migrations)` and `db.migrate(dir)` keep their behaviour for one release, marked deprecated: the standard library cannot depend on a package, so they are not forwarders but use the same `dovy_migrations` table.
+
+**The commands.** `dovy db new <name>` writes the next numbered file. `dovy db migrate|status|validate|baseline VERSION|repair|undo [n]` work, without a URL, on a development ledger in `target/db/applied` (each applied migration's name and checksum), and with `--url`, or the `[datasource] url` of `config/app.toml` and the active profile's file, on that database (`postgresql://`, `mysql://`, `mariadb://`, `sqlite:`, `dovydb://`): `dovy db` writes a small program in `target/db/runner` that depends on `migrate`, the driver and the project's code migrations, builds it once per content, and runs it with the URL in its environment. `dovyc db` does the same. `dovy db queries` lists every repository method with the SQL it runs. `dovy db diff [name] [--dialect D]` compares the `@Table` types with the schema the migrations build and writes the next migration in the dialect's types (`--dialect`, else `[sql] dialect` of `dovy.toml`, else portable types): a table for a type or `@ManyToMany` link that has none, with a generated identity key in the dialect's form; the columns added; a column renamed when the field says `@Renamed("old")`; a column no longer mapped as a commented `drop column`, since dropping data is written by hand; an index `ix_<table>_<columns>` on each relation's key columns that has none (a `@ManyToMany` link's two columns, a `@BelongsTo` key, a `@HasMany` or `@HasOne` key on the child's table). After a line `-- down` it writes the statements that undo them, newest first.
+
+Status: all of the above is implemented in both compilers and tested on the in-memory driver, SQLite, PostgreSQL 16 (two processes migrating at once, undo, baseline, validate) and MariaDB 10.11. A `dovydb://` URL goes through the `postgres` driver, whose dialect answers `dovydb` when the server keeps versions; it has not yet been run against a Dovy-DB server.
+
+**Schema versioning: the plan and its checklist** ([decision of 2026-12-20](decisions.md)). Flyway's model is the base (versioned plain-SQL files applied in order and recorded in a history table); Hibernate's generation from the model only writes files a developer reviews, never `ddl-auto=update` against a live database; Liquibase's rollback, preconditions and contexts are kept, without XML. The engine is the `migrate` package of the `db-drivers` group, not the standard library: a program links it only when it uses it. The toolchain keeps its integration: `dovy db` (and `dovyc db`) call it, the compiler builds the schema from the migrations to check queries, and `dovy db diff` writes migrations from the types.
+
+- [x] Numbered files in `migrations/`, `dovy db new|migrate|status|diff` on a development ledger, `db.apply`, diff from `@Table` types with `@Renamed` and commented drops, queries checked against the migrations' schema, in both compilers.
+- [x] 1. The history table: version, description, checksum, installed_on, execution_time, success; a migration edited after it was applied is refused; gaps are refused unless `outOfOrder = true`.
+- [x] 2. The lock against concurrent startup: a PostgreSQL advisory lock, MySQL `GET_LOCK`, a lock row for SQLite, Dovy-DB and any other driver.
+- [x] 3. The CLI on real databases: `dovy db migrate|status|validate|baseline|repair|undo` with `--url`, or the `config/` datasource and profile, for PostgreSQL, MySQL, SQLite and Dovy-DB; the development ledger stays the default without a URL.
+- [x] 4. Startup modes, `db.schema(mode)` and `sql.schema` in config: `Validate` (the live schema against the types and the migrations, stopping with a diff; recommended in production), `Migrate` (apply, then validate), `Create` and `CreateDrop` (straight from the types, for tests and in-memory databases, refused on a non-local database unless allowed), `None`; defaults dev `Migrate`, test `CreateDrop`, prod `Validate`.
+- [x] 5. `baseline` for an existing database and `repair` for failed rows and checksums after a reviewed edit.
+- [x] 6. Rollback: a `-- down` section in a migration, `dovy db undo [n]`; `dovy db diff` writes it where it can.
+- [x] 7. Repeatable migrations, `R_name.sql`, applied again when their checksum changes, after the versioned ones.
+- [x] 8. Code migrations in Dovy, `migrations/0007_backfill.dovy` with `fun up(db: Database): Result<Unit>`, in the same transaction and ordering.
+- [x] 9. Dialect overrides (`migrations/postgres/`, `migrations/mysql/`...), `dovy db diff` in the target dialect, indexes for relation keys.
+- [x] 10. The `migrate` package in `db-drivers`, each driver's lock and dialect behind its small trait; `db.apply` and `db.migrate` kept in `std/sql`, deprecated, for one release (not forwarders: the standard library cannot depend on a package).
+- [ ] 11. Every data model under one history and one ordering, each with diff from its annotated types, migration steps (a typed step list or a `.dovy` code migration where SQL cannot say it) and startup validation: SQL tables (row and column storage); documents (`@Document`: collection versions, path indexes, reshaping); key-value (`@KeySpace`: key spaces, secondary indexes); vectors (`@Vector` dimension and metric, index rebuilds, re-embedding); geo indexes; graphs (`@Node`/`@Edge` types, edge constraints); time series (`@Series` retention and downsampling).
 
 ### Repositories
 
@@ -511,7 +749,17 @@ trait TodoRepo : Crud<Todo, Int> {
 - A method without `@Query` whose name reads as a query gets its SQL from its name and signature (below).
 - Every query can be read before it runs: written in `@Query`, derived from a name, or built from relations (below), and shown by the tools. Nothing is loaded lazily and nothing is written without a call that says so.
 
-Status: implemented in the `sql` package, with a driver trait (`sql.Driver`: `execute` and `query` over SQL text and `SqlValue` parameters) and a driver that holds the database in memory, `sql.memory()`. A `@Repository` trait that extends `sql.Crud<T, K>` or `sql.Repository<T, K>` gets a generated class `<Trait>Impl(db)` that implements it, so `let todos: any TodoRepo = TodoRepoImpl(db)` stands for injection until `wire` is given it. `Crud` adds `find`, `get`, `all`, `insert`, `update`, `save`, `delete`, `count`, `exists`, `insertAll` and `deleteAll`; `@Id(generated = true)` leaves the key to the database and reads the row back after an insert. A column holds a number, `Bool`, `String`, an enum without fields (by its name), a one-field value of one of those, or a nullable of one, and is named like its field. `@Query` shares its name with the query parameter of a route (24.5): one annotation for both. `@Derive(Row)` is not needed: rows are read through reflection over the type's fields. Since the prelude's `@Repository` is an annotation, the trait is written `sql.Repository` rather than imported by name. Not yet: `Paging`, `SqlRepository` and the other kinds, `stream`, `Page`, `Slice` and `Sort`, `@Embedded`,. The drivers are packages of the `db-drivers` group, outside the standard library (17.2): a program depends on the one it uses. `sqlite.open(path)` (or `":memory:"`) calls the system's SQLite through C interop, linked only into programs that import it. `mysql.connect(Config(...))` speaks the MySQL protocol, for MySQL and MariaDB: `caching_sha2_password` (its full exchange over TLS, or without TLS by RSA with the server's key pinned in `serverPublicKey` or fetched when `fetchPublicKey` allows it) and `mysql_native_password`, TLS, statements prepared once and run with the binary protocol, and a `Pool`. The PostgreSQL driver is the `postgres` package: `postgres.connect(Config(...))` or `Config.url("postgres://...")` gives a `sql.Database` over one connection, and `Pool(config, size)` one per fiber through `pool.database()`; `?` parameters are numbered `$1`, `$2`..., a list parameter stands for its items, integers and booleans are sent in the binary format, `db.pipeline([Statement(...), ...])` sends many statements in one write that the server runs as one implicit transaction, and `sql.Driver.returnsKeys` tells `insert` to ask for the key with `returning`. The `mongo` package is the MongoDB driver the document kind will run on: BSON (`Bson`, `Document`, Extended JSON), `Client.connect(Config(...))` or a `Pool`, collections with `insert`, `find<T>`, cursors, updates, deletes, indexes and `aggregate`, sessions with `transaction`, and `watch` for change streams; values map to documents through `json`'s reflection, with the `@Id` field as `_id`. `DocumentRepository` and `@Document` are not generated yet.
+**Status.** Implemented in the `sql` package. A `@Repository` trait extending `sql.Crud<T, K>` gets a generated `<Trait>Impl(db)` with `find`, `get`, `all`, `insert`, `update`, `save`, `delete`, `count`, `exists` and their bulk forms; `@Id(generated = true)` lets the database choose the key.
+
+| Driver | Package | Notes |
+|---|---|---|
+| In memory | `sql.memory()` | For tests |
+| SQLite | `sqlite` | The system's SQLite through C interop |
+| PostgreSQL | `postgres` | Pools, binary parameters, pipelining |
+| MySQL, MariaDB | `mysql` | TLS, `caching_sha2_password`, prepared statements, pools |
+| MongoDB | `mongo` | BSON, cursors, aggregation, transactions, change streams |
+
+The drivers live in the `db-drivers` group, outside the standard library, so a program links only the one it uses. **Not yet:** `@Document` repositories over `mongo`.
 
 ### Repository kinds
 
@@ -648,7 +896,12 @@ Parameters bind by position to the operators that take them. A parameter may als
 
 **Seeing the SQL.** The derived SQL is part of the program's interface, not hidden: hovering the method in the editor shows it (18.5), `dovy db queries` lists every repository method with its SQL and the plan's indexes when a database is reachable, and `@Query` can always replace a derived method without changing its callers. Derived queries are written at compile time and prepared once per connection, so they cost the same as a written `@Query`.
 
-Status: the name parser and the relational kind are implemented in the `sql` package, for every verb, limit, operator and order above; the parameters are checked against the fields' types, the result type against the verb, a projection's fields against the row type, and a field the row type lacks is reported with the nearest one. `findAll`, `countAll` and `deleteAll` take no condition. `Paging<T, K>` adds `page(page)`, `pageSorted(page, sort)` and `allSorted(sort)`, named apart since Dovy has no overloading; a derived query takes a trailing `page: Page` for a `Slice<T>` or `PageOf<T>` result, and a trailing `sort: Sort` (`Sort.by("price").desc().thenBy("id")`), whose fields are checked against the row type's when the query runs; `stream` returns a `sql.RowStream<T>` whose `next()` gives a `Result<T?, DbError>`, reading rows in batches of 100, until `Seq` arrives. The document kind's `@Query` takes a MongoDB filter in JSON, `:name` standing for the method's parameter `name` (`@Query("{ \"views\": { \"\$gte\": :min } }")`, with `\$` since `$` starts an interpolation in a string): at compile time every field path is checked against the document type, nested values and lists included, every operator against MongoDB's (`$eq` to `$lte`, `$in`, `$nin`, `$all`, `$exists`, `$type`, `$regex`, `$size`, `$not`, `$elemMatch`, `$mod`, and `$and`, `$or`, `$nor` between filters), every parameter against the field it is compared with (a list for `$in`), and every parameter must be used; the filter becomes code that builds the document, values going in as BSON, and the result type says whether the method lists, finds one, counts or tests existence (`errors/document_queries.dovy`). The shared `data` package holds `Repository`, `Crud` and `Paging`, `Page`, `Slice`, `PageOf`, `SortOrder` and `Sort`, which `sql` exports as its own (`sql.Crud` is `data.Crud`), and the compiler reads derived names with one parser for every kind (verbs, `Distinct`, `First`/`Top`, conditions with their operators, `IgnoreCase`, `And`/`Or`, `OrderBy`), each kind then writing its own query and refusing the operators its store has not. Not yet: parameters named after fields in any order, and `data.Store` for the kinds over other stores. The document, key-value, vector, graph and time-series kinds come with the data-model modules of Dovy's database in Phase 5, each over that database first and over other stores through `data.Store`.
+**Status.** The name parser and the relational kind are implemented for every verb, limit, operator and order above. Parameters are checked against the fields' types, the result type against the verb, and a misspelled field is reported with the nearest one.
+
+- **Paging and sorting:** `Paging<T, K>` with `page`, `pageSorted` and `allSorted`; a trailing `page: Page` or `sort: Sort` on a derived query; `stream` for large results.
+- **Documents:** `@Query` on the document kind takes a MongoDB filter in JSON with `:name` parameters, and every field path, operator and parameter is checked at compile time.
+- **Shared model:** the `data` package holds `Repository`, `Crud`, `Paging`, `Page`, `Slice` and `Sort` for every kind, and one parser reads derived names for all of them.
+- **Not yet:** parameters in any order, and `data.Store` for the kinds over other stores. The document, key-value, vector, graph and time-series kinds come with Dovy-DB's data-model modules.
 
 ### Relations and object mapping
 
@@ -710,7 +963,14 @@ The lambdas are not run: the compiler reads them at compile time (13.5) and writ
 
 **The schema follows the model.** `dovy db diff` compares the mapped types with the schema built from `migrations/` and writes the next migration file for what changed (a new field, a new relation's key and index, a renamed field when `@Renamed("old")` says so); the build reports a model that the migrations do not match. The SQL of every relation load, `save` and typed query is listed by `dovy db queries` and shown on hover, like derived queries.
 
-Status: relations are implemented for the relational kind: `@HasMany`, `@HasOne` and `@BelongsTo` on `sql.Rel<T>` fields, checked at compile time (the field's type against the kind, the related type's `@Table`, the key named by `by` against the side that holds it, and the `@Id` the key points at); `@Load` paths on repository methods, checked against the relations with the known ones listed, and `repo.load(x, path)` on `Crud` repositories; each level of a path is one `where key in (?)` query. `@Version` makes `update` compare and bump the version, returning `Conflict` when the row changed. Loading is a fact on the type where the compiler follows the value: the result of a repository method carries its `@Load` paths, `repo.load(x, "orders")` adds one to `x`'s, a parameter marked `@Loaded("orders")` has its paths, and `let`, `?` and `for` over the rows keep them, `orders.lines` giving each order its `lines`; there a loaded relation reads as its rows (`c.orders` is a `List<Order>`, `c.profile` a `Profile?`), reading the rows of one that is not loaded is a compile error, and `.value` on a loaded one is an error that says to drop it (`errors/loaded_relations.dovy`). A value whose loading is not followed (a lambda's parameter, an element read by index, a field, another function's result) keeps `Rel<T>`, read with `.value`, which fails at run time naming `@Load` when it was not loaded; `@Loaded("orders")` on a parameter is required, at compile time, of a function that reads `p.orders.value`. `@ManyToMany(through = "links")` reads the link table's `by` and `to` columns (by default `<row>Id` and `<related>Id`) in one query and the related rows in a second, both ways and nested in paths; `@Embedded` stores a value's fields as columns named after the field then the value's field (`address.city` is `addressCity`), read, written and queried by that name (`findByAddressCity`) (`run/object_mapping.dovy`). `owned = true` on `@HasMany` and `@HasOne` makes the related rows part of the aggregate: `insert`, `update` and `save` write the rows of each loaded owned relation under the parent's key (whatever key the rows were given), insert the new ones, update the others and delete the rows no longer listed, nested owned relations first; a relation that was not loaded is left as it is; `delete` and `deleteAll` delete the owned rows, deepest first, before the parent; owned rows need an `@Id`, and `owned` on `@BelongsTo` or `@ManyToMany` is an error (`run/owned_aggregates.dovy`). Typed queries: `repo.query()` gives a `sql.Query<T>` with `filter`, `orderBy`, `orderByDescending`, `load`, `limit`, `offset`, `list`, `first`, `count` and `exists`; a lambda written where `sql.Where<T>` or `sql.Column<T>` is expected is checked over a `T`, never run, and read by the compiler into SQL: fields and `@Embedded` paths become columns, comparisons, `and`, `or`, `not`, arithmetic, `== null`, `contains`, `startsWith` and `endsWith` (as `like` with the text escaped), `lower`, `upper` and `list.contains(it.x)` (as `in`) their SQL, `it.orders.value.any { o -> ... }` and `all` on a `@HasMany` or `@HasOne` relation an `exists` (or `not exists`) over the related rows joined by the relation's key, columns qualified by their table, and every part that does not read the row a parameter evaluated where the query is built; anything else is an error naming it (`run/typed_queries.dovy`, the same output against PostgreSQL 16). The in-memory driver reads `exists (select ...)` with the enclosing row in scope, and `table.column`. Not yet: snapshots for partial updates, alternatives, `count` of a relation inside a typed query, and `@BelongsTo` there.
+**Status.** Relations are implemented for the relational kind.
+
+- **Declaring:** `@HasMany`, `@HasOne`, `@BelongsTo` and `@ManyToMany(through = ...)` on `sql.Rel<T>` fields, checked at compile time; `@Embedded` stores a value's fields as columns.
+- **Loading:** `@Load("orders.lines")` on repository methods, or `repo.load(x, path)`; each level is one query. The compiler follows what was loaded, so `c.orders` reads as a `List<Order>` once loaded, and reading a relation that was not loaded is a compile error.
+- **Aggregates:** `owned = true` makes related rows part of the parent: saving writes, inserts and deletes them, and deleting the parent deletes them first.
+- **Optimistic locking:** `@Version` makes `update` return `Conflict` when the row changed.
+- **Typed queries:** `repo.query().filter { it.total > 100 and it.status == Open }.orderBy { it.placedAt }.list()`; the lambdas are translated to SQL at compile time, relations included (`any` and `all` become `exists`), and anything that cannot be translated is a compile error.
+- **Not yet:** partial updates, `count` of a relation inside a typed query, and `@BelongsTo` there.
 
 ### Versions, timestamps and lifecycle
 
@@ -743,7 +1003,7 @@ value Account(
 - Owned rows (`owned = true`) are part of their parent's aggregate, so writing an aggregate bumps the parent's version whatever changed inside it: two writers changing different lines of one order conflict, as an aggregate requires.
 - Bulk writes through a typed query (`query().filter { ... }.set { ... }.update()`, below) bump the version of every row they change, so a value read before them is refused afterwards.
 - At most one field is `@Version`; it is an `Int`, not the `@Id`, and not inside an `@Embedded` value. Anything else is a compile error naming the field.
-- A conflict is an ordinary error value: `@Transactional @Retry(on = DbErrorKind.Conflict)` retries the whole transaction, re-reading the row, and `test.conflict(repo)` in tests (24.10) makes the next write of a row conflict, so the handling code is tested.
+- A conflict is an ordinary error value: `@Transactional @Retry(on = ["Conflict"])` retries the whole transaction, re-reading the row, and `test.conflict(db)` in tests (24.10) makes the next writes through the database conflict, so the handling code is tested.
 
 **Timestamps and auditing.** `@CreatedAt` and `@UpdatedAt` on `Instant` fields, as in Spring Data's auditing, Hibernate's `@CreationTimestamp`, Django's `auto_now_add` and `auto_now`, Rails' and Ecto's timestamps and GORM's `CreatedAt`/`UpdatedAt`: `insert` sets both, every update sets `@UpdatedAt` and never writes `@CreatedAt`, and the row returned by `insert` and `save` carries the values written. `@CreatedBy` and `@UpdatedBy` (a `String`, or nullable) take the auditor of the database (`db.asAuditor(user) { ... }`, a context value set for a request, for instance from its authenticated user, 24.5, and seen by the tasks it starts). The time is the clock in context (a `TestClock` in tests), so a test can assert the exact stamps.
 
@@ -784,7 +1044,12 @@ value Money(cents: Int, currency: String) : sql.ColumnType {
 value Person(@Id id: Int, price: Money, @AsJson prefs: Prefs, @Separated(";") tags: List<String>)
 ```
 
-**Encrypted columns.** `@Encrypted` on a `String` field stores it encrypted with AES-256-GCM, as Rails' `encrypts` does: writes seal, reads open, and the column never holds the clear text. The key is given once, at start-up, with `sql.encryptWith(key, previous)` (32 bytes, typically the secret `sql.encryption.key` of the configuration, 24.3); the first key seals, and every key opens, so keys rotate by putting the new one first and the old ones in `previous`. A sealed value is the text `enc:` and the nonce and ciphertext in base64; text not sealed is read as it is, so a column can be encrypted row by row. By default the nonce is random, so two equal values are stored differently, and a derived query on the field is a compile error that says to make it deterministic. `@Encrypted(deterministic = true)` derives the nonce from the value with HMAC-SHA256 under a key of its own, as Rails derives its deterministic IV, so equal values are stored equal, and derived queries compare the field for equality (`findByEmail`, `Not`, `In`), their parameters sealed by the generated code; any other comparison (`Containing`, `IgnoreCase`, an order) is a compile error, since the ciphertext cannot answer it. Typed queries follow the same rule: `it.email == x`, `!=`, `equals` and `list.contains(it.email)` compare the sealed value, the parameter sealed by the generated code, and any other use of the field in a lambda, or any use of a randomly sealed one, is a compile error.
+**Encrypted columns.** `@Encrypted` on a `String` field stores it encrypted with AES-256-GCM, as Rails' `encrypts` does: writes seal, reads open, and the column never holds the clear text.
+
+- **Keys:** `sql.encryptWith(key, previous)` at start-up; the first key seals and every key opens, so keys rotate by putting the new one first.
+- **Random by default:** equal values are stored differently, so queries on the field are a compile error.
+- **Deterministic:** `@Encrypted(deterministic = true)` stores equal values equally, so equality queries work (`findByEmail`, `In`, `it.email == x`); any other comparison is a compile error, since ciphertext cannot answer it.
+- Existing plain-text rows are still read, so a column can be encrypted gradually.
 
 **History.** `@History` on a type keeps every version of its rows, as Hibernate Envers' `@Audited` and SQL:2011 system-versioned tables in Entity Framework do: the table `<table>_history` (made by a migration like any table) has the row's columns and `validFrom`, `validTo` and `changedBy`. Every write to the table through the database, whichever method made it (`insert`, `save`, `delete`, derived deletes, typed `update()` and `delete()`, `restore`), closes the open version of each row it touches and, unless the row was deleted, writes its new version with the auditor (`db.asAuditor`), in the same transaction (one of its own outside a transaction). The repository gets `history(id)`, every version of one row as `sql.Version<T>` (`row`, `validFrom`, `validTo`, null while it holds, `changedBy`), and `asOf(time)`, a typed query over the rows as they were at that time, which takes `filter`, `orderBy` and the rest, and refuses `update` and `delete`.
 
@@ -794,7 +1059,7 @@ On a database that keeps row versions itself (Dovy-DB, whose driver says so with
 
 **Read replicas.** `sql.routed(primary, replicas, stickiness = 1s)` is a `Database` that sends reads outside a transaction to a replica, in turn, and `readOnly` transactions (24.6) to one replica from `begin` to `commit`, and everything else to the primary, as Django's database routers, Rails' `connects_to` and Prisma's read replicas do. A read within `stickiness` of a write through the database reads the primary, so a client sees its own writes.
 
-**Composite and natural keys.** `@Id` on an `@Embedded` value makes the key composite, as JPA's `@EmbeddedId` and Diesel's composite keys do: `Crud<T, K>`'s `K` is that value. `@NaturalId` marks a unique business key besides the generated one, as Hibernate's `@NaturalId`: the repository gets `getByNaturalId` and `findByNaturalId`, cached with the row when the type is `@CachedRows`.
+**Composite and natural keys.** `@Id` on an `@Embedded` value makes the key composite, as JPA's `@EmbeddedId` and Diesel's composite keys do: `Crud<T, K>`'s `K` is that value. A relation to or from such a row names, in `by`, an `@Embedded` field of the key's type on the side holding the other's key: `@HasMany(by = "line") notes: Rel<List<LineNote>>` on the line, `@Embedded line: LineKey` on the note. `@NaturalId` marks a unique business key besides the generated one, as Hibernate's `@NaturalId`: the repository gets `getByNaturalId` and `findByNaturalId`, cached with the row when the type is `@CachedRows`.
 
 **Compared with the ORMs it learns from.**
 
@@ -827,7 +1092,17 @@ On a database that keeps row versions itself (Dovy-DB, whose driver says so with
 | Projections, DTOs | Spring Data projections, MapStruct | projections (above), `@Mapper` (24.11) |
 | Lazy loading | Hibernate proxies, EF lazy loading, Django | left out on purpose: a hidden query behind a field read |
 
-Status (2026-12-16): implemented for the relational kind, in both compilers: `@Version` (checked: one field, an `Int`, not the key, not embedded; `save` returns the row with its new version; `remove(x)` refuses a stale row with `Conflict`), `@CreatedAt`, `@UpdatedAt`, `@CreatedBy` and `@UpdatedBy` (from the clock in context and `db.asAuditor`), `@BeforeInsert`, `@BeforeUpdate` and `@BeforeWrite`, `@SoftDelete` with `@DeletedAt` (`delete`, `deleteAll`, `remove` and derived deletes mark the row; `find`, `get`, `all`, `count`, `exists`, derived queries and typed queries skip it; `restore`, `purge`, `allDeleted`), `@TenantId` with `db.forTenant`, and in typed queries `delete()`, `set { ... }.to { ... }` with `update()` (bumping `@Version`, setting `@UpdatedAt`, marking soft-deleted rows), `sum`, `avg`, `min`, `max` and `after` (`run/orm_features.dovy`, `errors/orm_features.dovy`); converters (`sql.ColumnType`, `@AsJson`, `@Separated`) and `@Encrypted`, random or deterministic, with derived queries sealing their parameters and refusing what the ciphertext cannot answer (`run/orm_storage.dovy`, `errors/orm_features.dovy`); `@History` with `history` and `asOf` (`run/orm_history.dovy`); `@CachedRows` and `sql.routed` (`run/orm_cache.dovy`). Typed queries compare `@Encrypted` fields sealed (`run/orm_storage.dovy`); `@History` reads Dovy-DB's own row versions (`alter table ... set history = on`, `for system_time`; db/stress `ormversions_test.dovy`); `@CachedRows(store = ...)` keeps rows in a shared `cache.CacheStore` such as Dovy-Cache (`run/orm_cache.dovy`). Relation loads skip soft-deleted children (`@HasMany`, `@HasOne`, `@ManyToMany`) and load a soft-deleted parent named by `@BelongsTo` (`run/orm_soft_relations.dovy`). `scroll(size, after)` gives a `Window<T>` (`rows`, `next`, `hasNext`), ascending or descending (`run/orm_scroll.dovy`). `@Filter` with `db.without` (`run/orm_filters.dovy`). `groupBy { ... }` with `count`, `sum`, `avg`, `min` and `max`, keyed by the text of each group's key until reflection works in methods of generic types (`run/orm_group.dovy`). Not yet: checking a filter's condition against the schema, keys of `groupBy` typed as `K`, composite and natural keys, events (24.9) published inside a transaction delivered after commit on their own, `@Retry(on = ...)` (retrying on chosen errors; transient ones are retried) and `test.conflict(repo)` (for now `db.conflictNextWrites(n)` makes the next writes through a database conflict, `run/transactional_retry.dovy`).
+**Status.** Implemented for the relational kind, in both compilers:
+
+- **Versioning and auditing:** `@Version`, `@CreatedAt`, `@UpdatedAt`, `@CreatedBy`, `@UpdatedBy`, and the hooks `@BeforeInsert`, `@BeforeUpdate`, `@BeforeWrite`.
+- **Soft deletes:** `@SoftDelete` with `@DeletedAt`; deleted rows are skipped by reads and relations, with `restore`, `purge` and `allDeleted`.
+- **Multi-tenancy and filters:** `@TenantId` with `db.forTenant`, and `@Filter` with `db.without`.
+- **Storage:** converters (`sql.ColumnType`, `@AsJson`, `@Separated`) and `@Encrypted`.
+- **History and caching:** `@History` with `history` and `asOf` (on Dovy-DB's row versions), `@CachedRows` in a shared store such as Dovy-Cache, and read/write routing with `sql.routed`.
+- **Keys:** composite keys (`@Id @Embedded`), `@NaturalId`.
+- **Queries:** bulk `update()` and `delete()` in typed queries, aggregates (`sum`, `avg`, `min`, `max`), `groupBy`, and keyset paging with `scroll(size, after)`.
+- **Transactions:** `@Retry(on = ["Conflict"])` on `@Transactional` methods; events published in a transaction wait for its commit.
+- **Not yet:** typed `groupBy` keys, owned and many-to-many relations with composite keys, and composite keys under `@CachedRows`.
 
 ### Writing your own data layer
 
@@ -905,12 +1180,30 @@ create replication customers_for_billing
 - **Lag** is a view, `dovy_replications` (state, applied and newest source tokens, commits behind, `lag_ms`, rows written, the slot's retained bytes, the last error), and `Replications.status()` in a program.
 - **In a program**, `dovydb_replicate.Replications.start(db)` runs the replications defined in a database's catalog; `Replication(...)` runs one without SQL and takes a `transform` function from each result row to the row written. Targets implement the trait `ReplicationTarget` (read the token held for a replication; write rows, deletions and the token at once): `DatabaseTarget` for a Dovy-DB database in the same program, `SqlTarget` for a Dovy-DB or PostgreSQL server through the `postgres` driver (24.6).
 
-- **Between services, through contracts.** A consumer knows nothing of the owner's schema. The owner publishes a named, versioned, keyed result (`create publication customers version 1 (key id) as select ...`, granted to roles); its columns and types are the contract, and the query behind it may change while they stay the same. The consumer lists what it may subscribe to (`dovy_publications`) and subscribes from its own database (`create subscription ... from 'url' publication customers version 1 into t as select ... from customers where ...`), over the publication's columns only. The source composes the two queries and runs them as a replication; the subscriber keeps the token in its own database, in the transaction of each batch. A subscription may list several publications of one source (`publication a version 1, b version 2`) and join them: each is followed into a hidden table of the subscriber (`dovy_sub_<subscription>_<publication>`) and the join is kept by a replication inside the subscriber. `create or replace subscription` does nothing for the same definition and otherwise replaces it (a new `select` refills the target, a new publication or target rebuilds it); `alter subscription s as select ...` changes the `select`. The consumer can write the owner's contracts package from a running source: `dovy db contracts pull NAME --url URL` writes `contracts/NAME`, one `@Published` type per publication version granted to the role, and `dovy db contracts check NAME` fails when the source no longer offers one.
+- **Between services, through contracts.** A consumer never sees the owner's schema. The owner publishes a named, versioned, keyed result, and its columns are the contract:
+
+  ```sql
+  create or replace publication customers version 1 (key id) to billing, shipping as select ...
+  ```
+
+  The consumer subscribes from its own database, selecting from the publication's columns only:
+
+  ```sql
+  create subscription s from 'url' publication customers version 1 into t as select ... from customers where ...
+  ```
+
+  A subscription may join several publications of one source. `create or replace subscription` replaces a changed definition. `dovy db contracts pull NAME --url URL` writes the owner's contracts package from a running source, and `dovy db contracts check NAME` fails when the source no longer offers a version.
+- **Who decides what.** The owner decides who may copy; each consumer decides where its copy goes ([Sharing a table between services](../db/docs/sharing-tables-between-services.md)).
+  1. The owner's configuration lists the databases it shares with, `[subscribers.<name>]`, each with its password.
+  2. `to` on `@Published` names some of them; an unknown name fails the build, suggesting the nearest one.
+  3. The consumer's `@Replicated(from = ...)` names the source; its local table is its own business.
+
+  A publication is served only to connections authenticated as one of its roles. Revoking a role ends its stream within a second: its subscription becomes `failed`, its copy stays as it was, and its slot on the owner is dropped. The SQL forms are `grant subscribe on publication ...` and `revoke`. `dovy doc --data` draws every table, publication and copy as one zoomable page.
 - **On the wire**, subscriptions use PostgreSQL's logical replication protocol (`START_REPLICATION ... LOGICAL`, `pgoutput` messages, standby status updates carrying the flushed token), so PostgreSQL's own `CREATE SUBSCRIPTION` and Debezium's PostgreSQL connector read Dovy-DB publications: the server answers the catalog queries they send (by their shape, from the publications the role may read; any other query runs as usual), a publication version being the PostgreSQL publication and the relation `public.<name>_v<version>`; a slot exports a snapshot (`dovy-<token>`) that `SET TRANSACTION SNAPSHOT` reads at, and serves the table copy of a subscriber at the slot's snapshot; a commit token is the LSN, and keepalives never claim a position the stream has not reached. For fan-out and replay, a replication can also write a compacted Dovy-Stream topic, one record per changed key, transactionally with its token.
-- **Declared on types.** On the owner's side, `@Published("customers", version = 1)` on a value makes its fields the publication's columns and `@Id` its key, the rows being those of its `query`, or of its `@Table` (then checked against the migrations). The owner ships these types as its contracts package. On the consumer's side, `@Replicated(from = "accounts", publication = "customers", version = 1, filter = "...", maxLag = 5s)` on a `@Table` type makes its fields the kept columns, `@Id` the key and `@Computed("expr")` a computed column. The compiler finds the `@Published` type of that publication and version in the program or its packages and checks the `@Replicated` type against it: every field, `@Computed` and `filter` column is one of its columns (`placedAt` and `placed_at` naming the same column), types agree (a nullable column needs a nullable field), and the key is the publication's. A repository of a `@Replicated` type extends `sql.Repository` (reads), never `Crud`, and an `@Query` that writes is refused, since only the subscription writes those rows. Each type gets functions writing its SQL, `<type>Publication()` and `<type>Subscription(url, options)` (`create or replace subscription ...`, so a changed type replaces its subscription at the next start), which the program runs at startup, and `<type>Replication()`, a `ReplicatedTable` (subscription, table, `maxLag`) that `dovydb_replicate.replicationHealth(db, r)` turns into an error while the subscription is not streaming or its lag passes `maxLag`.
+- **Declared on types.** The owner writes `@Published("customers", version = 1, to = ["billing", "shipping"])` on a value: its fields are the columns and `@Id` the key. Its rows are those of its `@Table`, or of `query`, any `select` (joins, filters, computed columns, groups); `query`, like every string argument of these annotations, is a string literal (a `"""` one is dedented as anywhere else), a constant of the package, or `+` of those. The consumer writes `@Replicated(from = "accounts", publication = "customers", version = 1, filter = "...", maxLag = 5s)` on a `@Table` type. The compiler checks the two against each other: every field is a published column with a matching type, and the keys agree. A repository of a replicated type is read-only. Each type gets functions writing its SQL, run at start-up, and `replicationHealth` reports an error while the subscription is not streaming or lags past `maxLag`.
 - **Into a topic.** `to 'dovy-stream://host:9092' into topic t` (or `kafka://`) writes the result to a compacted topic, one record per key (the key's columns as JSON, the row as a JSON object, a tombstone for a key that left), each batch one Kafka transaction with the replication's state, kept in the compacted topic `dovy_replication_state`. The target is the package `dovydb_replicate_stream`, given to `Replications.start(db, kinds = streamTargets())`.
 
-Status: replications, restores, quarantine, retention limits, publications and subscriptions over `pgoutput` (Dovy-DB subscribers, joins of publications, PostgreSQL 16's own `CREATE SUBSCRIPTION`, Debezium's PostgreSQL connector), the Dovy-Stream target, `@Replicated`/`@Published` with their compile-time checks, replaced subscriptions and health, and `dovy db contracts pull` run (2026-12-16).
+Status: replications, restores, quarantine, retention limits, publications to named and authenticated databases with revocation (2026-12-17), `dovy doc --data`, publications and subscriptions over `pgoutput` (Dovy-DB subscribers, joins of publications, PostgreSQL 16's own `CREATE SUBSCRIPTION`, Debezium's PostgreSQL connector), the Dovy-Stream target, `@Replicated`/`@Published` with their compile-time checks, replaced subscriptions and health, and `dovy db contracts pull` run (2026-12-16).
 
 ## 24.7 Caching, scheduling and resilience
 
@@ -932,16 +1225,23 @@ fun charge(payment: Payment): Result<Receipt> = gateway.charge(payment, idempote
 
 | Annotation | Effect |
 |---|---|
-| `@Cached(ttl, size, store)` | Keeps results per argument tuple. The arguments must implement `Hash`. Only `Ok` results of a `Result` are kept. Safe from every fiber. `cache.invalidate(exchangeRate)` clears it. With `store`, the results go to the external store registered under that name (`cache.useStore`), such as a Dovy-Cache cluster shared by every instance |
+| `@Cached(ttl, size, store)` | Keeps results per argument tuple. The arguments must implement `Hash`. Only `Ok` results of a `Result` are kept. Safe from every fiber. `cache.invalidate(exchangeRate)` clears it, in the process and in every shared store registered, for every process that uses it. With `store`, the results go to the external store registered under that name (`cache.useStore`), such as a Dovy-Cache cluster shared by every instance |
 | `@Every(d)`, `@Cron(expr, zone)` | Runs a function of a component on a schedule, under the application's supervisor. A run that would overlap the previous one is skipped and logged |
-| `@Retry(times, delay, backoff)` | Retries a function returning `Result` when the error reports `isTransient`; other errors return at once. A retry repeats the call, so the function must be idempotent: a timeout does not mean the first attempt failed. Calls that change state elsewhere pass an idempotency key, as `charge` does above. |
+| `@Retry(times, delay, backoff, on)` | Retries a function returning `Result` when the error reports `isTransient`, or with `on = ["Conflict", ...]` when its `kindName` is one of those named (an error type names its kinds by overriding `kindName`; the standard library's errors name the variant of their `kind` field); other errors return at once (`run/retry_on.dovy`). A retry repeats the call, so the function must be idempotent: a timeout does not mean the first attempt failed. Calls that change state elsewhere pass an idempotency key, as `charge` does above. |
 | `@Timeout(d)` | Cancels the call after `d` and returns `Err(TimedOut)` |
 | `@CircuitBreaker(failures, reset)` | After `failures` consecutive errors, returns `Err(CircuitOpen)` without calling, until `reset` has passed |
 | `@RateLimit(n, per)` | Waits, or returns `Err(RateLimited)`, past `n` calls per period |
 
 Each annotation is also a function in the `resilience`, `cache` and `schedule` modules, for use inside a body: `retry(times = 3) { gateway.charge(p) }`.
 
-**Status:** the `resilience` package is written in Dovy under `std/resilience/`: `retry`, `withTimeout` (the function form of `@Timeout`), the circuit `Breaker`, `RateLimiter` and `Bulkhead`, each safe to share between fibers, with `ResilienceError` for the calls they stop (`run/resilience.dovy`). The `schedule` package has `CronExpression` and a `Scheduler` that runs `every`, `after` and `cron` jobs on fibers until they are done or stopped, skipping and logging overlapped runs and logging failures (`run/schedule.dovy`), and the `cache` package has `Cache` with a size bound and a time to live, `getOrLoad` and `getOrTry` loading each key once at a time, and `memoize` (`run/cache.dovy`). The annotations are written in the same packages over 13.6 (`run/wrapping.dovy`): `@Cached`, `@Retry`, `@Timeout`, `@CircuitBreaker` and `@RateLimit` wrap free functions and methods, each with a cache, breaker or limiter of the function's own, which on a method every instance shares, as on a service; `@Every` and `@Cron` register their functions, which `schedule.scheduled()` gathers into a `Scheduler` to run, or to `start` in the background in a task scope. Several wrapping annotations nest in the order written, the first outermost. `@Cached(store = "name")` keeps its results in the `cache.CacheStore` registered under that name with `cache.useStore`, three functions safe to share (`get`, `put`, `remove`), keyed by the function's name and its arguments in the binary encoding of 29.3, only `Ok` values of a `Result`; Dovy-Cache's `CacheClient` is one (`cacheStore(client)`), and the function keeps its results in the process until a store is registered (`run/cache_store.dovy`). Not yet: `@Every` and `@Cron` on methods, `cache.invalidate(f)`, stores named in `dovy.toml`, and running `@Every` and `@Cron` under the application's supervisor without being asked.
+**Status.**
+
+- **`resilience`:** `retry`, `withTimeout`, the circuit `Breaker`, `RateLimiter` and `Bulkhead`, all safe to share between fibers.
+- **`schedule`:** `CronExpression` and a `Scheduler` for `every`, `after` and `cron` jobs, which skips overlapping runs and logs failures.
+- **`cache`:** `Cache` with a size bound and a time to live, `getOrLoad` (each key loaded once at a time) and `memoize`.
+- **Annotations:** `@Cached`, `@Retry`, `@Timeout`, `@CircuitBreaker` and `@RateLimit` on functions and methods, nesting in the order written; `@Every` and `@Cron` register jobs for `schedule.scheduled()`.
+- **Shared caches:** `@Cached(store = "name")` keeps results in a registered `cache.CacheStore` such as Dovy-Cache, and `cache.invalidate(f)` clears them in every process sharing the store.
+- **Not yet:** `@Every` and `@Cron` on methods, stores named in `dovy.toml`, and scheduled jobs started by the application's supervisor.
 
 ## 24.8 Observability
 
@@ -953,9 +1253,9 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 
 - Each package logs under its own name. Levels are set by `DOVY_LOG`, such as `DOVY_LOG=info,orders=debug`, or in configuration, and can be changed at run time through the diagnostics endpoint ([chapter 20](20-debugging.md)).
 - The message parameter of the logging functions is `lazy` ([chapter 3](03-bindings-and-functions.md#lazy-parameters)), so `log.debug("state: ${expensive()}")` costs nothing when debug logging is off.
-- `Server(metrics = true)` serves metrics at `/metrics` in the Prometheus format. Traces and metrics export through OpenTelemetry.
+- `Server(metrics = true)` serves metrics at `/metrics` in the Prometheus format, the runtime's own metrics (memory, cycle collector, fibers, scheduler, process) included ([20.10](20-debugging.md#2010-runtime-metrics-and-monitoring)). Traces and metrics export through OpenTelemetry.
 
-**Status:** the `log`, `metrics` and `trace` packages are written in Dovy under `std/` (`run/observability.dovy`): loggers with levels from `DOVY_LOG`, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with `timed` and `counted`; spans with fields, children and `traceparent`, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside `log.withFields`, in that fiber and its tasks; and `@Timed`, `@Counted` and `@Traced` (with `fields`, never recording a `@Hidden` parameter) on free functions and methods (`run/wrapping.dovy`, `run/wrapping_methods.dovy`). Not yet: the diagnostics endpoint, `Server(metrics = true)` and OpenTelemetry export.
+**Status:** the `log`, `metrics` and `trace` packages are written in Dovy under `std/` (`run/observability.dovy`): loggers with levels from `DOVY_LOG`, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with `timed` and `counted`; spans with fields, children and `traceparent`, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside `log.withFields`, in that fiber and its tasks; and `@Timed`, `@Counted` and `@Traced` (with `fields`, never recording a `@Hidden` parameter) on free functions and methods (`run/wrapping.dovy`, `run/wrapping_methods.dovy`). `Server(metrics = true)` serves `/metrics` with the runtime's counters under Prometheus' `process_*` names and `dovy_*` names, which `metrics.runtime()` adds to any registry (`run/runtime_metrics.dovy`; a Grafana dashboard and alert rules in `tools/monitoring/`). Not yet: the diagnostics endpoint.
 
 ## 24.9 Events
 
@@ -972,12 +1272,18 @@ events.publish(OrderPlaced(order.id, order.total))
 - `publish` runs each handler on its own fiber in the current scope and returns at once. `publishAndWait` returns when every handler has finished, with the first error if any failed.
 - Events stay inside the process. Messaging between services uses a broker client from the standard library or a package.
 
-**Status:** the `events` package has `Topic<T>` with `subscribe`, `publish` and `publishAndWait`, each handler on its own fiber; `publish` starts them in `TaskScope.current` and returns at once (`run/events.dovy`). `@On` registers a function for the events of its one parameter's type, written `@On` without the type, which the parameter already names; `events.publish(event)` and `events.publishAndWait(event)` reach the topic of the event's type, which `events.topic<T>()` also gives for subscribing at run time (`run/events_on.dovy`). Not yet: handler parameters injected as in 24.4, and `phase` for delivery around transactions.
+**Status.** The `events` package has `Topic<T>` with `subscribe`, `publish` and `publishAndWait`, each handler on its own fiber.
+
+- `@On` registers a function for events of its parameter's type; `events.publish(event)` reaches it.
+- An event published inside a database transaction is delivered after the outermost transaction commits, in order, and never if it rolls back; `publishNow` delivers at once.
+- `@On(phase = ...)` chooses when: `BeforeCommit` (inside the transaction; a failure rolls it back), `AfterCommit` (the default), `AfterRollback` or `AfterCompletion`.
+- **Not yet:** handler parameters injected as in 24.4.
 
 ## 24.10 Testing these features
 
 - `TestClient(wire<TodoApi>(with = [...]))` sends requests to controllers in process, with no network, and returns typed responses ([chapter 19](19-testing.md)).
-- `test.database()` provides an empty database with the migrations applied, rolled back after the test.
+- `test.database()` provides an empty database with the migrations applied, the test's own (an in-memory one for now).
+- `test.conflict(db)` makes the next write through `db` fail with a conflict, so the handling code is tested.
 - `test.clock` drives `@Every`, `@Cron`, `@Cached` expiry, `@Timeout` and `@Retry` delays, so none of them makes a test wait.
 
 ## 24.11 Mapping between types
@@ -1012,7 +1318,112 @@ let dto = mapper.toDto(order)
 - **Strictness.** By default a source field no target field uses is allowed; `@Mapper(strict = true)` makes it an error too, unless `@IgnoreSource("field")` says it is left out on purpose, so a field added to an entity cannot be forgotten in its DTO.
 - **No reflection at run time, no framework.** The generated class `OrderMapperImpl` is plain Dovy, shown in the editor's generated-code view, with one constructor call per mapped value. A mapper is a component (24.4): `wire` provides it, and its methods may be `@Transactional` or call repositories, since they are ordinary methods.
 
-Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map` rules (paths and methods), `@Ignore`, fields by name, several sources, conversion through the mapper's methods for values, lists, sets and nullables, enums by variant name and to `String`, `@Target` updates, `@InverseOf` and `strict` with `@IgnoreSource`, with the errors above (`run/mappers.dovy`, `errors/mappers.dovy`). Not yet: mappers as components of `wire`.
+Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map` rules (paths and methods), `@Ignore`, fields by name, several sources, conversion through the mapper's methods for values, lists, sets and nullables, enums by variant name and to `String`, `@Target` updates, `@InverseOf` and `strict` with `@IgnoreSource`, with the errors above (`run/mappers.dovy`, `errors/mappers.dovy`). The generated `<Trait>Impl` is a `@Component`, so `wire` provides it wherever the trait is asked for (`run/mappers_wire.dovy`, 2026-12-17). It takes no constructor parameters: a repository a mapping needs is passed to the method that uses it.
+
+## 24.12 Security
+
+Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the `security` package, next to `http` and `sql`, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?
+
+```kotlin dovy
+import security.{Principal, Role}
+
+@Controller("/orders")
+@Auth                                   // every route needs a signed-in caller
+shared class OrderApi(orders: OrderRepo) {
+    @Get("/{id}")
+    @Allow(owner = "order.customerId")  // the caller owns the order, or is an admin (below)
+    fun find(id: Int): Order? { orders.find(id) }
+
+    @Post("/{id}/refund")
+    @Auth(role = "support")
+    fun refund(id: Int, by: Principal): Receipt {
+        audit("refund", id, by.id)
+        ...
+    }
+
+    @Get("/stats")
+    @Public                             // the one route that opts out, visibly
+    fun stats(): Stats { ... }
+}
+```
+
+```toml
+# config/security.toml
+[security]
+authentication = ["session", "bearer"]
+admin_role = "admin"                    # passes every role check
+
+[security.bearer]
+issuer = "https://login.example.com"   # OpenID Connect: keys and rotation from its discovery document
+audience = "orders-api"
+
+[security.session]
+store = "cache"                         # Dovy-Cache, Redis, a database table, or memory
+idle = "30min"
+```
+
+### Who is calling
+
+| Way in | Configured as | Gives |
+|---|---|---|
+| Sessions after a form or API login | `"session"` | A signed, rotating session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
+| Bearer tokens | `"bearer"` | JWT checked against the issuer's keys (fetched, cached and rotated), `exp`, `nbf`, `aud`, `iss` and clock skew; opaque tokens through introspection (RFC 7662) |
+| Signing in with another provider | `[security.oidc.google]` and so on | OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a `Principal` |
+| API keys | `"apikey"` | Keys stored as hashes, with a prefix to find them, scopes and an expiry; `dovy security key new` |
+| Passkeys | `"passkey"` | WebAuthn registration and sign-in, as the second factor or on its own |
+| One-time codes | `[security.totp]` | TOTP (RFC 6238) as a second factor, with recovery codes |
+| Mutual TLS | `"mtls"` | The client certificate's subject or SAN as the principal, for services calling services |
+| HTTP Basic | `"basic"` | For tools and tests; refused over plain HTTP outside the `dev` profile |
+
+- **The principal is a context value** (11.9). Authentication binds it for the request, so `Principal.current()` works in any function the handler calls, in the tasks it starts, and in remote tasks, which carry it to their node signed. A handler may also take `by: Principal` (never null under `@Auth`) or `by: Principal?`.
+- **Your own users.** A `@Component` that implements `UserStore` (`find(login)`, `roles(user)`) plugs a user table into form login; `security.passwords` hashes with Argon2id by default (bcrypt and scrypt read for migration, and rehashed on the next sign-in) and checks against a list of breached passwords when the configuration asks.
+- **Login defences are on by default:** attempts limited per account and per address, a constant-time answer whether or not the account exists, sessions ended on password change, and `security.events` (signed in, failed, locked, token refused) for auditing and metrics.
+- **Outgoing calls.** A typed client (24.5) marked `@Auth(clientCredentials = "billing")` gets and refreshes its own token; `@Auth(relay = true)` forwards the caller's.
+
+### What they may do
+
+- **`@Auth`, `@Auth(role = ...)`, `@Auth(scope = ...)`, `@Public`** go on a controller, a route, a `@Component` method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.
+- **Fail closed.** In a program that imports `security`, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. `@Public` is the explicit opt-out, and `dovy explain security` lists every route with its rule.
+- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(::canRefund)` calls `fun canRefund(p: Principal, id: Int): Bool`. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
+- **Object-level checks in repositories.** `@Owned(by = "customerId")` on a table type makes every repository query of that type filter by the principal (as `@TenantId` does for tenants, 24.6), unless the call is inside `security.asSystem { ... }`, which is logged.
+- **Roles and permissions.** Roles may imply others (`[security.roles] admin = ["support", "billing"]`); `@Auth(permission = "orders:refund")` reads permissions mapped from roles or token scopes.
+- **Denied is 401 or 403** with a Problem Details body (RFC 9457) that says which, never why in detail; the reason goes to the log and to `security.events`.
+
+### The web's defences
+
+On by default for every `Server` in a program that imports `security`, each with a setting to change it:
+
+| Defence | Default |
+|---|---|
+| CSRF | Tokens for cookie-authenticated forms and requests that change state; not needed for bearer or API-key requests |
+| CORS | No other origin; `@Cors` or `[security.cors]` to allow some |
+| Security headers | `Strict-Transport-Security`, `Content-Security-Policy` with a per-response nonce, `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` |
+| HTTPS | HTTP redirected to HTTPS outside `dev`; cookies `Secure` |
+| Request limits | Body size, header size and JSON depth limits, already on in `http`; rate limits per principal with `@RateLimit` |
+
+### Testing
+
+`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `client.asUser(...)` does it for HTTP tests. `security.test.everyRoute()` calls every route without credentials and with each role and fails on one that answers 200 where the rules say 401 or 403.
+
+### In the language, and in packages
+
+The `security` package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (`security-ldap`, `security-saml`, `security-kerberos`) that implement `UserStore` or an authentication method, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.
+
+### Coming from Spring Security
+
+| Spring Security | Dovy |
+|---|---|
+| `SecurityFilterChain` bean, `authorizeHttpRequests` | `@Auth`, `@Public` and `config/security.toml`; checked at compile time |
+| `@PreAuthorize("hasRole('ADMIN')")`, `@Secured`, `@RolesAllowed` | `@Auth(role = "admin")` |
+| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(::rule)` |
+| `SecurityContextHolder` (a thread-local) | `Principal.current()`, a context value that follows tasks |
+| `UserDetailsService`, `PasswordEncoder` | `UserStore`, `security.passwords` |
+| `oauth2Login`, `oauth2ResourceServer` | `[security.oidc.*]`, `"bearer"` |
+| Spring Session | `[security.session] store` |
+| `@WithMockUser` | `asUser(...)` |
+
+**Status:** designed on 21 December 2026 (roadmap 7.5). What exists: `crypto` with bcrypt and the signatures JWT needs, `@Auth` on controllers as a middleware row of 24.5, and context values. Not yet: the `security` package itself.
+
 
 ---
 

@@ -34,10 +34,30 @@ pub fun publicationDef(kv: any Kv, wireName: String): Result<ReplicationDef?, Db
     return Ok(decodeReplication(e.definition))
 }
 
-// Whether `role` may subscribe to `d`.
-pub fun mayDescribe(d: ReplicationDef, role: String): Bool {
-    let grants = d.option("grants", "").split(",")
-    return grants.contains(role) or grants.contains("public")
+// The roles (the subscribing databases) granted `d`.
+pub fun grantsOf(d: ReplicationDef): List<String> = d.option("grants", "").split(",").filter { it != "" }
+
+// Whether `role` may subscribe to `d`: a grant to `public` lets anyone
+// who reaches the server, a grant to a role only a client that proved it
+// is that role (`authenticated`: the server checked its password). A
+// server that authenticates nobody serves only `public` publications.
+pub fun mayDescribe(d: ReplicationDef, role: String, authenticated: Bool): Bool {
+    let grants = grantsOf(d)
+    return grants.contains("public") or (authenticated and grants.contains(role))
+}
+
+// Why `role` may not subscribe to `d`, or null when it may.
+pub fun refusal(d: ReplicationDef, role: String, authenticated: Bool): SqlError? {
+    if mayDescribe(d, role, authenticated) {
+        return null
+    }
+    let shown = "${d.option("publication", d.name)} version ${d.option("version", "?")}"
+    if grantsOf(d).contains(role) {
+        return SqlError("publication $shown is granted to \"$role\", but this server does not authenticate its clients: start it with the subscribers' passwords (PgServer.start(users = subscriberUsers(...)))", "28000")
+    }
+    let to = grantsOf(d)
+    let list = if to.isEmpty { "no database" } else { to.join(", ") }
+    return SqlError("role \"$role\" may not subscribe to publication $shown, which is published to $list", "42501")
 }
 
 // A subscription: `target` is the source's URL, `table` the table it
@@ -110,13 +130,17 @@ extend Session {
 
     internal fun publicationIn(t: any StoreTxn, op: String, name: String, version: Int, key: List<String>, query: String, role: String): Result<ResultSet, SqlError> {
         if op == "grant" or op == "revoke" {
+            // Every version, or the one named. A revoked role's streams
+            // end at their next batch (the publisher checks the grants of
+            // each one) and its slots are dropped.
+            let roles = role.split(",").filter { it != "" }
             var found = false
             for d in lift(publicationDefs(t))? {
-                if d.option("publication", "") == name {
+                if d.option("publication", "") == name and (version == 0 or d.option("version", "") == "$version") {
                     found = true
-                    var grants = d.option("grants", "").split(",").filter { it != "" and it != role }
+                    var grants = d.option("grants", "").split(",").filter { it != "" and not roles.contains(it) }
                     if op == "grant" {
-                        grants.add(role)
+                        grants.addAll(roles)
                     }
                     var opts = d.options
                     opts["grants"] = grants.join(",")
@@ -124,7 +148,8 @@ extend Session {
                 }
             }
             if not found {
-                return Err(replicationError("publication \"$name\" does not exist", "42704"))
+                let which = if version == 0 { "" } else { " version $version" }
+                return Err(replicationError("publication \"$name\"$which does not exist", "42704"))
             }
             return Ok(ResultSet([], [], [], if op == "grant" { "GRANT" } else { "REVOKE" }))
         }
@@ -142,14 +167,18 @@ extend Session {
         checkReplicationQuery(s)?
         let (columns, _) = resultIn(t, s)?
         let contract = contractOf(columns)
-        if op == "create" {
+        if op == "create" or (op == "replace" and have == null) {
             if have != null {
                 return Err(replicationError("publication \"$name\" version $version already exists", "42710"))
             }
-            var grants = ""
-            for d in lift(publicationDefs(t))? {
-                if d.option("publication", "") == name {
-                    grants = d.option("grants", "")
+            // `to` gives the roles; without it, a new version keeps those
+            // granted the publication's other versions.
+            var grants = role
+            if role == "" {
+                for d in lift(publicationDefs(t))? {
+                    if d.option("publication", "") == name {
+                        grants = d.option("grants", "")
+                    }
                 }
             }
             let k = replicationKey(t, s, columns, key)?
@@ -161,12 +190,23 @@ extend Session {
         if contract != d.option("columns", "") {
             return Err(replicationError("the new query gives ($contract), not the columns of version $version (${d.option("columns", "")}): publish a new version", "42P17"))
         }
-        let k = replicationKey(t, s, columns, d.key)?
+        let k = replicationKey(t, s, columns, if op == "replace" and not key.isEmpty { key } else { d.key })?
         if k != d.key {
             return Err(replicationError("the new query's key is $k, not the key of version $version (${d.key}): publish a new version", "42P17"))
         }
-        self.storeDef(t, entry, d.copy(query = query, generation = d.generation + 1))?
-        return Ok(ResultSet([], [], [], "ALTER PUBLICATION"))
+        var opts = d.options
+        if role != "" {
+            // `to`: exactly these roles from now on; a role left out is
+            // revoked.
+            opts["grants"] = role
+        }
+        if query == d.query and opts == d.options {
+            // Run at every start of the owner: nothing changed.
+            return Ok(ResultSet([], [], [], if op == "replace" { "CREATE PUBLICATION" } else { "ALTER PUBLICATION" }))
+        }
+        let generation = if query == d.query { d.generation } else { d.generation + 1 }
+        self.storeDef(t, entry, d.copy(query = query, generation = generation, options = opts))?
+        return Ok(ResultSet([], [], [], if op == "replace" { "CREATE PUBLICATION" } else { "ALTER PUBLICATION" }))
     }
 
     internal fun subscriptionIn(t: any StoreTxn, op: String, name: String, url: String, publication: String, version: Int, table: String, key: List<String>, query: String, options: List<(String, String)>): Result<ResultSet, SqlError> {

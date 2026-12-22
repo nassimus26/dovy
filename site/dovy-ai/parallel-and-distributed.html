@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once. Both work on the CPU today.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/parallel-and-distributed.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -76,6 +81,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
 </ul>
@@ -99,15 +106,18 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Parallel and distributed</h1>
 <p class="hero-lead">Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once. Both work on the CPU today.</p>
 </header>
+<h2 id="inside-one-step">Inside one step</h2>
+<p>Without any code of yours, one training step already uses every core: large matrix products are split by rows or columns, many small ones (attention's, one per example and head) are handed out whole, and <code>exp</code>, <code>tanh</code> and <code>gelu</code> of a large tensor and its slope are split in parts. Every element is computed the same way whatever the number of cores, so the losses do not depend on it (<code>DOVY_THREADS=1</code> gives the same numbers). Each part is a task, and idle cores stay awake for a millisecond after a task starts so that the next step's tasks start at once (<a href="../spec/11-concurrency.html">spec 11.1</a>).</p>
 <h2 id="over-the-cores-dataparallel">Over the cores: dataParallel</h2>
 <p><code>dataParallel</code> splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training one model on the whole batch. Each worker builds its replica from the function you give, so build the model inside it rather than capturing one. The losses below are the same as one model on the whole batch, whether the batch is split over 4 workers or over more workers than it has rows:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
@@ -177,10 +187,28 @@ fun main() {
 8 true</div></div>
 <h2 id="over-a-cluster-mldistributed">Over a cluster: ml.distributed</h2>
 <p><code>ml.distributed</code> runs the same data-parallel training across a cluster's machines, over Dovy's remote tasks (chapter 29 of the specification): <code>splitRows</code> and <code>shipRows</code> send each machine its share of a batch, <code>shipParameters</code> sends the model's weights, <code>workerStep</code> runs a step on a machine and returns its gradients, and <code>gather</code> combines them. The cluster's membership, failure detection and cancellation are the runtime's, so a machine that is lost cancels its step instead of hanging the others.</p>
+<h3 id="training-on-a-clusters-nodes-mlclusterdataparallel">Training on a cluster's nodes: ml.cluster.DataParallel</h3>
+<p><code>ml.cluster.DataParallel</code> is the trainer built on these pieces, for running in production. Each step splits the batch's rows over the live nodes, runs every share at once, and combines the gradients weighted by rows, so the step is the one a single model takes on the whole batch. When a node is lost during a step, its rows run again on the nodes that are left. A node that joins the cluster takes a share from the next step on. <code>save</code> writes the run's parameters, buffers, optimizer state and step count to one safetensors file, written beside its path and renamed over it, so a crash leaves the previous checkpoint whole. <code>resume</code> takes the run back on any number of nodes, and its next step is the one the saved run would have taken.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Layer, Loss, Sequential, Linear, Tanh, Adam, mse, WorkerResult}
+import ml.cluster.{DataParallel, Job, runJob}
+
+fun makeNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+fun lossOf(p: Tensor&lt;f32&gt;, t: Tensor&lt;f32&gt;): Loss = mse(p, t)
+
+let net = makeNet()
+let trainer = DataParallel(here, net, Adam(net.parameters(), rate = f32(0.05)), label = "trainer")
+for step in 0..&lt;1000 {
+    let loss = trainer.step(x, y) { node, job -&gt; here.run(node) { runJob(makeNet(), job, lossOf) } }?
+    if step % 100 == 99 {
+        trainer.save("checkpoints/run.safetensors")?
+    }
+}</code></pre></div>
+<p>You write the remote block yourself, so that the model and the loss are compiled into every node. Each node builds the model with the same shape and takes the step's parameter values from the job. The types the block captures and returns (<code>Job</code>, <code>WorkerResult</code>) must be imported in its file. A worker failure that is not a lost or unreachable node, such as a bug in the block or builds that disagree, stops the step with a <code>TrainError</code>, and the model and optimizer are left as they were. <code>run/ml_data_parallel.dovy</code> trains on a simulated cluster of four nodes. One node crashes and later comes back, the run is checkpointed and resumed by a new trainer, and every loss matches one model trained on the whole batch.</p>
 <h2 id="sharded-tensors">Sharded tensors</h2>
 <p>A <code>ShardedTensor</code> or <code>PerDevice</code> value spreads a tensor over a cluster's devices; the collectives <code>allGather</code>, <code>reduceScatter</code>, <code>allReduce</code> and <code>broadcast</code> move data between them, and are differentiated as their transposes, so a model written with sharded parameters gets its gradients on the same devices (<a href="automatic-differentiation.html#across-devices">Automatic differentiation</a>).</p>
 <h2 id="planned">Planned</h2>
-<div class="note"><strong>Planned.</strong> Collectives on GPUs through NCCL and the vendor libraries, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device (<a href="gpu.html">GPU</a>).</div>
+<div class="note"><p><strong>Planned.</strong> Collectives on GPUs through NCCL and the vendor libraries, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device (<a href="gpu.html">GPU</a>).</p>
+</div>
 <p>The complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -190,6 +218,7 @@ fun main() {
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#inside-one-step">Inside one step</a></li>
 <li><a href="#over-the-cores-dataparallel">Over the cores: dataParallel</a></li>
 <li><a href="#over-a-cluster-mldistributed">Over a cluster: ml.distributed</a></li>
 <li><a href="#sharded-tensors">Sharded tensors</a></li>
@@ -202,12 +231,12 @@ fun main() {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

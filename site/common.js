@@ -42,6 +42,23 @@ function highlight(el) {
 
 document.querySelectorAll("pre code").forEach(highlight);
 
+// Get started, Containers: the registry the image names and commands use.
+{
+  const regs = [...document.querySelectorAll(".reg-tabs [data-reg]")];
+  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/nassimus26/", docker: "docker.io/nassimus26/" };
+  const pick = (reg, remember) => {
+    regs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.reg === reg));
+    document.querySelectorAll(".reg-prefix").forEach((p) => { p.textContent = prefix[reg]; });
+    document.querySelectorAll(".code-card[data-reg]").forEach((c) => { c.hidden = c.dataset.reg !== reg; });
+    if (remember) { try { localStorage.setItem("dovy-registry", reg); } catch (e) {} }
+  };
+  if (regs.length) {
+    regs.forEach((b) => b.addEventListener("click", () => pick(b.dataset.reg, true)));
+    let saved = null;
+    try { saved = localStorage.getItem("dovy-registry"); } catch (e) {}
+    if (saved && prefix[saved]) pick(saved, false);
+  }
+}
 // A copy button on every code block.
 const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
 document.querySelectorAll(".code-card").forEach((card) => {
@@ -177,5 +194,126 @@ if (navToggle) {
     }
     const start = tabs.find((t) => t.id === wanted);
     if (start) show(start, false);
+  }
+}
+
+// ------------------------------------------------------------ run buttons
+
+// Dovy blocks the playground can run get a Run button and can be edited;
+// the code runs on dovy.cc's own hosting, in Dovy's script sandbox
+// (playground.html; the address /demo/play/run). run-snippets.json lists the blocks that run as written
+// (dovy-serve --runnable site/ writes it); the others are marked as
+// needing the compiler.
+{
+  const blocks = [...document.querySelectorAll(".code-card pre code.dovy")];
+  const fnv = (text) => {
+    let h = 0xcbf29ce484222325n;
+    for (const b of new TextEncoder().encode(text)) {
+      h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+    }
+    return h.toString(16).padStart(16, "0");
+  };
+  const RUN_URL = "/demo/play/run";
+  const addRun = (code) => {
+    const card = code.closest(".code-card");
+    const pre = code.parentElement;
+    code.contentEditable = "plaintext-only";
+    code.spellcheck = false;
+    code.setAttribute("aria-label", "Dovy code, editable");
+    const bar = document.createElement("div");
+    bar.className = "run-bar";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "run";
+    b.innerHTML = "▶ <span>Run</span>";
+    const note = document.createElement("small");
+    note.textContent = "Edit the code and run it on dovy.cc";
+    // A block that already shows its output (`$ dovy run` and what it
+    // printed) shows the new output there; others get a box under the code.
+    const shown = card.querySelector(".code-out");
+    const out = shown || document.createElement("pre");
+    out.setAttribute("aria-live", "polite");
+    bar.append(b, note);
+    if (shown) {
+      pre.after(bar);
+    } else {
+      out.className = "run-out";
+      out.hidden = true;
+      pre.after(bar, out);
+    }
+    const prompt = shown && shown.querySelector(".prompt");
+    const show = (text, failed) => {
+      out.hidden = false;
+      if (shown) {
+        out.textContent = "";
+        if (prompt) out.append(prompt, "\n");
+        out.append(text);
+        out.classList.toggle("run-err", !!failed);
+      } else {
+        out.className = "run-out" + (failed ? " run-err" : "");
+        out.textContent = text;
+      }
+    };
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      b.querySelector("span").textContent = "Running";
+      show("…", false);
+      try {
+        const r = await fetch(RUN_URL, { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.textContent });
+        const j = await r.json();
+        const text = ((j.output || "") + (j.error ? (j.output ? "\n" : "") + j.error : "")).replace(/\n$/, "");
+        show(text || "(no output)", !j.ok);
+        note.textContent = j.ok ? "Ran on dovy.cc" : "Edit the code and run it again";
+      } catch (e) {
+        show("Could not reach the server: " + e.message, true);
+      }
+      b.disabled = false;
+      b.querySelector("span").textContent = "Run";
+    });
+    card.classList.add("runnable");
+  };
+  const markCompiled = (code) => {
+    const tag = document.createElement("span");
+    tag.className = "compiled-only";
+    tag.textContent = "compiled";
+    tag.title = "This example needs the Dovy compiler (dovy run): it uses what the online script sandbox does not have, such as classes, servers, tasks, files or annotations.";
+    code.closest(".code-card").appendChild(tag);
+  };
+  if (blocks.length && window.fetch && window.TextEncoder && typeof BigInt === "function") {
+    const root = (document.querySelector('script[src*="common.js"]').getAttribute("src").match(/^((?:\.\.\/)*)/) || ["", ""])[1];
+    fetch(root + "run-snippets.json").then((r) => r.ok ? r.json() : null).then((m) => {
+      if (!m) return;
+      const ok = new Set(m.runnable);
+      blocks.forEach((code) => (ok.has(fnv(code.textContent)) ? addRun(code) : markCompiled(code)));
+    }).catch(() => {});
+  }
+}
+
+// The home page's example picker: the code block shows the example chosen,
+// with what `dovy run` prints for it; Run runs the shown code on dovy.cc.
+{
+  const pick = document.getElementById("home-example");
+  const list = window.DOVY_HOME_EXAMPLES;
+  if (pick && list && list.length) {
+    const card = pick.closest(".code-card");
+    const code = card.querySelector("pre code");
+    pick.textContent = "";
+    list.forEach((e, i) => pick.add(new Option(e.name, String(i))));
+    pick.addEventListener("change", () => {
+      const e = list[Number(pick.value)];
+      code.textContent = e.code + "\n";
+      highlight(code);
+      card.querySelector("pre").scrollTop = 0;
+      const out = card.querySelector(".code-out");
+      if (out) {
+        const prompt = out.querySelector(".prompt");
+        out.textContent = "";
+        if (prompt) out.append(prompt, "\n");
+        out.append(e.output);
+        out.classList.remove("run-err");
+      }
+      const note = card.querySelector(".run-bar small");
+      if (note) note.textContent = "Edit the code and run it on dovy.cc";
+    });
   }
 }

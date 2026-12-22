@@ -1,16 +1,27 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A top-level window of the X Window System holding a `ui.Window`: each
-// X event becomes an `InputEvent` handed to `dispatch`, and each frame the
-// window has changed is drawn by the reference rasterizer and put on the
-// screen. Wayland and the GPU renderer come next (design 11); this is the
-// path that runs everywhere, a headless X server in the cloud included.
+// A top-level window holding a `ui.Window`, on a Wayland compositor
+// (wayland.dovy) or the X Window System: each event becomes an
+// `InputEvent` handed to `dispatch`, and each frame the window has changed
+// is drawn by the reference rasterizer, or by the Vulkan renderer when the
+// build and the run ask for it (gpu.dovy), and put on the screen.
 
-import ui.{Window, InputEvent, Key, KeyMods}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer}
+import os
+import time.{Instant}
 
 /// Why a window could not be opened.
 pub value ShellError(pub message: String) : Error {}
+
+/// Which display server a window goes to.
+pub enum Backend {
+    /// Wayland when `WAYLAND_DISPLAY` names a compositor, else X11; set
+    /// `DOVY_UI_BACKEND` to `wayland` or `x11` to choose.
+    Auto
+    Wayland
+    X11
+}
 
 /// An application window on the screen.
 pub class AppWindow(internal var ui: Window) {
@@ -24,17 +35,41 @@ pub class AppWindow(internal var ui: Window) {
     internal var event: Ptr<u8>? = null
     internal var keysym: Ptr<u8>? = null
     internal var chars: Ptr<u8>? = null
+    // The input method (XIM: IBus, Fcitx...) and its context, when the
+    // desktop runs one.
+    internal var im: Ptr<Unit>? = null
+    internal var ic: Ptr<Unit>? = null
+    internal var status: Ptr<u8>? = null
     // The frame on the screen, and its pixels' memory.
     internal var image: Ptr<u8>? = null
     internal var pixels: Ptr<u8>? = null
     internal var imageW: Int = 0
     internal var imageH: Int = 0
     internal var drawnFrame: Int = -1
+    // The GPU renderer, when the build has it and the run asks for it
+    // (gpu.dovy).
+    internal var gpu: GpuFrames? = null
+    // Whether the GPU renderer opens after the first frame: the first is
+    // drawn by the reference rasterizer, so it is on the screen within
+    // the start-up target (30.3) whatever the GPU's driver takes to start.
+    internal var gpuLater: Bool = false
     internal var clip: XClipboard? = null
+    internal var dnd: XDnd? = null
+    // The Wayland connection, when the window is on a compositor.
+    internal var wl: Wayland? = null
+    // The bridge to screen readers, when an accessibility bus runs.
+    internal var a11y: AtSpi? = null
+    /// Pixels per dp: 1 on most screens, 2 on high-density ones.
+    pub var scale: f32 = 1
+    internal var lastBlink: Instant = Instant.now()
+    internal var caretShown: Bool = true
+    internal var lastTick: Instant = Instant.now()
     /// False once the person closed the window.
     pub var open: Bool = true
     /// How many frames were put on the screen.
     pub var presented: Int = 0
+    /// When frames run: on the display's grid, none while nothing changes.
+    pub let pacer: FramePacer = FramePacer()
 
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui
@@ -45,35 +80,163 @@ pub class AppWindow(internal var ui: Window) {
     /// Handles every X event waiting, then draws if anything changed.
     /// Returns false once the window is closed.
     pub fun pump(): Bool {
+        if gpuLater and presented > 0 {
+            gpuLater = false
+            if gpu == null {
+                gpu = openGpuFrames()
+            }
+        }
+        a11y?.pump()
+        // Live reload (30.8): a patch from `dovy run --watch`, loaded
+        // between two frames.
+        let _ = ui.takePatches()
+        let way = wl
+        if way != null {
+            way.pump()
+            let now = Instant.now()
+            if open and pacer.due(now) {
+                self.tick()
+                way.present(false)
+                pacer.ranAt(now)
+            }
+            return open
+        }
         unsafe {
             while open and Int(XPending(display)) > 0 {
                 XNextEvent(display, event)
+                // The input method takes the keys it composes with.
+                if Int(XFilterEvent(event, 0)) != 0 {
+                    continue
+                }
                 self.handle(event ?? fail("no event buffer"))
             }
         }
-        if open {
-            ui.settle()
+        let now = Instant.now()
+        if open and pacer.due(now) {
+            self.tick()
             self.present(false)
+            pacer.ranAt(now)
         }
         return open
     }
 
-    /// Runs until the window is closed, a frame at most every 8 ms.
+    /// How many times the loop of `run` or `runFor` woke.
+    pub var wakes: Int = 0
+
+    // Blocks until the display connection, or the accessibility bus, has
+    // something to read, or `d` has passed: the loop sleeps while nothing
+    // happens, and input is handled as soon as it comes.
+    internal fun waitForInput(d: Duration) {
+        wakes += 1
+        if d <= Duration(0) {
+            return
+        }
+        var fds: List<Int> = []
+        // A watched window looks for patches while it waits.
+        var most = if ui.hotWatched and d > 200ms then 200ms else d
+        let way = wl
+        unsafe {
+            if way != null {
+                wl_display_flush(way.display)
+                fds.add(Int(wl_display_get_fd(way.display)))
+                // A drop or a paste read from a pipe: look again soon.
+                if way.reading != null {
+                    most = pacer.inputStep
+                }
+            } else {
+                // Events Xlib has read already are not on the socket.
+                if Int(XPending(display)) > 0 {
+                    return
+                }
+                fds.add(Int(XConnectionNumber(display)))
+            }
+            let bus = a11y?.conn
+            if bus != null {
+                let fd = calloc(1, 4) ?? fail("out of memory")
+                if dbus_connection_get_unix_fd(bus, fd.cast<i32>()) != 0 {
+                    fds.add(Int(fd.cast<i32>().read()))
+                }
+                free(fd)
+            }
+            let set = calloc(u64(fds.count * 8), 1) ?? fail("out of memory")
+            for i in 0..<fds.count {
+                set.offset(i * 8).cast<i32>().write(i32(fds[i]))
+                set.offset(i * 8 + 4).cast<i16>().write(1)
+            }
+            let ms = (most.nanos + 999999) / 1000000
+            poll(set, u64(fds.count), i32(ms))
+            free(set)
+        }
+    }
+
+    // Moves the window's clock and the caret's blink on.
+    internal fun tick() {
+        // The window's clock follows real time, at most 100 ms a step.
+        let now = Instant.now()
+        let step = now - lastTick
+        lastTick = now
+        ui.tick(if step > 100ms then 100ms else step)
+        ui.settle()
+        // The caret blinks: shown for 530 ms, hidden for 530 ms.
+        let since = Instant.now() - lastBlink
+        if since >= 530ms {
+            lastBlink = Instant.now()
+            ui.setCaret(not caretShown)
+            caretShown = not caretShown
+        }
+    }
+
+    /// Runs until the window is closed: input looked at every few
+    /// milliseconds, frames on the display's grid (`pacer`).
     pub fun run() {
         while self.pump() {
-            sleep(8ms)
+            self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
         self.close()
     }
 
+    /// Runs as `run` does for `d`, then returns whether the window is
+    /// still open; for tests and programs with their own loop.
+    pub fun runFor(d: Duration): Bool {
+        let end = Instant.now() + d
+        while Instant.now() < end {
+            if not self.pump() {
+                return false
+            }
+            let left = end - Instant.now()
+            let wait = pacer.idleWait(ui, Instant.now())
+            self.waitForInput(if left < wait then left else wait)
+        }
+        return open
+    }
+
     /// Closes the window and its connection.
     pub fun close() {
+        a11y?.close()
+        a11y = null
+        gpu?.close()
+        gpu = null
+        let way = wl
+        if way != null {
+            way.close()
+            wl = null
+            open = false
+            return
+        }
         unsafe {
             if display != null {
                 if image != null {
                     XFree(image)
                     free(pixels)
                     image = null
+                }
+                if ic != null {
+                    XDestroyIC(ic)
+                    ic = null
+                }
+                if im != null {
+                    XCloseIM(im)
+                    im = null
                 }
                 XDestroyWindow(display, xid)
                 XCloseDisplay(display)
@@ -88,28 +251,31 @@ pub class AppWindow(internal var ui: Window) {
         match {
             kind == BUTTON_PRESS     -> {
                 let button = u32At(ev, 84)
-                let x = f32(intAt(ev, 64))
-                let y = f32(intAt(ev, 68))
+                let x = f32(intAt(ev, 64)) / scale
+                let y = f32(intAt(ev, 68)) / scale
                 if button == 1 {
                     ui.send(InputEvent.PointerDown(x, y))
+                } else if button == 3 {
+                    // A secondary click asks for the context menu there (30.9).
+                    ui.send(InputEvent.ContextMenu(x, y))
                 } else if button == 4 or button == 5 {
                     ui.send(InputEvent.Wheel(x, y, if button == 4 then -48 else 48))
                 }
             }
             kind == BUTTON_RELEASE   -> {
                 if u32At(ev, 84) == 1 {
-                    ui.send(InputEvent.PointerUp(f32(intAt(ev, 64)), f32(intAt(ev, 68))))
+                    ui.send(InputEvent.PointerUp(f32(intAt(ev, 64)) / scale, f32(intAt(ev, 68)) / scale))
                 }
             }
             kind == MOTION_NOTIFY    -> ui.send(
-                InputEvent.PointerMove(f32(intAt(ev, 64)), f32(intAt(ev, 68))),
+                InputEvent.PointerMove(f32(intAt(ev, 64)) / scale, f32(intAt(ev, 68)) / scale),
             )
             kind == KEY_PRESS        -> self.key(ev)
             kind == CONFIGURE_NOTIFY -> {
-                let w = intAt(ev, 56)
-                let h = intAt(ev, 60)
-                if f32(w) != ui.width or f32(h) != ui.height {
-                    ui.send(InputEvent.Resize(f32(w), f32(h)))
+                let w = f32(intAt(ev, 56)) / scale
+                let h = f32(intAt(ev, 60)) / scale
+                if w != ui.width or h != ui.height {
+                    ui.send(InputEvent.Resize(w, h))
                 }
             }
             kind == EXPOSE           -> self.present(true)
@@ -120,7 +286,13 @@ pub class AppWindow(internal var ui: Window) {
                     cb.text = null
                 }
             }
+            kind == SELECTION_NOTIFY -> {
+                let _ = dnd?.selectionNotify(ev)
+            }
             kind == CLIENT_MESSAGE   -> {
+                if dnd?.message(ev) == true {
+                    return
+                }
                 if u64At(ev, 56) == deleteAtom {
                     open = false
                 }
@@ -130,7 +302,11 @@ pub class AppWindow(internal var ui: Window) {
     }
 
     internal fun key(ev: Ptr<u8>) {
-        let n = unsafe { Int(XLookupString(ev, chars, 32, keysym, null)) }
+        // Through the input method when there is one: it gives UTF-8 text,
+        // composed characters included.
+        let n = unsafe {
+            if ic != null then Int(Xutf8LookupString(ic, ev, chars, 255, keysym, status)) else Int(XLookupString(ev, chars, 255, keysym, null))
+        }
         let sym = u64At(keysym ?? fail("no keysym buffer"), 0)
         let state = u32At(ev, 80)
         let mods =
@@ -155,11 +331,45 @@ pub class AppWindow(internal var ui: Window) {
 
     // Puts the frame on the screen when it changed, or when `always`.
     internal fun present(always: Bool) {
-        if not always and drawnFrame == ui.frameCount {
+        let way = wl
+        if way != null {
+            way.present(always)
             return
         }
-        drawnFrame = ui.frameCount
-        let img = ui.drawn()
+        if not always and drawnFrame == ui.paintCount {
+            return
+        }
+        drawnFrame = ui.paintCount
+        // On the GPU, through the window's swapchain when it has one.
+        let g = gpu
+        if g != null and g.presentX11(ui, scale, display, xid) {
+            presented += 1
+            return
+        }
+        let onGpu = gpu != null
+        let img = self.frameImage(scale)
+        // Only what changed goes to the X server again (30.3); a GPU frame
+        // is drawn whole.
+        if not onGpu and image != null and imageW == img.width and imageH == img.height and not always {
+            match ui.lastFrameWork {
+                FrameWork.Kept -> return
+                FrameWork.Partial(d) -> {
+                    let y0 = Int(d.y)
+                    let y1 = Int(d.y + d.h)
+                    let rows = img.bgraRows(y0, y1)
+                    unsafe {
+                        let held = __bufferHold(rows)
+                        memcpy(pixels?.offset(y0 * img.width * 4), held, u64(rows.count))
+                        __bufferRelease(held)
+                        XPutImage(display, xid, gc, image, i32(d.x), i32(y0), i32(d.x), i32(y0), u32(d.w), u32(y1 - y0))
+                        XFlush(display)
+                    }
+                    presented += 1
+                    return
+                }
+                else -> {}
+            }
+        }
         let bytes = img.bgra()
         unsafe {
             if image == null or imageW != img.width or imageH != img.height {
@@ -195,11 +405,21 @@ pub class AppWindow(internal var ui: Window) {
     /// The pixels of the window as the X server holds them, red, green,
     /// blue and alpha: what the person sees (30.12).
     pub fun screenshot(): List<u8> {
+        let way = wl
+        if way != null {
+            // A frame the swapchain presented never was in the shell's
+            // buffers.
+            let direct = gpu?.presentedPixels()
+            if direct != null {
+                return direct
+            }
+            return way.screenshot()
+        }
         var out: List<u8> = []
         unsafe {
             XSync(display, 0)
-            let w = Int(ui.width)
-            let h = Int(ui.height)
+            let w = Int((ui.width * scale).ceil())
+            let h = Int((ui.height * scale).ceil())
             let got =
                 XGetImage(display, xid, 0, 0, u32(w), u32(h), 0xffffffff, Z_PIXMAP) ?? return out
             let data = got.offset(16).cast<Ptr<u8>>().read()
@@ -250,26 +470,175 @@ internal fun keyOf(sym: u64): Key? = match Int(sym) {
     0xff56 -> Key.PageDown
     0xffff -> Key.Delete
     0xff08 -> Key.Backspace
+    0xff67 -> Key.ContextMenu
+    0xffbe -> Key.F1
+    0xffbf -> Key.F2
+    0xffc0 -> Key.F3
+    0xffc1 -> Key.F4
+    0xffc2 -> Key.F5
+    0xffc3 -> Key.F6
+    0xffc4 -> Key.F7
+    0xffc5 -> Key.F8
+    0xffc6 -> Key.F9
+    0xffc7 -> Key.F10
+    0xffc8 -> Key.F11
+    0xffc9 -> Key.F12
     else   -> null
 }
 
-/// Opens a window titled `title` showing `content`, on the X display
-/// named by `DISPLAY`.
+// Pixels per dp on Wayland: `DOVY_UI_SCALE`, then `GDK_SCALE`, else 1;
+// a whole number, as `wl_surface.set_buffer_scale` takes.
+internal fun waylandScale(): f32 {
+    for name in ["DOVY_UI_SCALE", "GDK_SCALE"] {
+        let v = os.env(name)?.toFloat()
+        if v != null and v >= 1 and v <= 4 {
+            return f32(v.round())
+        }
+    }
+    return 1
+}
+
+// The size text is drawn at against the dp grid (30.4): `DOVY_UI_TEXT_SCALE`,
+// then `GDK_DPI_SCALE` (the text size GTK desktops set), else 1.
+internal fun textScaleOf(): f32 {
+    for name in ["DOVY_UI_TEXT_SCALE", "GDK_DPI_SCALE"] {
+        let v = os.env(name)?.toFloat()
+        if v != null and v >= 0.5 and v <= 3 {
+            return f32(v)
+        }
+    }
+    return 1
+}
+
+// The pointers a display has: a touch screen, and a mouse or touchpad.
+internal value Pointers(touch: Bool, mouse: Bool)
+
+// The device facts the shell reports (30.4) from the pointers it found:
+// touch when there is a touch screen and no mouse, hover with a mouse.
+internal fun facts(ui: Window, p: Pointers): Device = Device(
+    width = ui.width,
+    height = ui.height,
+    pointer = if p.touch and not p.mouse then PointerKind.Touch else PointerKind.Mouse,
+    hover = p.mouse or not p.touch,
+    textScale = textScaleOf(),
+)
+
+// The pointers of X display `d`, from XInput 2: a slave pointer with a
+// direct-touch class is a touch screen, any other but XTest's is a mouse.
+// Without XInput 2 the display has a mouse.
+internal fun pointersOf(d: Ptr<Unit>?): Pointers {
+    var touch = false
+    var mouse = false
+    unsafe {
+        let count = calloc(1, 8)
+        let info = XIQueryDevice(d, 0, count)
+        let n = Int((count ?? fail("out of memory")).cast<c.Int>().read())
+        free(count)
+        if info == null {
+            return Pointers(false, true)
+        }
+        let base = info
+        for i in 0..<n {
+            let dev = base.offset(i * 40)
+            if Int(dev.offset(16).cast<c.Int>().read()) != XI_SLAVE_POINTER {
+                continue
+            }
+            let name = String.fromC(dev.offset(8).cast<Ptr<u8>>().read())
+            var direct = false
+            let classes = dev.offset(32).cast<Ptr<u8>>().read()
+            for k in 0..<Int(dev.offset(28).cast<c.Int>().read()) {
+                let cls = classes.offset(k * 8).cast<Ptr<u8>>().read()
+                if Int(cls.cast<c.Int>().read()) == XI_TOUCH_CLASS and Int(cls.offset(8).cast<c.Int>().read()) == XI_DIRECT_TOUCH {
+                    direct = true
+                }
+            }
+            if direct {
+                touch = true
+            } else if not name.contains("XTEST") {
+                mouse = true
+            }
+        }
+        XIFreeDeviceInfo(info)
+    }
+    return Pointers(touch, mouse or not touch)
+}
+
+// Pixels per dp on display `d`: `DOVY_UI_SCALE`, then `GDK_SCALE`, then
+// the `Xft.dpi` resource desktops set (96 dpi is 1), else 1.
+internal fun scaleOf(d: Ptr<Unit>?): f32 {
+    for name in ["DOVY_UI_SCALE", "GDK_SCALE"] {
+        let v = os.env(name)?.toFloat()
+        if v != null and v >= 0.5 and v <= 4 {
+            return f32(v)
+        }
+    }
+    let dpi = unsafe {
+        let p = XGetDefault(d, "Xft".toC(), "dpi".toC())
+        if p == null then "" else String.fromC(p)
+    }
+    let v = dpi.toFloat() ?? 96
+    if v < 48 or v > 384 {
+        return 1
+    }
+    // Quarter steps, as desktops offer them.
+    return f32((v / 96 * 4).round() / 4)
+}
+
+/// Opens a window titled `title` showing `content`, `width` by `height`
+/// dp, on the Wayland compositor named by `WAYLAND_DISPLAY` or the X
+/// display named by `DISPLAY` (`backend` chooses). `scale` is the pixels
+/// per dp; 0 reads it from the desktop (`scaleOf`).
 pub fun openWindow(
     title: String,
     width: Int = 800,
     height: Int = 600,
-    content: () -> Unit,
+    scale: f32 = 0,
+    backend: Backend = Backend.Auto,
+    @AmbientRoot content: () -> Unit,
 ): Result<AppWindow, ShellError> {
     let ui = Window(title, content)
     ui.width = f32(width)
     ui.height = f32(height)
     let app = AppWindow(ui)
+    app.gpuLater = gpuAsked()
+    let chosen = os.env("DOVY_UI_BACKEND") ?? ""
+    let wayland = match backend {
+        Backend.Wayland -> true
+        Backend.X11     -> false
+        Backend.Auto    -> if chosen != "" then chosen == "wayland" else (os.env("WAYLAND_DISPLAY") ?? "") != ""
+    }
+    if wayland {
+        app.scale = if scale > 0 then scale else waylandScale()
+        let opened = openWayland(app, title, width, height)
+        match opened {
+            // Without window borders from the compositor (GNOME draws
+            // none for its clients), a window chosen automatically goes
+            // to X11 through XWayland, until the shell draws its own.
+            Ok(way) if backend == Backend.Auto and way.decorations == null and chosen != "wayland" and (os.env("DISPLAY") ?? "") != "" -> {
+                way.close()
+            }
+            Ok(way) -> {
+                app.wl = way
+                ui.fileDialogs = PortalDialogs(app)
+                ui.clipboard = WlClipboard(way)
+                ui.settle()
+                app.present(true)
+                app.a11y = accessibility(app)
+                return Ok(app)
+            }
+            Err(e)  -> {
+                if backend == Backend.Wayland {
+                    return Err(e)
+                }
+            }
+        }
+    }
     unsafe {
         let d = XOpenDisplay(null) ?? return Err(
             ShellError("no X display: set DISPLAY, or run under Xvfb"),
         )
         app.display = d
+        app.scale = if scale > 0 then scale else scaleOf(d)
         app.screen = XDefaultScreen(d)
         app.visual = XDefaultVisual(d, app.screen)
         app.depth = Int(XDefaultDepth(d, app.screen))
@@ -279,8 +648,8 @@ pub fun openWindow(
             XRootWindow(d, app.screen),
             0,
             0,
-            u32(width),
-            u32(height),
+            u32(Int((f32(width) * app.scale).ceil())),
+            u32(Int((f32(height) * app.scale).ceil())),
             0,
             0,
             0xffffff,
@@ -294,16 +663,51 @@ pub fun openWindow(
         free(atom)
         app.event = calloc(1, 192)
         app.keysym = calloc(1, 8)
-        app.chars = calloc(1, 32)
+        app.chars = calloc(1, 256)
+        app.status = calloc(1, 8)
+        // The desktop's input method, for composed scripts and dead keys.
+        setlocale(LC_CTYPE, "".toC())
+        XSetLocaleModifiers("".toC())
+        app.im = XOpenIM(d, null, null, null)
+        if app.im != null {
+            app.ic = XCreateIC(
+                app.im,
+                "inputStyle".toC(),
+                XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
+                "clientWindow".toC(),
+                app.xid,
+                "focusWindow".toC(),
+                app.xid,
+                0,
+            )
+            if app.ic != null {
+                XSetICFocus(app.ic)
+            }
+        }
         XMapWindow(d, app.xid)
         XSync(d, 0)
     }
+    ui.setDevice(facts(ui, pointersOf(app.display)))
     let cb = XClipboard(app)
     app.clip = cb
+    let drops = XDnd(app)
+    drops.start()
+    app.dnd = drops
+    ui.fileDialogs = PortalDialogs(app)
     ui.clipboard = cb
     ui.settle()
     app.present(true)
+    app.a11y = accessibility(app)
     return Ok(app)
+}
+
+// The bridge to the desktop's screen readers (AT-SPI), unless
+// `DOVY_UI_ACCESSIBILITY=0` turns it off.
+internal fun accessibility(app: AppWindow): AtSpi? {
+    if os.env("DOVY_UI_ACCESSIBILITY") == "0" {
+        return null
+    }
+    return startAtSpi(app)
 }
 
 /// Opens a window and runs it until the person closes it.
@@ -311,9 +715,9 @@ pub fun run(
     title: String,
     width: Int = 800,
     height: Int = 600,
-    content: () -> Unit,
+    @AmbientRoot content: () -> Unit,
 ): Result<Unit, ShellError> {
-    let app = openWindow(title, width, height, content)?
+    let app = openWindow(title, width, height, content = content)?
     app.run()
     return Ok(())
 }

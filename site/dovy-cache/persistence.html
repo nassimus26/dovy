@@ -15,7 +15,12 @@
 <meta property="og:description" content="A cache can lose its data on a restart, and most do. When one must not, a Dovy-Cache cluster keeps every write in the Raft logs of its groups on disk, compacted into snapshots of their keys, and a node, or the whole cluster, starts again from them.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/persistence.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -91,18 +96,23 @@
 <li><a href="api-reference.html">API reference</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="operations.html">Operations</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>Persistence</h1>
 <p class="hero-lead">A cache can lose its data on a restart, and most do. When one must not, a Dovy-Cache cluster keeps every write in the Raft logs of its groups on disk, compacted into snapshots of their keys, and a node, or the whole cluster, starts again from them.</p>
 </header>
@@ -121,9 +131,17 @@
 <p>A single server keeps its data on disk the same way, as a cluster of one:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 6379 --node-id 1 --cluster 127.0.0.1:7379 --nodes 1 --replicas 1 --dir /var/lib/dovy-cache</code></pre></div>
 <p>Every write is then synced to disk before it is acknowledged, like Redis's <code>appendfsync always</code>. Started without <code>--node-id</code>, a server keeps its data in memory only.</p>
+<h2 id="when-writes-reach-the-disk">When writes reach the disk</h2>
+<p><code>--appendfsync</code> chooses, as Redis's option of that name does:</p>
+<div class="table"><table>
+<tr><th>Value</th><th>What it means</th></tr>
+<tr><td><code>always</code> (the default)</td><td>A write is synced to disk on a majority of its group's replicas before it is answered</td></tr>
+<tr><td><code>everysec</code></td><td>A write is written at once and synced every second. A crash of the process, or of any minority of the nodes, loses nothing, since the other replicas hold the write; a power cut of every replica at once may lose the last second</td></tr>
+<tr><td><code>no</code></td><td>Synced when the system flushes its buffers</td></tr>
+</table></div>
+<p>With <code>everysec</code> and <code>no</code>, a group's log is still synced whenever its term changes (its votes), and every log is synced when the node stops. <code>CacheOptions.fsync</code> is the same setting for a node started from a program.</p>
 <h2 id="not-yet">Not yet</h2>
 <ul>
-<li><strong>Syncing once a second.</strong> Every acknowledged write is on disk today; a mode that syncs once a second, like Redis's default <code>appendfsync everysec</code>, trading the last second of writes for speed, is not there yet.</li>
 <li><strong>Snapshots in the background.</strong> The copy of a group's keys holds the store's lock while it is made.</li>
 </ul>
 <h2 id="why-the-raft-log-and-not-an-append-only-file">Why the Raft log and not an append-only file</h2>
@@ -140,6 +158,7 @@
 <li><a href="#snapshots">Snapshots</a></li>
 <li><a href="#restarting">Restarting</a></li>
 <li><a href="#one-node">One node</a></li>
+<li><a href="#when-writes-reach-the-disk">When writes reach the disk</a></li>
 <li><a href="#not-yet">Not yet</a></li>
 <li><a href="#why-the-raft-log-and-not-an-append-only-file">Why the Raft log and not an append-only file</a></li>
 </ul>
@@ -150,12 +169,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

@@ -1,0 +1,17 @@
+/* The demo's own parts; the rest is dovy.cc's style.css. */
+.demo h1 { margin: .4em 0 .3em; }
+.demo h2 { margin: 1.8em 0 .5em; font-size: 1.3rem; }
+.demo p, .demo li { line-height: 1.65; }
+.demo-crumb { font-size: .9rem; color: var(--ink-2); margin: 0; }
+.demo-time { margin-top: 2.5em; font-size: .85rem; color: var(--ink-2); }
+.demo-box { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 14px 18px; margin: 1.2em 0; }
+.demo-form { display: grid; gap: 10px; grid-template-columns: 1fr 2fr auto; margin: 1em 0; }
+.demo-form input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--ink); }
+.demo-form button { font: inherit; padding: 8px 18px; border: 0; border-radius: 8px; background: var(--cyan-deep); color: #d6d8de; cursor: pointer; }
+@media (max-width: 640px) { .demo-form { grid-template-columns: 1fr; } }
+.demo-book { list-style: none; padding: 0; }
+.demo-book li { border-bottom: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+.demo-note { color: var(--done); font-weight: 600; }
+.demo-error { color: #d0453a; font-weight: 600; }
+.demo pre { background: var(--code-bg); color: var(--code-ink); padding: 14px 16px; border-radius: 10px; overflow-x: auto; font: .85rem/1.5 var(--mono); }
+.demo code { font-family: var(--mono); }

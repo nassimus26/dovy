@@ -119,7 +119,8 @@ extend Collector {
                 let times = retryArg(u2, "times", "3")
                 let delay = retryArg(u2, "delay", "200ms")
                 let backoff = retryArg(u2, "backoff", "2.0")
-                runner = "runRetrying($propagation, $readOnly, $times, $delay, $backoff)"
+                let on = retryArg(u2, "on", "[]")
+                runner = "runRetrying($propagation, $readOnly, $times, $delay, $backoff, $on)"
                 program.annotations.removeAt(k)
                 break
             }

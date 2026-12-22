@@ -93,9 +93,19 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
         let u = cx.hir.annotations[k].clone();
         let d = cx.hir.annotation_defs[u.ann.0 as usize].clone();
         let get = |p: &str, or: &str| {
-            d.params.iter().position(|x| x.name == p).and_then(|i| arg_text(cx, u.args.get(i).copied())).unwrap_or_else(|| or.into())
+            d.params
+                .iter()
+                .position(|x| x.name == p)
+                .and_then(|i| arg_text(cx, u.args.get(i).copied()))
+                .unwrap_or_else(|| or.into())
         };
-        retrying = Some(format!("{}, {}, {}", get("times", "3"), get("delay", "200ms"), get("backoff", "2.0")));
+        retrying = Some(format!(
+            "{}, {}, {}, {}",
+            get("times", "3"),
+            get("delay", "200ms"),
+            get("backoff", "2.0"),
+            get("on", "[]")
+        ));
         cx.hir.annotations.remove(k);
     }
     let ret = cx.hir.show(func.ret);

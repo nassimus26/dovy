@@ -15,7 +15,12 @@
 <meta property="og:description" content="This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
 <meta property="og:url" content="https://dovy.cc/docs/01-getting-started.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html" aria-current="page">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -115,10 +125,10 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Getting started</h1>
-<p class="hero-lead">This guide shows how to install the <code>dovy</code> tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="../tutorials/index.html">tutorials</a>.</p>
+<p class="hero-lead">This guide shows how to install the <code>dovy</code> tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="../spec/roadmap.html#implementation-status">implementation status</a> tracks the rest of the <a href="../spec/index.html">specification</a>. To learn the language itself, follow the <a href="../tutorials/index.html">tutorials</a>.</p>
 </header>
 <h2 id="1-install-the-tool">1. Install the tool</h2>
-<p><strong>From a package manager.</strong> The current release is <a href="https://github.com/nassimus26/dovy/releases/latest">0.2.0</a>, the first whose compiler is written in Dovy; releases are pre-1.0 and built from a tag of this repository:</p>
+<p><strong>From a package manager.</strong> The current release is <a href="https://github.com/nassimus26/dovy/releases/latest">0.3.0</a>, which adds scripts in any program, <code>dovy serve</code> for pages on shared hosting, and container images; releases are pre-1.0 and built from a tag of this repository:</p>
 <div class="table"><table>
 <tr><th>System</th><th>Command</th></tr>
 <tr><td>macOS (Homebrew)</td><td><code>brew install nassimus26/dovy/dovy</code></td></tr>
@@ -129,7 +139,7 @@
 <tr><td>Windows (Scoop)</td><td><code>scoop bucket add dovy https://github.com/nassimus26/dovy-packages</code> then <code>scoop install dovy</code></td></tr>
 <tr><td>Windows (winget)</td><td><code>winget install NassimMoualek.Dovy</code> (once Microsoft has accepted the package)</td></tr>
 <tr><td>macOS, Linux (Nix)</td><td><code>nix profile install github:nassimus26/dovy-packages</code></td></tr>
-<tr><td>Docker</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></td></tr>
+<tr><td>Containers</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code> (also <code>dovy:alpine</code>, <code>dovy-db</code>, <code>dovy-cache</code>, <code>dovy-stream</code>, on ghcr.io, quay.io and docker.io)</td></tr>
 </table></div>
 <p>Homebrew also works on Linux. What each way supports, and direct downloads, are on the <a href="24-tools-and-plugins.html#install-the-dovy-command">download page</a>. <code>dovy</code> carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags <code>main</code>; to follow <code>main</code>, build from source.</p>
 <p><strong>From source:</strong></p>
@@ -254,16 +264,19 @@ ada is 36
 dovy test --coverage        # also writes lcov.info
 dovy fmt                    # formats every file in the one style</code></pre></div>
 <h2 id="8-dependencies">8. Dependencies</h2>
-<p>Dependencies come from Git repositories with semver tags, or from a local path, and are pinned in <code>dovy.lock</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add github.com/acme/orm@0.9
+<p>Dependencies come from the package registry, from Git repositories with semver tags, or from a local path, and are pinned in <code>dovy.lock</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy search driver          # finds packages in the registry
+dovy add postgres           # writes postgres = "0.1" into dovy.toml
+dovy add github.com/acme/orm@0.9
 dovy tree</code></pre></div>
+<p>The registry's packages are listed on <a href="https://nassimus26.github.io/dovy-index/">its search page</a>. The standard library (<code>json</code>, <code>http</code>, <code>metrics</code>, <code>image</code> and the rest) comes with Dovy and needs no dependency.</p>
 <p>See the <a href="../tutorials/10-dependencies.html">dependencies tutorial</a> and the <a href="06-the-dovy-command.html">dovy command reference</a>.</p>
 <h2 id="next">Next</h2>
 <ul>
 <li><a href="08-language-guide.html">Language guide</a>: the whole language on one page.</li>
-<li><a href="../tutorials/index.html">Tutorials</a>: fourteen short lessons, from the first program to concurrency and AI.</li>
+<li><a href="../tutorials/index.html">Tutorials</a>: fifteen short lessons, from the first program to concurrency, AI and calling Go.</li>
 <li><a href="06-the-dovy-command.html">The dovy command</a>: every command and the <code>dovy.toml</code> manifest.</li>
-<li><a href="https://github.com/nassimus26/dovy/blob/main/spec/00-tour.md">A tour of Dovy</a>: the whole language in fifteen minutes.</li>
+<li><a href="../spec/00-tour.html">A tour of Dovy</a>: the whole language in fifteen minutes.</li>
 <li><a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Working on Dovy</a>: the compiler's layout and conventions.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
@@ -291,12 +304,12 @@ dovy tree</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

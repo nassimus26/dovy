@@ -277,7 +277,14 @@ impl BodyCk<'_> {
 
     /// One side of an equality or `in`: an `@Encrypted` column is read as
     /// it is, and the parameters of a side that is not one are sealed.
-    fn sql_side(&mut self, e: ExprId, other: ExprId, ctx: &[(LocalId, String)], start: u32, out: &mut Out) -> Result<(), NoSql> {
+    fn sql_side(
+        &mut self,
+        e: ExprId,
+        other: ExprId,
+        ctx: &[(LocalId, String)],
+        start: u32,
+        out: &mut Out,
+    ) -> Result<(), NoSql> {
         let first = out.params.len();
         out.allow = !self.sql_sealing(e).is_empty() && self.sql_column(e, ctx).is_some();
         let done = self.sqlify(e, ctx, start, out);
@@ -385,13 +392,17 @@ impl BodyCk<'_> {
                 "random" => {
                     return Err(NoSql(
                         at,
-                        format!("`{c}` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`"),
+                        format!(
+                            "`{c}` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`"
+                        ),
                     ));
                 }
                 "deterministic" if !out.allow => {
                     return Err(NoSql(
                         at,
-                        format!("`{c}` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)"),
+                        format!(
+                            "`{c}` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)"
+                        ),
                     ));
                 }
                 _ => {}

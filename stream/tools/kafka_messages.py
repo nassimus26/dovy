@@ -35,7 +35,8 @@ MESSAGES = [
     "CreatePartitions", "AlterConfigs", "IncrementalAlterConfigs",
     "DeleteGroups", "OffsetDelete", "DescribeAcls", "CreateAcls",
     "DeleteAcls", "ElectLeaders", "DescribeUserScramCredentials",
-    "AlterUserScramCredentials", "DescribeLogDirs",
+    "AlterUserScramCredentials", "DescribeLogDirs", "SaslHandshake",
+    "SaslAuthenticate",
 ]
 
 KEYWORDS = {

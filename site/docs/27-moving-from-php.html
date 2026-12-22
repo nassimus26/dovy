@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moving from PHP · Dovy documentation</title>
+<meta name="description" content="A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbo…">
+<link rel="canonical" href="https://dovy.cc/docs/27-moving-from-php.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/27-moving-from-php.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Moving from PHP">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Moving from PHP · Dovy documentation">
+<meta property="og:description" content="A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbo…">
+<meta property="og:url" content="https://dovy.cc/docs/27-moving-from-php.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Moving from PHP",
+  "description": "A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbo…",
+  "url": "https://dovy.cc/docs/27-moving-from-php.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Moving from PHP", "item": "https://dovy.cc/docs/27-moving-from-php.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="21-producer-consumer.html">Producers and consumers</a></li>
+<li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html" aria-current="page">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Moving from PHP</h1>
+<p class="hero-lead">A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbox, cannot be tricked into running a visitor's SQL, never has its source sent to a browser, and is checked before it runs. <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a> explains why; this page is how.</p>
+</header>
+<h2 id="convert-the-site">Convert the site</h2>
+<p>Migrating an existing PHP site to Dovy is simple and straightforward: <strong>you only need one command</strong>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">$ dovy-serve --from-php site</code></pre></div>
+<p>This runs cleanly in a single step with the following result:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">wrote inc/_header.dhtml
+wrote inc/lib.dovy
+wrote index.dhtml
+wrote login.dhtml
+index.php:47: PHP's `/` of two integers can give a float; Dovy's gives an Int: write `f64(a) / b` where a fraction is meant
+4 files converted, 1 places to check (marked TODO(php) in the files)</code></pre></div>
+<p><code>--from-php</code> takes a folder or one file and writes, next to each PHP file:</p>
+<ul>
+<li>for a page, a <a href="26-scripting-and-hosting.html#template-pages-dhtml">template</a> <code>name.dhtml</code>: the page's HTML as it was, with <code>{{ value }}</code> where PHP echoed a value and <code>{% %}</code> around its code, loops and conditions;</li>
+<li>for an included file that writes HTML (a header, a footer), a template part <code>_name.dhtml</code>, which the page includes in place, seeing its variables as PHP's include did;</li>
+<li>for an included file of functions, <code>name.dovy</code>, which the page imports.</li>
+</ul>
+<p>It never replaces a file that exists unless you add <code>--force</code>. Everything it could not translate is listed with its file and line, and marked in the page with a <code>TODO(php)</code> comment just above. Read each page, test it with <code>dovy serve site --check</code> and in a browser, and remove the TODO lines as you go. The PHP files can stay where they are: the server never sends them, and a request for <code>index.php</code> runs <code>index.dhtml</code>, so links and bookmarks keep working.</p>
+<p>A page such as this one, with its header:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">&lt;?php
+session_start();
+$title = 'Messages';
+include 'inc/header.php';
+$name = isset($_GET['name']) ? trim($_GET['name']) : 'visitor';
+$_SESSION['visits'] = ($_SESSION['visits'] ?? 0) + 1;
+$stmt = $pdo-&gt;prepare('SELECT author, body FROM messages ORDER BY id DESC LIMIT 20');
+$stmt-&gt;execute();
+?&gt;
+&lt;h1&gt;Hello &lt;?= htmlspecialchars($name) ?&gt;&lt;/h1&gt;
+&lt;?php foreach ($stmt-&gt;fetchAll() as $row): ?&gt;
+  &lt;p&gt;&lt;b&gt;&lt;?= htmlspecialchars($row['author']) ?&gt;&lt;/b&gt;: &lt;?= htmlspecialchars($row['body']) ?&gt;&lt;/p&gt;
+&lt;?php endforeach; ?&gt;</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;&lt;title&gt;&lt;?= htmlspecialchars($title) ?&gt;&lt;/title&gt;&lt;/head&gt;
+&lt;body&gt;</code></pre></div>
+<p>becomes <code>index.dhtml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# Converted from index.php by `dovy-serve --from-php`: read it, test it, then #}
+{# remove the TODO(php) lines once each is handled. #}
+{% import db %}
+{%
+// session_start(): sessions start by themselves (page.session)
+var title = "Messages"
+%}
+{% include "inc/_header.dhtml" %}
+{%
+var name = if page.query("name") != null then page.query("name").trim() else "visitor"
+page.setSession("visits", page.session("visits") ?? 0 + 1)
+// stmt: the statement prepared here runs at its `execute`
+var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIMIT 20", [])
+%}
+&lt;h1&gt;Hello {{ name }}&lt;/h1&gt;
+{% for row in stmt_rows %}
+  &lt;p&gt;&lt;b&gt;{{ row["author"] }}&lt;/b&gt;: {{ row["body"] }}&lt;/p&gt;
+{% end %}</code></pre></div>
+<p>and <code>inc/_header.dhtml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# Converted from inc/header.php by `dovy-serve --from-php`: read it, test it, then #}
+{# remove the TODO(php) lines once each is handled. #}
+&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;&lt;title&gt;{{ title }}&lt;/title&gt;&lt;/head&gt;
+&lt;body&gt;</code></pre></div>
+<p>Every <code>{{ }}</code> escapes, so <code>htmlspecialchars</code> disappears, and so does every place it was forgotten: a PHP <code>&lt;?= $x ?&gt;</code> without it becomes <code>{{ x }}</code> too. Where a page really echoed HTML it built itself, the converted page shows the tags as text; write <code>{{{ x }}}</code> there.</p>
+<details class="vs-more"><summary>What it translates</summary>
+<div class="table"><table>
+<tr><th>PHP</th><th>Dovy page</th></tr>
+<tr><td>HTML around <code>&lt;?php ?&gt;</code>, <code>&lt;?= $x ?&gt;</code>, <code>echo</code>, <code>print</code>, <code>printf</code></td><td>The HTML as it is, <code>{{ x }}</code> (escaped), and <code>page.write(...)</code> inside code</td></tr>
+<tr><td><code>$_GET['x']</code>, <code>$_POST['x']</code>, <code>$_REQUEST['x']</code>, <code>$_COOKIE['x']</code></td><td><code>page.query("x")</code>, <code>page.form("x")</code>, <code>page.param("x")</code>, <code>page.cookie("x")</code></td></tr>
+<tr><td><code>$_SESSION['x']</code>, <code>$_SESSION['x'] = v</code>, <code>unset($_SESSION['x'])</code></td><td><code>page.session("x")</code>, <code>page.setSession("x", v)</code>, <code>page.removeSession("x")</code></td></tr>
+<tr><td><code>session_start()</code>, <code>session_regenerate_id()</code>, <code>session_destroy()</code></td><td>nothing (sessions start by themselves), <code>page.renewSession()</code>, <code>page.endSession()</code></td></tr>
+<tr><td><code>$_SERVER['REQUEST_METHOD']</code>, <code>['REQUEST_URI']</code>, <code>['HTTP_HOST']</code>, <code>['REMOTE_ADDR']</code>, <code>['HTTP_USER_AGENT']</code></td><td><code>page.method()</code>, <code>page.path()</code>, <code>page.host()</code>, <code>page.remoteAddress()</code>, <code>page.header("User-Agent")</code></td></tr>
+<tr><td><code>$_FILES['f']</code>, <code>move_uploaded_file</code></td><td><code>page.upload("f")</code>, <code>page.saveUpload("f", path)</code></td></tr>
+<tr><td><code>header('Location: x')</code>, <code>header('A: b')</code>, <code>http_response_code(n)</code>, <code>setcookie</code></td><td><code>page.redirect("x")</code>, <code>page.setHeader("A", "b")</code>, <code>page.status(n)</code>, <code>page.setCookie(name, value, maxAge)</code></td></tr>
+<tr><td><code>include</code>, <code>require</code>, <code>include_once</code>, <code>require_once</code> of a <code>.php</code> file</td><td><code>{% include "_file.dhtml" %}</code> for a file that writes HTML; <code>import "file.dovy"</code> and a call of <code>include_file()</code> for one that declares functions</td></tr>
+<tr><td><code>function f(int $a, $b = 1): string</code></td><td><code>fun f(a: Int, b: Any? = 1): String</code></td></tr>
+<tr><td><code>if</code>, <code>elseif</code>, <code>else</code>, <code>while</code>, <code>do</code>, <code>for</code>, <code>foreach</code>, <code>switch</code>, and <code>endif</code>, <code>endforeach</code>...</td><td><code>if</code>, <code>else if</code>, <code>while</code>, <code>for i in a..&lt;b</code>, <code>for (k, v) in m</code>, <code>match</code></td></tr>
+<tr><td><code>.</code>, <code>.=</code>, <code>"Hi $name"</code>, <code>"{$a['b']}"</code>, <code>===</code>, <code>!==</code>, <code>&amp;&amp;</code>, <code>\|\|</code>, <code>!</code></td><td>string templates, <code>+=</code>, <code>==</code>, <code>!=</code>, <code>and</code>, <code>or</code>, <code>not</code></td></tr>
+<tr><td><code>htmlspecialchars</code>, <code>strlen</code>, <code>strtolower</code>, <code>trim</code>, <code>str_replace</code>, <code>strpos(...) !== false</code>, <code>substr</code>, <code>explode</code>, <code>implode</code>, <code>str_repeat</code>, <code>ucfirst</code>, <code>nl2br</code>, <code>strip_tags</code></td><td><code>page.escape</code>, <code>byteCount</code>, <code>lower()</code>, <code>trim()</code>, <code>replace</code>, <code>indexOf(...) != null</code>, <code>drop</code>/<code>take</code>, <code>split</code>, <code>join</code>, <code>repeat</code>, <code>text.newlinesToBr</code>, <code>text.stripTags</code></td></tr>
+<tr><td><code>sprintf</code>, <code>number_format</code>, <code>date('d/m/Y H:i')</code>, <code>time()</code></td><td><code>text.format</code>, <code>text.formatNumber</code>, <code>time.format(time.nowMillis(), "dd/MM/yyyy HH:mm")</code>, <code>time.nowMillis() / 1000</code></td></tr>
+<tr><td><code>preg_match</code>, <code>preg_replace</code>, <code>preg_split</code>, <code>preg_match_all</code></td><td><code>text.search(...) != null</code>, <code>text.replacePattern</code>, <code>text.splitPattern</code>, <code>text.searchAll</code></td></tr>
+<tr><td><code>md5</code>, <code>sha1</code>, <code>hash('sha256', ...)</code>, <code>hash_hmac('sha256', ...)</code>, <code>base64_encode</code>, <code>bin2hex(random_bytes(n))</code></td><td><code>text.md5</code>, <code>text.sha1</code>, <code>text.sha256</code>, <code>text.hmacSha256</code>, <code>text.base64Encode</code>, <code>text.randomToken(n)</code></td></tr>
+<tr><td><code>password_hash</code>, <code>password_verify</code>, <code>password_needs_rehash</code>, <code>mail</code></td><td><code>page.hashPassword</code>, <code>page.verifyPassword</code> (which checks the <code>$2y$</code> hashes already in your user table, so nobody has to reset a password), <code>page.passwordNeedsRehash</code>, <code>page.mail</code></td></tr>
+<tr><td><code>count</code>, <code>in_array</code>, <code>array_keys</code>, <code>array_values</code>, <code>array_key_exists</code>, <code>array_sum</code>, <code>array_slice</code>, <code>array_push</code>, <code>sort</code>, <code>range</code>, <code>json_encode</code>, <code>json_decode</code></td><td><code>count</code>, <code>contains</code>, <code>keys</code>, <code>values</code>, <code>containsKey</code>, <code>sum()</code>, <code>drop</code>/<code>take</code>, <code>add</code>, <code>sorted()</code>, <code>(a..b).toList()</code>, <code>json.encode</code>, <code>json.parse</code></td></tr>
+<tr><td><code>new PDO(...)</code>, <code>mysqli_connect</code></td><td>nothing: the connection is <code>[database]</code> in site.toml</td></tr>
+<tr><td><code>$pdo-&gt;prepare($sql)</code> then <code>$stmt-&gt;execute([...])</code>, <code>fetchAll</code>, <code>fetch</code></td><td><code>db.query(sql, [...])</code> (or <code>db.execute</code> for a change), its rows, <code>.first</code></td></tr>
+<tr><td><code>mysqli_query($c, $sql)</code>, <code>while ($row = mysqli_fetch_assoc($r))</code>, <code>mysqli_insert_id</code></td><td><code>db.query(sql, [])</code>, <code>for row in rows</code>, <code>db.lastInsertId()</code></td></tr>
+<tr><td>SQL built from values: <code>"... WHERE id = $id"</code>, <code>"... name = '" . $n . "'"</code>, <code>"... LIKE '%$q%'"</code></td><td><code>"... WHERE id = ?"</code>, <code>"... name = ?"</code>, <code>"... LIKE ?"</code> with the values as parameters</td></tr>
+<tr><td><code>beginTransaction</code>, <code>commit</code>, <code>rollBack</code></td><td><code>db.begin()</code>, <code>db.commit()</code>, <code>db.rollback()</code></td></tr>
+</table></div>
+<p>PHP is looser than Dovy in a few places, and the converter writes small helpers into a page that needs them: <code>truthy(v)</code> where a condition is not a comparison (PHP counts <code>null</code>, <code>0</code>, <code>""</code>, <code>"0"</code> and an empty array as false), <code>valuesOf</code> and <code>entriesOf</code> for a <code>foreach</code> over an array the converter cannot tell is a list or a map. A whole number that computed amounts are added to (<code>$total = 0; $total += $price;</code>) starts as <code>0.0</code>, and whole numbers in an array next to fractions become fractions, because Dovy adds an <code>Int</code> to an <code>f64</code> only when told to; a whole <code>f64</code> still prints as <code>3</code>.</p>
+</details>
+<h2 id="what-needs-you">What needs you</h2>
+<ul>
+<li><strong>Variables shared with an included file of functions.</strong> A template part sees the page's variables as PHP's include did. An included file that declares functions becomes a function instead, which takes the variables it reads as named parameters (<code>include_inc_lib(title = title)</code>); a variable it changes stays changed only inside it: return what the page needs instead.</li>
+<li><strong>Objects and classes</strong>, <code>new</code>, <code>-&gt;</code> on your own objects, <code>static::</code>, closures and <code>array_map</code> with a callback: write them as Dovy <code>value</code> types, maps and lambdas.</li>
+<li><strong>References</strong> (<code>&amp;$x</code>), <code>global</code>, <code>$$name</code>, <code>eval</code>, <code>extract</code>, <code>compact</code>, a computed <code>include</code>: rewrite them; Dovy has none of these.</li>
+<li><strong>SQL whose structure comes from values</strong>, such as a table or column name in a variable: the converter leaves it and says so. Choose the name from a fixed list in the page.</li>
+<li><strong>Exceptions.</strong> <code>try</code>/<code>catch</code> has no Dovy equivalent: a query that may fail for a reason the page handles (a duplicate email) uses <code>db.tryExecute</code>, which gives a <code>Result</code>; other failures stop the page with a <code>500</code> and a line in the error log.</li>
+<li><strong>Numbers.</strong> PHP's <code>/</code> of two integers can give a fraction, Dovy's gives an integer; write <code>f64(a) / b</code> where a fraction is meant.</li>
+</ul>
+<h2 id="settings">Settings</h2>
+<p>The database, mail and limits go in the site's <code>site.toml</code>, which is never served:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[site]
+debug = true                       # errors on the page while you test; false in production
+
+[database]
+url = "mysql://shop@localhost:3306/shop"
+password_env = "SHOP_DB_PASSWORD"  # or password = "..."
+
+[mail]
+host = "ssl0.ovh.net"
+security = "tls"
+username = "contact@example.com"
+password = "..."
+from = "contact@example.com"
+
+[allow]
+write = ["data", "uploads"]        # folders pages may write</code></pre></div>
+<h2 id="put-it-online">Put it online</h2>
+<p>On hosting that runs CGI programs, such as OVH's, upload <code>dovy-serve</code> into <code>cgi-bin/</code> with the rewrite rules of the <a href="../tutorials/16-scripting-and-web-pages.html#putting-a-site-online">tutorial</a>; they send <code>.php</code> addresses to <code>dovy-serve</code> as well, so the PHP pages stop running the moment the <code>.htaccess</code> is in place, and each address runs its Dovy page. Convert and test everything before uploading the <code>.htaccess</code>. Behind nginx or Apache with FastCGI, <code>dovy serve site --fastcgi 127.0.0.1:9000</code> takes the place of PHP-FPM. <a href="26-scripting-and-hosting.html">Scripting and shared hosting</a> has the rest: the page API, the sandbox, logs and limits.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="26-scripting-and-hosting.html"><small>Previous</small>Scripting and shared hosting</a><a class="next" href="28-services.html"><small>Next</small></a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#convert-the-site">Convert the site</a></li>
+<li><a href="#what-needs-you">What needs you</a></li>
+<li><a href="#settings">Settings</a></li>
+<li><a href="#put-it-online">Put it online</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

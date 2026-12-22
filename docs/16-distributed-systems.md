@@ -827,7 +827,27 @@ let partial = hidden.matmulLocal(w2)?                 // a partial sum on each d
 let out = partial.allReduce()?
 ```
 
-Layers that do not fit one device can run as a pipeline instead: `mesh.pipeline([w1, w2, w3])` keeps one layer on each of the first devices, and `forward(x, micro = 4)` cuts the batch into micro-batches that flow from device to device, so every device works at once on a different micro-batch. `train(x, target, micro = 4, rate = 0.01)` runs one training step the same way: each micro-batch's gradient flows back from the last device to the first while the next ones still go forward, and each device updates only its own layer. Training interleaves one forward and one backward pass, so a device keeps at most as many micro-batches as there are devices from it to the last one (`pipe.peaks()` shows it), however finely the batch is cut. `train(x, target, optimizer = Optimizer.adam())` (or `Optimizer.sgd(momentum = 0.9)`) keeps each layer's optimizer state on its own device. Half-precision tensors shard the same way: `t.shard(mesh)` on a `Tensor<f16>` or `Tensor<bf16>` keeps each shard in that type, and `gather16()` or `gatherBf16()` brings it back; `Tensor<Int>` shards stay exact, with `gatherInt()` and `sumInt()`. For a chain of products, `let plan = mesh.plan()` records the operations first (`plan.matmul(plan.input(x), plan.input(w))`, `plan.relu(...)`), then `plan.run(y)` picks how every intermediate result is sharded and how every product runs so the fewest elements cross machines; `plan.explain(y)` shows the choice and `plan.cost(y)` the elements it moves. The planned values take the usual operators, so `let y = (plan.input(x) @ plan.input(w1)).relu() @ plan.input(w2)` then `y.run()` reads like ordinary tensor code. No plan needs to be made at all: `x @ w` between two sharded tensors starts one, so `((x @ w1).relu() @ w2).run()` plans the whole expression wherever it is written, and results of two such expressions combine into one plan (`((x @ w1) + (x @ w2)).run()`). `x + y` between two sharded tensors still runs at once. Or let the compiler do it: mark a function `@AutoShard`, give it `ShardedTensor` parameters and a `Result<ShardedTensor, MeshError>` result, and write its body as plain tensor code, such as `= (x @ w1).relu() @ w2` (other parameters, such as a rate, can be used beside the tensors, and so can tensors made in the body, sharded or plain); the compiler turns the body into a plan and runs it with the best shardings. `pipe.checkpoint()` gathers the layers and that state, and `otherMesh.resume(checkpoint)` carries on training from it, on other machines if need be. With `mesh.layered(layers, replicas = 2)` the pipeline is copied twice over the devices: each copy trains on half the rows, and the copies of each layer add up their gradients directly between machines before they update. Stages can also be convolutions (`Layer.conv(weight, bias, stride = 1, padding = 1)`) or self-attention (`Layer.attention(query, key, value, output, heads = 2)`); each device keeps only the inputs of its micro-batches and recomputes the rest during the backward pass. `mesh.layered([Layer(w1, b1, Activation.Tanh), Layer(w2, b2, Activation.Identity)])` gives each layer a bias and an activation, and `train(x, classes, loss = Loss.CrossEntropy)` trains a classifier on the softmax of the last layer; `Loss.MeanAbsolute`, `Loss.Huber` and `Loss.BinaryCrossEntropy` are there too.
+Layers that do not fit one device can run as a **pipeline**: `mesh.pipeline([w1, w2, w3])` keeps one layer on each device, and micro-batches flow from device to device so every device works at once.
+
+```kotlin dovy
+let pipe = mesh.pipeline([w1, w2, w3])
+let y = pipe.forward(x, micro = 4)                        // the batch cut into 4 micro-batches
+pipe.train(x, target, micro = 4, optimizer = Optimizer.adam())
+```
+
+- **Training** interleaves forward and backward passes, so memory stays bounded however finely the batch is cut (`pipe.peaks()` shows it). Each device keeps its own layer's optimizer state.
+- **Layers**: `Layer(w, b, Activation.Tanh)`, convolutions (`Layer.conv`) and self-attention (`Layer.attention`); losses include `Loss.CrossEntropy`, `Loss.MeanAbsolute`, `Loss.Huber` and `Loss.BinaryCrossEntropy`.
+- **Replicas**: `mesh.layered(layers, replicas = 2)` copies the pipeline; each copy trains on part of the rows and the copies add up their gradients directly.
+- **Checkpoints**: `pipe.checkpoint()` saves the layers and their state; `otherMesh.resume(checkpoint)` carries on, on other machines if need be.
+- **Types**: half-precision (`Tensor<f16>`, `Tensor<bf16>`) and `Tensor<Int>` shard the same way.
+
+For a chain of products, Dovy can **plan the sharding** for you so the fewest elements cross machines. Write ordinary tensor code between sharded tensors, and the expression is planned when it runs:
+
+```kotlin dovy
+let y = ((x @ w1).relu() @ w2).run()     // planned as a whole
+```
+
+`mesh.plan()` builds a plan explicitly, `plan.explain(y)` shows the choices and `plan.cost(y)` the data moved. Or mark a function `@AutoShard`, take `ShardedTensor` parameters, and write its body as plain tensor code: the compiler plans it.
 
 When two operands are split differently, the operation moves data between the nodes itself: `a.add(b)` reshards `b` to match `a`, `resharded(axis)` moves a tensor to another axis, and `matmulSharded` on two sharded tensors gathers the right side where it is needed. The collectives `allGather`, `reduceScatter`, `allReduce` and `broadcast` go node to node, and `@Differentiable` functions get gradients through all of them ([AI and numbers](13-ai-and-numbers.md)).
 

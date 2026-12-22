@@ -310,6 +310,24 @@ fn unescape(text: &str) -> String {
     out
 }
 
+/// The name a Go import path is bound to, as Go names the package by
+/// convention: its last element, without a major version (`/v2`, `.v3`)
+/// and without a `go-` prefix or `-go` suffix: `uuid` for
+/// `github.com/google/uuid`, `yaml` for `gopkg.in/yaml.v3`, `sqlite3`
+/// for `github.com/mattn/go-sqlite3` (chapter 15.11).
+pub fn go_name(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let mut last = parts.last().copied().unwrap_or(path);
+    let major = |s: &str| s.len() > 1 && s.starts_with('v') && s[1..].bytes().all(|b| b.is_ascii_digit());
+    if major(last) && parts.len() > 1 {
+        last = parts[parts.len() - 2];
+    }
+    let last = last.split('.').next().unwrap_or(last);
+    let last = last.strip_prefix("go-").unwrap_or(last);
+    let last = last.strip_suffix("-go").unwrap_or(last);
+    last.to_string()
+}
+
 /// `import c "sqlite3.h" as sqlite`: an import from another language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignImport {
@@ -353,6 +371,13 @@ impl ForeignImport {
     pub fn bind(&self) -> String {
         if let Some(a) = &self.alias {
             return a.clone();
+        }
+        if self.lang == "go" {
+            return go_name(&self.target);
+        }
+        if self.lang == "rust" {
+            // `geo` for `"textkit::geo"`, `textkit` for `"textkit"`.
+            return self.target.rsplit("::").next().unwrap_or(&self.target).to_string();
         }
         let file = self.target.rsplit(['/', '\\']).next().unwrap_or(&self.target);
         file.split('.').next().unwrap_or(file).to_string()

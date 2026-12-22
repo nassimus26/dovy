@@ -34,6 +34,71 @@ pub(crate) enum Act {
     Wrap { call: String, lambda: SyntaxNode },
     /// `registry.add(entry)`.
     Register { registry: String, entry: SyntaxNode },
+    /// `apply(target: TypeDecl) { ... }` that reads the type through
+    /// reflection and reports what it finds (13.9): the block.
+    Check { block: SyntaxNode },
+}
+
+/// The methods a wrapping annotation written on a type applies to (13.6):
+/// the `pub` ones, or all with `members = Members.All`, narrowed by
+/// `only` and `except`, names or `*` patterns.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Choice {
+    pub only: Option<Vec<String>>,
+    pub except: Vec<String>,
+    pub all: bool,
+}
+
+/// Whether `name` matches `pattern`, where `*` stands for any text.
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let mut rest = name;
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            match rest.strip_prefix(part) {
+                Some(r) => rest = r,
+                None => return false,
+            }
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            match rest.find(part) {
+                Some(at) => rest = &rest[at + part.len()..],
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+/// The methods of `adt` the type-level use `u` of a wrapping annotation
+/// wraps, in the order declared.
+fn chosen_methods(cx: &Cx, adt: crate::AdtId, u: &crate::AnnotationUse) -> Vec<FuncId> {
+    let choice = cx.type_wraps.get(&(adt, u.ann)).cloned().unwrap_or_default();
+    let mut found: Vec<FuncId> = cx.members[adt.0 as usize]
+        .iter()
+        .filter_map(|(name, m)| match m {
+            crate::collect::Member::Method(f) => Some((name, *f)),
+            _ => None,
+        })
+        .filter(|(name, f)| {
+            !name.starts_with("__")
+                && matches!(cx.sources[f.0 as usize], Source::Fun { .. })
+                && matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { adt: a, .. } if a == adt)
+                && (choice.all
+                    || cx.member_vis[adt.0 as usize].get(*name).is_none_or(|v| *v == crate::collect::Vis::Pub))
+                && choice.only.as_ref().is_none_or(|only| only.iter().any(|p| matches_pattern(p, name)))
+                && !choice.except.iter().any(|p| matches_pattern(p, name))
+                && !cx.unwrapped.get(f).is_some_and(|list| list.contains(&u.ann))
+                && !cx.hir.annotations.iter().any(|o| o.owner == Annotated::Func(*f) && o.ann == u.ann)
+        })
+        .map(|(_, f)| f)
+        .collect();
+    found.sort_by_key(|f| f.0);
+    found
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +131,37 @@ struct Made {
 /// The hidden parameter giving a wrapped function its call's site: filled
 /// at each call like a `@CallSite` parameter, never written.
 pub(crate) const SITE_PARAM: &str = "__dovy_site";
+
+/// The parameters every component takes without declaring them (30.2),
+/// each with the prelude function giving its default.
+pub(crate) const VIEW_PARAMS: [(&str, &str); 3] =
+    [("modifier", "__noViewModifier"), ("key", "__noViewKey"), ("ref", "__noViewRef")];
+
+/// Whether a parameter is one of those a component takes without
+/// declaring it: its default is one of the prelude's `__noView...`.
+pub(crate) fn is_view_param(cx: &Cx, p: &crate::Param) -> bool {
+    p.default.is_some_and(|d| cx.hir.funcs[d.0 as usize].name.starts_with("__noView"))
+}
+
+fn view_param_text(name: &str) -> &'static str {
+    match name {
+        "modifier" => "(any ViewModifier)?",
+        "key" => "(any Hash)?",
+        _ => "(any ViewRef)?",
+    }
+}
+
+/// The type of a component's undeclared parameter, from the prelude.
+fn view_param_type(cx: &mut Cx, file: usize, name: &str) -> Option<crate::Ty> {
+    let tr = match name {
+        "modifier" => "ViewModifier",
+        "key" => "Hash",
+        _ => "ViewRef",
+    };
+    let Some(Item::Trait(id)) = cx.lookup(file, tr) else { return None };
+    let d = cx.hir.dyn_(crate::TraitRef { trait_: id, args: Vec::new() });
+    Some(cx.hir.nullable(d))
+}
 
 /// `comptime let name = Registry<E>()`.
 #[derive(Debug, Clone)]
@@ -113,6 +209,10 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
             params.push((pname, t.text().to_string()));
         }
     }
+    let target_type = child(&fun, PARAM_LIST)
+        .and_then(|l| l.children().find(|p| p.kind() == PARAM))
+        .and_then(|p| written_type(&p))
+        .map(|t| t.text().to_string());
     let calls: Vec<SyntaxNode> = fun.descendants().filter(|n| n.kind() == CALL_EXPR).collect();
     let wrap =
         calls.iter().find(|c| c.children().next().is_some_and(|f| f.text().to_string() == format!("{target}.wrap")));
@@ -134,6 +234,21 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
             return;
         };
         Act::Wrap { call, lambda }
+    } else if target_type.as_deref() == Some("TypeDecl") {
+        let block = fun
+            .children()
+            .find(|n| n.kind() == BLOCK)
+            .or_else(|| child(&fun, FUN_BODY).and_then(|b| b.children().find(|n| n.kind() == BLOCK)));
+        let Some(block) = block else {
+            cx.error(
+                file,
+                fun.text_range(),
+                "`apply` on a type has a block: `comptime fun apply(target: TypeDecl) { ... }`".to_string(),
+                None,
+            );
+            return;
+        };
+        Act::Check { block }
     } else {
         let add = calls.iter().find_map(|c| {
             let callee = c.children().next()?;
@@ -436,6 +551,23 @@ pub(crate) fn generate(cx: &mut Cx) {
     let uses: Vec<crate::AnnotationUse> = cx.hir.annotations.clone();
     // Wraps: the uses on each function, in the order written.
     let mut wrapped: Vec<(FuncId, Vec<(usize, crate::AnnotationUse)>)> = Vec::new();
+    // A type's wraps come first, outside the method's own, in the order
+    // written (13.6).
+    for u in &uses {
+        let Annotated::Adt(adt) = u.owner else { continue };
+        if !cx.type_wraps.contains_key(&(adt, u.ann)) {
+            continue;
+        }
+        let Some(k) = cx.applies.iter().position(|a| a.ann == u.ann && matches!(a.act, Act::Wrap { .. })) else {
+            continue;
+        };
+        for f in chosen_methods(cx, adt, u) {
+            match wrapped.iter_mut().find(|(g, _)| *g == f) {
+                Some((_, list)) => list.push((k, u.clone())),
+                None => wrapped.push((f, vec![(k, u.clone())])),
+            }
+        }
+    }
     for u in &uses {
         let Annotated::Func(f) = u.owner else { continue };
         let Some(k) = cx.applies.iter().position(|a| a.ann == u.ann && matches!(a.act, Act::Wrap { .. })) else {
@@ -446,12 +578,128 @@ pub(crate) fn generate(cx: &mut Cx) {
             None => wrapped.push((f, vec![(k, u.clone())])),
         }
     }
+    for (f, list) in &wrapped {
+        let shown = list.iter().map(|(_, u)| (u.span, matches!(u.owner, Annotated::Adt(_)))).collect();
+        cx.hir.wrappers.push((*f, shown));
+    }
     for (f, list) in wrapped {
         wrap_function(cx, f, &list);
+    }
+    // Checks: each use on a type, in the order written.
+    for u in &uses {
+        let Annotated::Adt(adt) = u.owner else { continue };
+        let Some(k) = cx.applies.iter().position(|a| a.ann == u.ann && matches!(a.act, Act::Check { .. })) else {
+            continue;
+        };
+        let a = cx.applies[k].clone();
+        if let Act::Check { block } = &a.act {
+            crate::quote::generate(cx, a.file, block, &a.target, &a.params, adt, u);
+        }
+        check_type(cx, k, adt, u);
     }
     for r in cx.registries.clone() {
         registry(cx, &r, &uses);
     }
+}
+
+/// The function made from a check's block, once: generic over the type
+/// it checks, named as `apply`'s parameter, so `target.fields` is
+/// reflection on it (13.5), and expanded for each type it is used on.
+fn make_check(cx: &mut Cx, k: usize) -> Option<FuncId> {
+    if let Some(m) = &cx.applies[k].made {
+        return Some(m.template);
+    }
+    let a = cx.applies[k].clone();
+    let Act::Check { block } = &a.act else { return None };
+    let at = block.text_range();
+    let n = a.ann.0;
+    let tokens: Vec<_> = block.children_with_tokens().filter_map(|e| e.into_token()).collect();
+    let start = tokens.iter().find(|t| t.kind() == L_BRACE).map_or(at.start(), |t| t.text_range().end());
+    let end = tokens.iter().rev().find(|t| t.kind() == R_BRACE).map_or(at.end(), |t| t.text_range().start());
+    let whole = block.text().to_string();
+    let rest = &whole[usize::from(start - at.start())..usize::from(end - at.start())];
+    let rest = &without_generation(block, &a.target, usize::from(start), rest);
+    let params: Vec<String> = a.params.iter().map(|(p, t)| format!("{p}: {t}")).collect();
+    let header = format!("fun __dovy_check{n}<{}>({}): Unit {{", a.target, params.join(", "));
+    let label = format!("@{}", ann_name(cx, a.ann));
+    let template = placed_fun(cx, a.file, at, &label, &header, usize::from(start), rest)?;
+    cx.reflect.reflective.insert(template);
+    cx.check_templates.insert(template);
+    cx.applies[k].made = Some(Made { template, states: Vec::new(), shows: false, sites: false });
+    Some(template)
+}
+
+/// The text `rest` of a check's block, which starts at `start`, with the
+/// statements that generate code blanked out: `target.addMethod(...)` and
+/// the like, which `quote` runs before the bodies are checked, and the
+/// `let` names only they use. The positions of the rest are kept.
+fn without_generation(block: &SyntaxNode, target: &str, start: usize, rest: &str) -> String {
+    let mut out: Vec<u8> = rest.as_bytes().to_vec();
+    let blank = |out: &mut Vec<u8>, r: TextRange| {
+        for i in usize::from(r.start())..usize::from(r.end()) {
+            if let Some(b) = i.checked_sub(start).and_then(|j| out.get_mut(j))
+                && *b != b'\n'
+            {
+                *b = b' ';
+            }
+        }
+    };
+    let stmts: Vec<SyntaxNode> = block.children().collect();
+    for s in &stmts {
+        let call = if s.kind() == CALL_EXPR { Some(s.clone()) } else { child(s, CALL_EXPR) };
+        let generates = call.and_then(|c| c.children().next()).is_some_and(|callee| {
+            let text = callee.text().to_string();
+            ["addMethod", "addStaticMethod", "addNestedType"].iter().any(|m| text == format!("{target}.{m}"))
+        });
+        if generates {
+            blank(&mut out, s.text_range());
+        }
+    }
+    for s in stmts.iter().rev().filter(|s| s.kind() == LOCAL_DECL) {
+        let Some(name) = s.children().find(|n| n.kind() == BIND_PAT).and_then(|p| name_of(&p)).map(|(n, _)| n) else {
+            continue;
+        };
+        let after = usize::from(s.text_range().end()).saturating_sub(start).min(out.len());
+        let tail = String::from_utf8_lossy(&out[after..]).to_string();
+        let used = tail.match_indices(&name).any(|(i, _)| {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            !tail[..i].chars().next_back().is_some_and(word) && !tail[i + name.len()..].chars().next().is_some_and(word)
+        });
+        if !used {
+            blank(&mut out, s.text_range());
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| rest.to_string())
+}
+
+/// A check on the type `adt`: a function of the type's file, which the
+/// program never calls, asks for the check's expansion for the type, so
+/// what the check reports is reported when the program is checked.
+fn check_type(cx: &mut Cx, k: usize, adt: crate::AdtId, u: &crate::AnnotationUse) {
+    let at = (u.span.file, u.span.range);
+    if !cx.hir.adts[adt.0 as usize].generics.is_empty() {
+        cx.not_yet(at.0, at.1, "an annotation that checks a generic type");
+        return;
+    }
+    if cx.nested_in.contains_key(&adt) || cx.trait_nested_in.contains_key(&adt) {
+        cx.not_yet(at.0, at.1, "an annotation that checks a nested type");
+        return;
+    }
+    let Some(template) = make_check(cx, k) else { return };
+    let Source::Ctor { file, .. } = cx.sources[cx.hir.adts[adt.0 as usize].ctor.0 as usize].clone() else {
+        cx.not_yet(at.0, at.1, "an annotation that checks this kind of type");
+        return;
+    };
+    let n = cx.applies[k].ann.0;
+    let names: Vec<String> = cx.applies[k].params.iter().map(|(p, _)| p.clone()).collect();
+    cx.check_args.insert((template, adt), names.into_iter().zip(u.args.iter().copied()).collect());
+    let name = bind(cx, file, format!("__dovy_check{n}"), template);
+    let args = args_text(cx, file, &u.args);
+    let args = args.strip_prefix(", ").unwrap_or(&args);
+    let tname = cx.hir.adts[adt.0 as usize].name.clone();
+    let text = format!("fun __dovy_checked{n}_{}() {{\n    {name}<{tname}>({args})\n}}\n", adt.0);
+    let label = format!("@{}", ann_name(cx, cx.applies[k].ann));
+    generated_fun(cx, file, u.span.range, &label, &text);
 }
 
 fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)]) {
@@ -470,7 +718,19 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     // The body as written, under a name of its own.
     let mut orig = def.clone();
     orig.name = format!("{}$body", def.name);
-    let mut next = cx.add_func(orig, Source::Fun { file: uf, node: s.node.clone() }, state);
+    // A component's `expose { }` block: its body is checked with the block
+    // opened into it and the handle made at its end (30.2).
+    let mut body_node = s.node.clone();
+    let view = cx.view_types.contains_key(&(cx.pkgs.pkg_of(uf), s.name.clone()));
+    if let Some(e) = crate::collect::exposed_of(&s.node).filter(|_| view && s.method.is_none())
+        && let Some(text) = crate::collect::exposed_body(&s.node, &s.name, &e)
+    {
+        let parse = dovy_syntax::parse(&text);
+        if let Some(node) = parse.tree().decls().find(|d| d.kind() == FUN_DECL) {
+            body_node = node;
+        }
+    }
+    let mut next = cx.add_func(orig, Source::Fun { file: uf, node: body_node }, state);
     let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();
     let header: Vec<String> = s.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
     let (atext, args) = match s.params.len() {
@@ -493,6 +753,32 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     // The outermost annotation reading `call.site`: the function takes
     // its call's site as a hidden last parameter.
     let sited = made[0].sites;
+    // A component takes `modifier`, `key` and `ref` without declaring
+    // them (30.2): optional parameters before the site, handed to the
+    // wrap through `__withView`.
+    let mut extras: Vec<(&str, bool)> = Vec::new();
+    if view && s.method.is_none() {
+        for (name, fallback) in VIEW_PARAMS {
+            let declared = s.params.iter().any(|(n, _)| n == name);
+            let ty = view_param_type(cx, uf, name);
+            let default = match cx.lookup(uf, fallback) {
+                Some(Item::Func(d)) => Some(d),
+                _ => None,
+            };
+            let (Some(ty), Some(default)) = (ty, default) else { break };
+            if !declared {
+                cx.hir.funcs[f.0 as usize].params.push(crate::Param {
+                    name: name.to_string(),
+                    ty,
+                    default: Some(default),
+                    inout: false,
+                    lazy: false,
+                    variadic: false,
+                });
+            }
+            extras.push((name, !declared));
+        }
+    }
     if sited {
         cx.hir.funcs[f.0 as usize].params.push(crate::Param {
             name: SITE_PARAM.to_string(),
@@ -550,11 +836,20 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             String::new()
         };
         let site = if level == 0 && sited { format!(", site = {SITE_PARAM}") } else { String::new() };
-        let call = format!(
+        let mut call = format!(
             "{template}({target}, WrappedCall({args}{shown}{site}) {{ {inner}({}) }}{states}{annargs})",
             names.join(", ")
         );
         let mut header = header.clone();
+        if level == 0 && extras.len() == VIEW_PARAMS.len() {
+            let given: Vec<&str> = extras.iter().map(|(n, added)| if *added { *n } else { "null" }).collect();
+            call = format!("__withView<{}>({}) {{ {call} }}", s.ret, given.join(", "));
+            for (name, added) in &extras {
+                if *added {
+                    header.push(format!("{name}: {}", view_param_text(name)));
+                }
+            }
+        }
         if level == 0 && sited {
             header.push(format!("{SITE_PARAM}: Int"));
         }

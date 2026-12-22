@@ -1,0 +1,11 @@
+fun bench(n: Int): Int {
+    var m: Map<Int, Int> = [:]
+    for i in 0..<n {
+        m[i] = i * 3
+    }
+    var s = 0
+    for i in 0..<n {
+        s += m[i] ?? 0
+    }
+    return s
+}

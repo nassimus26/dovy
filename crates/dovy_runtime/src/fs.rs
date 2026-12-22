@@ -55,6 +55,14 @@ const ALLOCATE: i64 = 22;
 const STAT: i64 = 23;
 /// The allocator's use (`memory.stats()`), computed on the fiber.
 const MEMORY: i64 = 24;
+/// `runtime.stats()`: every counter of the runtime as `name value` lines
+/// (chapter 20.10).
+const RUNTIME_STATS: i64 = 80;
+/// What the program has cost so far, for `perf.measure` (19.14): the
+/// counts of `counters::costs`, each written in 20 digits so that reading
+/// them costs the same allocations every time; with `a` = "collect", after
+/// a run of the cycle collector.
+const COSTS: i64 = 81;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -82,6 +90,10 @@ const SHUTDOWN_ASKED: i64 = 54;
 /// Nothing waits: the result is "1", or "0" when another open file holds
 /// the lock.
 const LOCK: i64 = 55;
+/// 63 bits from the system's secure random source, in decimal:
+/// the seed of a generator made without one (`math.Random()`). Programs
+/// that do not import `crypto` get it without AWS-LC.
+const ENTROPY: i64 = 56;
 /// A symbolic link at `a` to the path in `b` after its first byte, which is
 /// `d` when the link leads to a directory (Windows needs to be told).
 const SYMLINK: i64 = 32;
@@ -256,6 +268,10 @@ fn target_triple() -> &'static str {
         "x86_64-unknown-linux-gnu"
     } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
         "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "android")) {
+        "aarch64-linux-android"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "android")) {
+        "x86_64-linux-android"
     } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
         "x86_64-apple-darwin"
     } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
@@ -301,6 +317,38 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     };
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
+    } else if op == RUNTIME_STATS {
+        job.push(b"build.version ");
+        job.push(env!("CARGO_PKG_VERSION").as_bytes());
+        job.push(b"\nbuild.target ");
+        job.push(target_triple().as_bytes());
+        job.push(b"\n");
+        let mut first = true;
+        crate::counters::snapshot(&mut |label: &[u8], v: i64| {
+            if label != b" " {
+                if !first {
+                    job.push(b"\n");
+                }
+                job.push(label);
+            }
+            first = false;
+            job.push(b" ");
+            job.push_int(v);
+        });
+    } else if op == COSTS {
+        let counts = crate::counters::costs(a == b"collect");
+        for (i, v) in counts.iter().enumerate() {
+            if i > 0 {
+                job.push(b" ");
+            }
+            let mut digits = [b'0'; 20];
+            let mut v = *v;
+            for d in digits.iter_mut().rev() {
+                *d = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+            job.push(&digits);
+        }
     } else if op == MEMORY {
         let (taken, stack) = fiber::memory_of_current();
         job.push(b"fiber ");
@@ -343,6 +391,16 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op == LOCK {
         // One call that never waits: on this fiber.
         imp::lock(&mut job);
+    } else if op == ENTROPY {
+        let mut bytes = [0u8; 8];
+        let word = if sys::random_bytes(&mut bytes) {
+            u64::from_le_bytes(bytes)
+        } else {
+            // No secure source: the clock and where this call's frame sits.
+            let here = 0u8;
+            sys::now() ^ (&here as *const u8 as u64).rotate_left(29)
+        };
+        job.push_int((word >> 1) as i64);
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);
         job.push(if advised { b"1" } else { b"0" });
@@ -352,8 +410,13 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op >= crate::net::FIRST && !crate::net::blocks(op) {
         // Sockets wait in the scheduler, on this fiber.
         crate::net::run(&mut job);
+    } else if matches!(op, WRITE_FD | WRITE_AT) && !job.direct && job.b_len <= INLINE_WRITE_BYTES && write_inline(&mut job) {
+        // A small write into the page cache: run on this fiber.
     } else {
         fiber::offload(run, (&raw mut job).cast());
+    }
+    if job.status == 0 {
+        count_io(op, job.len, job.b_len);
     }
     // SAFETY: `out` holds `len` bytes when not null.
     let bytes: &[u8] = if job.out.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(job.out, job.len) } };
@@ -378,6 +441,18 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     fiber::set_fs_status(job.status);
 }
 
+/// Count the bytes an operation read or wrote (chapter 20.10).
+fn count_io(op: i64, read: usize, written: usize) {
+    use crate::counters::{C, add};
+    match op {
+        READ | READ_FD | READ_AT | crate::net::READ_OP | crate::net::RECEIVE_FROM_OP => add(C::BytesRead, read as u64),
+        WRITE | APPEND | WRITE_FD | WRITE_AT | crate::net::WRITE_OP | crate::net::SEND_TO_OP => {
+            add(C::BytesWritten, written as u64)
+        }
+        _ => {}
+    }
+}
+
 /// Advise transparent huge pages for the whole 2 MiB pages inside the
 /// elements of the list block at the address in `text`: Linux only, where
 /// `madvise(MADV_HUGEPAGE)` asks the kernel to back them with huge pages
@@ -398,7 +473,7 @@ fn huge_pages(text: &[u8]) -> bool {
     if to <= from {
         return false;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         unsafe extern "C" {
             fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
@@ -407,10 +482,24 @@ fn huge_pages(text: &[u8]) -> bool {
         // caller holds; advice changes no contents.
         unsafe { madvise(from as *mut u8, to - from, 14) == 0 }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         false
     }
+}
+
+/// The largest buffered file write run on the calling carrier rather than
+/// on an I/O thread (see `write_inline`).
+const INLINE_WRITE_BYTES: usize = 1 << 20;
+
+#[cfg(unix)]
+fn write_inline(job: &mut Job) -> bool {
+    imp::write_inline(job)
+}
+
+#[cfg(not(unix))]
+fn write_inline(_: &mut Job) -> bool {
+    false
 }
 
 /// The status of the fiber's last `dovy_rt_fs`.
@@ -482,15 +571,17 @@ mod imp {
         fn closedir(dir: *mut c_void) -> c_int;
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "stat$INODE64")]
         fn stat(path: *const c_char, buf: *mut u8) -> c_int;
+        fn fstat(fd: c_int, buf: *mut u8) -> c_int;
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "lstat$INODE64")]
         fn lstat(path: *const c_char, buf: *mut u8) -> c_int;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+        #[cfg_attr(target_os = "freebsd", link_name = "__error")]
+        #[cfg_attr(target_os = "android", link_name = "__errno")]
         fn errno_location() -> *mut c_int;
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     mod flags {
         pub const CREAT: i32 = 0o100;
         pub const TRUNC: i32 = 0o1000;
@@ -506,7 +597,7 @@ mod imp {
         /// Where a `dirent`'s name starts.
         pub const NAME: usize = 19;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     mod flags {
         pub const CREAT: i32 = 0x200;
         pub const TRUNC: i32 = 0x400;
@@ -536,14 +627,14 @@ mod imp {
     /// then nanoseconds), or `None` where the layout is not known here.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96, 48));
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "x86_64"))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48, 88));
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "aarch64"))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48, 88));
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
-        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+        all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))
     )))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = None;
 
@@ -1012,6 +1103,26 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// Run the buffered write `job` (`WRITE_FD` or `WRITE_AT`) on the
+    /// calling carrier if its descriptor is a regular file: the system
+    /// copies it into the page cache and returns, in about the time an I/O
+    /// thread takes to be woken, and the fiber then needs no switch away
+    /// and back. Pipes, sockets and terminals may wait for a reader, so
+    /// they still go to an I/O thread. False when the write was not run.
+    pub fn write_inline(job: &mut Job) -> bool {
+        let Some((_, _, _, mode, mode_n, _, _)) = STAT_LAYOUT else { return false };
+        let [fd, _] = numbers::<2>(job.a);
+        let Ok(fd) = c_int::try_from(fd) else { return false };
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is larger than any `struct stat` of STAT_LAYOUT.
+        if unsafe { fstat(fd, buf.as_mut_ptr()) } != 0 || field(&buf, mode, mode_n) & 0o170000 != 0o100000 {
+            return false;
+        }
+        // SAFETY: `fd` is a descriptor the package opened.
+        unsafe { on_fd(job) };
+        true
     }
 
     /// The operations on an open file.

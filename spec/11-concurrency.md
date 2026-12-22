@@ -12,7 +12,17 @@ Every task runs on a fiber: a lightweight thread scheduled by the runtime over a
 - Blocking operations (I/O, `sleep`, waiting for a lock, a channel or a task) park the fiber and free the OS thread for another.
 - **There is no function colouring.** Any function may block. Ordinary calls never need `await`, and there are no `async fun` declarations.
 
-**Status (2026-12-15).** On Linux and macOS a fiber's stack is 8 MB of addresses, the depth the first thread has, of which only the pages the fiber touches take memory: a page of stack and a page of the system's tables, about 8 KB for a fiber that waits. Stacks are cut from mappings of 64 stacks each and have no guard page (the first 16,384 keep one, as a second defence); each function tests the bytes left under its frame as it starts ([9.6](09-errors.md)), so the system's limit on mappings (65,530 on Linux, which was about 32,000 fibers) no longer bounds the fibers alive at once: a million fibers asleep at the same time take 4.3 GB on the shared test machine. A fiber takes its stack when a carrier first runs it and gives it back as it ends, so a task that waits to start or to be awaited holds none, and tasks that run to their end one after another use the same stack (starting a fiber and awaiting it costs about 0.6 µs, against the 200 ns of [27.2](27-performance.md)). The stacks given back are kept as they are for the next fibers; those that none took for a second, beyond 256, give their memory back to the system, and their addresses are used again. A fiber woken by the fiber that frees a lock or changes the object it waits on runs before the fibers already queued on its carrier, within the waker's time slice, and a fiber that finds an object's lock held looks again a moment before it queues for it: a million tasks that each send one item on a bounded channel run in about a second on one carrier (in eight before), and in about a second and a half on four. The fibers queued for an object's lock or on a condition of it, and the ready fibers of a carrier, each have a short lock of their own: a carrier of the pool that frees an object's lock, waits on a condition or waits for a lock takes the scheduler's lock only when it has no other fiber to run or a sleeping carrier to wake, where it took it for every one of them before. A task starts, ends and is joined without the scheduler's lock too. Of the fibers waiting at one such `waitUntil`, no more than there are carriers are on their way to check the condition at once: when the channel is full and each `receive` wakes a sender that finds it full again, the senders woken do not pile up on the receiver's carrier, and the runs of five seconds that a third of the runs were are gone (1.2 to 2 s). Sleeping fibers and armed timeouts wait in a heap per carrier, the earliest first, so a scheduling pass looks at the one that is due and not at all of them: starting a million fibers that sleep and waking them takes 10 s on the shared test machine (it took 100 s with lists). Fibers that wait *on one object* at the same `waitUntil` are woken one at a time when its condition reads only the object ([11.8](#waiting-for-a-condition)), as those of a channel do: an item sent to a channel with 100,000 receivers waiting wakes one of them, and a program in which 50,000 fibers wait on one channel and are then served runs in a second (it did not finish in minutes when each item woke them all). On Windows a fiber's stack is still a mapping of 256 KB with a guard page.
+**Status (2026-12-15).** Fibers are cheap on Linux and macOS.
+
+- A fiber's stack is 8 MB of addresses, but only touched pages take memory: about 8 KB for a fiber that waits. A million sleeping fibers take 4.3 GB.
+- Stacks have no guard page. Each function checks the room left as it starts ([9.6](09-errors.md)), so the system's limit on mappings no longer caps the number of fibers.
+- A fiber takes a stack only while it runs, and stacks are reused. Starting and awaiting a fiber costs about 0.6 µs.
+- A woken fiber runs right after its waker, so a million tasks each sending one item on a bounded channel take about a second.
+- Locks, conditions and run queues each have a short lock of their own, so carriers rarely take the scheduler's lock.
+- Timers wait in a heap per carrier. A million sleeping fibers start and wake in 10 s.
+- Fibers waiting on one object at the same `waitUntil` are woken one at a time ([11.8](#waiting-for-a-condition)), so 100,000 receivers on a channel cost one wake-up per item.
+
+On Windows a fiber's stack is still a mapping of 256 KB with a guard page.
 
 ```kotlin dovy
 fun handle(req: Request): Response {
@@ -38,7 +48,9 @@ A function's type never says whether it suspends: there is one kind of function.
 ### How fibers are scheduled
 
 - **Carriers.** One OS thread per core runs fibers; each has its own run queue. A fiber that becomes ready goes back to the queue of the carrier it last ran on, and a new fiber to its creator's.
-- **Work stealing.** An idle carrier takes half of the queue of a busy one. A fiber moves with its objects, which stay confined to it, so their counts stay non-atomic: the hand-over between carriers is the synchronization.
+- **Work stealing.** An idle carrier takes half of the queue of a busy one. A fiber moves with its objects, which stay confined to it, so their counts stay non-atomic: the hand-over between carriers is the synchronization. A fiber woken by another (a channel send, a join) is a hand-off its carrier runs within microseconds, so it may be taken only once it has waited 200 µs. A new task has no such wait: an idle carrier is woken and takes it at once, so tasks started together run together.
+- **Bursts of tasks.** For 1 ms after a task starts, idle carriers keep looking for work instead of sleeping. Numeric code shares out each step (a matrix product split by rows) in tasks started again and again, microseconds apart, and a carrier that slept between two steps would take longer to wake than the step's work. A carrier spins this way only while it pays: while most of the time of its burst spins ends with a new task to run. A server that starts a task for every request is in a burst all the time, and its carriers stop spinning through bursts once their spins mostly end with nothing, or with a fiber that a short spin finds as well; they try again now and then. Outside bursts, at most half as many carriers spin as run fibers. A program that starts no tasks never spins this way.
+- **Parallel loops.** The runtime function `dovy_rt_parallel(body, arg, count)` runs `body(arg, i)` once for every `i` below `count`, on the calling fiber and on the carriers that have nothing to run, and returns when every index has run. `body` is a top-level function passed as a `@Convention(C)` pointer ([15.2](15-interop.md)) and `arg` what it reads its work from. No fiber is made: an idle carrier takes an index while it spins, as the fiber it was parking, on its stack for C calls, and neither yields nor parks meanwhile, so `body` must not wait (no `await`, no lock that may be held, no I/O) and must write only what no other index writes; a failure in it ends the program, as in any function C calls. Starting a loop begins a burst, so carriers keep looking for the next loop's indices, and wakes the carriers that sleep. One loop is shared at a time: a loop started while another runs, inside `body`, on a thread outside the pool or with one carrier runs on its own fiber, in order. It is for kernels of numeric code (`tensor` shares its products and element-wise operations with it), where the work of one part is tens of microseconds and a task per part would cost as much to start as to run: four parts of 13 µs each take 18 µs with it and 31 µs as tasks. Tested by `run/parallel_loop`. Status: implemented.
 - **Preemption, guaranteed.** Every loop back-edge and every function entry is a preemption point: one load and one branch, folded into the stack-limit check at function entry. Straight-line code between two of them is bounded by the size of the function, so every fiber reaches a preemption point within a bounded time, whatever it computes. A counted loop (`for i in a..<b`, `for x in list`) may make its check once every 1,024 turns instead of at each: its turns are bounded the same way, so the bound holds, and a loop of plain arithmetic stays free to become vector instructions ([27.5](27-performance.md)) in a program that runs fibers as in one that does not. A fiber that has run for its time slice, 10 ms by default, yields at the next one, and a CPU-bound fiber can never keep the other fibers of its carrier waiting. Foreign code is the one exception, handled by a replacement carrier ([11.11](#1111-blocking-the-thread)).
 - **No starvation.** Every carrier takes work from the shared queue of timers and I/O completions at least once every 61 scheduling decisions, even when its own queue never empties, and an idle carrier sleeps until a timer or an I/O event is due rather than spinning.
 - **Blocking system calls.** Network I/O uses `io_uring`, `kqueue` or IOCP and parks only the fiber. File I/O goes through `io_uring` on Linux where the kernel supports it, and parks only the fiber. A call that the system cannot do asynchronously, such as reading the console, or a file on other systems, runs on a pool of I/O threads while the fiber parks. A foreign call that runs long gets a replacement carrier started for it ([11.11](#1111-blocking-the-thread)).
@@ -267,7 +279,7 @@ urls.parMap { url ->
 ```
 
 - A `shared class` may be used from any number of fibers.
-- Its fields must be of shareable types.
+- Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given. `Store<Int>` may be read from any fiber, while `Store<Node>` of a plain `Node` hands that `Node` to every fiber, so it can be used in the fiber that made it but not kept in a `lazy let`, captured by a task or sent on a channel (`errors/shared_generic.dovy`). The prelude's own shared classes, such as `ContextKey`, keep a plain value to the fiber that gave it and hold any type.
 - Immutable fields are read without locking.
 - A method or property that reads or writes a `var` field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.
 - A `shared class` with no `var` fields needs no lock at all and is the cheapest way to share read-only data.
@@ -325,7 +337,15 @@ An unknown call is an error under an object lock, with the same message as a cal
 
 **`@NoSuspend`.** The inference of the first proof also answers for any function: marked `@NoSuspend`, a function must not park, through any call it may make (trait implementations and lambdas included, unknown calls counting as parking, as above), and the error names the path, `` `pump` is `@NoSuspend`, but may park: pump → flush → `sleep` ``. It is for code that must keep its carrier: a loop that holds a spin lock or a thread-local resource, an audio or input callback, a hot path that must not be descheduled. `dovy check --effects NAME` prints what the functions called `NAME` may do and through which call: whether each parks, the lock it holds, and the other classes' locks it may take ([18.1](18-tooling.md#181-the-dovy-command)) (`errors/no_suspend.dovy`). `@NoAlloc` and `@NoFail` make the same claim for allocation and failure (below).
 
-**`@NoAlloc` and `@NoFail`.** Marked `@NoAlloc`, a function must not allocate on Dovy's heap, through any call it may make; marked `@NoFail`, it must not fail. Both are proved on the lowered program, where what a function does is explicit and what the compiler proved away is gone: an allocation is a new string, a new instance, closure or block, a list's room growing or a new task; a failure is `fail`, a `require` or `assert`, a checked operation that can fail (an integer overflow, a division by zero or by `-1`, a shift of the width or more, a lossy conversion, an index the compiler did not prove in range) or a failure raised again by a call it makes. The step of a loop's counter after its test (`i < n`, then `i + 1`) cannot overflow and does not count, nor a division by a constant other than 0 and -1, nor wrapping arithmetic (`wrappingAdd`). A call through a function value or a method table may do anything and counts for both; a C function counts for neither, and giving up a reference allocates nothing. The error names the path and where the effect happens, `` `mix` is `@NoFail`, but may fail: mix → scale → an integer overflow (main.dovy:12) ``, once for each function however many instances a generic one has (`errors/no_alloc_fail.dovy`). Interrupt handlers and hard real-time loops ([23.8](23-targets-and-execution.md)) are the first users.
+**`@NoAlloc` and `@NoFail`.** Marked `@NoAlloc`, a function must not allocate on Dovy's heap, through any call it may make. Marked `@NoFail`, it must not fail. Both are proved on the lowered program, after the compiler's own proofs.
+
+- An allocation is a new string, instance, closure or block, a list growing, or a new task.
+- A failure is `fail`, `require`, `assert`, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.
+- A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.
+- A call through a function value counts for both. A C function counts for neither.
+- The error names the path: `` `mix` is `@NoFail`, but may fail: mix → scale → an integer overflow (main.dovy:12) ``.
+
+Interrupt handlers and hard real-time loops ([23.8](23-targets-and-execution.md)) are the first users.
 
 **What remains dynamic.** The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit `Lock` objects taken in conflicting orders across `any` boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a `deadlock` failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.
 
@@ -354,6 +374,7 @@ for job in jobs {              // ends when the channel is closed and empty
 | `receive()` | `T?`; parks while empty; null once closed and empty |
 | `trySend(x)` / `tryReceive()` | Never park |
 | `close()` | No more sends; pending items can still be received |
+| `capacity` | How many items it holds before `send` parks; 0 for a rendezvous |
 
 `Channel<T>(capacity = 0)` is a rendezvous: each `send` waits for a `receive`.
 
@@ -496,7 +517,44 @@ log("request ${requestId.get() ?? "none"}")
 
 A context value is visible to the code inside `with` and to every task started there. It replaces thread-local variables, and is how deadlines, request identifiers and transactions travel without being passed through every call.
 
-**Status:** `ContextKey<T>` is in the prelude with `with` and `get` (`run/scopes.dovy`). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside `with`, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The `log` package's `withFields` and the `trace` package's current span are context values. `timeout` sets a `Deadline` in the context, the earlier of its own and the outer one, which `Deadline.current()` reads and remote tasks take to their node ([29.4](29-distributed-execution.md#294-remote-tasks)); keys made with `cluster.travelling` go with them too. Not yet: transactions carried this way.
+A context value is Dovy's answer to Java's `ScopedValue` (JEP 506), the replacement for `ThreadLocal` designed for virtual threads, and it has the same three properties:
+
+- **Bound for a block, never set.** There is no `set` and no `remove`: a value exists from the start of `with` to its end, so it cannot leak into the next request a pooled fiber serves, as a forgotten `ThreadLocal.remove()` does. Code that needs a different value rebinds it for an inner block; the outer value comes back when the block ends.
+- **Inherited by the tasks started inside.** A task started in the block sees the values bound when it was started, for its whole life, without copying (Java's `InheritableThreadLocal` copies a map per thread). Structured tasks (11.3) cannot outlive the block, so a value is never read after its scope in ordinary code.
+- **Cheap to read.** `get` walks the fiber's frame chain only on the first read of a key in a frame; later reads hit a one-entry cache per key, so a value read in a hot loop costs a load and a compare.
+
+```kotlin dovy
+lazy let tenant = ContextKey<TenantId>()
+lazy let locale = ContextKey<Locale>(default = Locale.English)   // `get` never returns null
+
+with(tenant to t, locale to req.locale) {     // several keys bound at once
+    serve(req)
+}
+
+tenant.isBound()               // Bool
+tenant.require()               // the value, or fails naming the key: "tenant is not bound here"
+tenant.get() ?? fallback
+locale.get()                   // Locale: a key with a default is never empty
+
+with(locale to Locale.French) { render(page) }   // rebinding for an inner block
+```
+
+- **Values are shared, so they must be safe to share:** `T` is a value type or `shared` (11.1). A `ContextKey<MutableList<String>>` does not compile; a counter that tasks update together is an `Atomic` or a `shared class`, bound like any value.
+- **`@Requires(key)` on a function** states that it must run where the key is bound. The compiler checks every call: from a function with the same `@Requires`, inside `with(key to ...)`, or it reports the call. `@Requires(Principal.key)` is how a component says it only runs for a signed-in caller (24.12). Unchecked callers (function values, `any Trait`) are checked at run time instead.
+- **Unstructured escapes keep the value.** A task started with `detached` or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; `ContextKey.clearing { ... }` starts code with no values bound, for a job that must not inherit a request's identity.
+- **Across nodes.** Keys made with `cluster.travelling` go with remote tasks (29.4); others stay on their node and read as unbound there.
+- **Tests** bind values the same way, and `testContext(key to v) { ... }` is `with` under a name that reads well in a test.
+
+| Java | Dovy |
+|---|---|
+| `ThreadLocal<T>` with `set`/`get`/`remove` | `ContextKey<T>` with `with`/`get`; no `set`, so nothing to remove |
+| `InheritableThreadLocal<T>` | Inheritance is the default, without copies |
+| `ScopedValue.where(K, v).run(...)` | `K.with(v) { ... }` |
+| `ScopedValue.where(A, a).where(B, b).run(...)` | `with(A to a, B to b) { ... }` |
+| `isBound()`, `orElse(x)`, `get()` throwing | `isBound()`, `get() ?? x`, `require()` |
+| `StructuredTaskScope` inheritance | Every task started in the block (11.3) |
+
+**Status:** `ContextKey<T>` is in the prelude with `with` and `get` (`run/scopes.dovy`). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside `with`, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The `log` package's `withFields` and the `trace` package's current span are context values. `timeout` sets a `Deadline` in the context, the earlier of its own and the outer one, which `Deadline.current()` reads and remote tasks take to their node ([29.4](29-distributed-execution.md#294-remote-tasks)); keys made with `cluster.travelling` go with them too. Not yet (designed 21 December 2026, roadmap "Context values in full"): binding several keys at once, keys with a default, `isBound` and `require`, the check that `T` is shareable, `@Requires(key)`, the per-key read cache, `ContextKey.clearing`, `testContext`, and transactions carried this way.
 
 ## 11.10 Parallelism
 

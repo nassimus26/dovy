@@ -1,0 +1,22 @@
+16000 Hz, 2 channels, 300 frames, 0.0188 s
+sum 68225
+s24: 16000 2 300 worst 0
+u8: 16000 2 300 worst 255
+f32: 16000 2 300 worst 0
+flac 16: 16000 2 300 worst 0
+flac 24: 16000 2 300 worst 0
+wav 16 float=false: 300 worst 0
+wav 24 float=false: 300 worst 0
+wav 32 float=true: 300 worst 0
+flac 16: 300 worst 0 smaller true
+flac 24: 300 worst 0 smaller false
+left 300 mono 1 300 0.07014 = 0.07014
+tensor [2, 300] true
+Err(AudioError(detail=not a WAV or FLAC file))
+stft [33, 19] 462.37
+istft within 1e-5: true
+mel filters [33, 10] 27.9298
+mel [10, 10]
+44100: 4410 samples, within 1e-3: true
+8000: 800 samples, within 1e-3: true
+resampled 8000 2 150

@@ -72,6 +72,27 @@ pub class Screen(pub window: Window) : Expectable {
         window.dispatch(InputEvent.PointerUp(x, y))
     }
 
+    /// A secondary click at the middle of the first element `f` finds: the
+    /// context menu there opens (30.9).
+    pub fun contextClick(f: Finder) {
+        idle()
+        let h = self.find(f).first() ?? fail("`contextClick` found nothing")
+        let b = h.bounds
+        window.dispatch(InputEvent.ContextMenu(b.x + b.w / 2, b.y + b.h / 2))
+    }
+
+    /// Drags `dropped` in from another application and drops it at the
+    /// middle of the first element `f` finds (30.1).
+    pub fun dropOn(f: Finder, dropped: Dropped) {
+        idle()
+        let h = self.find(f).first() ?? fail("`dropOn` found nothing")
+        let b = h.bounds
+        let x = b.x + b.w / 2
+        let y = b.y + b.h / 2
+        window.dispatch(InputEvent.DragOver(x, y))
+        window.dispatch(InputEvent.Drop(x, y, dropped))
+    }
+
     /// Presses a key, as the keyboard does: the focused element's own
     /// keys, then commands, then default and cancel buttons.
     pub fun press(k: Key) {
@@ -116,6 +137,13 @@ pub class Screen(pub window: Window) : Expectable {
         idle()
     }
 
+    /// Gives the window device facts, its size included (30.4): a phone
+    /// under touch with a notch, a tablet with the keyboard up.
+    pub fun setDevice(d: Device) {
+        window.setDevice(d)
+        idle()
+    }
+
     /// How many times the component named `name` ran (30.2).
     pub fun reruns(name: String): Int = window.runs(name)
 
@@ -143,7 +171,7 @@ pub fun render(
     width: f32 = 800,
     height: f32 = 600,
     rtl: Bool = false,
-    content: () -> Unit,
+    @AmbientRoot content: () -> Unit,
 ): Screen {
     let w = Window("test", content)
     w.width = width
@@ -224,6 +252,28 @@ pub class QueryExpectation(internal var q: Query, internal var whole: Bool = fal
     pub fun toBeEnabled() {
         if not q.window.isEnabled(one()) {
             fail("expected ${near()} to be enabled")
+        }
+    }
+
+    /// A checkbox, switch or chip on, or a radio button, tab or place chosen.
+    pub fun toBeChecked() {
+        if not (checkedOf(one()) ?? fail("expected ${near()} to be checkable")) {
+            fail("expected ${near()} to be checked")
+        }
+    }
+
+    pub fun toBeUnchecked() {
+        if checkedOf(one()) ?? fail("expected ${near()} to be checkable") {
+            fail("expected ${near()} to be unchecked")
+        }
+    }
+
+    fun checkedOf(e: u32): Bool? {
+        let w = q.window
+        return match w.arena.kind[Int(e)] {
+            K_CHECK   -> w.checks.get(w.arena.props[Int(e)]).value.peek()
+            K_CONTROL -> w.controlChecked(e)
+            else      -> null
         }
     }
 

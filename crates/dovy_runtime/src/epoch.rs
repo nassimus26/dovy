@@ -179,6 +179,13 @@ pub extern "C" fn dovy_rt_epoch_enter() {
             return;
         }
     }
+    // With one thread nothing else can advance the epoch or release a
+    // block meanwhile, so the slot needs no fence; the first thread
+    // started clears `SOLO` from this thread, before it runs.
+    if crate::SOLO.load(Ordering::Relaxed) {
+        STATES[i].state.store(EPOCH.load(Ordering::Relaxed) << 1 | 1, Ordering::Relaxed);
+        return;
+    }
     loop {
         let e = EPOCH.load(Ordering::SeqCst);
         STATES[i].state.store(e << 1 | 1, Ordering::SeqCst);
@@ -196,7 +203,9 @@ pub extern "C" fn dovy_rt_epoch_leave() {
     unsafe {
         (*l).depth -= 1;
         if (*l).depth == 0 {
-            STATES[i].state.store(0, Ordering::SeqCst);
+            // Release is enough: what the operation read happens before
+            // `advance` sees the slot free, and so before any release.
+            STATES[i].state.store(0, Ordering::Release);
         }
     }
 }

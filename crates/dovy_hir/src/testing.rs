@@ -9,7 +9,8 @@
 //! checked with visibility relaxed (19.2), and each `test` block becomes a
 //! function `__test_K`, numbered in file order, that returns
 //! `Result<Unit>` so that its body may use `?` (19.4). The runner that
-//! `dovy test` generates calls them by those names.
+//! `dovy test` generates calls them by those names. `bench` blocks (19.11)
+//! are numbered and compiled the same way; `dovy bench` runs them.
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::ast::{self, AstNode};
@@ -35,6 +36,8 @@ pub struct TestDecl {
     pub tags: Vec<String>,
     /// `test "name" for row in rows { ... }`.
     pub table: bool,
+    /// A `bench` block (19.11), which only `dovy bench` runs.
+    pub bench: bool,
     /// Annotations that are not understood, with why.
     pub problems: Vec<(TextRange, String)>,
 }
@@ -55,11 +58,19 @@ pub fn test_fn_name(k: usize) -> String {
 pub fn tests_in(files: &[Parse]) -> Vec<TestDecl> {
     let mut out = Vec::new();
     for (file, parse) in files.iter().enumerate() {
-        for decl in parse.tree().decls().filter(|d| d.kind() == TEST_DECL) {
+        for decl in parse.tree().decls().filter(|d| matches!(d.kind(), TEST_DECL | BENCH_DECL)) {
             out.push(read(file, &decl));
         }
     }
     out
+}
+
+/// The `test` blocks of `files` that this build keeps: a test that
+/// `@When` leaves out (`@When(os = "windows")` on Linux) is not compiled,
+/// so the runner does not name it (12.7).
+pub fn tests_kept(files: &[Parse]) -> Vec<TestDecl> {
+    let (kept, _) = crate::when::without_excluded(files, &crate::when::Build::current(true));
+    tests_in(kept.as_deref().unwrap_or(files))
 }
 
 pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
@@ -71,7 +82,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         .unwrap_or_default();
     let start = decl
         .children_with_tokens()
-        .find(|e| e.kind() == TEST_KW)
+        .find(|e| matches!(e.kind(), TEST_KW | BENCH_KW))
         .map_or(decl.text_range().start(), |t| t.text_range().start());
     let end =
         decl.children().find(|n| n.kind() == STRING_LIT).map_or(decl.text_range().end(), |n| n.text_range().end());
@@ -84,6 +95,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         timeout_nanos: None,
         tags: Vec::new(),
         table: decl.children_with_tokens().any(|e| e.kind() == FOR_KW),
+        bench: decl.kind() == BENCH_DECL,
         problems: Vec::new(),
     };
     for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
@@ -99,6 +111,8 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             ("Ignore", []) => t.ignore = Some(String::new()),
             ("Ignore", [r]) if string(r).is_some() => t.ignore = string(r),
             ("Serial", []) => t.serial = true,
+            // Read before tests are, by the `@When` pass (12.7).
+            ("When", _) => {}
             ("Tag", tags) if !tags.is_empty() && tags.iter().all(|n| string(n).is_some()) => {
                 t.tags.extend(tags.iter().filter_map(string));
             }
@@ -113,7 +127,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             (other, _) => t.problems.push((
                 range,
                 format!(
-                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag` and `@Timeout`"
+                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag`, `@Timeout` and `@When`"
                 ),
             )),
         }

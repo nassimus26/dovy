@@ -9,7 +9,7 @@
 // the accuracy on the held-out set.
 
 import tensor.{Tensor, loadNpy}
-import ml.{Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam, crossEntropy}
+import ml.{Layer, Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam, crossEntropy, Parameter, fans, uniformInit}
 import os
 import time.{Instant}
 
@@ -18,6 +18,39 @@ fun labels(y: Tensor<f32>): List<Int> = y.toList().map { Int(it) }
 fun median(xs: List<f64>): f64 {
     let s = xs.sortedBy { it }
     return s[s.count / 2]
+}
+
+// Inference: the median time of a forward pass on one example (one row
+// of `x`), over 200 of them, and on all of `x` at once, over 20 runs.
+fun inference(model: any Layer, x: Tensor<f32>): (f64, f64) {
+    var one: List<f64> = []
+    for i in 0..<200 {
+        let row = x.slice(0, i % x.shape[0], i % x.shape[0] + 1)
+        let started = Instant.now()
+        _ = model.forward(row)
+        one.add(started.elapsed().toSeconds() * 1000.0)
+    }
+    var all: List<f64> = []
+    for _ in 0..<20 {
+        let started = Instant.now()
+        _ = model.forward(x)
+        all.add(started.elapsed().toSeconds() * 1000.0)
+    }
+    return (median(one), median(all))
+}
+
+// PyTorch's default initialization, so both programs start alike: each
+// weight, then its bias, uniform in +-1/sqrt(fan in) of the weight.
+fun torchDefaults(params: List<Parameter>) {
+    var fan = 1
+    for i in 0..<params.count {
+        let p = params[i]
+        if p.value.rank >= 2 {
+            fan = fans(p.value.shape).0
+        }
+        let bound = 1.0 / f64(fan).sqrt()
+        uniformInit(p, -bound, bound, seed = i + 1)
+    }
 }
 
 fun main(): Result<Unit> {
@@ -34,6 +67,7 @@ fun main(): Result<Unit> {
         Conv2d(8, 16, 3, padding = 1, seed = 2), ReLU(), MaxPool2d(2),
         Flatten(), Linear(16 * 7 * 7, 10, seed = 3),
     ])
+    torchDefaults(model.parameters())
     let optimizer = Adam(model.parameters(), rate = f32(0.001))
     var times: List<f64> = []
     var loss = f32(0)
@@ -46,7 +80,7 @@ fun main(): Result<Unit> {
         let started = Instant.now()
         let xb = x.slice(0, from, from + batch)
         let l = crossEntropy(model.forward(xb), labels(y.slice(0, from, from + batch)))
-        model.backward(l.grad)
+        model.backwardParameters(l.grad)
         optimizer.step()
         times.add(started.elapsed().toSeconds() * 1000.0)
         loss = l.value
@@ -59,6 +93,10 @@ fun main(): Result<Unit> {
             right += 1
         }
     }
+    let (single, batched) = inference(model, tx)
+    print("infer_one_ms ${single}")
+    print("infer_batch_ms ${batched}")
+    print("infer_batch_items ${tx.shape[0]}")
     print("first_step_ms ${times[0]}")
     print("step_ms ${median(times.drop(1))}")
     print("items_per_step ${batch}")

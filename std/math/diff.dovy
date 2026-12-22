@@ -31,6 +31,10 @@ pub fun cos(x: f64): f64 = cosOf(x)
 
 pub fun sqrt(x: f64): f64 = x.sqrt()
 
+pub fun erf(x: f64): f64 = x.erf()
+
+pub fun abs(x: f64): f64 = x.abs()
+
 // Rewritten by the compiler where their argument names a
 // `@Differentiable` function; reached only with anything else.
 pub fun grad<F>(f: F): F = fail("`grad` takes the name of a @Differentiable function")

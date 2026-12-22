@@ -1,0 +1,23 @@
+[site]
+name = "dovy-pages-demo"
+
+[limits]
+time = "1s"
+memory = "32mb"
+concurrency = 8
+body = "64kb"
+
+[log]
+access = "logs/access.log"
+error = "logs/error.log"
+max_size = "2mb"
+keep = 3
+
+# Runs visitors' scripts at play/run with nothing granted (see play/).
+[playground]
+path = "play/run"
+time = "300ms"
+memory = "8mb"
+output = "64kb"
+runs_per_minute = 30
+site_runs_per_minute = 600

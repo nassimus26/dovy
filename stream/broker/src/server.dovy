@@ -17,9 +17,11 @@
 
 import dovydb.{Database}
 import net.{TcpListener, TcpStream}
+import net.tls.{TlsStream, TlsServerConfig}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import encoding.binary
+import crypto
 import sync.{Atomic, sub}
 
 // How the broker runs.
@@ -75,6 +77,19 @@ pub value StreamOptions(
     // Listen for clients on `host:port`. Without, the broker serves only
     // requests handed to it in the process (simulated clusters use that).
     pub listen: Bool = true,
+    // Clients connect with TLS 1.3 on `host:port` (Kafka's SSL and
+    // SASL_SSL listeners) when set.
+    pub tls: TlsServerConfig? = null,
+    // Clients authenticate with SASL before any other request (Kafka's
+    // SASL_PLAINTEXT, or SASL_SSL with `tls`), with one of `saslMechanisms`.
+    pub sasl: Bool = false,
+    pub saslMechanisms: List<String> = saslMechanisms(),
+    // Principals that may do everything, whatever the ACLs (Kafka's
+    // `super.users`), as `User:NAME`.
+    pub superUsers: List<String> = [],
+    // Whether a resource no ACL names is open to everyone (Kafka's
+    // `allow.everyone.if.no.acl.found`).
+    pub allowIfNoAcl: Bool = true,
 )
 
 // Where the cluster's state is, once the node has joined it.
@@ -111,6 +126,7 @@ internal shared class Broker(
     internal dynamic: DynamicConfigs = DynamicConfigs(),
     // The bytes of Raft log entries the node's partitions hold.
     internal raftLogBytes: Atomic<Int> = Atomic(0),
+    internal metrics: BrokerMetrics = BrokerMetrics(),
 ) {
     internal fun link(): Replication? = links.get()
 
@@ -243,6 +259,76 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
 
     // Whether this node coordinates the consumer groups.
     pub get coordinates: Bool = broker.coordinates()
+
+    // The node's metrics in the Prometheus text format (see metrics.dovy).
+    pub fun metricsText(): String = brokerMetricsText(broker)
+
+    // Hand every Raft group this node leads (the metadata's, partitions')
+    // to another of its live voters, as Kafka's controlled shutdown moves
+    // leadership off a broker before it stops: clients then find the new
+    // leaders at once instead of waiting for an election. Waits until the
+    // node leads nothing or `timeout` passes; the groups still led.
+    pub fun drain(timeout: Duration = 30s): Int {
+        let link = broker.link() ?? return 0
+        let deadline = monotonicMs() + timeout.nanos / 1000000
+        while true {
+            var led = List<(Int, List<Int>)>()
+            if link.leads(META_GROUP) {
+                led.add((META_GROUP, link.nodeIds()))
+            }
+            for t in broker.topics.list() {
+                for p in t.partitions {
+                    if link.leads(p.group) {
+                        led.add((p.group, p.replicaList()))
+                    }
+                }
+            }
+            if led.isEmpty or monotonicMs() > deadline {
+                return led.count
+            }
+            for (group, voters) in led {
+                let others = voters.filter({ n -> n != link.id and not link.isGone(n) })
+                if not others.isEmpty {
+                    link.service.transferLeader(group, others[group % others.count])
+                }
+            }
+            sleep(300ms)
+        }
+        return 0
+    }
+
+    // Give `user` SCRAM-SHA-256 and SCRAM-SHA-512 credentials for
+    // `password`, unless it has some already (`replace` replaces them),
+    // as `kafka-storage.sh format --add-scram` does for a first admin. In
+    // a cluster the change goes through the metadata group; it is retried
+    // until the group has a leader or `timeout` passes.
+    pub fun addScramUser(user: String, password: String, replace: Bool = false, timeout: Duration = 30s): Result<Bool, StreamError> {
+        let deadline = monotonicMs() + timeout.nanos / 1000000
+        while true {
+            if not replace and not broker.scram.ofUser(user).isEmpty {
+                return Ok(false)
+            }
+            var made = List<ScramCredential>()
+            for mechanism in [SCRAM_SHA_256, SCRAM_SHA_512] {
+                let salt = crypto.random(32)
+                let length = if mechanism == SCRAM_SHA_512 { 64 } else { 32 }
+                let salted = match crypto.pbkdf2(password.bytes(), salt, SCRAM_DEFAULT_ITERATIONS, length, hashOf(mechanism)) {
+                    Ok(s) -> s
+                    Err(e) -> return Err(StreamError("could not derive the SCRAM key: ${e.message}"))
+                }
+                made.add(ScramCredential(user, mechanism, SCRAM_DEFAULT_ITERATIONS, salt, salted))
+            }
+            let code = updateScram(broker, made, [])
+            if code == ERR_NONE {
+                return Ok(true)
+            }
+            if monotonicMs() > deadline {
+                return Err(StreamError("could not store the SCRAM credentials of $user: error $code"))
+            }
+            sleep(500ms)
+        }
+        return Ok(false)
+    }
 
     // Answer one request handed over in the process, as if it had come on
     // a connection: its API, version and body; null when it has no answer.
@@ -523,42 +609,78 @@ internal fun applyRetention(b: Broker) {
     }
 }
 
-// The bytes of one connection, read a request at a time.
-internal class Conn(internal tcp: TcpStream) {
-    var buffer: Bytes = Bytes.empty()
+// The bytes of one connection, read a request at a time, over TLS when
+// `tls` is set.
+//
+// What arrived is kept in one buffer read from `at` on: appending a read
+// to it is amortized, where joining `Bytes` copied all that was waiting at
+// each read of a large request.
+internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
+    var buffer = ByteBuffer()
     var at = 0
+
+    fun readSome(): Bytes? {
+        let t = tls
+        if t != null {
+            return t.read(65536).ok()
+        }
+        return tcp.read(65536).ok()
+    }
 
     fun fill(count: Int): Bool {
         while buffer.count - at < count {
-            let got = match tcp.read(65536) {
-                Ok(b) -> b
-                Err(_) -> return false
-            }
+            let got = readSome() ?? return false
             if got.count == 0 {
                 return false
             }
-            if at > 0 {
-                buffer = buffer.drop(at)
+            if at == buffer.count {
+                buffer.clear()
+                at = 0
+            } else if at >= 65536 and at * 2 >= buffer.count {
+                let rest = waiting()
+                buffer = ByteBuffer(capacity = rest.count + got.count)
+                buffer.addBytes(rest)
                 at = 0
             }
-            buffer = buffer.add(got)
+            buffer.addBytes(got)
         }
         return true
     }
 
+    // The bytes not yet taken. Views of the buffer live only in the
+    // functions that read it, so that appending to it afterwards does not
+    // copy it.
+    fun waiting(): Bytes = buffer.toBytes().slice(at)
+
+    fun sizeAt(): Int = buffer.toBytes().readI32(at, true)
+
+    fun bytesAt(from: Int, until: Int): Bytes = buffer.toBytes().slice(from, until)
+
     // The next request, without its size; null when the client has gone
     // or sent more than `max` bytes.
-    internal fun request(max: Int): Bytes? {
+    internal fun request(max: Int, least: Int = 8): Bytes? {
         if not fill(4) {
             return null
         }
-        let size = buffer.readI32(at, true)
-        if size < 8 or size > max or not fill(4 + size) {
+        let size = sizeAt()
+        if size < least or size > max or not fill(4 + size) {
             return null
         }
-        let body = buffer.slice(at + 4, at + 4 + size)
+        let body = bytesAt(at + 4, at + 4 + size)
         at += 4 + size
         return body
+    }
+
+    // A bare frame: its size and the bytes (SASL after a v0 handshake).
+    internal fun sendRaw(body: Bytes): Bool {
+        let w = Writer()
+        w.int32(body.count)
+        w.raw(body)
+        let t = tls
+        if t != null {
+            return t.write(w.toBytes()).ok() != null
+        }
+        return tcp.write(w.toBytes()).ok() != null
     }
 
     internal fun send(correlation: Int, flexibleHeader: Bool, body: Bytes): Bool {
@@ -569,19 +691,49 @@ internal class Conn(internal tcp: TcpStream) {
             w.noTags()
         }
         w.raw(body)
+        let t = tls
+        if t != null {
+            return t.write(w.toBytes()).ok() != null
+        }
         return tcp.write(w.toBytes()).ok() != null
     }
 }
 
 // The header of a request.
 // `peer` is the client's address, as ACLs name hosts.
-internal value Header(internal api: Int, internal version: Int, internal correlation: Int, internal clientId: String, internal flexible: Bool, internal peer: String = "")
+// `principal` is who the connection authenticated as.
+internal value Header(internal api: Int, internal version: Int, internal correlation: Int, internal clientId: String, internal flexible: Bool, internal peer: String = "", internal principal: String = PRINCIPAL)
 
 internal fun serveClient(b: Broker, tcp: TcpStream) {
-    let conn = Conn(tcp)
+    var tls: TlsStream? = null
+    let config = b.options.tls
+    if config != null {
+        tls = TlsStream.accept(tcp, config).ok() ?? return
+    }
+    let conn = Conn(tcp, tls)
     let peer = (tcp.peerAddress().ok()?.host) ?? "unknown"
+    let session = SaslSession()
+    b.metrics.connected()
+    serveRequests(b, conn, peer, session)
+    b.metrics.disconnected()
+}
+
+internal fun serveRequests(b: Broker, conn: Conn, peer: String, session: SaslSession) {
     while true {
+        if session.raw {
+            let token = conn.request(65536, least = 0) ?? return
+            let answer = saslRawStep(b, session, token)
+            if answer == null {
+                b.metrics.authFailed()
+                return
+            }
+            if not conn.sendRaw(answer) {
+                return
+            }
+            continue
+        }
         let req = conn.request(b.options.maxRequestBytes) ?? return
+        let started = __monotonicNanos()
         let r = Reader(req)
         let api = r.int16()
         let version = r.int16()
@@ -603,8 +755,24 @@ internal fun serveClient(b: Broker, tcp: TcpStream) {
         if flexible {
             r.taggedFields()
         }
-        let h = Header(api, version, correlation, clientId, flexible, peer)
+        let h = Header(api, version, correlation, clientId, flexible, peer, session.principal ?? PRINCIPAL)
+        if api == API_SASL_HANDSHAKE or api == API_SASL_AUTHENTICATE {
+            let body = if api == API_SASL_HANDSHAKE { saslHandshake(b, h, r, session) } else { saslAuthenticate(b, h, r, session) }
+            b.metrics.request(api, req.count, body.count, __monotonicNanos() - started)
+            if session.failed {
+                b.metrics.authFailed()
+            }
+            if r.bad or not conn.send(correlation, flexible, body) or session.failed {
+                return
+            }
+            continue
+        }
+        if b.options.sasl and not session.authenticated and api != API_API_VERSIONS {
+            // Kafka closes a connection that skips authentication.
+            return
+        }
         let answer = handle(b, h, r, peer)
+        b.metrics.request(api, req.count, (answer?.count) ?? 0, __monotonicNanos() - started)
         if r.bad {
             return
         }
@@ -893,15 +1061,19 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
     let acks = req.acks
     let now = __clockWallNanos() / 1000000
     var answers = List<(String, List<Produced>)>()
+    var proposals: List<Task<Result<Bytes, String>>> = []
+    var waiting = List<PendingAppend>()
+    // A transactional produce needs WRITE on its transactional id too.
+    let txnAllowed = transactionalId == null or permits(b, h, RES_TRANSACTIONAL_ID, transactionalId, OP_WRITE)
     for td in req.topicData {
         let name = td.name
         let topic = b.topics.get(name)
-        let writable = permits(b, h, RES_TOPIC, name, OP_WRITE)
+        let writable = txnAllowed and permits(b, h, RES_TOPIC, name, OP_WRITE)
         var parts = List<Produced>()
         for pd in td.partitionData {
             let index = pd.index
             if not writable {
-                parts.add(Produced(index, ERR_TOPIC_AUTHORIZATION_FAILED, -1, -1))
+                parts.add(Produced(index, if txnAllowed { ERR_TOPIC_AUTHORIZATION_FAILED } else { ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED }, -1, -1))
                 continue
             }
             let records = pd.records ?? Bytes.empty()
@@ -956,25 +1128,31 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
                 }
             }
             let link = b.link()
-            var done = List<Appended>()
             if link == null {
-                done = part.append(batches, now, b.options.syncWrites)
+                parts.add(produced(index, part.append(batches, now, b.options.syncWrites), part, appendTime, now))
             } else {
-                let cmd = PartCommand.Append(batches.map { it.1 }, now)
-                done = match link.proposeHere(part.group, binary.encode(cmd), 10s) {
-                    Ok(answer) -> decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
-                    Err(_) -> [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
-                }
+                // In a cluster each partition's append is proposed to its
+                // own Raft group and waits for a majority: started here
+                // and awaited below, so a request's partitions are
+                // replicated at once rather than one after another.
+                let data = binary.encode(PartCommand.Append(batches.map { it.1 }, now))
+                let group = part.group
+                proposals.add(async { link.proposeHere(group, data, 10s) })
+                waiting.add(PendingAppend(answers.count, parts.count, part, appendTime))
+                parts.add(Produced(index, ERR_NONE, -1, -1))
             }
-            var error = ERR_NONE
-            for a in done {
-                if a.error != ERR_NONE and error == ERR_NONE {
-                    error = a.error
-                }
-            }
-            parts.add(Produced(index, error, if error == ERR_NONE { done[0].baseOffset } else { -1 }, part.logStart, appendTime = if appendTime { now } else { -1 }))
         }
         answers.add((name, parts))
+    }
+    for k in 0..<proposals.count {
+        let w = waiting[k]
+        let done = match await proposals[k] {
+            Ok(answer) -> decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
+            Err(_) -> [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
+        }
+        var (name, parts) = answers[w.topic]
+        parts[w.slot] = produced(parts[w.slot].index, done, w.part, w.appendTime, now)
+        answers[w.topic] = (name, parts)
     }
     if acks == 0 {
         return null
@@ -994,6 +1172,21 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
         })
     }))
     return w.toBytes()
+}
+
+// A partition's append proposed to its Raft group, awaited before the
+// produce answers: where its answer goes.
+internal value PendingAppend(internal topic: Int, internal slot: Int, internal part: Partition, internal appendTime: Bool)
+
+// A partition's answer to a produce, from what its appends gave.
+internal fun produced(index: Int, done: List<Appended>, part: Partition, appendTime: Bool, now: Int): Produced {
+    var error = ERR_NONE
+    for a in done {
+        if a.error != ERR_NONE and error == ERR_NONE {
+            error = a.error
+        }
+    }
+    return Produced(index, error, if error == ERR_NONE { done[0].baseOffset } else { -1 }, part.logStart, appendTime = if appendTime { now } else { -1 })
 }
 
 // The first record at or after `timestamp` in a partition's local log,
@@ -1217,7 +1410,12 @@ internal fun deleteRecords(b: Broker, h: Header, r: Reader): Bytes {
     for dt in req.topics {
         let topic = b.topics.get(dt.name)
         var parts = List<DeleteRecordsResponseDeleteRecordsPartitionResult>()
+        let allowed = permits(b, h, RES_TOPIC, dt.name, OP_DELETE)
         for dp in dt.partitions {
+            if not allowed {
+                parts.add(DeleteRecordsResponseDeleteRecordsPartitionResult(dp.partitionIndex, -1, ERR_TOPIC_AUTHORIZATION_FAILED))
+                continue
+            }
             parts.add(deleteRecordsIn(b, topic?.partitions?.getOrNull(dp.partitionIndex), dp.partitionIndex, dp.offset, now))
         }
         topics.add(DeleteRecordsResponseDeleteRecordsTopicResult(dt.name, parts))
@@ -1277,11 +1475,20 @@ internal fun findCoordinator(b: Broker, h: Header, r: Reader): Bytes {
     let node = found?.node ?? -1
     let host = found?.host ?? ""
     let port = found?.port ?? -1
+    // A group needs DESCRIBE on it, a transactional id DESCRIBE on it.
+    let resource = if req.keyType == 1 { RES_TRANSACTIONAL_ID } else { RES_GROUP }
+    let denied = if req.keyType == 1 { ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED } else { ERR_GROUP_AUTHORIZATION_FAILED }
     let w = Writer()
     if v >= 4 {
         writeFindCoordinatorResponse(w, v, FindCoordinatorResponse(coordinators = keys.map {
-            FindCoordinatorResponseCoordinator(key = it, nodeId = node, host = host, port = port, errorCode = error, errorMessage = message)
+            if error == ERR_NONE and not permits(b, h, resource, it, OP_DESCRIBE) {
+                FindCoordinatorResponseCoordinator(key = it, nodeId = -1, host = "", port = -1, errorCode = denied, errorMessage = null)
+            } else {
+                FindCoordinatorResponseCoordinator(key = it, nodeId = node, host = host, port = port, errorCode = error, errorMessage = message)
+            }
         }))
+    } else if error == ERR_NONE and not permits(b, h, resource, req.key, OP_DESCRIBE) {
+        writeFindCoordinatorResponse(w, v, FindCoordinatorResponse(errorCode = denied, errorMessage = null, nodeId = -1, host = "", port = -1))
     } else {
         writeFindCoordinatorResponse(w, v, FindCoordinatorResponse(errorCode = error, errorMessage = message, nodeId = node, host = host, port = port))
     }
@@ -1297,7 +1504,9 @@ internal fun joinGroup(b: Broker, h: Header, r: Reader, peer: String): Bytes {
     let rebalanceMs = if v >= 1 { req.rebalanceTimeoutMs } else { sessionMs }
     let protocols = req.protocols.map { (it.name, it.metadata) }
     var answer = JoinAnswer(ERR_INVALID_GROUP_ID)
-    if not b.coordinates() {
+    if not permits(b, h, RES_GROUP, group, OP_READ) {
+        answer = JoinAnswer(ERR_GROUP_AUTHORIZATION_FAILED)
+    } else if not b.coordinates() {
         answer = JoinAnswer(ERR_NOT_COORDINATOR)
     } else if not group.isEmpty and not r.bad {
         if sessionMs < 1000 or sessionMs > 1800000 {
@@ -1330,8 +1539,9 @@ internal fun syncGroup(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     let req = readSyncGroupRequest(r, v)
     let assignments = req.assignments.map { (it.memberId, it.assignment) }
-    var answer = SyncAnswer(if b.coordinates() { ERR_UNKNOWN_MEMBER_ID } else { ERR_NOT_COORDINATOR })
-    let g = if b.coordinates() { b.groups.find(req.groupId) } else { null }
+    let allowed = permits(b, h, RES_GROUP, req.groupId, OP_READ)
+    var answer = SyncAnswer(if not allowed { ERR_GROUP_AUTHORIZATION_FAILED } else if b.coordinates() { ERR_UNKNOWN_MEMBER_ID } else { ERR_NOT_COORDINATOR })
+    let g = if allowed and b.coordinates() { b.groups.find(req.groupId) } else { null }
     var protocolType: String? = null
     var protocol: String? = null
     if g != null {
@@ -1356,7 +1566,7 @@ internal fun syncGroup(b: Broker, h: Header, r: Reader): Bytes {
 internal fun heartbeat(b: Broker, h: Header, r: Reader): Bytes {
     let req = readHeartbeatRequest(r, h.version)
     let g = b.groups.find(req.groupId)
-    let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.heartbeat(req.memberId, req.generationId, monotonicMs()) }
+    let error = if not permits(b, h, RES_GROUP, req.groupId, OP_READ) { ERR_GROUP_AUTHORIZATION_FAILED } else if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.heartbeat(req.memberId, req.generationId, monotonicMs()) }
     let w = Writer()
     writeHeartbeatResponse(w, h.version, HeartbeatResponse(errorCode = error))
     return w.toBytes()
@@ -1367,10 +1577,11 @@ internal fun leaveGroup(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     let req = readLeaveGroupRequest(r, v)
     let ids = if v >= 3 { req.members.map { (it.memberId, it.groupInstanceId) } } else { [(req.memberId, null)] }
-    let g = b.groups.find(req.groupId)
+    let allowed = permits(b, h, RES_GROUP, req.groupId, OP_READ)
+    let g = if allowed { b.groups.find(req.groupId) } else { null }
     var members = List<LeaveGroupResponseMemberResponse>()
     for (id, instance) in ids {
-        let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.leave(id, monotonicMs(), instance) }
+        let error = if not allowed { ERR_GROUP_AUTHORIZATION_FAILED } else if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.leave(id, monotonicMs(), instance) }
         members.add(LeaveGroupResponseMemberResponse(memberId = id, groupInstanceId = instance, errorCode = error))
     }
     if g != null and b.coordinates() {
@@ -1394,6 +1605,8 @@ internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     var error = ERR_NONE
     if group.isEmpty {
         error = ERR_INVALID_GROUP_ID
+    } else if not permits(b, h, RES_GROUP, group, OP_READ) {
+        error = ERR_GROUP_AUTHORIZATION_FAILED
     } else if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
     } else {
@@ -1408,11 +1621,14 @@ internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     var codes: Map<String, Int> = Map()
     for t in req.topics {
         let topic = b.topics.get(t.name)
+        let readable = permits(b, h, RES_TOPIC, t.name, OP_READ)
         for p in t.partitions {
             let index = p.partitionIndex
             let key = "${t.name}/$index"
             if error != ERR_NONE {
                 codes[key] = error
+            } else if not readable {
+                codes[key] = ERR_TOPIC_AUTHORIZATION_FAILED
             } else if topic == null or index < 0 or index >= topic.partitions.count {
                 codes[key] = ERR_UNKNOWN_TOPIC_OR_PARTITION
             } else {
@@ -1460,11 +1676,15 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
         var groups = List<OffsetFetchResponseOffsetFetchResponseGroup>()
         for g in req.groups {
             let asked = g.topics?.map { (it.name, it.partitionIndexes) }
+            if not permits(b, h, RES_GROUP, g.groupId, OP_DESCRIBE) {
+                groups.add(OffsetFetchResponseOffsetFetchResponseGroup(groupId = g.groupId, errorCode = ERR_GROUP_AUTHORIZATION_FAILED))
+                continue
+            }
             if not b.coordinates() {
                 groups.add(OffsetFetchResponseOffsetFetchResponseGroup(groupId = g.groupId, errorCode = ERR_NOT_COORDINATOR))
                 continue
             }
-            let topics = fetchedOffsets(b, g.groupId, asked).map { t ->
+            let topics = fetchedOffsets(b, h, g.groupId, asked).map { t ->
                 OffsetFetchResponseOffsetFetchResponseTopics(name = t.0, partitions = t.1.map { p ->
                     OffsetFetchResponseOffsetFetchResponsePartitions(partitionIndex = p.partition, committedOffset = p.offset, committedLeaderEpoch = p.leaderEpoch, metadata = p.metadata)
                 })
@@ -1474,12 +1694,16 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
         writeOffsetFetchResponse(w, v, OffsetFetchResponse(groups = groups))
         return w.toBytes()
     }
+    if not permits(b, h, RES_GROUP, req.groupId, OP_DESCRIBE) {
+        writeOffsetFetchResponse(w, v, OffsetFetchResponse(errorCode = ERR_GROUP_AUTHORIZATION_FAILED))
+        return w.toBytes()
+    }
     if not b.coordinates() {
         writeOffsetFetchResponse(w, v, OffsetFetchResponse(errorCode = ERR_NOT_COORDINATOR))
         return w.toBytes()
     }
     let asked = req.topics?.map { (it.name, it.partitionIndexes) }
-    let topics = fetchedOffsets(b, req.groupId, asked).map { t ->
+    let topics = fetchedOffsets(b, h, req.groupId, asked).map { t ->
         OffsetFetchResponseOffsetFetchResponseTopic(name = t.0, partitions = t.1.map { p ->
             OffsetFetchResponseOffsetFetchResponsePartition(partitionIndex = p.partition, committedOffset = p.offset, committedLeaderEpoch = p.leaderEpoch, metadata = p.metadata)
         })
@@ -1489,10 +1713,11 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
 }
 
 // A group's committed offsets for the partitions asked for (all it has
-// when `asked` is null), per topic.
+// when `asked` is null), per topic; topics the caller may not describe
+// are left out.
 internal value FetchedOffset(partition: Int, offset: Int, metadata: String?, leaderEpoch: Int)
 
-internal fun fetchedOffsets(b: Broker, group: String, asked: List<(String, List<Int>)>?): List<(String, List<FetchedOffset>)> {
+internal fun fetchedOffsets(b: Broker, h: Header, group: String, asked: List<(String, List<Int>)>?): List<(String, List<FetchedOffset>)> {
     var wanted = List<(String, List<Int>)>()
     if asked != null {
         wanted = asked
@@ -1509,6 +1734,9 @@ internal fun fetchedOffsets(b: Broker, group: String, asked: List<(String, List<
     }
     var out = List<(String, List<FetchedOffset>)>()
     for (name, parts) in wanted {
+        if not permits(b, h, RES_TOPIC, name, OP_DESCRIBE) {
+            continue
+        }
         var found = List<FetchedOffset>()
         for index in parts {
             let c = b.offsets.get(group, name, index)
@@ -1525,6 +1753,10 @@ internal fun describeGroups(b: Broker, h: Header, r: Reader): Bytes {
     let req = readDescribeGroupsRequest(r, v)
     var groups = List<DescribeGroupsResponseDescribedGroup>()
     for name in req.groups {
+        if not permits(b, h, RES_GROUP, name, OP_DESCRIBE) {
+            groups.add(DescribeGroupsResponseDescribedGroup(groupId = name, errorCode = ERR_GROUP_AUTHORIZATION_FAILED, groupState = "", protocolType = "", protocolData = "", members = [], authorizedOperations = -2147483648))
+            continue
+        }
         let g = b.groups.find(name)
         let view = g?.view() ?? GroupView(name, "Dead", "", "", [])
         groups.add(DescribeGroupsResponseDescribedGroup(
@@ -1563,7 +1795,11 @@ internal fun listGroups(b: Broker, h: Header, r: Reader): Bytes {
     let states = req.statesFilter.map { it.lower() }
     let types = req.typesFilter.map { it.lower() }
     var groups = List<ListGroupsResponseListedGroup>()
+    let everyGroup = permitsCluster(b, h, OP_DESCRIBE)
     for (name, (type, state)) in seen {
+        if not everyGroup and not permits(b, h, RES_GROUP, name, OP_DESCRIBE) {
+            continue
+        }
         if not states.isEmpty and not states.contains(state.lower()) {
             continue
         }
@@ -1584,6 +1820,17 @@ internal fun initProducerId(b: Broker, h: Header, r: Reader): Bytes {
     let req = readInitProducerIdRequest(r, v)
     let w = Writer()
     let transactionalId = req.transactionalId
+    // A transactional producer needs WRITE on its id; an idempotent one
+    // IDEMPOTENT_WRITE on the cluster or WRITE on some topic (KIP-679).
+    let allowed = if transactionalId != null {
+        permits(b, h, RES_TRANSACTIONAL_ID, transactionalId, OP_WRITE)
+    } else {
+        permitsCluster(b, h, OP_IDEMPOTENT_WRITE) or b.topics.names().any({ n -> permits(b, h, RES_TOPIC, n, OP_WRITE) })
+    }
+    if not allowed {
+        writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = if transactionalId != null { ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED } else { ERR_CLUSTER_AUTHORIZATION_FAILED }, producerId = -1, producerEpoch = -1))
+        return w.toBytes()
+    }
     if transactionalId != null {
         // From version 3 a producer recovering from an error names the id
         // and epoch it had; another producer has taken them since if they
@@ -1659,7 +1906,9 @@ internal fun describeConfigs(b: Broker, h: Header, r: Reader): Bytes {
         let name = res.resourceName
         var error = ERR_NONE
         var entries = List<(String, String, Bool)>()
-        if type == 2 {
+        if not configsAllowed(b, h, type, name, OP_DESCRIBE_CONFIGS) {
+            error = configsDenied(type)
+        } else if type == 2 {
             let t = b.topics.get(name)
             if t == null {
                 error = ERR_UNKNOWN_TOPIC_OR_PARTITION
@@ -1768,7 +2017,15 @@ internal fun addPartitionsToTxn(b: Broker, h: Header, r: Reader): Bytes {
         }
     }
     var error = ERR_NONE
-    if not b.coordinates() {
+    let txnAllowed = permits(b, h, RES_TRANSACTIONAL_ID, req.v3AndBelowTransactionalId, OP_WRITE)
+    let topicsAllowed = asked.all({ t -> permits(b, h, RES_TOPIC, t.0, OP_WRITE) })
+    if not txnAllowed {
+        error = ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
+        missing = false
+    } else if not topicsAllowed {
+        error = ERR_TOPIC_AUTHORIZATION_FAILED
+        missing = false
+    } else if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
     } else if not missing {
         error = runTxn(b, TxnCommand.Add(req.v3AndBelowTransactionalId, req.v3AndBelowProducerId, req.v3AndBelowProducerEpoch, parts, [], __clockWallNanos() / 1000000)).error
@@ -1792,7 +2049,11 @@ internal fun addOffsetsToTxn(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     let req = readAddOffsetsToTxnRequest(r, v)
     var error = ERR_NONE
-    if not b.coordinates() {
+    if not permits(b, h, RES_TRANSACTIONAL_ID, req.transactionalId, OP_WRITE) {
+        error = ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
+    } else if not permits(b, h, RES_GROUP, req.groupId, OP_READ) {
+        error = ERR_GROUP_AUTHORIZATION_FAILED
+    } else if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
     } else if req.groupId.isEmpty {
         error = ERR_INVALID_GROUP_ID
@@ -1810,7 +2071,9 @@ internal fun endTxn(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     let req = readEndTxnRequest(r, v)
     var error = ERR_NONE
-    if not b.coordinates() {
+    if not permits(b, h, RES_TRANSACTIONAL_ID, req.transactionalId, OP_WRITE) {
+        error = ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
+    } else if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
     } else {
         let prepared = runTxn(b, TxnCommand.Prepare(req.transactionalId, req.producerId, req.producerEpoch, req.committed))
@@ -1848,7 +2111,13 @@ internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
         }
     }
     var error = ERR_NONE
-    if not b.coordinates() {
+    if not permits(b, h, RES_TRANSACTIONAL_ID, req.transactionalId, OP_WRITE) {
+        error = ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
+    } else if not permits(b, h, RES_GROUP, group, OP_READ) {
+        error = ERR_GROUP_AUTHORIZATION_FAILED
+    } else if not req.topics.all({ t -> permits(b, h, RES_TOPIC, t.name, OP_READ) }) {
+        error = ERR_TOPIC_AUTHORIZATION_FAILED
+    } else if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
     } else if group.isEmpty {
         error = ERR_INVALID_GROUP_ID

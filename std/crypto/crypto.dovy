@@ -35,6 +35,9 @@ pub enum CryptoErrorKind {
 }
 
 pub value CryptoError(pub kind: CryptoErrorKind, pub detail: String) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String = match kind {
         CryptoErrorKind.Invalid -> "invalid: $detail"
         CryptoErrorKind.Unsupported -> "not supported: $detail"
@@ -119,8 +122,9 @@ pub fun hkdfExpand(prk: Bytes, info: Bytes, length: Int, hash: Hash = Hash.Sha25
 pub fun pbkdf2(password: Bytes, salt: Bytes, iterations: Int, length: Int, hash: Hash = Hash.Sha256): Result<Bytes, CryptoError> =
     call(PBKDF2, hash.name, [password, salt, "$iterations".bytes(), "$length".bytes()], "pbkdf2 with $iterations iterations")
 
-// `count` bytes from the operating system's secure source.
-pub fun random(count: Int): Bytes = must(RANDOM, "", ["$count".bytes()], "random")
+// `count` bytes from the operating system's secure source; in a test
+// that took `test.random(seed, crypto = true)`, from its seeded sequence.
+pub fun random(count: Int): Bytes = __randomOfTest(count, true) ?? must(RANDOM, "", ["$count".bytes()], "random")
 
 // Whether `a` and `b` are the same bytes, in time that depends on their
 // length only: for comparing secrets such as tags and tokens.

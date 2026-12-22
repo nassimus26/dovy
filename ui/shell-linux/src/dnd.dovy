@@ -1,0 +1,277 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drops from other applications on X11 (30.1): the XDND protocol, version
+// 5. The window says it takes drops (`XdndAware`); the source sends
+// `XdndEnter`, `XdndPosition` as the pointer moves, then `XdndDrop` or
+// `XdndLeave`. The window answers each position with `XdndStatus`, saying
+// whether an element there takes the drop, and on the drop asks for the
+// data (`text/uri-list` for files, UTF-8 text otherwise) through the
+// `XdndSelection` selection; when it comes (`SelectionNotify`), it hands
+// it to the window and tells the source `XdndFinished`. Nothing waits:
+// the pump handles each step as its event arrives.
+
+import ui.{InputEvent, Dropped}
+
+internal class XDnd(internal var app: AppWindow) {
+    internal var aware: u64 = 0
+    internal var enter: u64 = 0
+    internal var position: u64 = 0
+    internal var status: u64 = 0
+    internal var leave: u64 = 0
+    internal var dropAtom: u64 = 0
+    internal var finished: u64 = 0
+    internal var selection: u64 = 0
+    internal var copy: u64 = 0
+    internal var uriList: u64 = 0
+    internal var utf8: u64 = 0
+    internal var textPlain: u64 = 0
+    internal var typeList: u64 = 0
+    internal var property: u64 = 0
+    // The drag in progress: its source window, the type to ask for (0 for
+    // none it offers), where the pointer is, in dp, and whether the window
+    // said it takes the drop there.
+    internal var source: u64 = 0
+    internal var wanted: u64 = 0
+    internal var x: f32 = 0
+    internal var y: f32 = 0
+    internal var accepted: Bool = false
+    // A drop whose data was asked for and has not come yet.
+    internal var waiting: Bool = false
+
+    // Interns the protocol's atoms and marks the window as a drop target.
+    internal fun start() {
+        let d = app.display
+        unsafe {
+            aware = XInternAtom(d, "XdndAware".toC(), 0)
+            enter = XInternAtom(d, "XdndEnter".toC(), 0)
+            position = XInternAtom(d, "XdndPosition".toC(), 0)
+            status = XInternAtom(d, "XdndStatus".toC(), 0)
+            leave = XInternAtom(d, "XdndLeave".toC(), 0)
+            dropAtom = XInternAtom(d, "XdndDrop".toC(), 0)
+            finished = XInternAtom(d, "XdndFinished".toC(), 0)
+            selection = XInternAtom(d, "XdndSelection".toC(), 0)
+            copy = XInternAtom(d, "XdndActionCopy".toC(), 0)
+            uriList = XInternAtom(d, "text/uri-list".toC(), 0)
+            utf8 = XInternAtom(d, "UTF8_STRING".toC(), 0)
+            textPlain = XInternAtom(d, "text/plain;charset=utf-8".toC(), 0)
+            typeList = XInternAtom(d, "XdndTypeList".toC(), 0)
+            property = XInternAtom(d, "DOVY_XDND".toC(), 0)
+            let version = calloc(1, 8) ?? fail("out of memory")
+            putU64(version, 0, 5)
+            XChangeProperty(d, app.xid, aware, XA_ATOM, 32, 0, version, 1)
+            free(version)
+        }
+    }
+
+    // Whether `ev`, a client message, is one of XDND's; handles it if so.
+    internal fun message(ev: Ptr<u8>): Bool {
+        let kind = u64At(ev, 40)
+        match {
+            kind == enter    -> {
+                source = u64At(ev, 56)
+                let flags = u64At(ev, 64)
+                var offered: List<u64> = []
+                if (flags & 1) != 0 {
+                    offered = self.typesOf(source)
+                } else {
+                    for i in 0..<3 {
+                        let t = u64At(ev, 72 + i * 8)
+                        if t != 0 {
+                            offered.add(t)
+                        }
+                    }
+                }
+                wanted = 0
+                for t in [uriList, utf8, textPlain] {
+                    if wanted == 0 and offered.contains(t) {
+                        wanted = t
+                    }
+                }
+                accepted = false
+                waiting = false
+            }
+            kind == position -> {
+                if u64At(ev, 56) != source {
+                    return true
+                }
+                let at = u64At(ev, 72)
+                let (wx, wy) = self.local(Int((at >> 16) & 0xFFFF), Int(at & 0xFFFF))
+                x = f32(wx) / app.scale
+                y = f32(wy) / app.scale
+                app.ui.send(InputEvent.DragOver(x, y))
+                accepted = wanted != 0 and app.ui.takesDropAt(x, y)
+                self.tell(status, if accepted then 1 | 2 else 2, if accepted then copy else 0)
+            }
+            kind == leave    -> {
+                if u64At(ev, 56) == source {
+                    app.ui.send(InputEvent.DragLeave)
+                    source = 0
+                    accepted = false
+                }
+            }
+            kind == dropAtom -> {
+                if u64At(ev, 56) != source {
+                    return true
+                }
+                if not accepted {
+                    app.ui.send(InputEvent.DragLeave)
+                    self.tell(finished, 0, 0)
+                    source = 0
+                    return true
+                }
+                waiting = true
+                unsafe {
+                    XConvertSelection(app.display, selection, wanted, property, app.xid, u64At(ev, 72))
+                    XFlush(app.display)
+                }
+            }
+            else             -> return false
+        }
+        return true
+    }
+
+    // Whether `ev`, a SelectionNotify, brings the data of a drop; hands it
+    // to the window and ends the drag if so.
+    internal fun selectionNotify(ev: Ptr<u8>): Bool {
+        if not waiting or u64At(ev, 40) != selection {
+            return false
+        }
+        waiting = false
+        let got = if u64At(ev, 56) == 0 then null else self.fetch(property)
+        if got == null {
+            app.ui.send(InputEvent.DragLeave)
+            self.tell(finished, 0, 0)
+        } else {
+            let dropped = if wanted == uriList then Dropped(files = pathsOf(got)) else Dropped(text = got)
+            app.ui.send(InputEvent.Drop(x, y, dropped))
+            self.tell(finished, 1, copy)
+        }
+        source = 0
+        accepted = false
+        return true
+    }
+
+    // Sends the source a message of `kind`: the window, then `flags` and
+    // `action` where XdndStatus and XdndFinished keep them.
+    internal fun tell(kind: u64, flags: Int, action: u64) {
+        unsafe {
+            let m = calloc(1, 192) ?? fail("out of memory")
+            putInt(m, 0, CLIENT_MESSAGE)
+            putU64(m, 32, source)
+            putU64(m, 40, kind)
+            putInt(m, 48, 32)
+            putU64(m, 56, app.xid)
+            putU64(m, 64, u64(flags))
+            if kind == finished {
+                putU64(m, 72, action)
+            } else {
+                putU64(m, 88, action)
+            }
+            XSendEvent(app.display, source, 0, 0, m)
+            XFlush(app.display)
+            free(m)
+        }
+    }
+
+    // A point of the screen in the window's pixels.
+    internal fun local(rx: Int, ry: Int): (Int, Int) {
+        unsafe {
+            let out = calloc(3, 8) ?? fail("out of memory")
+            XTranslateCoordinates(app.display, XRootWindow(app.display, app.screen), app.xid, i32(rx), i32(ry), out, out.offset(4), out.offset(8))
+            let p = (intAt(out, 0), intAt(out, 4))
+            free(out)
+            return p
+        }
+    }
+
+    // The types a source with more than three lists in `XdndTypeList`.
+    internal fun typesOf(w: u64): List<u64> {
+        var types: List<u64> = []
+        unsafe {
+            let out = calloc(5, 8) ?? fail("out of memory")
+            let ok = XGetWindowProperty(app.display, w, typeList, 0, 1024, 0, XA_ATOM, out, out.offset(8), out.offset(16), out.offset(24), out.offset(32))
+            let data = out.offset(32).cast<Ptr<u8>?>().read()
+            if Int(ok) == 0 and data != null {
+                for i in 0..<Int(u64At(out, 16)) {
+                    types.add(u64At(data, i * 8))
+                }
+                XFree(data)
+            }
+            free(out)
+        }
+        return types
+    }
+
+    // The text the source put in the window's property, which is removed.
+    internal fun fetch(prop: u64): String? {
+        var result: String? = null
+        unsafe {
+            let out = calloc(5, 8) ?? fail("out of memory")
+            let ok = XGetWindowProperty(app.display, app.xid, prop, 0, 1 << 22, 1, 0, out, out.offset(8), out.offset(16), out.offset(24), out.offset(32))
+            let data = out.offset(32).cast<Ptr<u8>?>().read()
+            if Int(ok) == 0 and data != null {
+                var bytes: List<u8> = []
+                for i in 0..<Int(u64At(out, 16)) {
+                    bytes.add(data.offset(i).read())
+                }
+                result = bytes.decodeUtf8()
+                XFree(data)
+            }
+            free(out)
+        }
+        return result
+    }
+}
+
+// The local paths of a `text/uri-list` (RFC 2483): one URI a line, `#`
+// lines are comments; `file:` URIs become paths, their `%XX` decoded.
+internal fun pathsOf(list: String): List<String> {
+    var out: List<String> = []
+    for raw in list.split("\n") {
+        let line = raw.trim()
+        if line == "" or line.startsWith("#") {
+            continue
+        }
+        if line.startsWith("file://") {
+            var rest = line.__slice(7, line.byteCount)
+            // `file://host/path`: the path starts at the first slash.
+            var slash = 0
+            while slash < rest.byteCount and rest.byteAt(slash) != 0x2F {
+                slash += 1
+            }
+            rest = rest.__slice(slash, rest.byteCount)
+            out.add(percentDecoded(rest))
+        } else {
+            out.add(line)
+        }
+    }
+    return out
+}
+
+internal fun percentDecoded(s: String): String {
+    var bytes: List<u8> = []
+    var i = 0
+    while i < s.byteCount {
+        let b = s.byteAt(i)
+        if b == 0x25 and i + 2 < s.byteCount {
+            let h = hexValue(s.byteAt(i + 1))
+            let l = hexValue(s.byteAt(i + 2))
+            if h >= 0 and l >= 0 {
+                bytes.add(u8(h * 16 + l))
+                i += 3
+                continue
+            }
+        }
+        bytes.add(b)
+        i += 1
+    }
+    return bytes.decodeUtf8() ?? s
+}
+
+internal fun hexValue(b: u8): Int = match {
+    b >= 0x30 and b <= 0x39 -> Int(b) - 0x30
+    b >= 0x41 and b <= 0x46 -> Int(b) - 0x41 + 10
+    b >= 0x61 and b <= 0x66 -> Int(b) - 0x61 + 10
+    else                    -> -1
+}

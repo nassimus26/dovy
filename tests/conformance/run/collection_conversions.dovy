@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists to sets and back, List.generate (28.3), and a string's characters
+// with their positions, taken and dropped (17.4).
+
+fun main() {
+    let xs = [3, 1, 3, 2]
+    print(xs.toSet())
+    print(Set.of(xs).toList())
+    print(List.generate(4) { it * it })
+    let names: List<String> = List.generate(2) { "n$it" }
+    print(names)
+    for (i, c) in "héllo".chars().indexed() {
+        print("$i $c")
+    }
+    print("héllo".chars().take(2))
+    print("héllo".chars().drop(3).toList())
+    assert xs.count == 4, "four"
+    let empty: List<Int> = List.generate(0) { it }
+    print(empty.toSet().toList())
+    print("ab".chars().take(5))
+    print("ab".chars().drop(9).toList())
+}

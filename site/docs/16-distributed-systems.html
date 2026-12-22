@@ -15,7 +15,12 @@
 <meta property="og:description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an async block that runs elsewhere, a remote object is a shared class called over the network, and a cluster channel…">
 <meta property="og:url" content="https://dovy.cc/docs/16-distributed-systems.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html" aria-current="page">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -860,7 +870,20 @@ let product = x.matmulSharded(w1)?                    // split by columns, no co
 let hidden = product.relu()?
 let partial = hidden.matmulLocal(w2)?                 // a partial sum on each device
 let out = partial.allReduce()?</code></pre></div>
-<p>Layers that do not fit one device can run as a pipeline instead: <code>mesh.pipeline([w1, w2, w3])</code> keeps one layer on each of the first devices, and <code>forward(x, micro = 4)</code> cuts the batch into micro-batches that flow from device to device, so every device works at once on a different micro-batch. <code>train(x, target, micro = 4, rate = 0.01)</code> runs one training step the same way: each micro-batch's gradient flows back from the last device to the first while the next ones still go forward, and each device updates only its own layer. Training interleaves one forward and one backward pass, so a device keeps at most as many micro-batches as there are devices from it to the last one (<code>pipe.peaks()</code> shows it), however finely the batch is cut. <code>train(x, target, optimizer = Optimizer.adam())</code> (or <code>Optimizer.sgd(momentum = 0.9)</code>) keeps each layer's optimizer state on its own device. Half-precision tensors shard the same way: <code>t.shard(mesh)</code> on a <code>Tensor&lt;f16&gt;</code> or <code>Tensor&lt;bf16&gt;</code> keeps each shard in that type, and <code>gather16()</code> or <code>gatherBf16()</code> brings it back; <code>Tensor&lt;Int&gt;</code> shards stay exact, with <code>gatherInt()</code> and <code>sumInt()</code>. For a chain of products, <code>let plan = mesh.plan()</code> records the operations first (<code>plan.matmul(plan.input(x), plan.input(w))</code>, <code>plan.relu(...)</code>), then <code>plan.run(y)</code> picks how every intermediate result is sharded and how every product runs so the fewest elements cross machines; <code>plan.explain(y)</code> shows the choice and <code>plan.cost(y)</code> the elements it moves. The planned values take the usual operators, so <code>let y = (plan.input(x) @ plan.input(w1)).relu() @ plan.input(w2)</code> then <code>y.run()</code> reads like ordinary tensor code. No plan needs to be made at all: <code>x @ w</code> between two sharded tensors starts one, so <code>((x @ w1).relu() @ w2).run()</code> plans the whole expression wherever it is written, and results of two such expressions combine into one plan (<code>((x @ w1) + (x @ w2)).run()</code>). <code>x + y</code> between two sharded tensors still runs at once. Or let the compiler do it: mark a function <code>@AutoShard</code>, give it <code>ShardedTensor</code> parameters and a <code>Result&lt;ShardedTensor, MeshError&gt;</code> result, and write its body as plain tensor code, such as <code>= (x @ w1).relu() @ w2</code> (other parameters, such as a rate, can be used beside the tensors, and so can tensors made in the body, sharded or plain); the compiler turns the body into a plan and runs it with the best shardings. <code>pipe.checkpoint()</code> gathers the layers and that state, and <code>otherMesh.resume(checkpoint)</code> carries on training from it, on other machines if need be. With <code>mesh.layered(layers, replicas = 2)</code> the pipeline is copied twice over the devices: each copy trains on half the rows, and the copies of each layer add up their gradients directly between machines before they update. Stages can also be convolutions (<code>Layer.conv(weight, bias, stride = 1, padding = 1)</code>) or self-attention (<code>Layer.attention(query, key, value, output, heads = 2)</code>); each device keeps only the inputs of its micro-batches and recomputes the rest during the backward pass. <code>mesh.layered([Layer(w1, b1, Activation.Tanh), Layer(w2, b2, Activation.Identity)])</code> gives each layer a bias and an activation, and <code>train(x, classes, loss = Loss.CrossEntropy)</code> trains a classifier on the softmax of the last layer; <code>Loss.MeanAbsolute</code>, <code>Loss.Huber</code> and <code>Loss.BinaryCrossEntropy</code> are there too.</p>
+<p>Layers that do not fit one device can run as a <strong>pipeline</strong>: <code>mesh.pipeline([w1, w2, w3])</code> keeps one layer on each device, and micro-batches flow from device to device so every device works at once.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let pipe = mesh.pipeline([w1, w2, w3])
+let y = pipe.forward(x, micro = 4)                        // the batch cut into 4 micro-batches
+pipe.train(x, target, micro = 4, optimizer = Optimizer.adam())</code></pre></div>
+<ul>
+<li><strong>Training</strong> interleaves forward and backward passes, so memory stays bounded however finely the batch is cut (<code>pipe.peaks()</code> shows it). Each device keeps its own layer's optimizer state.</li>
+<li><strong>Layers</strong>: <code>Layer(w, b, Activation.Tanh)</code>, convolutions (<code>Layer.conv</code>) and self-attention (<code>Layer.attention</code>); losses include <code>Loss.CrossEntropy</code>, <code>Loss.MeanAbsolute</code>, <code>Loss.Huber</code> and <code>Loss.BinaryCrossEntropy</code>.</li>
+<li><strong>Replicas</strong>: <code>mesh.layered(layers, replicas = 2)</code> copies the pipeline; each copy trains on part of the rows and the copies add up their gradients directly.</li>
+<li><strong>Checkpoints</strong>: <code>pipe.checkpoint()</code> saves the layers and their state; <code>otherMesh.resume(checkpoint)</code> carries on, on other machines if need be.</li>
+<li><strong>Types</strong>: half-precision (<code>Tensor&lt;f16&gt;</code>, <code>Tensor&lt;bf16&gt;</code>) and <code>Tensor&lt;Int&gt;</code> shard the same way.</li>
+</ul>
+<p>For a chain of products, Dovy can <strong>plan the sharding</strong> for you so the fewest elements cross machines. Write ordinary tensor code between sharded tensors, and the expression is planned when it runs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let y = ((x @ w1).relu() @ w2).run()     // planned as a whole</code></pre></div>
+<p><code>mesh.plan()</code> builds a plan explicitly, <code>plan.explain(y)</code> shows the choices and <code>plan.cost(y)</code> the data moved. Or mark a function <code>@AutoShard</code>, take <code>ShardedTensor</code> parameters, and write its body as plain tensor code: the compiler plans it.</p>
 <p>When two operands are split differently, the operation moves data between the nodes itself: <code>a.add(b)</code> reshards <code>b</code> to match <code>a</code>, <code>resharded(axis)</code> moves a tensor to another axis, and <code>matmulSharded</code> on two sharded tensors gathers the right side where it is needed. The collectives <code>allGather</code>, <code>reduceScatter</code>, <code>allReduce</code> and <code>broadcast</code> go node to node, and <code>@Differentiable</code> functions get gradients through all of them (<a href="13-ai-and-numbers.html">AI and numbers</a>).</p>
 <h2 id="testing-a-cluster">Testing a cluster</h2>
 <p><code>cluster.simulate(nodes = 5, faults = Faults(...))</code> runs a whole cluster inside one process over a simulated network. It loses (<code>drop</code>), delays (<code>delay</code>, <code>jitter</code>) and reorders messages, cuts the network (<code>isolate(i)</code>, <code>heal()</code>), crashes and restarts nodes (each with a disk of its own that keeps only what was synced), and skews their clocks (<code>drift</code>). <code>sim.run(i) { }</code> runs a block on node <code>i</code>, with its disk.</p>
@@ -1080,12 +1103,12 @@ another seed, another run: true</div></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

@@ -1,0 +1,27 @@
+{# The demo's home: a greeting, a counter kept in the visitor's session. #}
+{% import time %}
+{%
+let started = time.nowMillis()
+let title = "Live demo"
+let name = page.query("name") ?? "visitor"
+// The old page kept the count as text: read either.
+let visits = ("${page.session("visits") ?? 0}".toInt() ?? 0) + 1
+page.setSession("visits", visits)
+%}
+{% include "_header.dhtml" %}
+      <h1>Hello, {{ name }}!</h1>
+      <p class="section-lead">These pages are Dovy, served by <code>dovy-serve</code> on ordinary shared hosting (OVH), next to the static pages of dovy.cc.</p>
+      <p>You have seen this page {{ visits }} {{ if visits == 1 then "time" else "times" }} in this visit: the count lives in your session, kept on the server.</p>
+      <form class="demo-form" method="get">
+        <input name="name" placeholder="Your name" maxlength="40">
+        <span></span>
+        <button>Greet me</button>
+      </form>
+      <h2>Try</h2>
+      <ul>
+        <li><a href="guestbook.php">The guestbook</a>: a <code>.php</code> address answered by a Dovy page, with a form, a session and escaping that cannot be forgotten.</li>
+        <li><a href="/index.html">The playground on the home page</a>: your own Dovy script, run here in a sandbox.</li>
+      </ul>
+      <h2>How it is made</h2>
+      <p>Each page is a template, <code>index.dhtml</code>: HTML with <code>&#123;{ value }}</code> where Dovy writes a value, escaped, and <code>&#123;% if %}</code> or <code>&#123;% for %}</code> around the parts it repeats or hides. The header and footer of dovy.cc come from <code>_header.dhtml</code> and <code>_footer.dhtml</code>, which every page includes. <a href="/docs/26-scripting-and-hosting.html">Scripting and hosting</a> explains it all.</p>
+{% include "_footer.dhtml" %}

@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15. Interoperability · Dovy specification</title>
+<meta name="description" content="Bindings to C, C++, Python, Rust and Go are a Locked requirement. The designs below are Locked as well.">
+<link rel="canonical" href="https://dovy.cc/spec/15-interop.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/15-interop.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 15. Interoperability">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="15. Interoperability · Dovy specification">
+<meta property="og:description" content="Bindings to C, C++, Python, Rust and Go are a Locked requirement. The designs below are Locked as well.">
+<meta property="og:url" content="https://dovy.cc/spec/15-interop.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "15. Interoperability",
+  "description": "Bindings to C, C++, Python, Rust and Go are a Locked requirement. The designs below are Locked as well.",
+  "url": "https://dovy.cc/spec/15-interop.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "15. Interoperability", "item": "https://dovy.cc/spec/15-interop.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html" aria-current="page">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>15. Interoperability</h1>
+<p class="hero-lead">Bindings to C, C++, Python, Rust and Go are a <strong>Locked</strong> requirement. The designs below are <strong>Locked</strong> as well.</p>
+</header>
+<h2 id="151-overview">15.1 Overview</h2>
+<p>Using a library of another language takes one command and one import, the same way for every language: <code>dovy add</code> writes the dependency into <code>dovy.toml</code>, resolves it from the place its own community publishes it, pins it in <code>dovy.lock</code>, builds or installs it, and makes its typed bindings; <code>import</code> then gives the library to the program with types the compiler checks and the editor completes. Nobody writes glue code, a C layer, a build script or a stub file by hand, and nobody installs a package manager or a toolchain (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>).</p>
+<div class="table"><table>
+<tr><th>Target</th><th>Adding a library</th><th>Using it</th><th>Approach</th><th>Phase</th></tr>
+<tr><td>C</td><td><code>dovy add --c sqlite3</code></td><td><code>import c "sqlite3.h"</code></td><td>Read the header and generate bindings at compile time</td><td>1</td></tr>
+<tr><td>Python</td><td><code>dovy add --python pandas</code></td><td><code>import py "pandas"</code></td><td>Embedded CPython, in both directions; typed from first-party bindings, the package's own types, typeshed or generated stubs</td><td>2; one-step flow in 9</td></tr>
+<tr><td>Rust</td><td><code>dovy add --rust serde_json</code></td><td><code>import rust "serde_json"</code></td><td>Cargo builds the crate; its public API is read from rustdoc and a bridge is generated for exactly the items used</td><td>9</td></tr>
+<tr><td>Go</td><td><code>dovy add --go github.com/google/uuid</code></td><td><code>import go "github.com/google/uuid"</code></td><td>Go builds one cgo archive of the packages used; their API is read from the compiler's export data and typed bindings are generated</td><td>9</td></tr>
+<tr><td>Java</td><td><code>dovy add --java org.apache.pdfbox:pdfbox:3.0.3</code></td><td><code>import java "org.apache.pdfbox.pdmodel"</code></td><td>An embedded JVM through JNI</td><td>8</td></tr>
+<tr><td>C++</td><td><code>dovy add --c fmt</code></td><td><code>import cpp "fmt/core.h"</code></td><td>A binding generator for a practical subset</td><td>11, in 1.0 (<a href="decisions.html#q9">Q9</a>)</td></tr>
+<tr><td>JavaScript</td><td><code>dovy add --js chart.js</code></td><td><code>import js "chart.js"</code></td><td>Through the WebAssembly targets</td><td>9, with <code>wasm32-web</code></td></tr>
+</table></div>
+<p><strong>Native first.</strong> Where Dovy has its own rewrite of a library, written in Dovy (the deep-learning stack instead of PyTorch, <code>learn</code> instead of scikit-learn, the database drivers instead of psycopg, <code>regex</code> instead of Rust's <code>regex</code>), adding or importing the foreign library gives the native one, and the foreign one is installed only for what the native one does not cover (<a href="#1510-native-dovy-libraries-first">15.10</a>).</p>
+<h2 id="152-c">15.2 C</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import c "sqlite3.h" as sqlite
+
+fun version(): String = unsafe {
+    let v = sqlite.sqlite3_libversion() ?? return "unknown"
+    String.fromC(v)
+}</code></pre></div>
+<p><code>import c</code> parses the header with clang during the build and exposes its functions, structs, enums, constants and simple macros. The library to link is named in <code>dovy.toml</code>.</p>
+<ul>
+<li><strong>What it binds.</strong> The import binds the header's name without its extension (<code>sqlite3</code>, <code>stat</code> for <code>"sys/stat.h"</code>), or the name after <code>as</code>. Through it come the header's functions, as <code>@Foreign</code> functions; each named enum (by its tag or the typedef that names it), as a <code>@Layout(C)</code> enum backed by the enum's C integer type, whose variants are the C constants (a constant that repeats an earlier value stays only a <code>const</code>); its enum constants and its macros that are a plain number or string, as <code>const</code> with their C type; and each struct that a binding uses: a <code>@Layout(C)</code> value with its fields when every field crosses, otherwise an opaque value used through <code>Ptr&lt;T&gt;</code> (unions, packed or aligned structs, bit fields, arrays). Names starting with <code>__</code> are the C library's own and are left out; a struct whose tag is such a name (<code>typedef struct __sFILE {...} FILE</code>) takes its typedef's name.</li>
+<li><strong>Inline functions.</strong> A function the header defines, <code>static inline</code> or <code>inline</code>, has no symbol to link to, as <code>toupper</code> in macOS's <code>&lt;ctype.h&gt;</code>. The import writes a C shim for it, <code>dovy_&lt;package&gt;_toupper</code>, which calls it; the shims of a header are compiled with clang once, kept with the bindings, and linked into the program, and the binding calls the shim under the function's own name. An inline function whose parameters or result need a declarator around the name (a function pointer, an array) is listed as not bound yet. Status: implemented.</li>
+<li><strong>Pointers may be null.</strong> A pointer parameter or result is <code>Ptr&lt;T&gt;?</code> or <code>c.Str?</code> unless the header says it is never null (<code>_Nonnull</code>, <code>returns_nonnull</code>). Passing a non-null pointer is always fine; a result is checked, as in the example above.</li>
+<li><strong>Variadic functions.</strong> C's <code>...</code> is a last parameter <code>args: c.Arg...</code>, in a binding and in a <code>@Foreign</code> declaration: <code>@Foreign unsafe fun printf(format: c.Str, args: c.Arg...): c.Int</code>. A call passes any number of numbers, <code>Bool</code>s, pointers, <code>c.Str</code>s and <code>@Layout(C)</code> enums after the declared parameters, each with C's promotions: integers narrower than <code>int</code>, <code>Bool</code> and their enums as <code>int</code>, <code>f32</code> as <code>double</code>, and the others as they are, so an <code>Int</code> is a <code>long long</code> (<code>%lld</code>). A <code>String</code> must be converted with <code>toC()</code>, and a struct is passed through a pointer. The call is made as the platform's C compiler makes it: <code>al</code> set on x86-64 System V, every variable argument on the stack on Apple's Arm, and <code>double</code>s in integer registers on Windows. Nothing checks the arguments against a format string.</li>
+<li><strong>What is not bound yet</strong> is listed at the end of the generated package, with why: function pointers to variadic functions, structs by value whose layout is not plain C's, <code>long double</code>, and macros that compute their value. Using one says so: *the C header "math.h" has no <code>sinl</code>; the header declares it, but it is not bound yet: <code>long double</code> as its result*.</li>
+<li><strong>Headers are found</strong> in the directory of the file that imports them, the project's root, the system's include paths, and those of the <code>[c-dependencies]</code>. The bindings are written to <code>target/&lt;profile&gt;/c/</code> and made again only when the header or a file it includes changes.</li>
+<li><strong>Libraries.</strong> A <code>[c-dependencies]</code> entry with <code>system = "name"</code> is found with pkg-config, which gives its include paths and link flags and checks its <code>version</code>; a library pkg-config does not know is linked by its name. When the header or the library is missing, the error names the library and the command from its <code>install</code> table for this machine (12.11).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<div class="table"><table>
+<tr><th>C</th><th>Dovy</th></tr>
+<tr><td><code>int</code>, <code>long</code>, <code>size_t</code>, ...</td><td><code>c.Int</code>, <code>c.Long</code>, <code>c.Size</code> (aliases of the right fixed-size type per platform)</td></tr>
+<tr><td><code>double</code>, <code>float</code></td><td><code>f64</code>, <code>f32</code></td></tr>
+<tr><td><code>T*</code></td><td><code>Ptr&lt;T&gt;</code>, <code>Ptr&lt;T&gt;?</code> when it may be null</td></tr>
+<tr><td><code>const char*</code></td><td><code>c.Str</code>; convert with <code>String.fromC</code> and <code>s.toC()</code></td></tr>
+<tr><td><code>struct</code></td><td>A <code>value</code> with <code>@Layout(C)</code></td></tr>
+<tr><td><code>enum</code></td><td>An enum with an integer backing value</td></tr>
+<tr><td>Function pointer</td><td>A function type marked <code>@Convention(C)</code></td></tr>
+<tr><td><code>...</code></td><td>A last parameter <code>args: c.Arg...</code></td></tr>
+<tr><td><code>void*</code></td><td><code>Ptr&lt;Unit&gt;</code></td></tr>
+</table></div>
+<ul>
+<li>Calling a C function requires <code>unsafe</code>, because the compiler cannot check what C does with memory. A binding package wraps the calls in a safe API once.</li>
+<li>A <code>@Layout(C)</code> value is passed and returned by value as the platform's C compiler does: on x86-64 Linux and macOS, up to 16 bytes in general or vector registers as its fields say, larger ones on the stack; on Arm, up to four floats of one type in vector registers, other structs up to 16 bytes in general registers, larger ones by a pointer to a copy; on x86-64 Windows, structs of 1, 2, 4 or 8 bytes as an integer and others by a pointer to a copy. Larger results come back through a hidden pointer. This holds both ways: calling C, and C calling <code>@Export</code> functions and callbacks.</li>
+<li>A top-level Dovy function that captures nothing can be passed as a C callback: where a <code>@Convention(C) (A) -&gt; R</code> is expected, its name gives its address, if its parameter and result types are exactly <code>A</code> and <code>R</code>. A <code>@Foreign</code> function gives the C function's own address. <code>import c</code> binds a C function pointer, or a typedef of one, as such a type, nullable unless the header says otherwise. A value of such a type is called like a function, inside <code>unsafe</code>, on the carrier's stack like any C call; a nullable one is checked first. It is the address of code, so it is safe to share between fibers (11.5): a value holding only such pointers and plain data can be used from <code>async</code> blocks. A class field of such a type is called the same way, <code>field(args)</code>.</li>
+<li><code>@Export("name")</code> exposes a Dovy function to C under that symbol, or under its package path and name joined by <code>_</code> (25.8). Its parameters and result cross the C boundary like a <code>@Foreign</code> function's. A project with <code>[lib] type = "c"</code> in its manifest is a C library (12.5): it is built from <code>src/lib.dovy</code>, needs no <code>fun main</code>, and <code>dovy build</code> writes <code>lib&lt;name&gt;.a</code>, a shared library (<code>lib&lt;name&gt;.so</code>, <code>lib&lt;name&gt;.dylib</code>) that exports only the <code>@Export</code> functions, and <code>include/&lt;name&gt;.h</code>, which declares them with the <code>&lt;stdint.h&gt;</code> types:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">int64_t mathlib_add(int64_t a, int64_t b);
+int32_t ml_length(const char *text);</code></pre></div>
+<p>The runtime is inside both libraries and starts at the first call from C: its workers are threads of their own, so no thread of the host becomes a carrier. A program that links the static archive also links the system's thread library.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import c "stdlib.h"
+
+fun descending(a: Ptr&lt;Unit&gt;?, b: Ptr&lt;Unit&gt;?): c.Int {
+    if a == null or b == null {
+        return 0
+    }
+    let x = unsafe { a.cast&lt;i64&gt;().read() }
+    let y = unsafe { b.cast&lt;i64&gt;().read() }
+    return if x &gt; y { -1 } else if x &lt; y { 1 } else { 0 }
+}
+
+fun sortDescending(p: Ptr&lt;i64&gt;, count: Int) = unsafe {
+    stdlib.qsort(p.cast&lt;Unit&gt;(), u64(count), 8, descending)
+}</code></pre></div>
+<ul>
+<li>Memory received from C is not reference counted. It is wrapped in a <code>Closeable</code> class whose <code>close()</code> calls the C free function.</li>
+</ul>
+<p>What <code>import c</code> generates is ordinary Dovy, which a binding package may also write by hand for a function a header hides behind a macro:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Foreign("strlen")
+unsafe fun strlen(s: c.Str): c.Size</code></pre></div>
+<ul>
+<li><code>@Foreign</code> declares a C function without a body. The symbol is the function's name unless the annotation gives one. A C function is <code>unsafe</code> to call. Its parameters and result are what crosses the C boundary by value (<a href="25-semantics.html#258-layout-at-the-c-boundary">25.8</a>): numbers, <code>Bool</code>, <code>Char</code>, <code>Ptr&lt;T&gt;</code>, <code>c.Str</code>, and <code>Ptr&lt;T&gt;?</code> and <code>c.Str?</code>, which are null pointers when null. Anything else is a compile error at the declaration.</li>
+<li><strong><code>c.Str</code>.</strong> <code>s.toC()</code> copies the text with a zero byte at its end. The copy lives until the end of the <code>unsafe</code> block that made it, however the block ends, so a C function may read it during any call in that block and must not keep it. <code>String.fromC(p)</code> copies a C string, from a <code>c.Str</code> or a <code>Ptr&lt;c.Char&gt;</code> or <code>Ptr&lt;u8&gt;</code>, into a new <code>String</code>; the C memory stays C's.</li>
+<li><strong><code>Ptr&lt;T&gt;</code></strong> has <code>read()</code>, <code>write(value)</code>, <code>offset(count)</code> (in elements of <code>T</code>), <code>cast&lt;U&gt;()</code> and <code>address</code>. Reading and writing need <code>unsafe</code>, and <code>T</code> must have a C layout. Generic code names that with the prelude's marker trait <code>CLayout</code>, which every type of C layout has and no other: <code>fun first&lt;T: CLayout&gt;(p: Ptr&lt;T&gt;): T = unsafe { p.read() }</code>. A <code>Ptr</code> is never constructed in Dovy: C gives it, and <code>null</code> is its nullable form. <code>c.Str</code> gives its bytes as <code>bytes()</code>.</li>
+<li>The <code>c.</code> types are <code>Char</code>, <code>SChar</code>, <code>UChar</code>, <code>Short</code>, <code>UShort</code>, <code>Int</code>, <code>UInt</code>, <code>Long</code>, <code>ULong</code>, <code>LongLong</code>, <code>ULongLong</code>, <code>Size</code>, <code>SSize</code>, <code>IntPtr</code>, <code>UIntPtr</code>, <code>PtrDiff</code>, <code>Float</code>, <code>Double</code>, <code>Bool</code> and <code>Str</code>. <code>c.Long</code> is 32 bits on Windows and 64 elsewhere.</li>
+<li>Status: <code>@Foreign</code>, <code>c.</code> types, <code>c.Str</code>, <code>Ptr&lt;T&gt;</code>, the carrier's stack (15.8), <code>import c</code>, system libraries in <code>[c-dependencies]</code>, C callbacks, calls through C function pointers and <code>@Export</code> are implemented. C calling Dovy on a thread Dovy did not start and C libraries (<code>[lib] type = "c"</code>: an archive and a shared library on macOS and Linux, a <code>.lib</code>, a DLL and its import library on Windows, and the same for other targets, built with LLVM's tools) are implemented, and so are structs by value with <code>@Layout(C)</code>, checked against the C compiler on x86-64 and Arm, and C enums as <code>@Layout(C)</code> enums, both from <code>import c</code> and in a C library's header. Variadic C functions such as <code>printf</code> are implemented, checked against the C library on x86-64 and Arm Linux and against the convention's disassembly for Apple's Arm and Windows. Libraries that <code>dovy</code> builds itself from Git, source archives, vcpkg and Conan are implemented (12.11), for the host and for other targets, and on Windows with MSVC.</li>
+</ul>
+</details>
+<h2 id="153-python">15.3 Python</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "numpy" as np
+import py "requests"
+
+let r = requests.get("https://example.com/api", timeout = 5)?
+let data: dyn = r.json()
+let total = np.sum(np.array(data["values"])) as f64</code></pre></div>
+<h3 id="adding-a-package-in-one-step">Adding a package in one step</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --python pandas
+  python   3.13.1 (pinned; none was set)
+  resolve  pandas 2.2.3, numpy 2.1.3, python-dateutil 2.9.0, pytz 2024.2, tzdata 2024.2, six 1.16.0
+  install  target/python/3.13 (6 wheels, from the shared cache)
+  types    pandas: first-party binding python.pandas; numpy: python.numpy; others: their own types
+  use      import py "pandas" as pd</code></pre></div>
+<ul>
+<li><code>dovy add --python &lt;name&gt;</code> (also <code>dovy add py:&lt;name&gt;</code>), with a requirement (<code>pandas@2.2</code>, <code>"pandas&gt;=2.2,&lt;3"</code>), extras (<code>--extras sql,excel</code>), an <code>--index</code> or a Git URL, does everything at once: writes the <code>[python-dependencies]</code> entry, pins an interpreter in <code>[python]</code> when there is none (the newest Python the bridge supports), resolves the whole graph for every target the project builds for, writes <code>dovy.lock</code>, installs the project's environment and makes the package's typed bindings. <code>dovy remove --python &lt;name&gt;</code> undoes it, dropping the packages nothing else needs. Writing the entry into <code>dovy.toml</code> by hand and running <code>dovy build</code> does the same.</li>
+<li><strong>The installer is uv</strong>, which <code>dovy</code> fetches as a pinned tool into its cache like vcpkg (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>): it resolves for each target's platform tags and markers, installs from a content-addressed cache shared by every project on the machine (a wheel is downloaded once and linked into each environment), and installs from the lock with its hashes. <code>[python] installer = "pip"</code> uses the interpreter's own pip instead, with the same lock.</li>
+<li><strong>Isolated environments.</strong> Each project has its own environment per interpreter and target, under <code>target/python/</code>, never the system's Python, the user's site-packages or an activated virtual environment, and <code>PYTHONPATH</code> and <code>PYTHONHOME</code> from the shell are ignored when the program starts. Two projects on one machine can pin different versions of the same package. <code>dovy python</code> runs the project's interpreter in its environment, for a REPL or a script, and <code>dovy python -m pip list</code> shows what is installed.</li>
+</ul>
+<h3 id="typed-imports">Typed imports</h3>
+<p><code>import py</code> gives typed bindings whenever any source of types exists, and the compiler takes the first that does:</p>
+<ol>
+<li><strong>A native Dovy library</strong> that replaces the package (<a href="#1510-native-dovy-libraries-first">15.10</a>).</li>
+<li><strong>A first-party typed binding</strong>, a package under <code>python.</code> (<code>python.numpy</code>, <code>python.pandas</code>, ...), which <code>import py "pandas"</code> selects by itself: the program writes the Python name and gets the binding's types.</li>
+<li><strong>The package's own types</strong>: its <code>.pyi</code> stubs, or the annotations of its <code>.py</code> sources when it ships <code>py.typed</code>, read without running it.</li>
+<li><strong>Typeshed</strong>: the <code>types-&lt;name&gt;</code> package, which <code>dovy add</code> adds and locks by itself when it exists.</li>
+<li><strong>Generated stubs</strong>: <code>dovy add</code> imports the package once in the build sandbox (no network, writes only to its own directory) and writes stubs from what it finds: signatures, the types of defaults, docstrings in the NumPy, Google and Sphinx styles, and the types of compiled functions from their <code>__text_signature__</code>. They are kept in <code>target/python/stubs/</code>, hashed in <code>dovy.lock</code>, and made again only when the package's version changes. <code>generate-stubs = false</code> on the dependency turns this off.</li>
+</ol>
+<p>Whatever none of them types stays <code>dyn</code>, as 15.3 describes. <code>dovy check --python-types</code> lists each name the program uses through <code>dyn</code>, with where the type would come from, and a stub written in the project's <code>stubs/</code> directory always wins.</p>
+<h3 id="calling-python">Calling Python</h3>
+<div class="table"><table>
+<tr><th>Python</th><th>Dovy</th></tr>
+<tr><td><code>int</code></td><td><code>Int</code> when it fits, otherwise <code>BigInt</code></td></tr>
+<tr><td><code>float</code>, <code>bool</code>, <code>str</code>, <code>bytes</code></td><td><code>f64</code>, <code>Bool</code>, <code>String</code>, <code>List&lt;u8&gt;</code></td></tr>
+<tr><td><code>None</code></td><td><code>null</code></td></tr>
+<tr><td><code>list</code>, <code>tuple</code>, <code>dict</code>, <code>set</code></td><td>Viewed as <code>dyn</code>; converted to <code>List</code>, tuple, <code>Map</code>, <code>Set</code> with <code>as</code></td></tr>
+<tr><td>Object, module, function</td><td><code>dyn</code>, or a typed binding when stubs exist</td></tr>
+<tr><td>Exception</td><td><code>Err(PyError)</code> with the Python type, message and traceback</td></tr>
+<tr><td>Keyword arguments</td><td>Named arguments</td></tr>
+<tr><td><code>with</code></td><td><code>use</code></td></tr>
+<tr><td>Iterator, generator</td><td><code>Iterable&lt;dyn&gt;</code></td></tr>
+<tr><td>Buffer protocol, DLPack</td><td>Zero-copy view as <code>List&lt;T&gt;</code>, <code>Array</code> or <code>Tensor</code></td></tr>
+</table></div>
+<ul>
+<li>Member access, calls, operators, indexing and slicing on a Python object are forwarded to Python.</li>
+<li>A Python call that can raise returns a <code>Result</code>, so <code>?</code> works on it.</li>
+<li>Python objects are reference counted by Python. Dovy holds one reference per handle and releases it when the handle goes away.</li>
+<li>Python packages are declared in <code>[python-dependencies]</code> and the interpreter in <code>[python]</code> (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>). <code>dovy build</code> creates and manages a private environment for them and ships it with the release build.</li>
+</ul>
+<h3 id="exposing-dovy-to-python">Exposing Dovy to Python</h3>
+<p>A project of kind <code>python</code> builds an extension module:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Export
+pub fun tokenize(text: String): List&lt;String&gt; { ... }
+
+@Export
+pub value Span(start: Int, end: Int)</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">from fasttext_dovy import tokenize, Span</code></pre></div>
+<p>Values become Python classes, functions become Python functions, <code>Result</code> becomes a return value or a raised exception, and fibers release the interpreter lock while they run. This is the path for speeding up the hot part of a Python program without migrating the whole of it.</p>
+<ul>
+<li>The project has <code>[lib] type = "python"</code> and is built from <code>src/lib.dovy</code>, like a C library. <code>dovy build</code> writes <code>&lt;name&gt;&lt;suffix&gt;</code>, with the suffix of the Python that builds it (<code>fasttext.cpython-313-x86_64-linux-gnu.so</code>), which exports only <code>PyInit_&lt;name&gt;</code>. Python itself is not linked into it: the interpreter that imports the module provides it.</li>
+<li>In such a project, <code>@Export</code> exports to Python, under the function's or value's name or the one the annotation gives (<code>@Export("first")</code>). Each exported function needs written parameter and result types.</li>
+<li>Arguments are converted as <code>as</code> converts a <code>dyn</code> from Python, by the parameter's written type: <code>f64</code> also takes an <code>int</code>, a <code>T?</code> takes <code>None</code>, an exported value takes an instance of its class, and <code>List&lt;V&gt;</code> a list of them. Keyword arguments name the parameters. A parameter with a default value is optional: when Python leaves it out, the Dovy default applies, computed by the Dovy function itself (the glue calls it with the given arguments, those after a left-out one by name), so <code>greet("Ada", times=2)</code> works and <code>end=None</code> passes <code>null</code> rather than the default. At most 6 parameters of one function have defaults. A wrong type, a missing or an extra argument raises <code>TypeError</code>.</li>
+<li>Results go back as 15.3's table converts Dovy values, exported values as instances of their class. A <code>Result</code>'s <code>Err</code> raises: a <code>PyError</code> with the type it had, another error a <code>RuntimeError</code> with its message. A failure of the Dovy function raises a <code>RuntimeError</code> with the failure's message instead of ending the process.</li>
+<li>An exported value is a Python class with the value's fields as attributes, in <code>__slots__</code> and <code>__match_args__</code>, constructed with them in order; its instances are immutable, equal when their fields are, and hashed by them.</li>
+<li>The module's C code gives the interpreter lock back (<code>Py_BEGIN_ALLOW_THREADS</code>) and the call runs on a fiber of Dovy's runtime, which takes the lock again only while it converts. Python threads calling into the module run in parallel while their Dovy code runs. Python's exceptions are kept per thread, so the fiber returns an exception object and the C code raises it on the calling thread.</li>
+</ul>
+<h3 id="the-interpreter-lock">The interpreter lock</h3>
+<p>Calls into Python run on a dedicated thread holding the interpreter lock, so they never stall the fiber scheduler. With a free-threaded Python build, they run in parallel on the fiber's own carrier thread.</p>
+<h3 id="status">Status</h3>
+<ul>
+<li>Implemented:<ul><li><code>import py "module"</code> and <code>import py "module" as name</code>. The name is the module as <code>dyn</code>, imported when it is first used, and a missing module fails the program with Python's error.</li><li>The project's own Python modules live in <code>python/</code> beside <code>src/</code>: the program finds them first, from the project when it is built for development and from <code>lib/python</code> beside the executable, where a release build ships them with the packages of <code>[python-dependencies]</code>.</li><li>Member access, calls, indexing and operators on Python objects, forwarded through <code>dyn</code> (2.15). Code that imports Python gets no <code>dyn</code> warning, because its values are dynamic by design.</li><li>Operators <code>+ - * / %</code> and comparisons are applied by Python when either side is a Python object.</li><li>Named arguments are passed as keyword arguments.</li><li>A call that raises gives a failed <code>dyn</code>. <code>?</code> returns its error, a <code>PyError</code>. Any other use of it fails the program with the message and Python's stack, including a call left unused as a statement.</li><li><code>as</code> converts Python lists, tuples, sets and dicts to <code>List</code>, <code>Set</code> and <code>Map</code>, element by element.</li><li><code>for</code> goes over a Python iterator or generator.</li><li><code>use</code> enters a context manager and exits it at the end of the block, as Python's <code>with</code> does.</li><li>Conversions:</li><li><code>int</code> (a <code>BigInt</code> past <code>Int</code>), <code>float</code>, <code>bool</code>, <code>str</code> and <code>None</code> become Dovy values;</li><li><code>bytes</code> becomes <code>Bytes</code>;</li><li>every other object stays a Python object behind <code>dyn</code>;</li><li>Dovy's <code>Int</code>, <code>BigInt</code>, <code>f64</code>, <code>Bool</code>, <code>String</code>, <code>Bytes</code>, <code>null</code>, lists, and maps with <code>String</code> keys go the other way.</li><li>The <code>python</code> package for typed code:</li><li><code>module</code>, <code>eval</code>, <code>exec</code>;</li><li><code>PyObject</code>, whose methods (<code>attr</code>, <code>call</code>, <code>callWith</code> with keyword arguments, <code>invoke</code>, <code>get</code>, <code>set</code>, <code>len</code>, <code>toInt</code>, <code>toFloat</code>, <code>toList</code>, <code>toDyn</code>) return <code>Result&lt;_, PyError&gt;</code>;</li><li><code>PyError</code>, which holds the exception's type name, its message and the formatted traceback.</li><li>Typed bindings from stubs. When a module <code>import py</code> names has a <code>.pyi</code> stub (in the project's <code>stubs</code> directory, a directory of <code>DOVY_PYTHON_STUBS</code>, or the environment of <code>[python-dependencies]</code>, where <code>types-*</code> packages and packages with their own stubs install them), its name is a typed binding instead of <code>dyn</code>:</li><li>a function whose parameters and result have Dovy types (<code>int</code>, <code>float</code>, <code>bool</code>, <code>str</code>, <code>bytes</code>, <code>None</code>, <code>X | None</code>, <code>list[X]</code>, <code>dict[str, X]</code>) is a method returning <code>Result&lt;T, PyError&gt;</code>, checked when the program is compiled; a parameter with a default is optional, passed by position while none before it is left out and by name after, and keyword-only parameters are passed by name;</li><li>a variable is a property of its type;</li><li><code>tuple[A, B, ...]</code> whose elements have those scalar types is a Dovy tuple <code>(A, B, ...)</code> both ways, with its length and element types checked when Python returns it; <code>tuple[X, ...]</code> is <code>List&lt;X&gt;</code>;</li><li>a class of the stub is a typed wrapper: the module gets a constructor method named like the class, whose parameters come from <code>__init__</code> and which returns <code>Result&lt;Wrapper, PyError&gt;</code>; the wrapper's attributes and properties are typed properties, its methods are methods returning <code>Result&lt;T, PyError&gt;</code>, the stub's classes in parameters and results pass the wrapped object, and <code>pyObject</code> gives the instance as <code>dyn</code>. <code>module.Class</code> names the wrapper as a type (<code>fun far(p: geo.Point): ...</code>), and static and class methods are its static methods, called on the class object (<code>geo.Point.parse(text)</code>). Class variables and nested classes are left to <code>pyObject</code>;</li><li>overloaded and <code>async</code> functions and functions with <code>*args</code> take <code>dyn</code> arguments and give <code>dyn</code>; every other type is <code>dyn</code>;</li><li><code>pyModule</code> gives the module itself as <code>dyn</code>, for what the stub leaves out.</li><li>Buffers:</li><li><code>python.view(list)</code> lends a list of integers (<code>u8</code> to <code>Int</code>) or floats (<code>f32</code>, <code>f64</code>) to Python as a read-only <code>memoryview</code> without copying it, and <code>python.viewBytes(bytes)</code> lends <code>Bytes</code>. The buffer stays counted while a view of it lives (the view holds a capsule that gives the count back), so a later change in Dovy copies first and the view never changes.</li><li><code>Bytes</code> cross to Python with one copy from Dovy's buffer, and <code>bytes</code> and <code>bytearray</code> come back with one copy through the buffer protocol.</li><li><code>PyObject.toBytes()</code>, <code>toInts()</code> and <code>toFloats()</code> read any object with the buffer protocol (<code>memoryview</code>, <code>array.array</code>, NumPy arrays) with one copy, by its format.</li><li><code>[python]</code> and <code>[python-dependencies]</code> (12.11): see the status there.</li><li>Extension modules from <code>@Export</code>, <code>[lib] type = "python"</code>, on macOS, Linux and Windows (with the MSVC tools: <code>cl.exe</code> compiles the module's C code and <code>link.exe</code> links the <code>.pyd</code> against the interpreter's import library; tested on Windows in CI), as *Exposing Dovy to Python* describes. For another target (<code>dovy build --target linux-arm64</code>, 23.4) the module is compiled against the headers of the interpreter <code>[python] version</code> pins for that target, which <code>dovy</code> downloads, named with that target's <code>EXT_SUFFIX</code>, and linked with LLVM's tools and the target's sysroot; macOS and Linux targets, x64 and Arm.</li><li>The bridge is written in Dovy over CPython's C API (<code>@Foreign</code>, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it: with the interpreter <code>[python] version</code> pins (12.11), or with the flags <code>python3-config --ldflags --embed</code> gives for the installed one, where <code>DOVY_PYTHON_CONFIG</code> or <code>DOVY_PYTHON</code> choose another Python. Windows installers have no <code>python3-config</code>, so there <code>dovy</code> links <code>libs\python3XY.lib</code> under the interpreter's <code>sys.base_prefix</code>, and the program finds the DLL where the installer put it, on the PATH.</li></ul></li>
+<li>The interpreter lock:<ul><li>One fiber at a time enters Python, through a <code>shared</code> lock object, so other fibers park instead of blocking their carrier.</li><li>The fiber inside moves to the runtime's dedicated thread, a carrier outside the pool that never steals, is never stolen from and is never preempted, and takes the interpreter lock there with <code>PyGILState_Ensure</code>. It moves back to its carrier when it leaves, so a long Python call holds that thread and the pool keeps running the other fibers. A fiber that cannot move (a thread's own, such as <code>main</code>'s, or one inside a call from C) works where it is, pinned.</li><li>On a free-threaded build (3.13t and later), found when Python starts with <code>sys._is_gil_enabled()</code>, fibers skip the lock and call Python in parallel, each pinned to its own carrier while it holds a thread state. <code>python.freeThreaded()</code> says which.</li></ul></li>
+<li>Not yet:<ul><li>the one-step flow of *Adding a package in one step*: <code>dovy add --python</code>, uv as the installer, <code>dovy python</code>, and the interpreter pinned by <code>dovy add</code>;</li><li>typed imports from a first-party <code>python.</code> binding selected by <code>import py</code> itself, from the annotations of <code>py.typed</code> sources, from typeshed added by <code>dovy add</code>, and from generated stubs;</li><li>writable views for <code>inout</code>, buffers from Python taken over without a copy, and DLPack;</li><li>generic classes and protocols from stubs;</li><li>extension modules for another target on Windows or musl (a Windows module is linked by the MSVC tools on Windows; musl builds of CPython are static and load no modules).</li></ul></li>
+</ul>
+<h2 id="154-rust">15.4 Rust</h2>
+<p>A Rust crate is used like a Dovy package: added by name, imported, and called with its own types, safely, with no C layer written by anyone.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --rust serde_json
+  rust     1.100.0 (pinned toolchain; none was set)
+  resolve  serde_json 1.0.133, serde 1.0.215, itoa 1.0.14, memchr 2.7.4, ryu 1.0.18
+  use      import rust "serde_json" as json</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import rust "serde_json" as json
+import rust "tokenizers"
+
+@Derive(Json)
+value Order(id: Int, items: List&lt;String&gt;, total: f64)
+
+fun roundTrip(o: Order): Result&lt;Order, RustError&lt;json.Error&gt;&gt; {
+    let text = json.to_string(o)?
+    return json.from_str&lt;Order&gt;(text)
+}
+
+fun count(text: String): Result&lt;Int, RustError&lt;tokenizers.Error&gt;&gt; {
+    let tok = tokenizers.Tokenizer.from_pretrained("bert-base-uncased", null)?
+    let enc = tok.encode(text, true)?
+    return Ok(enc.get_ids().size)
+}</code></pre></div>
+<h3 id="adding-a-crate">Adding a crate</h3>
+<ul>
+<li><code>dovy add --rust &lt;crate&gt;</code> (also <code>dovy add rust:&lt;crate&gt;</code>), with a requirement (<code>serde_json@1.0</code>), <code>--features a,b</code>, <code>--no-default-features</code>, or <code>--git</code>, <code>--tag</code>, <code>--branch</code>, <code>--rev</code> and <code>--path</code> for a crate outside crates.io, writes the <code>[rust-dependencies]</code> entry, pins a Rust toolchain in <code>[rust]</code> when there is none, resolves the crate graph with Cargo's own resolver, writes it into <code>dovy.lock</code>, and builds the bindings. <code>dovy remove --rust &lt;crate&gt;</code> undoes it.</li>
+<li><strong>The toolchain is <code>dovy</code>'s.</strong> <code>[rust] version</code> pins a Rust release, which <code>dovy</code> downloads into its cache with the standard library of every target the project builds for, and records in the lock file; nothing is installed with rustup and nothing outside the cache changes. <code>"system"</code> uses the installed <code>cargo</code> and <code>rustc</code> when their version is new enough.</li>
+<li><strong>Cargo builds it.</strong> <code>dovy</code> writes one bridge crate for the whole program in <code>target/rust/bridge</code>, which depends on every crate of <code>[rust-dependencies]</code> (of the project and of its Dovy dependencies), and runs Cargo on it with <code>--locked --offline</code> after fetching: one build, one copy of <code>std</code>, one copy of each shared crate, linked into the program as a static library, so the result is still one executable (F4). Build scripts and procedural macros run in the build sandbox of 12.11, with no network.</li>
+</ul>
+<h3 id="generated-bindings">Generated bindings</h3>
+<p><code>import rust "crate"</code> binds the crate's root module, and <code>import rust "crate::path::module"</code> a module inside it. The compiler reads the crate's public API from rustdoc's JSON output for the locked version (the format is fixed by the pinned toolchain) and gives the program a Dovy package with the crate's types, functions, methods, traits and constants, which the checker, the editor and <code>dovy doc</code> see like any other package.</p>
+<ul>
+<li><strong>Only what is used is bridged.</strong> For each item the program uses, through the query graph of 21.3, the bridge crate gets one <code>extern "C"</code> function written by <code>dovy</code>, with generic items instantiated at the types the program uses them with. A crate with thousands of items costs only the ones called, and changing which are called rebuilds only the bridge crate, not the dependencies.</li>
+<li><strong>Calls are direct and inlined.</strong> The pinned toolchain's LLVM has the same major version as Dovy's release backend, so a release build optimizes across the boundary (cross-language LTO): a small Rust function is inlined into the Dovy code that calls it, and the bridge function disappears.</li>
+<li><strong>Everything is reachable.</strong> An item whose type cannot cross is still bound, as an opaque handle with its methods, never left out. <code>dovy bind rust &lt;crate&gt;</code> writes the generated package to disk, to read it or to publish a curated wrapper with its own documentation; using a crate never needs it.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<div class="table"><table>
+<tr><th>Rust</th><th>Dovy</th></tr>
+<tr><td><code>i8</code> to <code>i128</code>, <code>u8</code> to <code>u128</code>, <code>f32</code>, <code>f64</code>, <code>bool</code>, <code>char</code></td><td>The same types; <code>isize</code> and <code>usize</code> are <code>Int</code>, checked when a value does not fit</td></tr>
+<tr><td><code>String</code>, <code>&amp;str</code></td><td><code>String</code>; a <code>&amp;str</code> argument borrows the Dovy string's UTF-8 bytes for the call, without a copy</td></tr>
+<tr><td><code>Vec&lt;T&gt;</code>, <code>&amp;[T]</code>, <code>&amp;mut [T]</code></td><td><code>List&lt;T&gt;</code>; a slice is a read-only view for the call, and <code>&amp;mut [T]</code> is an <code>inout</code> parameter, with the rules of 15.9</td></tr>
+<tr><td><code>[T; N]</code>, tuples</td><td><code>Array&lt;T, N&gt;</code>, tuples</td></tr>
+<tr><td><code>Option&lt;T&gt;</code></td><td><code>T?</code></td></tr>
+<tr><td><code>Result&lt;T, E&gt;</code></td><td><code>Result&lt;T, RustError&lt;E&gt;&gt;</code>, where <code>RustError&lt;E&gt;</code> holds the typed error <code>E</code> and its <code>Display</code> message; <code>?</code> works on it</td></tr>
+<tr><td><code>HashMap</code>, <code>BTreeMap</code>, <code>HashSet</code>, <code>BTreeSet</code></td><td><code>Map</code>, <code>Set</code>, converted; a view without a copy when passed by reference</td></tr>
+<tr><td>A struct or enum that is <code>Copy</code> and whose fields cross</td><td>A <code>value</code> with its fields, or an enum with its payloads</td></tr>
+<tr><td>Any other struct or enum, <code>Box&lt;T&gt;</code></td><td>A class owning the Rust value: the value is dropped when the last Dovy reference goes away, and a type with a <code>close</code>, <code>shutdown</code> or <code>flush</code> method is also <code>Closeable</code></td></tr>
+<tr><td><code>Arc&lt;T&gt;</code>, <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>, a type that is <code>Send</code> and <code>Sync</code></td><td>A <code>shared</code> class, usable from any fiber</td></tr>
+<tr><td><code>impl Iterator&lt;Item = T&gt;</code></td><td><code>Seq&lt;T&gt;</code></td></tr>
+<tr><td><code>impl Fn(A) -&gt; R</code>, <code>Box&lt;dyn Fn(A) -&gt; R&gt;</code></td><td>A Dovy closure <code>(A) -&gt; R</code>, called back on the same fiber</td></tr>
+<tr><td><code>async fn</code>, <code>impl Future&lt;Output = T&gt;</code></td><td>A function returning <code>T</code> that parks the fiber while the future is pending, woken by a waker of Dovy's scheduler</td></tr>
+<tr><td>A trait</td><td>A Dovy trait: Rust types that implement it are bound with it, and a Dovy class may implement an object-safe Rust trait with <code>@Implements(rust "log::Log")</code>, passed as <code>Box&lt;dyn Log&gt;</code></td></tr>
+<tr><td><code>T: Serialize</code>, <code>T: DeserializeOwned</code></td><td>Any Dovy type that derives a serialization format (24.2), through a serde implementation the bridge generates from its fields and their annotations</td></tr>
+</table></div>
+<ul>
+<li><strong>Safe by default.</strong> A safe Rust function is a safe Dovy function: calling it needs no <code>unsafe</code>, because Rust's own checks hold on its side and the bridge keeps them on Dovy's. An <code>unsafe fn</code> needs <code>unsafe</code>.</li>
+<li><strong>Borrows.</strong> A reference that a method returns from its receiver (<code>fn name(&amp;self) -&gt; &amp;str</code>) is copied when it is a value, and otherwise is a view that keeps its owner alive. The bridge keeps a borrow flag on each Rust object Dovy holds, as <code>RefCell</code> does: a call taking <code>&amp;mut self</code> while a view of the object lives fails with a message naming both, instead of breaking Rust's aliasing rule.</li>
+<li><strong>Threads.</strong> A type that is not <code>Send</code> stays on the fiber that made it: it cannot be captured by another fiber or stored in a <code>shared</code> object (a compile error), and the fiber stays on its carrier while it holds one. Crates built on Tokio get a Tokio runtime of their own, started on its own threads at the first call that needs it; their futures are awaited from fibers like any other.</li>
+<li><strong>Panics.</strong> A panic is caught at the bridge and becomes a failure of the calling fiber (9.6), with the panic's message and Rust's backtrace in the trace; it never unwinds through Dovy frames. A crate built with <code>panic = "abort"</code> ends the process, as it would in Rust.</li>
+<li><strong>The C ABI by hand still works.</strong> A crate that already exports an <code>extern "C"</code> API, or a Dovy program that prefers to write one, uses <code>@Foreign</code> as for C (15.2), and Rust code can call Dovy through <code>@Export</code> and <code>[lib] type = "c"</code>.</li>
+<li>Status: in progress (Phase 7). Both compilers build programs for Linux and the BSDs that use <code>[rust-dependencies]</code> and <code>[rust] version</code>, <code>dovy add --rust</code> and <code>dovy remove --rust</code>, with Cargo's resolution kept in <code>dovy.lock</code>. <code>import rust</code> binds a crate's or module's plain functions over numbers to 64 bits, <code>isize</code> and <code>usize</code>, <code>bool</code>, <code>char</code>, <code>&amp;str</code>, <code>&amp;String</code>, <code>String</code>, <code>()</code>, <code>Option</code> and <code>Result</code> (as <code>Result&lt;T, RustError&gt;</code>, not yet generic). Panics fail the calling fiber. The other items of the table, the toolchain in <code>dovy</code>'s cache (a release other than the installed one comes from rustup for now), bridging only what is used, LTO, <code>dovy bind rust</code> and the other targets are not done yet (<a href="decisions.html">decision of 2026-12-20</a>).</li>
+</ul>
+</details>
+<h2 id="155-java">15.5 Java</h2>
+<h3 id="using-java-libraries">Using Java libraries</h3>
+<p><code>import java "org.apache.pdfbox.pdmodel" as pd</code> imports a Java package from the jars declared in <code>[java-dependencies]</code> (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>), typed from the jars' own class files: classes, constructors, methods, fields and generics, with checked exceptions as <code>Result</code> errors and <code>AutoCloseable</code> objects usable with <code>use</code>. Nobody installs a JVM, and in the default mode no JVM runs at all.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import java "org.apache.pdfbox.pdmodel" as pd
+
+fun pages(path: String): Result&lt;Int&gt; {
+    use doc = pd.PDDocument.load(path)?
+    return Ok(doc.getNumberOfPages())
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[java]
+jdk = "21"                          # pinned and downloaded by dovy; "system" uses JAVA_HOME
+mode = "native"                     # the default; "jvm" for every jar, or per dependency
+
+[java-dependencies]
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
+groovy = { coordinates = "org.apache.groovy:groovy:4.0.24", mode = "jvm" }</code></pre></div>
+<p>A Java library runs in one of two ways, chosen per dependency:</p>
+<ul>
+<li><strong>Compiled ahead of time (<code>mode = "native"</code>, the default).</strong> <code>dovy build</code> compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which <code>dovy</code> downloads and pins like the JDK. It generates the entry points for exactly the members the Dovy program uses (Native Image's <code>@CEntryPoint</code> methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship. Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.3), and are kept in <code>java-config/</code> beside <code>dovy.toml</code> for review.</li>
+<li><strong>In a JVM inside the process (<code>mode = "jvm"</code>).</strong> For a library Native Image cannot compile (one that generates bytecode at run time or loads classes it cannot know of), the program starts a JVM inside its own process on first use and calls it through JNI. In development it is the pinned JDK from <code>dovy</code>'s cache. A release build ships a runtime made by <code>jlink</code> with only the modules the jars use, in <code>lib/java/</code> next to the executable, so the machine that runs the program needs nothing installed. It costs the JVM's memory and start-up, and <code>dovy build</code> says which dependencies need it and why.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p>Either way the program sees the same typed package, and a dependency moves from one mode to the other with no change to the code. Calls are made from a fiber like any foreign call (15.8): a long Java call holds its carrier, as a long C call does. Java objects held by Dovy are released with their last Dovy reference. A Java exception that the member declares is a <code>Result</code> error with its class, message and Java stack; any other fails the calling fiber. Migrated code keeps using the Java libraries that have no Dovy equivalent yet this way, and the migration report lists every remaining use (16.7).</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<ul>
+<li>Status: not implemented yet. The bridge is built with the migration demo (Phase 6), which needs it to keep unmapped Java libraries working and to run a service's original tests against its migrated program; <code>dovy add --java</code> comes with the other one-step commands (Phase 7).</li>
+</ul>
+</details>
+<h3 id="exposing-dovy-to-java">Exposing Dovy to Java</h3>
+<p>A project with <code>[lib] type = "java"</code> is a library for the JVM: Java, Kotlin, Scala and every other JVM language call it as an ordinary dependency, with no JNI code, no header and no native build written by anyone.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// dovy.toml: [lib] type = "java", and [lib.java] group = "com.acme", artifact = "textkit"
+@Export
+pub fun tokenize(text: String): List&lt;String&gt; = text.split(" ")
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Result&lt;Span, TextError&gt; { ... }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import com.acme.textkit.Textkit;
+import com.acme.textkit.Span;
+
+List&lt;String&gt; words = Textkit.tokenize("one import away");
+Span wider = Textkit.widen(new Span(4, 9), 2);     // an Err throws TextkitException</code></pre></div>
+<ul>
+<li><strong>What is built.</strong> <code>dovy build</code> builds the C library of 15.2 (the <code>@Export</code> functions behind the C ABI, with its header) for each target in <code>[lib.java] targets</code> (by default the machine's own; a release jar lists the six desktop and server targets: Linux, macOS and Windows on x86-64 and Arm), and a jar, <code>target/dev/java/&lt;artifact&gt;-&lt;version&gt;.jar</code> (<code>target/release/java/</code> for a release build), with its <code>pom.xml</code> beside it and inside it. The jar holds the generated Java classes and each target's native library under <code>META-INF/native/&lt;os&gt;-&lt;arch&gt;/</code>, which the classes extract once into a cache directory and load on first use, so the jar is the only thing a Java project adds. <code>dovy publish --maven</code> deploys the jar and its pom to a Maven repository (Maven Central, or the one <code>[lib.java] repository</code> names), signed as Maven Central requires.</li>
+<li><strong>The Java side calls through the Foreign Function and Memory API</strong> (<code>java.lang.foreign</code>, final since Java 22): the generated classes hold one <code>MethodHandle</code> per exported function, made by <code>Linker.nativeLinker()</code> from the library's symbols, with the struct layouts of 25.8 as <code>MemoryLayout</code>s, as <code>jextract</code> would write them, but wrapped in a typed API so that Java code never sees a <code>MemorySegment</code>. <code>[lib.java] release</code> below 22 (down to 17, where records start) generates the same Java API over JNI instead: <code>dovy</code> writes the JNI glue in C and compiles it into <code>lib&lt;name&gt;_jni</code> beside the native library with the target's C compiler, so the jar works on older JVMs and on Android, where the same glue is packaged as an AAR with a <code>.so</code> per Android ABI, the form the Android library target of 23.2 takes. The choice changes no line of Dovy or of the Java code that calls it.</li>
+<li><strong>Types.</strong> <code>Int</code> and the fixed-size integers are <code>long</code>, <code>int</code>, <code>short</code> and <code>byte</code>, unsigned ones as the next wider signed type where they fit; <code>f64</code>, <code>f32</code> and <code>Bool</code> are <code>double</code>, <code>float</code> and <code>boolean</code>; <code>String</code> is <code>java.lang.String</code>, copied once as UTF-8 each way; <code>T?</code> is a nullable reference (<code>@Nullable</code>, boxed for primitives); <code>List&lt;T&gt;</code> is a <code>java.util.List&lt;T&gt;</code>, and a list of numbers is also accepted and returned as a primitive array (<code>long[]</code>, <code>double[]</code>) copied in one block; <code>Bytes</code> is <code>byte[]</code> and, for a call that only reads, a <code>java.nio.ByteBuffer</code> read in place; <code>Map&lt;String, V&gt;</code> is a <code>java.util.Map</code>; an exported <code>value</code> is a Java record with the same fields; an exported enum without payloads is a Java <code>enum</code>; a <code>Result&lt;T, E&gt;</code> returns <code>T</code> and throws <code>&lt;Artifact&gt;Exception</code>, a checked exception carrying the error's text and, for an exported error enum, its variant; a failure of the Dovy function throws <code>&lt;Artifact&gt;Failure</code>, an unchecked exception with the failure's message and Dovy's stack. Other exported classes are Java objects holding the Dovy reference, released by <code>close()</code> (<code>AutoCloseable</code>) or, failing that, by a <code>Cleaner</code> when the Java object is collected.</li>
+<li><strong>Threads.</strong> Any Java thread, virtual threads included, may call in. The call runs on a fiber of Dovy's runtime, which starts at the first call on threads of its own, as for any C caller (15.2), so a Dovy function that parks never blocks a carrier of the JVM; the Java thread waits for the result. Calls from many Java threads run in parallel.</li>
+<li><strong>Callbacks.</strong> An exported function may take a function type (<code>(String) -&gt; Bool</code>); Java passes a lambda of the matching generated functional interface, called back through an upcall stub (FFM) or a cached JNI reference, on the calling fiber's carrier.</li>
+<li><strong>Both ways in one process.</strong> A Dovy program that embeds a JVM with <code>import java</code> and a Java program that loads a Dovy library use the same runtime rules: one Dovy runtime per process, one JVM per process.</li>
+<li><strong>How a call crosses.</strong> Each exported function gets a generated C wrapper, <code>dovy_java_&lt;library&gt;_&lt;n&gt;</code>, that takes one buffer holding the arguments and gives one buffer holding the result, both in the little-endian format of the <code>javalib</code> package of the standard library: numbers and <code>Bool</code> by their size, <code>f64</code> and <code>f32</code> by their bits, <code>String</code> and <code>Bytes</code> as an <code>i32</code> length then their bytes, <code>T?</code> as a flag byte then the value, <code>List&lt;T&gt;</code> and <code>Map&lt;K, V&gt;</code> as a count then the items, an exported value as its fields in order; the answer starts with its length and a status (the result, the <code>Err</code>'s text, or the failure's message and stack). So every exported type crosses with one copy each way, and the Java side needs no per-type native code: the generated classes write the arguments into a <code>MemorySegment</code>, call the wrapper through one <code>MethodHandle</code> and read the answer (<code>run/javalib_wire.dovy</code>). A parameter that has a default value is required on the Java side.</li>
+<li>Status: partly implemented. <code>[lib] type = "java"</code> with <code>[lib.java] group</code>, <code>artifact</code> and <code>release</code> (17 or newer; the group defaults to the artifact, the artifact to the package's name, the version to the package's, else <code>0.1.0</code>) builds, in both compilers, the C library of 15.2 and the jar for the host target, with the generated class of the functions, a record for each exported value, <code>&lt;Artifact&gt;Exception</code> for a <code>Result</code>'s <code>Err</code> and <code>&lt;Artifact&gt;Failure</code> for a failure, and the native library under <code>META-INF/native/&lt;target&gt;/</code>, extracted on first use into a cache directory named by its checksum (the system property <code>dovy.library.&lt;artifact&gt;</code> names a library file instead, and <code>dovy.cache</code> the cache directory). Below release 22, and for an Android target whatever the release, the classes call through JNI: one native, <code>&lt;Artifact&gt;Native.callNative(index, args, size)</code>, in the generated C glue <code>lib&lt;name&gt;_jni</code>, which links to the library, finds it beside itself (<code>$ORIGIN</code>, <code>@loader_path</code>) and makes every JNI call on the Java thread, since a Dovy function runs on one of Dovy's fibers; the jar carries both libraries, and on Android they load with <code>System.loadLibrary</code> from the app's own <code>lib/&lt;abi&gt;/</code> (<code>tests/java.rs</code> runs the program on JDK 21 through JNI). An exported <code>shared class</code> (a <code>shared</code> one, since Java calls from any thread) is a Java class of the same name that implements <code>AutoCloseable</code> and holds a handle: its constructor (from its header), its <code>pub</code> methods and its <code>pub static</code> functions cross, and objects of it cross in and out of every function; the glue keeps each object Java holds in a table of handles (a <code>shared class</code> per exported class), <code>close()</code> forgets it, a <code>java.lang.ref.Cleaner</code> forgets one Java no longer reaches, and a closed object throws <code>IllegalStateException</code> (methods named <code>close</code>, <code>handle</code>, <code>read</code> or <code>write</code> are refused). A function whose parameters or result are lists of <code>Int</code>, <code>i64</code>, <code>i32</code>, <code>i16</code>, <code>f64</code> or <code>f32</code> has an array form too: the same name with those parameters as <code>long[]</code>, <code>int[]</code>, <code>short[]</code>, <code>double[]</code> or <code>float[]</code>, and <code>&lt;name&gt;Array</code> when the result is one, copied in one block over the same wire. Numbers, <code>Bool</code>, <code>Char</code> (an <code>int</code> code point), <code>String</code>, <code>Bytes</code>, <code>List</code>, <code>Map</code>, nullable types, exported values, exported enums without payloads and <code>Result</code> cross; calls come from any Java thread, virtual threads included (<code>tests/java.rs</code>, <code>tests/selfhost_java.rs</code>). <code>dovy publish --maven</code> (both compilers) builds the release jar (<code>--no-build</code> takes it as built), makes <code>-sources.jar</code> and <code>-javadoc.jar</code> beside it, writes <code>.md5</code> and <code>.sha1</code> for each file and, with <code>--sign</code>, a detached <code>.asc</code> by <code>gpg</code> (<code>DOVY_MAVEN_GPG_KEY</code> names the key), and deploys them in Maven's layout with the artifact's <code>maven-metadata.xml</code> (its versions merged, <code>lastUpdated</code> from <code>SOURCE_DATE_EPOCH</code> when set) to <code>--repository</code>, else <code>[lib.java] repository</code>, else <code>~/.m2/repository</code>: a directory, or an HTTP repository written with PUT (Nexus, Artifactory, GitHub Packages, Reposilite), authenticated by <code>DOVY_MAVEN_TOKEN</code> (Bearer) or <code>DOVY_MAVEN_USERNAME</code> and <code>DOVY_MAVEN_PASSWORD</code> (Basic); snapshot versions are refused. Kotlin calls the generated classes as they are (<code>editors/gradle-android</code>'s tests: a Kotlin program over the JNI glue, <code>use { }</code> on an exported class). <code>[lib.java] targets = ["linux-x64", "linux-arm64", ...]</code> puts each listed target's native library (and JNI glue) in the jar beside the machine's own: the build cross-builds each other target with itself (<code>--target</code>, only the C library and its glue; dovyc takes that target's runtime from <code>&lt;runtime&gt;/&lt;target&gt;</code>), so each needs what <code>dovy targets</code> calls ready (tested with linux-arm64, its library run under qemu); a JNI glue for another system needs that system's <code>jni_md.h</code>, so macOS and Windows glue is built on those systems. A Java library that lists an Android target (<code>android-arm64</code>, <code>android-x64</code>) also gets <code>target/&lt;profile&gt;/java/&lt;artifact&gt;-&lt;version&gt;.aar</code>: the same classes, through JNI on every runtime, in <code>classes.jar</code>; each Android target's library and glue under <code>jni/arm64-v8a/</code> or <code>jni/x86_64/</code>; an <code>AndroidManifest.xml</code> (minimum SDK 26) and a <code>proguard.txt</code> that keeps the classes JNI binds to by name. The desktop targets stay in the jar. Every Java library also gets its Kotlin interface, <code>java/kotlin/&lt;package&gt;/&lt;Class&gt;.kt</code> beside the jar: the library's functions as Kotlin functions with Kotlin's types (<code>String?</code> where Java has only a reference, <code>LongArray</code> for the array forms) and, for a function that may fail, <code>kotlin.Result</code> holding the <code>&lt;Class&gt;Exception</code>; add it to the Kotlin sources that use the jar or the AAR. A parameter of a function type, <code>test: (String) -&gt; Bool</code>, is a callback: Java passes an object of the generated functional interface <code>&lt;Function&gt;&lt;Param&gt;</code> (<code>KeepTest</code>, or <code>&lt;Class&gt;&lt;Method&gt;&lt;Param&gt;</code> for a method), so a lambda; Kotlin's interface takes a Kotlin function. Its parameters and result are the types above; it is called on a thread of Dovy's while the call that passed it runs, and what it throws fails that call and is thrown again to its caller as it was. A callback is valid only during that call: called after it returns, it fails. A function type is refused as a result, a field, or a callback's own parameter. The Dovy side calls Java through one C function the classes install when they load: an upcall stub of the Foreign Function and Memory API, or the JNI glue's, which attaches Dovy's thread to the JVM as a daemon. A function that takes <code>Bytes</code> also takes a <code>java.nio.ByteBuffer</code> there, its remaining bytes: a direct buffer (read-only or not) crosses as its address and length and is read in place, once, into the <code>Bytes</code>, with no copy on the Java side, and a heap buffer is copied as a <code>byte[]</code> is; the buffer's position does not move. Not yet: a callback that calls its library again while it runs, and Maven Central's own upload API (its portal takes a bundle, not PUTs).</li>
+</ul>
+<h2 id="156-c">15.6 C++</h2>
+<p><code>dovy bind cpp</code> generates bindings for a practical subset: classes with their methods, constructors and destructors, explicitly instantiated templates, <code>std::string</code>, <code>std::vector</code>, <code>std::unique_ptr</code> and <code>std::shared_ptr</code>. Templates in general, exceptions crossing the boundary and multiple inheritance are outside the subset; the supported route for those is a thin C wrapper.</p>
+<h2 id="157-webassembly-and-javascript">15.7 WebAssembly and JavaScript</h2>
+<p>The <code>wasm32-wasi</code> target runs Dovy on server-side WebAssembly runtimes. The <code>wasm32-web</code> target generates a JavaScript loader and TypeScript declarations so that exported functions can be called from a browser, and gives Dovy typed access to browser APIs and to JavaScript modules (<code>import js "./chart.js"</code>). The full design is in <a href="23-targets-and-execution.html#235-webassembly">chapter 23</a>.</p>
+<h2 id="158-foreign-calls-and-fibers">15.8 Foreign calls and fibers</h2>
+<ul>
+<li>A foreign call runs on the carrier thread's own stack, not on the fiber's, whose pages would then stay with a fiber that only waits. On Linux and macOS it is the stack the system gave the thread: a carrier's own code parks for good once the thread has started, and <code>main</code> runs on a stack of the runtime's (<a href="09-errors.html">9.6</a>), so what is left of the thread's stack under those frames is free, and the C calls of every fiber the carrier runs go there. A C library that measures the depth of its calls against its thread's stack, as CPython 3.14 does, finds itself inside it, whichever fiber calls. The call site passes the arguments in slots, and a thunk of the C calling convention makes the call there. A C call made while another runs on that stack, as from a callback, runs where it is. On a thread Dovy did not start, a stack of 8 MiB is made for C at the first call. Status: on Windows, whose thread block records the stack's bounds, a C call still runs on the fiber's stack.</li>
+<li>A fiber is pinned to its thread for the duration of the call.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>If the call runs long, the scheduler starts a replacement carrier thread so the remaining fibers keep their parallelism.</li>
+<li>A callback from foreign code into Dovy runs on the same thread, as the fiber that made the C call, on the stack the C code runs on. That fiber stays on its carrier until the callback returns, so it may park: other fibers keep the carrier busy meanwhile, and their own C calls run on their stacks. A call from a thread Dovy did not start, such as a thread of the host program calling a C library, runs on a temporary fiber of Dovy's pool while that thread waits; the fiber may park like any other, and is freed when the call returns. A failure in a call from C ends the program, since it cannot unwind into C (15.9).</li>
+<li>A failure cannot unwind through C frames: when a Dovy function C called fails, the program ends with the failure and its trace.</li>
+</ul>
+</details>
+<h2 id="159-safety-at-the-boundary">15.9 Safety at the boundary</h2>
+<div class="table"><table>
+<tr><th>Language</th><th>What the compiler can still guarantee</th></tr>
+<tr><td>C, C++</td><td>Nothing inside the call; it requires <code>unsafe</code></td></tr>
+<tr><td>Rust</td><td>Memory safety, through the generated bridge</td></tr>
+<tr><td>Go</td><td>Memory safety, through the generated bridge: Go values stay in Go behind handles, and a Go panic is caught at the boundary</td></tr>
+<tr><td>Python, Java</td><td>Memory safety; types are checked at run time unless stubs or signatures are known</td></tr>
+</table></div>
+<p>Objects handed to foreign code must be shareable or pinned for the duration of the call, so the data-race guarantee holds as long as the foreign code keeps its side of the contract.</p>
+<h3 id="views-of-the-same-memory">Views of the same memory</h3>
+<p>A <code>List&lt;T&gt;</code> of values and a <code>Tensor</code> are copy-on-write buffers with a count (<a href="10-memory.html">10.4</a>). An <code>Array&lt;T, N&gt;</code> is not: it is stored inline, in its variable (<a href="02-types.html#28-arrays">2.8</a>), so to be shared with foreign code it is first copied into a counted buffer (its *promotion*), which costs one copy of <code>N</code> elements, made at the call and counted by the profiler; the rules below then apply to that buffer, and an <code>inout</code> array is copied back into the variable when the call returns. Sharing a buffer with foreign code without a copy follows four rules, and a case that satisfies none of them copies:</p>
+<div class="table"><table>
+<tr><th>Case</th><th>Rule</th></tr>
+<tr><td>Dovy passes a collection</td><td>The foreign side gets a <strong>read-only view</strong> and holds one count on the buffer for as long as it keeps the view, during the call or after it. It is one more holder of a snapshot: a later mutation in Dovy finds the buffer shared and copies first, so the view never changes and never dangles</td></tr>
+<tr><td>Dovy passes a collection as <code>inout</code></td><td>The buffer is made unique, and the foreign side gets a <strong>writable view for the duration of the call</strong>.<details class="more"><summary>Details</summary><ul><li>When the call returns, the binding asks the protocol whether the foreign side released the view (the buffer protocol's release call, DLPack's deleter).</li><li>If it did, Dovy keeps the buffer.</li><li>If it did not, the buffer is <strong>given to the foreign side</strong> and Dovy continues with a copy made at the return: the foreign side may go on writing its buffer, but no longer the one Dovy reads, and Dovy never reads memory a foreign writer may be changing.</li><li>A retained writable view is reported by a lint when seen in tests and counted by the profiler.</li><li>A protocol that cannot say whether the view was released (C, a raw pointer) is passed a copy unless the call is in an <code>unsafe</code> block, whose author then answers for it (<a href="#152-c">15.2</a>)</li></ul></details></td></tr>
+<tr><td>Foreign code returns a buffer</td><td>It stays a foreign handle (<code>np.NDArray&lt;T&gt;</code>, <code>dyn</code>) that forwards every access. Converting it with <code>as</code> to <code>List&lt;T&gt;</code>, <code>Array</code> or <code>Tensor</code> is without a copy only when the buffer is read-only, or when Dovy holds the only reference to its owner and so takes it over; otherwise the conversion copies. A Dovy collection is therefore never backed by memory that foreign code can still write</td></tr>
+<tr><td>A device operation outlives the call</td><td>A GPU operation holds a count on every buffer it reads or writes until it completes. Reading its result waits for it, and a failure on the device is the <code>Err</code> of that read (<a href="27-performance.html#277-gpu-programming">27.7</a>)</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Read-only is enforced where the protocol can express it: the buffer protocol's read-only flag, the read-only flag of DLPack 1.0. A consumer that only speaks an older DLPack gets a copy unless the call is <code>inout</code>.</li>
+<li>Another fiber that holds the same collection holds its own count, so none of the above changes what it sees.</li>
+<li><strong>Read-only means no foreign writer at all.</strong> A view passed read-only is created from a buffer Dovy owns alone or shares only with other Dovy holders; a buffer that came from foreign code and may still have a foreign writer is copied before it is passed read-only to anyone, so two foreign holders of one storage can never disagree on whether it is writable.</li>
+<li>A device that fails while Dovy waits to read a result fails that read with an <code>Err</code>; the buffers it held are released when the device reports the failure, not before, so a host copy never reads memory a device is still writing.</li>
+<li>C has no such protocol. A pointer passed to C is valid for the call only, and keeping it longer is the <code>unsafe</code> block's responsibility (<a href="#152-c">15.2</a>).</li>
+</ul>
+</details>
+<h2 id="1510-native-dovy-libraries-first">15.10 Native Dovy libraries first</h2>
+<p>Dovy rewrites in Dovy the libraries that matter most to its users, and a program gets the rewrite without asking for it: it is faster, typed from the start, compiled into the executable with no interpreter or foreign runtime beside it, and checked by the same compiler as the rest of the program.</p>
+<div class="table"><table>
+<tr><th>Foreign library</th><th>Native Dovy library</th></tr>
+<tr><td>PyTorch (<code>torch</code>, <code>torch.nn</code>, <code>torch.optim</code>, safetensors)</td><td><code>tensor</code>, <code>ml</code>, <code>gpu</code> (chapter 14, <a href="16-migration.html#166-libraries-and-frameworks">16.6</a>)</td></tr>
+<tr><td>NumPy (<code>numpy</code>, for arrays and linear algebra)</td><td><code>tensor</code></td></tr>
+<tr><td>scikit-learn (<code>sklearn</code>)</td><td><code>learn</code></td></tr>
+<tr><td>psycopg, asyncpg, PyMySQL, mysqlclient, <code>postgres</code> and <code>mysql</code> crates</td><td>The <code>postgres</code> and <code>mysql</code> drivers</td></tr>
+<tr><td><code>requests</code>, <code>httpx</code>, <code>reqwest</code></td><td><code>http</code></td></tr>
+<tr><td><code>re</code>, <code>regex</code> (Python and Rust)</td><td><code>regex</code></td></tr>
+<tr><td><code>json</code>, <code>serde_json</code> used on Dovy types</td><td><code>json</code> (24.2)</td></tr>
+<tr><td>H2, and SQLite when used through <code>sql</code></td><td>Dovy-DB in its embedded mode</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p>The table is kept by the packages themselves: a Dovy package says which foreign library it replaces in its manifest, with a map of the names it covers, and the registry lists it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[provides]
+python = { package = "scikit-learn", versions = "&gt;=1.4,&lt;2", module = "sklearn", api = "api/sklearn.toml" }</code></pre></div>
+<ul>
+<li><strong>When it applies.</strong> A package replaces a foreign library by itself only when it is first-party or its registry entry is *verified*: the foreign library's own tests for the names it covers pass against it, run by the registry's checks. Any other package that declares <code>[provides]</code> is offered by <code>dovy add</code>, not chosen.</li>
+<li><strong>Adding.</strong> <code>dovy add --python scikit-learn</code> adds <code>learn</code> to <code>[dependencies]</code> and records the request as <code>scikit-learn = { version = "&gt;=1.5", native = "learn" }</code>, and says so. The Python package is not installed unless something needs it.</li>
+<li><strong>Importing.</strong> <code>import py "sklearn"</code> then binds the native package's facade, <code>learn.compat.sklearn</code>, which has the Python names in Dovy's shape (<code>LogisticRegression(maxIter = 200)</code>, <code>fit</code>, <code>predict</code>, <code>score</code>) and returns Dovy tensors. New code may as well write <code>import learn</code> directly; the facade exists so that code written against the Python API, migrated code first of all (<a href="16-migration.html">chapter 16</a>), uses the native library unchanged.</li>
+<li><strong>Gaps.</strong> When the program uses a name the native library does not cover, the compiler says which, with the warning <code>native-gap</code>, and that name alone goes to the foreign library: <code>dovy</code> installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9). A program with no gap ships no interpreter for it. <code>native = "only"</code> on the dependency turns gaps into errors; <code>native = false</code> uses the foreign library everywhere, and <code>[package] prefer-native = false</code> does so for every dependency.</li>
+<li><strong>Seeing it.</strong> <code>dovy tree --native</code> lists each foreign dependency, its native replacement, the names the program uses from it, and which of them still go to the foreign library. <code>dovy build --size-report</code> (<a href="23-targets-and-execution.html#237-startup-and-footprint-targets">23.7</a>) counts what each foreign runtime still adds.</li>
+<li>Status: not implemented yet (Phase 7). The native libraries themselves are built in their own phases: the drivers in Phase 3; <code>tensor</code>, <code>ml</code> and <code>learn</code> with Dovy-AI and the database with Dovy-DB, both products of the Ecosystem, Phase 5.</li>
+</ul>
+</details>
+<h2 id="1511-go">15.11 Go</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "strings"
+import go "strconv"
+import go "github.com/google/uuid"
+
+print(strings.ToUpper("héllo"))                 // HÉLLO
+match strconv.Atoi("x42") {
+    Ok(n) -&gt; print(n)
+    Err(e) -&gt; print("${e.message} (${e.type})")  // strconv.Atoi: parsing "x42": invalid syntax (*strconv.NumError)
+}
+let id = uuid.NewString()</code></pre></div>
+<h3 id="adding-a-module">Adding a module</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --go github.com/google/uuid
+Added go github.com/google/uuid v1.6.0
+  use  import go "github.com/google/uuid"</code></pre></div>
+<ul>
+<li>Go's standard library needs no dependency: <code>import go "net/url"</code> works in any project. Any other package must belong to a module of <code>[go-dependencies]</code> (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>); the error for one that does not names the <code>dovy add --go</code> command that adds it.</li>
+<li><code>dovy add --go &lt;package&gt;[@version]</code> asks Go which module holds the package and writes <code>"&lt;module&gt;" = "&lt;version&gt;"</code>, the newest release when no version is given. <code>dovy add --go --path go/mathx</code> adds a local module, read from its <code>go.mod</code>, as <code>{ path = "go/mathx" }</code>. <code>dovy remove --go &lt;module&gt;</code> takes it out.</li>
+<li><code>import go "path"</code> names the package by its last element, without a <code>go-</code> prefix, a <code>-go</code> suffix, a dot and what follows it, and a major version element (<code>gopkg.in/yaml.v3</code> is <code>yaml</code>, <code>github.com/go-chi/chi/v5</code> is <code>chi</code>); <code>as</code> gives another name.</li>
+</ul>
+<h3 id="the-toolchain">The toolchain</h3>
+<ul>
+<li><code>dovy</code> uses the installed <code>go</code> (1.21 or newer), found from <code>DOVY_GO</code>, the <code>PATH</code>, or the usual install places (<code>/usr/local/go</code>, <code>~/go</code>, <code>~/sdk</code>, Homebrew). <code>[go] version = "1.23.4"</code> pins a release, which Go's own toolchain management downloads (<code>GOTOOLCHAIN</code>); otherwise <code>GOTOOLCHAIN=local</code>. A module that needs a newer Go fails with Go's message and a hint to pin one.</li>
+<li>Go code needs cgo, so a C compiler: the one <code>dovy</code> links with. For another target (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>) <code>GOOS</code> and <code>GOARCH</code> come from the target and <code>CC</code> is <code>clang --target=&lt;triple&gt;</code>; tested from a Linux x86-64 host for <code>linux-arm64</code> (run under qemu, callbacks from goroutines, channels and panics included) and <code>windows-x64-gnu</code> (built and linked with MinGW). The musl targets refuse <code>import go</code>: Go's C archive starts from an initializer that reads <code>argc</code> and <code>argv</code>, which musl does not pass to initializers, so the program would fail before <code>main</code>. macOS targets need Apple's SDK for cgo as for Dovy's own cross builds, so they build only where the SDK is (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Windows with the MSVC tools cannot link Go's code, and says so; the <code>windows-gnu</code> targets can. Go builds cgo code only with a MinGW-compatible GCC or clang, so its C archive holds objects and references (<code>libgcc</code>, the MinGW runtime, its stack probes and TLS model) that <code>link.exe</code> does not resolve. The way through is a DLL: <code>go build -buildmode=c-shared</code> with MinGW, an import library for it, and the DLL shipped beside the program. It is not done because it cannot be built or tested without Windows and the MSVC tools, and it would make such programs no longer one file.</li>
+<li><code>--offline</code> builds with <code>GOPROXY=off</code>: Go uses only its module cache, and a module not in it fails the build with Go's message.</li>
+<li>Checksums of every module are <code>[[foreign]]</code> entries of kind <code>go</code> in <code>dovy.lock</code> (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>), Go's <code>h1:</code> hashes of the module and of its <code>go.mod</code>, written by the first build and given back to Go by every later one, so a module that changed on its server fails the build. An older <code>dovy-go.sum</code> is read once and moved into <code>dovy.lock</code>.</li>
+<li><code>dovy vendor</code> copies the packages of the program's Go modules into <code>vendor/go</code> (<code>go mod vendor</code>, after a build of the project that writes the bridge); later builds give Go that copy with <code>-mod=vendor</code>, and use neither its module cache nor the network. Local modules of <code>[go-dependencies]</code> are read where they are, and a project of only those needs no vendoring. Deleting <code>vendor/go</code> goes back to the module cache.</li>
+</ul>
+</details>
+<h3 id="how-it-is-built">How it is built</h3>
+<p>All the Go packages a program imports, from the project and its dependencies, are compiled into <strong>one</strong> cgo archive, <code>libdovygo.a</code>, linked into the executable: a program has one Go runtime, one garbage collector and one scheduler, whatever number of packages it uses. Its bridge module is generated under <code>target/&lt;profile&gt;/go/</code>, with one <code>//export</code> function per bound function, method, field and variable. <code>dovy</code> reads each package's API from the export data of the Go compiler (<code>go list -export</code>), with the doc comments of its sources, so the bindings are exactly what Go compiled. A stamp of the Go version, the target, the modules and the files of local modules lets later builds skip Go entirely when nothing changed.</p>
+<h3 id="types-across-the-boundary">Types across the boundary</h3>
+<div class="table"><table>
+<tr><th>Go</th><th>Dovy</th></tr>
+<tr><td><code>bool</code>, <code>int8</code> ... <code>int64</code>, <code>uint8</code> ... <code>uint64</code>, <code>float32</code>, <code>float64</code>, <code>uintptr</code></td><td>The same widths: <code>Bool</code>, <code>i8</code> ... <code>Int</code>, <code>u8</code> ... <code>u64</code>, <code>f32</code>, <code>f64</code>; <code>int</code> is <code>Int</code>, <code>uint</code> is <code>u64</code></td></tr>
+<tr><td><code>rune</code></td><td><code>Char</code></td></tr>
+<tr><td><code>string</code></td><td><code>String</code>, copied each way; a Go string that is not valid UTF-8 has its bad bytes replaced</td></tr>
+<tr><td><code>[]byte</code></td><td><code>Bytes</code>, copied; a parameter Go may write into is <code>inout Bytes</code>, so that what Go writes reaches the caller's bytes</td></tr>
+<tr><td><code>[]T</code>, <code>map[K]V</code> of the types above</td><td><code>List&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, copied</td></tr>
+<tr><td>A named type over a basic type (<code>time.Weekday</code>)</td><td><code>pub type Weekday = Int</code>, with its methods as functions <code>Weekday_String(d)</code></td></tr>
+<tr><td>A <code>func</code> whose parameters and results are numbers, <code>Bool</code>, <code>Char</code>, <code>String</code>, <code>Bytes</code>, handles, or slices and maps of those, the last result maybe an <code>error</code>, the last parameter maybe variadic</td><td>A Dovy function <code>shared (A, B) -&gt; R</code> (<code>List&lt;T&gt;</code> for <code>...T</code>), with <code>Result&lt;R, golang.GoError&gt;</code> for the <code>error</code>; nullable as a parameter (<code>null</code> is <code>nil</code>)</td></tr>
+<tr><td>A channel of numbers, <code>Bool</code>, <code>Char</code>, <code>String</code>, <code>Bytes</code>, handles or <code>struct{}</code> whose direction is known</td><td><code>Channel&lt;T&gt;</code> (<code>Channel&lt;Unit&gt;</code> for <code>struct{}</code>), its values moved by a goroutine</td></tr>
+<tr><td>A struct, pointer, interface, channel used both ways, or other value</td><td>A handle class: <code>uuid.UUID</code>, <code>strings.Builder</code>, <code>golang.GoValue</code> for types of unbound packages</td></tr>
+<tr><td><code>error</code> as the last result</td><td><code>Result&lt;T, golang.GoError&gt;</code>, whose <code>message</code> is <code>Error()</code>, <code>type</code> the Go type (<code>*fs.PathError</code>), and <code>value</code> the error itself, for <code>errors.Is</code> and <code>errors.As</code></td></tr>
+<tr><td>Several results</td><td>A tuple</td></tr>
+<tr><td><code>context.Context</code> as the first parameter</td><td>Left out; the call gets <code>context.Background()</code></td></tr>
+<tr><td><code>...T</code></td><td><code>List&lt;T&gt;</code></td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>A handle holds the Go value in a <code>cgo.Handle</code>, so Go's collector keeps it alive while Dovy holds it, and frees it when the handle is closed or dropped. A pointer, interface, map, channel or func may be <code>nil</code>, so its type is nullable. Handle classes are <code>shared</code> classes without <code>var</code> fields, so they take no lock and cross fibers, channels and <code>async</code> blocks as Go values cross goroutines; Go's rules for the type apply (a type Go documents as unsafe for concurrent use is not used from two fibers at once). Handles of a named type are classes of the binding: methods are methods, exported struct fields are getters <code>Name()</code> and setters <code>setName(v)</code>, and <code>X.zero()</code> makes a zero value. <code>show()</code> and string templates print what <code>fmt.Print</code> prints, and <code>same(other)</code> compares two Go values with <code>==</code>.</li>
+<li>Package variables are functions that read them (<code>io.EOF()</code>); constants are Dovy constants.</li>
+</ul>
+<ul>
+<li>The bridge reads the Go source of each function it binds, and follows the functions it calls, in its own package and others, to learn what it does with a <code>[]byte</code> or a bidirectional channel. Names are matched as written and anything it cannot follow (a method called through an interface, a function value, a field that stores the slice, assembly outside <code>internal/bytealg</code>) counts as every use, so the answer errs only on the safe side; an <code>io.Writer</code>'s <code>Write</code> and <code>WriteAt</code> read their slice, as <code>io</code> requires.</li>
+<li>A <code>[]byte</code> parameter that Go may write into is <code>inout Bytes</code>, written <code>&amp;buf</code> at the call; one Go only reads (<code>bytes.NewReader</code>, <code>bytes.Equal</code>, <code>hex.EncodeToString</code>) is a plain <code>Bytes</code>. Go works on a copy, and what it holds when the call returns, written or not, is copied back, even when the call returns an error (<code>Read</code> gives <code>n</code> bytes and <code>io.EOF</code>). Go cannot change the length: <code>append</code> inside Go does not grow the caller's bytes, and a copy Go keeps after the call (<code>bytes.NewReader</code>) no longer reaches them. A variadic <code>...byte</code>, a struct field and a list element stay copies.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "bytes"
+
+let data = "hello".bytes()
+let reader = bytes.NewReader(data) ?? fail("nil")
+var buf = Bytes.zeros(3)
+print(reader.Read(&amp;buf))   // Ok(3)
+print(buf.decodeUtf8())    // hel</code></pre></div>
+<ul>
+<li>A Dovy function given for a Go <code>func</code> parameter is a Go func value that calls it: <code>strings.Map({ c -&gt; if c == 'a' { 'A' } else { c } }, "banana")</code> gives <code>"bAnAnA"</code>. Its type is <code>shared</code>, since Go may call it from any goroutine, so it captures only shareable values (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>). A call on the thread of the Go call runs as the calling fiber, one from another goroutine on a fiber of Dovy's pool (<a href="#158-foreign-calls-and-fibers">15.8</a>). Its <code>Err(e)</code> is the Go <code>error</code> it returns: <code>e.value</code> when the <code>GoError</code> came from Go (so <code>filepath.SkipDir</code> works), else <code>errors.New(e.text)</code>; <code>golang.error("text")</code> makes one. A failure in it becomes a Go panic, <code>Dovy failure: &lt;message&gt;</code>, which unwinds the Go code and, when it reached the Dovy call on the same goroutine, fails the calling fiber like any Go panic. The Dovy function stays alive while Go holds the func value, and is forgotten after Go's collector frees it (<code>golang.liveCallbacks()</code> counts them). <code>null</code> passes Go's <code>nil</code>, so func parameters are nullable: <code>(shared (Int) -&gt; Int)?</code>, a trailing lambda included. A Go func that a function returns is a Dovy <code>shared</code> function that calls it, holding its handle until the last copy goes; calling a nil one fails. A func type's lists and maps are copied each way like other lists and maps, and its variadic parameter is a list: Go's <code>f("n", 1, 2)</code> reaches the Dovy function as <code>("n", [1, 2])</code>, and a variadic Go func Dovy holds is called with a list. A func type with a func parameter or result is not bound yet.</li>
+<li>A directional channel is a Dovy <code>Channel&lt;T&gt;</code>: a goroutine moves each value between the Go channel and the Dovy one. For <code>&lt;-chan T</code> results (Go sends) and <code>chan&lt;- T</code> parameters (Go sends on what Dovy gave), the Dovy channel receives what Go sends and is closed when Go closes its channel. For <code>&lt;-chan T</code> parameters (Go receives) and <code>chan&lt;- T</code> results, Go's channel gets what is sent on the Dovy channel and is closed once the Dovy channel is closed and drained. A Go channel made for a Dovy channel has its <code>capacity</code>; that goroutine holds at most one value in flight. While such a goroutine runs, a fiber waiting on its channel is not taken for a deadlock. A bidirectional <code>chan T</code> is a <code>Channel&lt;T&gt;</code> when Go's source only sends on it (or, for a result, on the local it returns) or only receives from it; one used both ways, or in a way the bridge cannot follow, stays a handle. Elements may be handles too (<code>Channel&lt;Point&gt;</code> for <code>chan *Point</code>): they are never null, since <code>receive()</code> gives null for a closed channel, so a Go nil arrives as a value whose use fails.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "example.com/feed"                     // func Words() &lt;-chan string
+
+for w in feed.Words() {                          // ends when Go closes the channel
+    print(w)
+}</code></pre></div>
+<ul>
+<li>A generic function or type is bound for the instances <code>[go] instantiate</code> of the root manifest names: <code>path.Name[T1, T2]</code>, maybe followed by <code>as DovyName</code>. Type arguments are Go types written as Go writes them: predeclared ones, the package's own, those of a package it imports or of one imported with <code>import go</code> (by its name: <code>time.Duration</code>), and slices, arrays, maps, pointers, channels and instances of those. One that Go would infer from another through its constraint's core type (<code>S ~[]E</code> given <code>[]int</code>) may be left out. The default Dovy name is the Go name and a word per type argument written (<code>Max_ints</code>, <code>Pair_string_int</code>); an instantiated type is a class with its methods and fields, used wherever the instance appears in the package's other bindings. An entry that names a package not imported, a function that is not generic or arguments that do not satisfy the constraints fails the build with the reason.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[go]
+instantiate = [
+    "slices.Max[[]int]",                         # slices.Max_ints(xs: List&lt;Int&gt;): Int
+    "slices.Index[[]string] as IndexOf",         # slices.IndexOf(s: List&lt;String&gt;, v: String): Int
+    "example.com/gn.Pair[string, int]",          # class gn.Pair_string_int
+]</code></pre></div>
+<ul>
+<li>The rest that has no Dovy form is left out, and the binding's last lines list each with why.</li>
+<li>The <code>golang</code> package boxes Dovy values for Go parameters of type <code>any</code> (<code>golang.string("x")</code>, <code>golang.int(3)</code>) and reads them back (<code>v.asString()</code>, <code>v.asInt()</code>, <code>v.goType()</code>).</li>
+</ul>
+</details>
+<h3 id="panics-fibers-and-threads">Panics, fibers and threads</h3>
+<ul>
+<li>A Go <strong>panic</strong> never crosses into Dovy: every bridge function recovers it, and the calling fiber fails with <code>Go panic: &lt;value&gt;</code> and Go's stack, which <code>catchFailure</code> catches like any failure (9.6). A nil dereference in Go is such a panic too: Dovy's fault handler passes faults that are not stack overflows to Go's.</li>
+<li>A Go call is a foreign call (<a href="#158-foreign-calls-and-fibers">15.8</a>): it runs on the carrier's C stack, pins the fiber for its duration, and a long one gets a replacement carrier, so fibers calling Go run in parallel. Goroutines the Go code starts run on Go's own threads and outlive the call.</li>
+<li>The main fiber runs on the main thread's own stack and stays there: while it is inside a Go call, a fiber it would make ready waits for that carrier. A Go call that waits on a Dovy channel fed by another fiber is made from the consumer's side (<code>print(feed.Sum(nums))</code> in <code>main</code>, the sends in an <code>async</code>), or from an <code>async</code> that <code>main</code> then awaits after its own sends.</li>
+</ul>
+<h3 id="go-calling-dovy">Go calling Dovy</h3>
+<p>A C library (<a href="#152-c">15.2</a>, <code>[lib] type = "c"</code>) also writes a Go package when its manifest names a Go module path:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]
+type = "c"
+go = "example.com/mathlib"</code></pre></div>
+<p><code>dovy build</code> then writes <code>&lt;out&gt;/go/&lt;name&gt;/</code>: <code>go.mod</code>, the library <code>lib&lt;name&gt;.a</code>, its header, and <code>&lt;name&gt;.go</code>, whose cgo wrappers give each <code>@Export</code> function a Go name in CamelCase without the library prefix (<code>mathlib_add</code> is <code>mathlib.Add</code>), converting strings and freeing what Dovy returned. A Go program requires the module with a <code>replace</code> to that folder and calls Dovy from any goroutine; each call runs on a fiber of Dovy's pool (<a href="#158-foreign-calls-and-fibers">15.8</a>). Such a library may not itself import Go, since a process holds one Go runtime.</p>
+<h3 id="status">Status</h3>
+<ul>
+<li>Implemented, in both compilers: <code>import go</code>, <code>[go-dependencies]</code> with versions and paths, <code>[go] version</code>, <code>dovy add --go</code>, <code>dovy remove --go</code>, checksums in <code>dovy.lock</code>, <code>dovy vendor</code>, <code>[go] instantiate</code> for generic functions and types, the types, handles, errors and panics above, Dovy functions as Go funcs and nil funcs, Go funcs returned as Dovy functions, channels as <code>Channel&lt;T&gt;</code> (bidirectional ones by what Go's source does with them, handles as elements), <code>[]byte</code> parameters as <code>inout Bytes</code> only where Go's source may write them, shareable handle classes, <code>--offline</code>, the stamp that skips Go, Go packages of C libraries, func types with lists, maps and variadic parameters, cross builds through clang (<code>linux-arm64</code> and <code>windows-x64-gnu</code> tested from Linux by <code>cross.rs</code> <code>go_programs_build_for_other_targets</code>); tested on Linux with Go 1.24 (<code>selfhost_go</code>).</li>
+<li>Not yet: generic functions and types used without <code>[go] instantiate</code> (Dovy generics are compiled per type, but Go's are bound before the Dovy program is checked); func types taking or returning funcs; musl targets; Windows with the MSVC tools (through a Go DLL, above).</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="14-numerics-and-ai.html"><small>Previous</small>14. Numerics, mathematics and AI</a><a class="next" href="16-migration.html"><small>Next</small>16. Migration from Java, Python, PHP and Rust</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#151-overview">15.1 Overview</a></li>
+<li><a href="#152-c">15.2 C</a></li>
+<li><a href="#153-python">15.3 Python</a></li>
+<li><a href="#154-rust">15.4 Rust</a></li>
+<li><a href="#155-java">15.5 Java</a></li>
+<li><a href="#156-c">15.6 C++</a></li>
+<li><a href="#157-webassembly-and-javascript">15.7 WebAssembly and JavaScript</a></li>
+<li><a href="#158-foreign-calls-and-fibers">15.8 Foreign calls and fibers</a></li>
+<li><a href="#159-safety-at-the-boundary">15.9 Safety at the boundary</a></li>
+<li><a href="#1510-native-dovy-libraries-first">15.10 Native Dovy libraries first</a></li>
+<li><a href="#1511-go">15.11 Go</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

@@ -58,7 +58,7 @@ fun main() {
 }
 ```
 
-- The key is the function's name and its arguments in Dovy's binary encoding, under the client's `prefix`; the value is the result in the same encoding, sent with `SET ... PX` when `ttl` is given. The arguments and the result must be able to cross machines (values, enums, collections and the like).
+- The key is the function's qualified name, its generation in the store and its arguments in Dovy's binary encoding, under the client's `prefix`; the value is the result in the same encoding, sent with `SET ... PX` when `ttl` is given. The arguments and the result must be able to cross machines (values, enums, collections and the like).
 - Of a function returning `Result`, only `Ok` values are kept.
 - Until a store is registered under the name, and after `cache.dropStore(name)`, the function keeps its results in the process, as without `store`.
 - `CacheClient` sends each command to the node that owns the key's slot, learned from `MOVED` answers, waits out `TRYAGAIN`, and keeps its connections for the next call. It speaks RESP2, so it works against a Redis server or cluster too.
@@ -66,7 +66,21 @@ fun main() {
 
 Tested by `cache/core/src/cluster_test.dovy` (a three-node cluster shared by two clients) and the conformance program `tests/conformance/run/cache_store.dovy`.
 
-Not yet: `cache.invalidate(f)` to drop every entry of a function across the cluster, and stores named in `dovy.toml`.
+### Invalidating a function's results
+
+`cache.invalidate(exchangeRate)` forgets every result kept for `exchangeRate`: the cache it has in this process, and, in every store registered with `cache.useStore`, the results every other process kept. It does so by writing a new generation for the function into the store (one `SET`), which every call reads before its key, so all processes sharing the cluster stop reading the old results at once; those expire with their `ttl`, or are evicted under the memory budget. A call that was already loading when `invalidate` ran may return the old value, but it keeps it under the old generation, where no later call looks.
+
+```kotlin dovy
+fun rateChanged(from: String, to: String) {
+    cache.invalidate(exchangeRate)          // every instance of the service
+}
+```
+
+The argument names the function itself, not a lambda or a variable; `cache.invalidateNamed("rates.exchangeRate")` takes the qualified name instead, for a tool or an admin endpoint. Each call through the store costs one more read (the generation) than a call without `invalidate` support would; a function whose results never change can leave `store` out and keep them in the process.
+
+Tested by `tests/conformance/run/cache_invalidate.dovy` and `cache/core/src/cluster_test.dovy` (two clients of one cluster: one invalidates, the other recomputes).
+
+Not yet: stores named in `dovy.toml`.
 
 ---
 

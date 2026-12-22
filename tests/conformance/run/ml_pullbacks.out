@@ -1,0 +1,7 @@
+3
+recurrence: true true 0
+shared: true true true
+dropout: true true true
+attention: true true true
+convolution: true true true
+record: true 0

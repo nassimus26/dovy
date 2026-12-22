@@ -10,7 +10,7 @@ import dovydb.*
 import dovydb_sql.*
 import dovydb_server.{PgServer}
 
-@Published("members", version = 1)
+@Published("members", version = 1, to = ["sync"])
 @Table("members")
 value MemberV1(@Id id: Int, name: String, email: String, active: Bool)
 
@@ -25,16 +25,19 @@ test "a @Replicated type's subscription keeps its copy of a @Published type, hea
     let d = Session(dst)
     ok(s, "create table members (id int primary key, name text, email text, active boolean)")
     ok(s, "insert into members values (1, 'Ada', 'ADA@X.ORG', true), (2, 'Bob', 'bob@x.org', false)")
+    // Run at every start of the owner: the second time changes nothing.
     ok(s, memberV1Publication())
-    ok(s, "grant subscribe on publication members to sync")
-    let server = match PgServer.start(src, replication = { Publisher() }) {
+    ok(s, memberV1Publication())
+    assert memberV1Subscribers() == ["sync"]
+    let server = match PgServer.start(src, users = subscriberUsers(["sync": Subscriber("sync-test")]), replication = { Publisher() }) {
         Ok(v) -> v
         Err(e) -> fail(e.detail)
     }
     let url = "postgresql://sync@127.0.0.1:${server.port}/accounts?sslmode=disable"
     // Run at every start: the second time changes nothing.
-    ok(d, memberCopySubscription(url))
-    ok(d, memberCopySubscription(url))
+    let pw = "password_from = 'file:${passwordFile("sync", "sync-test")}'"
+    ok(d, memberCopySubscription(url, pw))
+    ok(d, memberCopySubscription(url, pw))
     let running = startAll(dst, Map())
     let wanted = "select id, name, lower(email) from members where active order by id"
     converges(s, wanted, d, "select * from member_copy order by id")
@@ -47,7 +50,7 @@ test "a @Replicated type's subscription keeps its copy of a @Published type, hea
     }
     assert memberCopyReplication().maxLag == 30s
     // A new version of the type: the subscription is replaced and the copy made again.
-    ok(d, memberCopySubscription(url).replace("lower(email)", "upper(email)"))
+    ok(d, memberCopySubscription(url, pw).replace("lower(email)", "upper(email)"))
     converges(s, "select id, name, upper(email) from members where active order by id", d, "select * from member_copy order by id")
     running.close()
     match replicationHealth(dst, ReplicatedTable("nothing", "t", 1s)) {

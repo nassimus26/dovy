@@ -21,6 +21,9 @@ internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
 internal unsafe fun XOpenDisplay(name: c.Str?): Ptr<Unit>?
 
 @Foreign
+internal unsafe fun XGetDefault(d: Ptr<Unit>?, program: c.Str?, option: c.Str?): Ptr<u8>?
+
+@Foreign
 internal unsafe fun XCloseDisplay(d: Ptr<Unit>?): c.Int
 
 @Foreign
@@ -73,7 +76,44 @@ internal unsafe fun XSetWMProtocols(d: Ptr<Unit>?, w: u64, atoms: Ptr<u8>?, coun
 internal unsafe fun XPending(d: Ptr<Unit>?): c.Int
 
 @Foreign
+internal unsafe fun XConnectionNumber(d: Ptr<Unit>?): c.Int
+
+@Foreign
 internal unsafe fun XNextEvent(d: Ptr<Unit>?, event: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun setlocale(category: c.Int, locale: c.Str?): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XSetLocaleModifiers(mods: c.Str?): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XOpenIM(d: Ptr<Unit>?, db: Ptr<Unit>?, name: Ptr<u8>?, cls: Ptr<u8>?): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun XCloseIM(im: Ptr<Unit>?): c.Int
+
+@Foreign
+internal unsafe fun XCreateIC(im: Ptr<Unit>?, args: c.Arg...): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun XDestroyIC(ic: Ptr<Unit>?)
+
+@Foreign
+internal unsafe fun XSetICFocus(ic: Ptr<Unit>?)
+
+@Foreign
+internal unsafe fun XFilterEvent(ev: Ptr<u8>?, w: u64): c.Int
+
+@Foreign
+internal unsafe fun Xutf8LookupString(
+    ic: Ptr<Unit>?,
+    ev: Ptr<u8>?,
+    buf: Ptr<u8>?,
+    size: c.Int,
+    keysym: Ptr<u8>?,
+    status: Ptr<u8>?,
+): c.Int
 
 @Foreign
 internal unsafe fun XLookupString(
@@ -204,10 +244,25 @@ internal unsafe fun XChangeProperty(
 ): c.Int
 
 @Foreign
+internal unsafe fun XTranslateCoordinates(
+    d: Ptr<Unit>?,
+    from: u64,
+    to: u64,
+    x: c.Int,
+    y: c.Int,
+    outX: Ptr<u8>?,
+    outY: Ptr<u8>?,
+    child: Ptr<u8>?,
+): c.Int
+
+@Foreign
 internal unsafe fun XSendEvent(d: Ptr<Unit>?, w: u64, propagate: c.Int, mask: i64, event: Ptr<u8>?): c.Int
 
 // Event types and masks of X.h.
 internal const KEY_PRESS: Int = 2
+internal const LC_CTYPE: c.Int = 0
+internal const XIM_PREEDIT_NOTHING: Int = 0x0008
+internal const XIM_STATUS_NOTHING: Int = 0x0400
 internal const BUTTON_PRESS: Int = 4
 internal const BUTTON_RELEASE: Int = 5
 internal const MOTION_NOTIFY: Int = 6
@@ -243,3 +298,14 @@ internal fun putInt(p: Ptr<u8>, offset: Int, v: Int) {
         p.offset(offset).cast<i32>().write(i32(v))
     }
 }
+
+// XInput 2, for the kinds of pointer the display has (touch screens).
+@Foreign
+internal unsafe fun XIQueryDevice(d: Ptr<Unit>?, device: c.Int, count: Ptr<u8>?): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XIFreeDeviceInfo(info: Ptr<u8>?)
+
+internal const XI_SLAVE_POINTER: Int = 3
+internal const XI_TOUCH_CLASS: Int = 8
+internal const XI_DIRECT_TOUCH: Int = 1

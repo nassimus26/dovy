@@ -10,6 +10,9 @@
 // identity and moved, or made; whatever is left after the cursor when a
 // parent closes is gone and is freed with its state.
 
+import time.{Date, Instant}
+import os
+
 /// A window and its content.
 internal const RETAINED_BUDGET: Int = 100000
 
@@ -26,6 +29,27 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var cursorPrev: u32 = 0
     internal var cursorStack: List<u32> = []
     internal var keyStack: List<u64> = []
+    // Live reload (reload.dovy): the state saved before a rebuild, by
+    // identity, waiting for its slots; the file it goes to.
+    internal var reloaded: Map<String, (String, String, String)> = [:]
+    internal var reloadChecked: Bool = false
+    // Live reload of changed functions (hotpatch.dovy): the file
+    // `DOVY_UI_HOT` names, when it was last read, the last patch loaded.
+    internal var hotLooked: Bool = false
+    internal var hotPath: String? = null
+    internal var hotLookedAt: Instant = Instant.now()
+    internal var hotLoaded: Int = 0
+    internal var hotPatched: Int = 0
+    // The file `DOVY_UI_INSPECT` names, for the IDE's inspector tree, the
+    // tree last written there and when the window last looked.
+    internal var inspectChecked: Bool = false
+    internal var inspectPath: String = ""
+    internal var inspectWritten: String = ""
+    internal var inspectLooked: i64 = 0
+    internal var reloadPath: String? = null
+    internal var reloadWrites: Int = 0
+    /// The states a live reload could not keep, as sentences.
+    pub var resetOnReload: List<String> = []
     internal var ordinals: Map<u64, Int> = [:]
     internal var epoch: Int = 0
     internal var dirty: List<u32> = []
@@ -38,6 +62,38 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var rtl: Bool = false
     // The element a pointer pressed and still holds, or 0.
     internal var pressed: u32 = 0
+    // The element under the pointer, or 0.
+    internal var hovered: u32 = 0
+    // Changes to what is shown that are not frames.
+    internal var repaints: Int = 0
+    // The last frame `drawn` gave, and what it did (damage.dovy).
+    internal var lastFrame: LastFrame? = null
+    // Text sizes the damage boxes were measured with, by size, weight and
+    // text: a scroll moves the same lines from frame to frame.
+    // The scrolling containers of the last display list, each with the
+    // range of its operations (`displayList`), which the GPU renderer
+    // moves as a layer when they scroll (30.3).
+    internal var scrollRuns: List<ScrollRun> = []
+    internal var damageTextSizes: Map<String, Size> = [:]
+    internal var lastWork: FrameWork = FrameWork.Whole
+    internal var framesKept: Int = 0
+    internal var framesPartial: Int = 0
+    internal var framesWhole: Int = 0
+    // The element the inspector highlights, if any.
+    internal var inspected: Handle? = null
+    /// Whether the window has something that moves with time: an
+    /// animation, a spinner, a toast waiting to leave, or work queued; a
+    /// shell runs frames on the display's grid while this holds.
+    pub get moving: Bool = not animating.isEmpty or spinning or not toastList.isEmpty or busy
+
+    /// Whether the inspector is picking (Ctrl+Shift+I turns it on and off):
+    /// the pointer highlights elements and a click picks one, and none of
+    /// it reaches the program.
+    pub var inspecting: Bool = false
+    /// Told of the element picked while `inspecting`.
+    pub var onInspect: ((InspectNode) -> Unit)? = null
+    // Whether a focused text field shows its caret (it blinks in a shell).
+    internal var caretOn: Bool = true
     pub var density: f32 = 1
     // Property pools, one per kind.
     internal let texts: Slab<TextProps> = Slab<TextProps>()
@@ -52,6 +108,51 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let groups: Slab<GroupProps> = Slab<GroupProps>()
     internal let adaptives: Slab<AdaptiveProps> = Slab<AdaptiveProps>()
     internal let dialogs: Slab<DialogProps> = Slab<DialogProps>()
+    internal let popups: Slab<PopupProps> = Slab<PopupProps>()
+    // While a menu's content runs: how to close it, for its items.
+    internal var menuClosers: List<() -> Unit> = []
+    // The open context menu (its `ContextMenu` element, 0 for none), where
+    // it opened and what had the focus before (contextmenu.dovy).
+    internal let contextState: State<u32> = State<u32>(0, tracker, { a, b -> a == b })
+    internal var contextAt: (f32, f32) = (0, 0)
+    internal var contextReturn: u32 = 0
+    // What a drop on an element runs, and the element a drag from another
+    // application is over now (dragdrop.dovy).
+    internal var dropCallbacks: Map<u32, (Dropped) -> Unit> = [:]
+    internal var dropOver: u32 = 0
+    // What gestures on an element run, and the elements a pinch and a pan
+    // under way go to (gestures.dovy).
+    internal var gestureCallbacks: Map<u32, Gestures> = [:]
+    internal var pinchTarget: u32 = 0
+    internal var panTarget: u32 = 0
+    // The element that took the press of the pointer under way.
+    internal var pointerCapture: u32 = 0
+    /// Whether a GPU renderer (Vulkan, Metal) draws this window: set by
+    /// the renderer when it draws a frame of it, so that a component can
+    /// leave the GPU work that suits it (filling triangles of a `Canvas`).
+    /// A change asks for a new frame, drawn the new way.
+    pub var gpuDrawn: Bool = false
+    set gpuDrawn(v) {
+        if v != field {
+            repaints += 1
+        }
+        field = v
+    }
+    internal var toastList: List<Toast> = []
+    // The element emitted last, for components that adjust it.
+    internal var lastEmitted: u32 = 0
+    // The modifier waiting for the first element emitted into
+    // `rootParent`: a component's root (30.2).
+    internal var rootMods: Modifier? = null
+    // The theme provided around an element, for the elements built under
+    // a `provide(theme) { }`, and the one in force while painting.
+    internal var elTheme: Map<u32, State<Theme>> = [:]
+    internal var paintTheme: Theme? = null
+    internal var rootParent: u32 = 0
+    // Whether the last frame drawn holds a spinner, which turns with time.
+    internal var spinning: Bool = false
+    // When the pointer came over `hovered`, on the window's clock.
+    internal var hoverSince: Int = 0
     internal let lazies: Slab<LazyProps> = Slab<LazyProps>()
     // Lazy items being built, and the keyed slots made inside them, which
     // outlive their item's recycling (30.10).
@@ -59,11 +160,16 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // The window's clock in nanoseconds, the components with an animation
     // running, and the system's reduced-motion setting (animate.dovy).
     pub var clock: Int = 0
+    // Today, and the clock when it was read (datepicker.dovy).
+    internal var todayCache: (Int, Date)? = null
     internal var animating: Set<u32> = []
     pub var reducedMotion: Bool = false
     /// The system clipboard (30.1): a shell gives the platform's own; tests
     /// and windows without a shell keep one in memory.
     pub var clipboard: any Clipboard = MemoryClipboard()
+    /// The system's file dialogs (30.1): a shell gives the platform's own;
+    /// without one, `ScriptedFileDialogs` answers.
+    pub var fileDialogs: any FileDialogs = ScriptedFileDialogs()
     // The route being built, the keyed slots of each route, and the focus
     // each covered route had (router.dovy).
     internal var currentRoute: u64 = 0
@@ -73,6 +179,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var ambients: Map<String, any Slot> = [:]
     // The theme, an ambient every component can read (30.5).
     internal let themeState: State<Theme> = State<Theme>(Theme.light, tracker, { a, b -> a == b })
+    // The device facts (30.4, device.dovy), an ambient too; its size
+    // follows `width` and `height` at the start of each frame.
+    internal let deviceState: State<Device> = State<Device>(Device(), tracker, { a, b -> a == b })
     internal var retainable: Set<u64> = []
     // Sparse side tables, present only for the elements that need them.
     internal var mods: Map<u32, Mods> = [:]
@@ -103,6 +212,32 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var trapOpeners: Map<u32, u64> = [:]
     internal var restoreTo: u64 = 0
 
+    /// The device facts the window was last given (30.4).
+    pub get deviceFacts: Device = deviceState.peek().sized(width, height)
+
+    /// Gives the window the platform's device facts, its size included: the
+    /// components that read them run again.
+    pub fun setDevice(d: Device) {
+        width = d.width
+        height = d.height
+        deviceState.value = d
+        needsLayout = true
+    }
+
+    // The size set on `width` and `height` into the device facts.
+    internal fun syncDevice() {
+        let d = deviceState.peek()
+        if d.width != width or d.height != height {
+            deviceState.value = d.sized(width, height)
+        }
+    }
+
+    // The smallest tap target under the current pointer (30.4).
+    internal fun minTarget(): f32 = deviceState.peek().minTarget
+
+    // The user's text size, as a factor of the theme's (30.2): text in sp.
+    internal fun textScale(): f32 = deviceState.peek().textScale
+
     // ---- scopes ----
 
     internal fun scopeAt(id: u32): Scope = scopes[Int(id)] ?? fail("a scope that was freed is used")
@@ -119,6 +254,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let sc = Scope(id, self)
         sc.name = name
         sc.identity = identity
+        sc.bornAt = frames + repaints
         sc.parent = parent
         sc.route = currentRoute
         if parent != 0 {
@@ -188,6 +324,31 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         keyStack.removeLast()
     }
 
+    // The modifier for the root of a component called with `given`
+    // (30.2): its `modifier` and its `ref`, after those of a component
+    // whose root it is itself, which it takes over.
+    internal fun rootModsOf(given: __ViewArgs?, name: String): Modifier? {
+        var out = Modifier.NONE
+        let m = given?.modifier
+        if m != null {
+            let own = (m as? Modifier) ?? fail("`$name` takes a `Modifier`")
+            out = out + own
+        }
+        let r = given?.ref
+        if r != null {
+            if r.viewTypeName() != name {
+                fail("a `Ref<${r.viewTypeName()}>` is given to `$name`")
+            }
+            out = out + Modifier.id(r.viewKey())
+        }
+        let outer = rootMods
+        if outer != null and cursorParent == rootParent {
+            rootMods = null
+            out = outer + out
+        }
+        return if out.isEmpty then null else out
+    }
+
     // The identity of the next thing named `site` in the composing scope:
     // the scope's identity, the keys around it, and its count among the
     // same sites under those keys.
@@ -247,7 +408,21 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         }
         place(e)
         arena.scope[Int(e)] = composing
-        setMods(e, m)
+        let root = rootMods
+        if root != null and cursorParent == rootParent {
+            rootMods = null
+            setMods(e, m + root)
+        } else {
+            setMods(e, m)
+        }
+        let provided = ambients[THEME_KEY]
+        let st = if provided != null then provided as? State<Theme> else null
+        if st != null and st.provided {
+            elTheme[e] = st
+        } else if not elTheme.isEmpty {
+            elTheme.remove(e)
+        }
+        lastEmitted = e
         return e
     }
 
@@ -270,6 +445,18 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             layoutCallbacks[e] = cb
         } else {
             layoutCallbacks.remove(e)
+        }
+        let dropped = dropCallback(m)
+        if dropped != null {
+            dropCallbacks[e] = dropped
+        } else if not dropCallbacks.isEmpty {
+            dropCallbacks.remove(e)
+        }
+        let gestures = gestureCallbacksOf(m)
+        if gestures != null {
+            gestureCallbacks[e] = gestures
+        } else if not gestureCallbacks.isEmpty {
+            gestureCallbacks.remove(e)
         }
         if r.id != null {
             let name = r.id ?? ""
@@ -295,6 +482,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         }
         mods.remove(e)
         layoutCallbacks.remove(e)
+        if not dropCallbacks.isEmpty {
+            dropCallbacks.remove(e)
+        }
+        if not gestureCallbacks.isEmpty {
+            gestureCallbacks.remove(e)
+        }
         arena.set(e, F_HAS_MODS, false)
     }
 
@@ -340,6 +533,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             c = nx
         }
         arena.detach(e)
+        if not elTheme.isEmpty {
+            elTheme.remove(e)
+        }
         if e == focusedEl {
             removedFocus = true
             focusedEl = 0
@@ -364,6 +560,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
                 adaptives.drop(p)
             }
             K_LAZY     -> lazies.drop(p)
+            K_POPUP    -> popups.drop(p)
             K_DIALOG   -> {
                 dialogs.drop(p)
                 let opener = trapOpeners[e] ?? 0
@@ -488,8 +685,33 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let before = cursorPrev
         tracker.readers.add(sc)
         runCounts[sc.name] = (runCounts[sc.name] ?? 0) + 1
+        sc.runs += 1
         let body = sc.body ?? fail("a component without a body")
-        body()
+        self.runBody(sc, body)
+        // A component given `modifier` or `ref` puts them on its root: the
+        // single element its body emits, or a group made for it when it
+        // emits several or none (30.2). Which one is known after a run;
+        // when it changed, the body runs again in the other shape, and what
+        // the first run left is dropped.
+        if sc.rootMods != null {
+            let want = self.rootCount(before, sc.grouped) != 1
+            if want != sc.grouped {
+                sc.grouped = want
+                cursorPrev = before
+                ordinals = [:]
+                keyStack = []
+                sc.slotNext = 0
+                sc.keyedSeen = []
+                self.dropCommands(id)
+                self.runBody(sc, body)
+                var c = candidate()
+                while c != 0 and scopeWithin(arena.scope[Int(c)], id) {
+                    let nx = arena.next[Int(c)]
+                    removeElement(c)
+                    c = nx
+                }
+            }
+        }
         tracker.readers.removeLast()
         // Children that did not run or move this time are gone.
         var gone: List<u64> = []
@@ -551,6 +773,56 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         ordinals = savedOrdinals
         keyStack = savedKeys
         ambients = savedAmbients
+    }
+
+    // Runs a component's body at the cursor, its root modifier waiting for
+    // the first element it emits there, inside a group root when it has one.
+    internal fun runBody(sc: Scope, body: () -> Unit) {
+        let savedRoot = rootMods
+        let savedRootParent = rootParent
+        rootMods = sc.rootMods
+        rootParent = cursorParent
+        if sc.grouped and sc.rootMods != null {
+            let g = emit(K_FRAGMENT, Modifier.NONE)
+            open(g)
+            body()
+            close(g)
+        } else {
+            body()
+        }
+        rootMods = savedRoot
+        rootParent = savedRootParent
+    }
+
+    // How many roots the run that started after `before` gave: the
+    // elements it left at the cursor's level, or those inside its group.
+    internal fun rootCount(before: u32, grouped: Bool): Int {
+        let first = if before == 0 then arena.first[Int(cursorParent)] else arena.next[Int(before)]
+        if cursorPrev == before or first == 0 {
+            return 0
+        }
+        var e = first
+        if grouped {
+            if arena.kind[Int(first)] != K_FRAGMENT {
+                return 0
+            }
+            var n = 0
+            var k = arena.first[Int(first)]
+            while k != 0 {
+                n += 1
+                k = arena.next[Int(k)]
+            }
+            return n
+        }
+        var n = 0
+        while e != 0 {
+            n += 1
+            if e == cursorPrev {
+                break
+            }
+            e = arena.next[Int(e)]
+        }
+        return n
     }
 
     // Runs a dirty scope again on its own, at the place of its elements.
@@ -649,6 +921,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         sc.body = content
         sc.parentEl = root
         sc.ambients[ambientName<Theme>()] = themeState
+        sc.ambients[ambientName<Device>()] = deviceState
         markDirty(rootScope)
     }
 
@@ -666,6 +939,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun frameInside() {
         start()
         frames += 1
+        syncDevice()
         // Events.
         let q = queue
         queue = []
@@ -697,7 +971,22 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         for x in a {
             x()
         }
+        self.keepForReload()
+        self.keepForInspector()
     }
+
+    /// Loads the patch `dovy run --watch` names, when there is a new one,
+    /// and runs every component again: true when it did (live reload of
+    /// changed functions, 30.8, hotpatch.dovy). A shell calls it as it
+    /// waits, at most 200 ms apart while a watch runs it (`hotWatched`).
+    pub fun takePatches(): Bool = self.loadNewPatch()
+
+    /// Whether a watch may hand this window patches: a shell waiting for
+    /// input then looks at least every 200 ms.
+    pub get hotWatched: Bool = (os.env("DOVY_UI_HOT") ?? "") != ""
+
+    /// How many functions the patches loaded so far replaced.
+    pub get hotReplaced: Int = hotPatched
 
     internal fun rebuild() {
         while not dirty.isEmpty {
@@ -757,6 +1046,27 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     )
 
     /// How many times the component named `name` ran.
+    /// The element at the top of the window's tree, for accessibility
+    /// bridges (30.7); `null` before the window first ran.
+    pub get rootElement: Handle? = if root == 0 then null else self.handle(root)
+
+    /// The element that has the keyboard focus.
+    pub get focusedElement: Handle? = if focusedEl == 0 then null else self.handle(focusedEl)
+
+    /// The element a handle's `key` names, while it is in the tree.
+    pub fun elementByKey(key: String): Handle? {
+        let parts = key.split("_")
+        if parts.count != 2 {
+            return null
+        }
+        let i = parts[0].toInt() ?? return null
+        let g = parts[1].toInt() ?? return null
+        if i <= 0 or i >= arena.gen.count or Int(arena.gen[i]) != g or arena.kind[i] == 0 {
+            return null
+        }
+        return self.handle(u32(i))
+    }
+
     pub fun runs(name: String): Int = runCounts[name] ?? runCounts["ui.$name"] ?? 0
 
     /// The problems found so far: layout loops, duplicate ids, writes
@@ -766,15 +1076,94 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // ---- for shells ----
 
     /// Hands one event of input to the window (`dispatch`), for a shell.
+    /// Whether a drop at (x, y) would be taken (30.1), for the shells to
+    /// answer the application a drag comes from.
+    pub fun takesDropAt(x: f32, y: f32): Bool = self.dropTargetAt(x, y) != 0
+
     pub fun send(event: InputEvent) {
         self.dispatch(event)
     }
 
-    /// The frame as the reference rasterizer draws it, for a shell.
-    pub fun drawn(): Image = self.rasterize()
+    /// The frame for a shell to show, `scale` pixels per dp, drawn again
+    /// only where it changed since the last call (30.3; `lastFrameWork`
+    /// says what was drawn).
+    pub fun drawn(scale: f32 = 1): Image = self.drawnFrame(scale)
+
+    /// The inspector's tree (30.12): every element in tree order, with its
+    /// depth, type, component, role, label, text, box, padding and state.
+    pub fun inspect(): List<InspectNode> = self.inspectTree()
+
+    /// The element the inspector picks at (`x`, `y`) dp: the deepest shown
+    /// one there, a dialog open over the rest first.
+    pub fun inspectAt(x: f32, y: f32): InspectNode? = self.inspectPoint(x, y)
+
+    /// Highlights `h` over the frame, its box tinted, its padding outlined,
+    /// its type and size above it; null takes the highlight away.
+    pub fun highlight(h: Handle?) {
+        inspected = h
+        repaints += 1
+    }
+
+    /// The element highlighted, as the inspector shows it.
+    pub get inspectedNode: InspectNode? {
+        let e = inspected?.live() ?? return null
+        return if e == 0 then null else self.inspectNode(e, self.depthOf(e))
+    }
+
+    /// The inspector's tree as JSON, for the IDE plugins.
+    pub fun inspectJson(): String = self.inspectToJson()
+
+    /// What the last call of `drawn` did.
+    pub get lastFrameWork: FrameWork = lastWork
+
+    /// How many calls of `drawn` drew only part of the frame.
+    pub get partialFrames: Int = framesPartial
+
+    /// The quads that draw `text` at (`x`, `y`) dp from the glyphs of
+    /// `atlas`, `scale` pixels per dp, placing those it lacks: what a GPU
+    /// or a web canvas draws text with, at the reference rasterizer's
+    /// pixels (atlas.dovy).
+    pub fun glyphQuads(
+        atlas: GlyphAtlas,
+        x: f32,
+        y: f32,
+        text: String,
+        size: f32,
+        weight: Weight = Weight.Regular,
+        scale: f32 = 1,
+    ): List<GlyphQuad> = self.glyphQuadsOf(atlas, x, y, text, size, weight, scale)
 
     /// How many frames the window has run.
     pub get frameCount: Int = frames
+
+    /// Grows whenever what the window shows changed: a new frame, the
+    /// pointer over another element, the caret blinking. A shell draws
+    /// again when it moved.
+    pub get paintCount: Int = frames + repaints
+
+    /// Moves the window's clock by `d`, the real time since the last
+    /// call, for a shell: animations, tooltips and toasts follow it.
+    pub fun tick(d: Duration) {
+        if d.nanos > 0 {
+            let before = toastList.count
+            self.advance(d)
+            toastList = toastList.filter { it.until > clock }
+            if toastList.count != before or hovered != 0 or spinning {
+                repaints += 1
+            }
+        }
+    }
+
+    /// Shows or hides the caret of the focused text field; a shell blinks
+    /// it about twice a second.
+    pub fun setCaret(on: Bool) {
+        if caretOn != on {
+            caretOn = on
+            if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_FIELD {
+                repaints += 1
+            }
+        }
+    }
 
     /// The element a pointer at (x, y) would act on, if any.
     pub fun elementAt(x: f32, y: f32): Handle? {

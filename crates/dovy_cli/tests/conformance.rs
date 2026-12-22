@@ -30,6 +30,9 @@ fn execute(exe: &Path, dir: &Path, args: &[&str], input: Option<Vec<u8>>, env: &
         .current_dir(dir)
         .env("NO_COLOR", "1")
         .env("DOVY_CHECK_LEAKS", "1")
+        // The full engine of `script` (chapter 31.10) runs scripts in this
+        // `dovy`.
+        .env("DOVY_SCRIPT_WORKER", env!("CARGO_BIN_EXE_dovy"))
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

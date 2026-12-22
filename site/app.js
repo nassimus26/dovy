@@ -407,7 +407,7 @@ function setup(data) {
   });
 }
 
-fetch("data/bench.json")
+if (chart) fetch("data/bench.json")
   .then((r) => r.json())
   .then(setup)
   .catch(() => { document.getElementById("meta").textContent = "The benchmark results could not be loaded."; });
@@ -428,7 +428,7 @@ fetch("data/bench.json")
 {
   const share = document.getElementById("share-short");
   let reset;
-  share.addEventListener("click", async (event) => {
+  if (share) share.addEventListener("click", async (event) => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     try {
@@ -441,3 +441,64 @@ fetch("data/bench.json")
     }
   });
 }
+
+// Home presentation video: full screen button and share links.
+document.querySelectorAll("[data-fullscreen]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const video = document.querySelector(`#${button.dataset.fullscreen} video`);
+    if (!video) return;
+    const enter = video.requestFullscreen || video.webkitRequestFullscreen || video.webkitEnterFullscreen;
+    if (enter) { const r = enter.call(video); if (r && r.catch) r.catch(() => {}); }
+    video.play().catch(() => {});
+  });
+});
+document.querySelectorAll(".share-link").forEach((link) => {
+  let reset;
+  link.addEventListener("click", async (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (navigator.share) {
+      try { await navigator.share({ title: link.dataset.shareTitle || document.title, url: link.href }); return; }
+      catch (e) { if (e && e.name === "AbortError") return; }
+    }
+    try {
+      await navigator.clipboard.writeText(link.href);
+      link.textContent = "Link copied";
+      clearTimeout(reset);
+      reset = setTimeout(() => { link.textContent = link.dataset.label || "Share"; }, 2200);
+    } catch {
+      window.prompt("Copy the video link", link.href);
+    }
+  });
+});
+
+// Home presentation video: full screen button and share links.
+document.querySelectorAll("[data-fullscreen]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const video = document.querySelector(`#${button.dataset.fullscreen} video`);
+    if (!video) return;
+    const enter = video.requestFullscreen || video.webkitRequestFullscreen || video.webkitEnterFullscreen;
+    if (enter) { const r = enter.call(video); if (r && r.catch) r.catch(() => {}); }
+    video.play().catch(() => {});
+  });
+});
+document.querySelectorAll(".share-link").forEach((link) => {
+  let reset;
+  link.addEventListener("click", async (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (navigator.share) {
+      try { await navigator.share({ title: link.dataset.shareTitle || document.title, url: link.href }); return; }
+      catch (e) { if (e && e.name === "AbortError") return; }
+    }
+    try {
+      await navigator.clipboard.writeText(link.href);
+      link.textContent = "Link copied";
+      clearTimeout(reset);
+      reset = setTimeout(() => { link.textContent = link.dataset.label || "Share"; }, 2200);
+    } catch {
+      window.prompt("Copy the video link", link.href);
+    }
+  });
+});
+

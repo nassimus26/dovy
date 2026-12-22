@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>22. Grammar · Dovy specification</title>
+<meta name="description" content="This grammar is Locked and normative for syntax (chapter 25). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.">
+<link rel="canonical" href="https://dovy.cc/spec/22-grammar.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/22-grammar.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 22. Grammar">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="22. Grammar · Dovy specification">
+<meta property="og:description" content="This grammar is Locked and normative for syntax (chapter 25). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.">
+<meta property="og:url" content="https://dovy.cc/spec/22-grammar.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "22. Grammar",
+  "description": "This grammar is Locked and normative for syntax (chapter 25). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.",
+  "url": "https://dovy.cc/spec/22-grammar.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "22. Grammar", "item": "https://dovy.cc/spec/22-grammar.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html" aria-current="page">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>22. Grammar</h1>
+<p class="hero-lead">This grammar is <strong>Locked</strong> and <strong>normative</strong> for syntax (<a href="25-semantics.html#251-normative-sources">chapter 25</a>). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.</p>
+</header>
+<p>Notation: <code>[ x ]</code> optional, <code>{ x }</code> zero or more, <code>( a | b )</code> choice, <code>"x"</code> a token. <code>Sep</code> is a line break or a comma, as the context allows.</p>
+<h2 id="221-files">22.1 Files</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">File          = { Import } { TopDecl } ;
+Script        = [ Shebang ] { Import } { TopDecl | Statement } ;     (* only the file given to `dovy run`; 18.7 *)
+Shebang       = "#!" { any character except a line break } ;
+Import        = { Annotation } [ "pub" ] "import"
+                ( Path [ "." ( "{" Ident { "," Ident } "}" | "*" ) ] | Foreign StringLit )
+                [ "as" Ident ] ;
+Foreign       = "c" | "cpp" | "py" | "rust" | "java" | "js" | "wit" | "proto" | "openapi" | "sql" ;
+Path          = Ident { "." Ident } ;
+
+TopDecl       = { Annotation } [ Visibility ]
+                ( FunDecl | ValueDecl | ClassDecl | TraitDecl | EnumDecl | ExtendDecl
+                | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | FactDecl | TestDecl | BenchDecl
+                | Property ) ;     (* at the top level, only an extension property: get String.isBlank = ... *)
+Annotation    = "@" Path [ "(" [ Args ] ")" ] ;
+Visibility    = "pub" [ "(" "read" ")" ] | "internal" | "protected" ;</code></pre></div>
+<h2 id="222-types">22.2 Types</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">ValueDecl     = "value" Ident [ TypeParams ] Header
+                [ Parents ] [ Where ] [ Body ] ;
+ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ Header ]
+                [ Parents ] [ Where ] [ Body ] ;
+TraitDecl     = "trait" Ident [ TypeParams ] [ Header ] [ Parents ] [ Where ] [ Body ] ;
+EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Member } "}" ;
+ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
+TypeAlias     = "type" Ident [ TypeParams ] "=" Type ;
+AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
+FactDecl      = "fact" Ident [ Header ] "on" Type ;          (* 13.6; `fact` is a soft keyword *)
+
+Header        = "(" [ Field { "," Field } [ "," ] ] ")" ;
+Field         = { Annotation } [ Visibility ] [ "var" ] Ident ":" Type [ "=" Expr ] ;
+Parents       = ":" Parent { "," Parent } ;
+Parent        = Type [ "(" [ Args ] ")" ] [ "by" Expr ] ;
+Variant       = { Annotation } Ident [ "(" VariantField { "," VariantField } ")" ] [ "=" Expr ] ;
+VariantField  = [ Ident ":" ] Type ;
+
+Body          = "{" { Member } "}" ;
+Member        = { Annotation } [ Visibility ]
+                ( FunDecl | Property | BodyField | ConstDecl | InitBlock
+                | ValueDecl | ClassDecl | TraitDecl | EnumDecl | TypeAlias ) ;
+BodyField     = [ "static" ] [ "lazy" | "weak" ] ( "let" | "var" ) Ident [ ":" Type ] "=" Expr ;
+Property      = [ "static" ] [ "open" | "override" ] "get" [ Type "." ] Ident [ ":" Type ]
+                [ "=" Expr | Block ]
+              | "set" Ident "(" Ident ")" Block ;     (* on a stored field, a guard; "field" names the storage *)
+InitBlock     = "init" Block ;</code></pre></div>
+<h2 id="223-functions">22.3 Functions</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
+                "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
+                [ "=" Expr | Block ] ;
+FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
+Param         = { Annotation } Ident ":" [ "inout" | "lazy" ] Type [ "..." ] [ "=" Expr ] ;
+
+TypeParams    = "&lt;" TypeParam { "," TypeParam } "&gt;" ;
+TypeParam     = [ "in" | "out" ] Ident [ ":" Bound ] [ "=" Type ] ;
+Bound         = Type { "+" Type } ;
+Where         = "where" Ident ":" Bound { "," Ident ":" Bound } ;
+
+ConstDecl     = [ "static" ] "const" Ident [ ":" Type ] "=" Expr ;
+LetDecl       = ( "comptime" | "lazy" ) "let" Pattern [ ":" Type ] "=" Expr ;   (* top level: no plain `let` *)
+TestDecl      = "test" StringLit [ "for" Pattern "in" Expr ] Block ;
+BenchDecl     = "bench" StringLit Block ;</code></pre></div>
+<p>Type parameters always follow the function's name, in an extension function too: <code>fun max&lt;T: Ord&gt;(...)</code>, <code>fun List&lt;T&gt;.second&lt;T&gt;()</code>.</p>
+<h2 id="224-type-expressions">22.4 Type expressions</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Type          = TypeAtom { "?" } ;
+TypeAtom      = Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
+              | "(" [ Type { "," Type } ] ")" [ "-&gt;" Type ]
+              | Annotation "(" [ Type { "," Type } ] ")" "-&gt;" Type     (* @Convention(C) (A) -&gt; R *)
+              | ( "any" | "some" ) Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
+              | "dyn" | "Self" ;
+TypeArg       = Type | Expr ;</code></pre></div>
+<p><code>(A, B)</code> is a tuple type; followed by <code>-&gt;</code> it is a function type. Parentheses around one type only group it, as in <code>((Int) -&gt; Int)?</code>. An annotation may precede a function type, and only a function type. <code>any R</code> is a boxed value of some type implementing the trait <code>R</code>; <code>some R</code> is allowed only in a parameter type and stands for an anonymous type parameter bounded by <code>R</code> (<a href="02-types.html#214-traits">2.14</a>). <code>any R?</code> is <code>(any R)?</code>. An expression is allowed as a type argument only where a compile-time integer or shape is expected.</p>
+<h2 id="225-statements">22.5 Statements</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Block         = "{" { Statement } "}" ;
+Statement     = LocalDecl | Assignment | [ "comptime" ] For | While | UseStmt | Assert | Expr | FunDecl ;
+LocalDecl     = ( "let" | "var" ) Pattern [ ":" Type ] [ "=" Expr ] ;
+UseStmt       = "use" Ident [ ":" Type ] "=" Expr ;
+Assignment    = Target AssignOp Expr ;
+Target        = Postfix | "(" Target { "," Target } ")" ;
+AssignOp      = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "@=" | "??="
+              | "&amp;=" | "|=" | "^=" | "&lt;&lt;=" | "&gt;&gt;=" ;
+For           = [ Ident ":" ] "for" Pattern "in" Expr Block ;
+While         = [ Ident ":" ] "while" Expr Block ;
+Assert        = "assert" Expr [ "," Expr ] ;</code></pre></div>
+<h2 id="226-expressions">22.6 Expressions</h2>
+<p>Levels are listed loosest first; each refers to the next tighter one.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Expr          = OrExpr ;
+OrExpr        = AndExpr { "or" AndExpr } ;
+AndExpr       = NotExpr { "and" NotExpr } ;
+NotExpr       = [ "not" ] Equality ;
+Equality      = Comparison [ ( "==" | "!=" | "===" | "!==" ) Comparison ] ;
+Comparison    = RangeExpr [ ( "&lt;" | "&lt;=" | "&gt;" | "&gt;=" | "in" | "not" "in" ) RangeExpr
+                          | ( "is" | "is" "not" ) Pattern ] ;
+RangeExpr     = Additive [ ( ".." | "..&lt;" ) [ Additive ] ]
+              | ( ".." | "..&lt;" ) [ Additive ] ;
+Additive      = Multiplicative { ( "+" | "-" | "|" | "^" ) Multiplicative } ;
+Multiplicative= Cast { ( "*" | "/" | "%" | "@" | "&lt;&lt;" | "&gt;&gt;" | "&amp;" ) Cast } ;
+Cast          = Unary { ( "as" | "as?" ) Type } ;
+Unary         = ( "-" | "~" ) Unary | Power ;
+Power         = Coalesce [ "**" Unary ] ;
+Coalesce      = Postfix [ "??" CoalesceRhs ] ;   (* tightest binary level *)
+CoalesceRhs   = ( "-" | "~" ) CoalesceRhs | Coalesce ;   (* `a ?? -1` *)
+
+Postfix       = Primary { ( "." | "?." ) ( Ident | IntLit ) | TypeArgs | Call
+                        | "[" Args "]" | "?[" Args "]" | "?" } ;   (* `pair.0`; TypeArgs per 22.8 *)
+TypeArgs      = "&lt;" Type { "," Type } "&gt;" ;
+Call          = "(" [ Args ] ")" [ Lambda ] | Lambda ;
+Args          = Arg { "," Arg } [ "," ] ;
+Arg           = [ Ident "=" ] [ "..." | "&amp;" ] Expr ;
+
+Primary       = Literal | Ident | "self" | "super" [ "&lt;" Type "&gt;" ]
+              | "(" ")" | "(" Expr { "," Expr } [ "," ] ")"      (* `()` is the Unit value *)
+              | "[" [ Expr { "," Expr } ] "]"
+              | "[" ( ":" | Expr ":" Expr { "," Expr ":" Expr } ) "]"
+              | Block | Lambda | If | Match | Async | Await | Select
+              | "return" [ Expr ] | "break" [ Ident ] | "continue" [ Ident ]
+              | "unsafe" Block | "comptime" ( Block | If ) | "seq" Block | "blocking" Block ;
+
+Lambda        = "{" [ [ LambdaParam { "," LambdaParam } ] "-&gt;" ] { Statement } "}" ;   (* `{ -&gt; body }` has no parameters *)
+LambdaParam   = Pattern [ ":" Type ] ;
+If            = "if" Expr ( Block [ "else" ( If | Block ) ] | "then" Expr [ "else" Expr ] ) ;
+Match         = "match" Expr "{" { Arm } "}"
+              | "match" "{" { CondArm } "}" ;              (* without a subject, each arm is a condition *)
+Arm           = ( Pattern { "|" Pattern } [ "if" Expr ] | "else" ) "-&gt;" ( Expr | Block ) ;
+CondArm       = ( Expr | "else" ) "-&gt;" ( Expr | Block ) ;
+Async         = "async" Block ;
+Await         = "await" Unary ;
+Select        = "select" "{" { ( Pattern "from" Expr | "after" Expr ) "-&gt;" ( Expr | Block ) } "}" ;</code></pre></div>
+<h2 id="227-patterns">22.7 Patterns</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Pattern       = "_"
+              | PatLiteral
+              | PatBound ( ".." | "..&lt;" ) [ PatBound ]                     (* 1..9, 0..&lt;LIMIT, 2.. *)
+              | ( ".." | "..&lt;" ) PatBound                                  (* ..&lt;0 *)
+              | Ident [ "is" Type ]
+              | "is" Type
+              | Path [ "(" [ FieldPattern { "," FieldPattern } ] ")" ]     (* Shape.Circle, pkg.Type.Variant, Rect(w, h) *)
+              | "(" Pattern { "," Pattern } ")"
+              | "[" [ ListPattern { "," ListPattern } ] "]" ;
+PatLiteral    = [ "-" ] Literal ;               (* the sign only before a number *)
+PatBound      = PatLiteral | Path ;             (* a Path here names a const *)
+FieldPattern  = [ Ident "=" ] Pattern ;
+ListPattern   = Pattern | "..." [ Ident ] ;</code></pre></div>
+<h2 id="228-disambiguation-rules">22.8 Disambiguation rules</h2>
+<div class="table"><table>
+<tr><th>Situation</th><th>Rule</th></tr>
+<tr><td><code>{</code> after an expression</td><td>A trailing lambda when it is on the same line, except in the head of <code>if</code>, <code>while</code>, <code>for</code> and <code>match</code>, where it starts the body</td></tr>
+<tr><td><code>{ ... }</code> without <code>-&gt;</code></td><td>A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, a <code>return</code>); a block evaluated on the spot elsewhere. <code>{ -&gt; body }</code> is always a lambda (<a href="03-bindings-and-functions.html#36-lambdas">3.6</a>)</td></tr>
+<tr><td><code>(</code>, <code>[</code> or <code>?</code> at the start of a line</td><td>Begins a new statement: a call, an index and postfix <code>?</code> stay on the line of their operand</td></tr>
+<tr><td><code>&lt;</code> after an identifier</td><td>Type arguments if the matching <code>&gt;</code> is followed by <code>(</code>, <code>.</code>, <code>{</code>, <code>)</code> or <code>,</code>; otherwise a comparison. So <code>pipe(json.decodeEach&lt;Event&gt;)</code> passes a generic function with its type argument</td></tr>
+<tr><td><code>@</code></td><td>An annotation at the start of a declaration; a binary operator after an operand on the same line</td></tr>
+<tr><td><code>?</code> after an expression</td><td><code>?.</code> and <code>?[</code> are single tokens; <code>??</code> is a single token; a lone <code>?</code> is propagation</td></tr>
+<tr><td>A line break</td><td>Ends the statement unless the rules of <a href="01-lexical.html#17-statement-termination">chapter 1</a> continue it</td></tr>
+<tr><td>A name in a pattern</td><td>A new binding if it starts with a lowercase letter or <code>_</code>; otherwise a variant, constant or type, which must resolve</td></tr>
+<tr><td><code>value</code>, <code>type</code>, <code>get</code>, <code>set</code> and other contextual words</td><td>Keywords only where a declaration of that kind can start</td></tr>
+</table></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="21-implementation.html"><small>Previous</small>21. Implementation architecture</a><a class="next" href="23-targets-and-execution.html"><small>Next</small>23. Targets and execution model</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#221-files">22.1 Files</a></li>
+<li><a href="#222-types">22.2 Types</a></li>
+<li><a href="#223-functions">22.3 Functions</a></li>
+<li><a href="#224-type-expressions">22.4 Type expressions</a></li>
+<li><a href="#225-statements">22.5 Statements</a></li>
+<li><a href="#226-expressions">22.6 Expressions</a></li>
+<li><a href="#227-patterns">22.7 Patterns</a></li>
+<li><a href="#228-disambiguation-rules">22.8 Disambiguation rules</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

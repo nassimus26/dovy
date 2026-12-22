@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>27. Performance goals and benchmark gates · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked and normative. A release that misses a target of this chapter is not a release.">
+<link rel="canonical" href="https://dovy.cc/spec/27-performance.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/27-performance.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 27. Performance goals and benchmark gates">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="27. Performance goals and benchmark gates · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked and normative. A release that misses a target of this chapter is not a release.">
+<meta property="og:url" content="https://dovy.cc/spec/27-performance.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "27. Performance goals and benchmark gates",
+  "description": "Everything in this chapter is Locked and normative. A release that misses a target of this chapter is not a release.",
+  "url": "https://dovy.cc/spec/27-performance.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "27. Performance goals and benchmark gates", "item": "https://dovy.cc/spec/27-performance.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html" aria-current="page">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>27. Performance goals and benchmark gates</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong> and <strong>normative</strong>. A release that misses a target of this chapter is not a release.</p>
+</header>
+<h2 id="271-the-rule">27.1 The rule</h2>
+<p>Dovy's lead domains are AI, mathematics and web services. In each of them, a Dovy program written in the plain, readable style of this specification must run at least as fast as the same program in the fastest widely used language of that domain, and faster than the most used virtual-machine and interpreted languages in their best production configuration. If it does not, the language has failed at its purpose, and the gap is treated as a release-blocking defect, not as a known limitation.</p>
+<p>Three consequences shape the rest of the specification:</p>
+<ul>
+<li><strong>Readable code is the fast code.</strong> The targets are measured on idiomatic programs, not on hand-tuned ones. A feature whose idiomatic use is slow is redesigned until it is not.</li>
+<li><strong>No second language for speed.</strong> Hot paths, numeric kernels and GPU kernels are written in Dovy. Vendor-tuned libraries are called directly, at their native speed, with no runtime or interpreter in between.</li>
+<li><strong>Measured, not claimed.</strong> Every target below is checked by the benchmark gates of 27.9 on every release, and the results are published, including the losses.</li>
+</ul>
+<h2 id="272-targets">27.2 Targets</h2>
+<p>"Reference" means the fastest widely used implementation of the same benchmark program in C, C++ or Rust, compiled with the best stable compiler and flags. "Managed stacks" means the most used virtual-machine and interpreted languages of the domain, run in their best production configuration: latest stable runtime, tuned collector, warmed up, with their fastest native libraries.</p>
+<div class="table"><table>
+<tr><th>Area</th><th>Metric</th><th>Target</th></tr>
+<tr><td>Scalar code</td><td>Geometric mean over the general suite, release build</td><td>Within 1.1x of reference; no single benchmark worse than 1.5x</td></tr>
+<tr><td>Whole small programs</td><td>Geometric mean over the apps suite (an interpreter, a ray tracer, a log report), release build</td><td>Within 1.1x of reference; no single benchmark worse than 1.5x</td></tr>
+<tr><td>Numeric loops over value types</td><td>Geometric mean over the numeric suite</td><td>Parity with reference (within 1.05x)</td></tr>
+<tr><td>SIMD</td><td><code>Simd&lt;T, N&gt;</code> code against reference code using intrinsics</td><td>Parity (within 1.05x)</td></tr>
+<tr><td>Auto-vectorized loops</td><td>Plain loops of 14.5 against the same loops in reference</td><td>Parity (within 1.05x)</td></tr>
+<tr><td>CPU tensors</td><td>Matrix products, convolutions, reductions</td><td>At least 95% of the fastest BLAS-based library on the same machine</td></tr>
+<tr><td>CPU tensors</td><td>Chains of element-wise operations</td><td>At least 2x faster than eager tensor libraries, through fusion (27.6)</td></tr>
+<tr><td>GPU</td><td>Matrix products, convolutions, attention</td><td>At least 95% of the vendor library (cuBLAS, cuDNN, Metal Performance Shaders, rocBLAS)</td></tr>
+<tr><td>GPU</td><td>Kernels written with <code>@Kernel</code></td><td>Within 1.15x of the same kernel hand-written in CUDA C++ or Metal Shading Language</td></tr>
+<tr><td>Training</td><td>Step time on the reference models of 27.9</td><td>At least equal to the leading eager frameworks on the same GPU; lower host overhead per step</td></tr>
+<tr><td>Training</td><td>Peak memory of a training step on the reference models of 27.9, same batch size and precision</td><td>At most 70% of the leading eager frameworks without checkpointing; the largest batch that fits on the same device at least 1.4x theirs</td></tr>
+<tr><td>Inference</td><td>Latency of the reference models, batch 1, CPU and GPU</td><td>Lower than the leading frameworks' eager mode; at least equal to their compiled mode</td></tr>
+<tr><td>Web</td><td>Plaintext, JSON, single query, multiple queries, fortunes, updates</td><td>Within 10% of the fastest framework in C, C++ or Rust on every test; at least 3x the throughput of managed stacks</td></tr>
+<tr><td>Web</td><td>p99 latency at 75% of peak load</td><td>At most the reference; at most a third of managed stacks</td></tr>
+<tr><td>Web</td><td>Memory of an idle service; per open connection</td><td>Under 10 MB; under 4 KB</td></tr>
+<tr><td>Startup</td><td>A web service to its first served request</td><td>Under 10 ms native; under 5 ms for a WebAssembly module on an edge runtime</td></tr>
+<tr><td>Memory</td><td>Peak resident memory against managed stacks on the same workload</td><td>2x to 5x lower</td></tr>
+<tr><td>Concurrency</td><td>Fiber spawn; context switch; committed memory of an idle fiber</td><td>Under 200 ns; under 50 ns; 4 KB</td></tr>
+<tr><td>Data</td><td>JSON parsing and writing with <code>@Derive(Json)</code></td><td>At least the fastest reference library that produces typed structures</td></tr>
+<tr><td>Builds</td><td>Dev-build incremental rebuild of a 100,000-line project</td><td>Under 1 s</td></tr>
+</table></div>
+<p>The targets apply on every tier-1 native target. On WebAssembly the scalar, numeric and SIMD targets apply against reference code compiled to the same WebAssembly target.</p>
+<h2 id="273-the-release-backend">27.3 The release backend</h2>
+<ul>
+<li><strong>LLVM at full optimization</strong> for release builds, as in <a href="23-targets-and-execution.html">chapter 23</a>. Cranelift is used only where build speed matters more than peak speed: dev builds, the REPL and hot reload. Tensor graphs and GPU kernels go through MLIR in every build (<a href="21-implementation.html#218-three-backends-one-behaviour">21.8</a>).</li>
+<li><strong>Whole-program optimization by default.</strong> A release build sees every package from source and optimizes across them, with link-time optimization over the bound C libraries where their bitcode is available.</li>
+<li><strong>Monomorphization.</strong> Generic code is specialized per type in release builds. <code>dyn</code> and trait objects are devirtualized when the compiler can see every implementation, which closed hierarchies and whole-program builds make common. Implemented for calls through a trait type: when the method tables of that trait type in the program name at most four functions for the member, the release build compares the table's address with each and calls the match directly, where it is inlined; any other address goes through the table.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Checks proven away.</strong> Integer arithmetic is checked for overflow (chapter 2), and a release build removes each check it can prove never fails. It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative. Sums of loop indices then need no check.</li>
+<li><strong>Profile-guided optimization.</strong> <code>--pgo profile.data</code> uses a recorded profile. <code>--pgo auto</code> runs the project's own benchmarks (<a href="19-testing.html">chapter 19</a>) to record one, so every project gets PGO with no extra step. Recordings from production, taken by <code>dovy profile</code> or the always-on flight recorder (<a href="20-debugging.html#209-profiling">20.9</a>), are accepted as well.</li>
+<li><strong>Post-link layout.</strong> <code>--layout-opt</code> reorders functions and blocks of the final binary using the profile.</li>
+<li><strong>CPU selection.</strong> <code>--cpu native</code>, named baselines such as <code>x86-64-v3</code> and <code>armv9</code>, and <code>@MultiVersion</code> for functions that choose their instruction set at startup.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> release builds compile with LLVM at full optimization within each program, with stack traces identical to dev builds (<a href="21-implementation.html#the-backend-interface">21.8</a>). <code>--explain</code> is described in 27.4. PGO works with recordings: <code>--pgo record</code> builds a program that writes a profile each time it runs (into <code>target/pgo</code> in a project, <code>&lt;name&gt;.pgo</code> beside a single file), and <code>--pgo &lt;path&gt;</code> (that directory, a <code>.profraw</code> or a <code>.profdata</code>) merges the recording with <code>llvm-profdata</code> and optimizes with it. A function changed since the recording is optimized without its profile, with a warning. <code>--pgo auto</code> waits for <code>dovy bench</code>, and recordings from <code>dovy profile</code> and the flight recorder for those tools. Whole-program optimization across bound C libraries, post-link layout and CPU selection come later in Phase 3, step 1.</p>
+</details>
+<h2 id="274-checks-that-cost-nothing-in-hot-loops">27.4 Checks that cost nothing in hot loops</h2>
+<p>Safety is not traded for speed. The compiler removes the cost instead, and reports what it could not remove.</p>
+<ul>
+<li><strong>Bounds checks</strong> are removed when the index is provably in range: loops over <code>0..&lt;x.count</code>, <code>for x in list</code>, ranges checked by <code>require</code>, slices of known length. A check that remains in a loop is hoisted before the loop when possible.</li>
+<li><strong>Indices that move with the loop.</strong> In an innermost loop, an index such as <code>j</code>, <code>e + j</code> or <code>i * n + j</code> (with <code>e</code>, <code>i</code>, <code>n</code> unchanged by the loop) is in range on every turn exactly when it is in range on the first and last. The compiler tests that once before the loop and runs a copy without index or overflow checks, which the optimizer can vectorize; when the test fails, the loop runs as written, so a failure happens at the same turn with the same effects. This covers:<ul><li>lists of lists, such as <code>grid[i][j]</code> in a stencil (a list the loop writes must be named only as <code>rows[e][..]</code>, so no other list can share a row);</li><li><code>while j &lt; n { ...; j += 1 }</code> loops, treated as <code>for j in j..&lt;n</code>;</li><li>indices and reads hidden behind small helpers, such as <code>fun at(i: Int, j: Int): Int = i * n + j</code> or a <code>get(i, j)</code> method, looked through up to three calls deep.</li></ul></li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p>A 300 by 300 matrix product runs at C's speed, as does one written through such helpers.</p>
+<ul>
+<li><strong><code>for</code> in generic code.</strong> In <code>fun total&lt;C: Iterable&lt;Int&gt;&gt;(xs: C): Int</code>, <code>for x in xs</code> is written with the cursor that <code>iterator()</code> gives, a call of <code>next()</code> for each element (<a href="28-collections-and-streams.html">28.2</a>). Functions are made for each type they are used with, and in the one made for a <code>List</code> that loop is the loop over the list itself: the same elements in the same order, those of the list as it was when the loop started, with no cursor and no call. Summing a million <code>Int</code> through such a function took 2.7 times the time of the function written for <code>List&lt;Int&gt;</code>, and now takes the same (<code>run/generic_for.dovy</code>). Other collections, and a value of type <code>any Iterable&lt;T&gt;</code>, go through their cursor as before.</li>
+<li><strong>Overflow checks</strong> are removed by range analysis and hoisted out of loops the same way. The explicit wrapping and saturating operations of <code>math</code> have no checks.</li>
+<li><strong>Loops whose integers stay small.</strong> When every integer in a loop is built from the loop variable, unchanged variables and literals with <code>+</code>, <code>-</code>, <code>*</code> and division by a positive literal, the compiler computes a bound under which no operation can overflow. It tests the inputs against that bound once before the loop and runs a copy without overflow checks; otherwise the loop runs as written. Calls to small functions of <code>Int</code> and <code>f64</code> are inlined into the unchecked copy.</li>
+<li><strong>Ranges of a list's elements.</strong> A function that fills a local <code>List&lt;Int&gt;</code> itself knows what is in it: a list that starts as a literal, that only <code>add</code>, <code>xs[i] = v</code> and a literal assigned whole change, and that is otherwise read by <code>for</code> and by methods that cannot change it. Its elements lie in the range of the values added, computed from intervals over the function's own <code>Int</code> variables (a remainder by a constant, a loop's bounds, sums and products of those). Arithmetic on the elements that cannot leave <code>Int</code> for that range is not checked. A list passed <code>inout</code>, captured by a lambda that changes it, changed by another method, or received from a call has no such range, and its elements are checked as before.</li>
+<li><strong>Counts.</strong> <code>var inside = 0</code> and then <code>inside += 1</code> in a <code>for</code> loop over <code>0..&lt;n</code> or over a list: when a variable starts at a literal <code>c</code> from 0 up, changes only by one <code>+= 1</code> in the body of one such loop (in no loop nested in it), is not captured, not <code>inout</code> and not passed <code>inout</code>, and is declared in the loop nest the loop is in, it grows by one at most once a turn, and a range starting at a literal of at least <code>c</code> (or a list) has at most <code>Int.max - c</code> turns. Its add is not checked: the check could never fail, and while it was there it kept a branch the optimizer could otherwise turn into a conditional add. In the <code>montecarlo</code> benchmark, where two such counts sit in <code>if</code>s that random points take a third and three quarters of the time, the loop went from 1.42x the C reference's time to 0.97x (<code>run/bounded_counters.dovy</code>).</li>
+<li><strong>Reference counting</strong> never touches value types that hold no class references, so loops over <code>List&lt;f64&gt;</code>, <code>List&lt;Point&gt;</code> or a <code>Tensor</code> do no counting at all. For classes, borrow inference makes parameters and loop variables borrowed, increments and decrements of the same object cancel, and an object confined to one fiber uses a non-atomic count. Atomic counts are used only for objects shared across fibers.</li>
+<li><strong>Text grown in a loop.</strong> <code>s += x</code> and <code>s = s + x</code> on a String variable of the function alone (not captured, not <code>inout</code>) do not copy <code>s</code> each time. When nothing else holds the string's block and the block has room after its bytes, <code>x</code> is copied there and the new value is the same block with a greater length; otherwise the new block is made with room for as much again. A string that shared the old value keeps reading the bytes it held, which nothing changes. A loop of <code>n</code> appends therefore copies each byte a bounded number of times: 200,000 appends of a short piece went from 32 s to 15 ms. <code>StringBuilder</code> stays the tool for text built by several functions (<code>run/string_append.dovy</code>, benchmark <code>append</code>).</li>
+<li><strong>Preemption checks.</strong> A fiber can be suspended at a loop's turn (<a href="11-concurrency.html">11</a>). A program that starts no fiber has no such checks at all. In one that does, a counted loop (<code>for i in a..&lt;b</code>, <code>for x in list</code>) makes its check once every 1,024 turns and not at each turn: the turns between two checks form an inner loop with nothing in it but the body, which the vectorizer treats like the loop of a program without fibers. <code>while</code> loops and inclusive ranges keep one check per turn.</li>
+<li><strong>Reuse.</strong> A value or object that is dropped and rebuilt with the same shape reuses its memory in place, so functional updates in a loop do not allocate.</li>
+<li><strong>Cycle collection</strong> runs per fiber, off the hot path, and never over value types.</li>
+<li><strong>One lookup per update.</strong> <code>counts[word] = (counts[word] ?? 0) + 1</code> reads and writes the same entry. When the map is named by a plain name, the key is a name or a literal, and the right side reads the map only as that same <code>map[key]</code>, through operators, names, literals and other indexing, the compiler checks it as <code>counts.update(word) { old -&gt; (old ?? 0) + 1 }</code>, which finds the entry once. The meaning is unchanged: the old value is read before the new one is computed, and a failure while computing it leaves the map as it was.</li>
+<li><strong>No copy for a read during a write.</strong> Copy on write copies a collection that something else still holds. A value that is held only to be read during a call, such as <code>self</code> while <code>xs[i] = width(xs.count)</code> computes its right side, is not kept past what it is read for when the call cannot change anything the caller holds, so the write that follows finds the list unique and does not copy it.</li>
+</ul>
+<p><code>dovy build --release --explain</code> writes a report, per function, of every check and reference-count operation that remains inside a loop, every loop that was not vectorized with the reason, and every allocation in a loop. The lint <code>perf-hot-loop</code> turns each of these into a warning in functions marked <code>@Hot</code> or listed by the profile.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> <code>--explain</code> writes <code>&lt;name&gt;.explain.txt</code> beside the executable. For each file and line it lists:</p>
+<ul>
+<li>each call inlined or not, with the reason and its cost against the limit;</li>
+<li>each loop vectorized, unrolled or not, with the vectorizer's reason;</li>
+<li>every check (overflow, index, division, conversion), reference-count operation and allocation left inside a loop, with a count at the top.</li>
+</ul>
+<p><code>@Hot</code> turns each of those inside a function's loops into a <code>perf-hot-loop</code> warning in release builds; with <code>--pgo</code>, so does every loop nest the profile shows as hot.</p>
+</details>
+<h2 id="275-simd-portable-vectors-first-class-from-the-first-release">27.5 SIMD: portable vectors, first class from the first release</h2>
+<p><code>Simd&lt;T, N&gt;</code> is a stable part of the standard library from the first release that has an LLVM backend. It has no incubation or experimental stage. It is portable: the same code compiles to SSE, AVX2 and AVX-512 on x64, to NEON and SVE on arm64, and to <code>simd128</code> on WebAssembly.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.simd.{Simd, Mask}
+
+fun dot(a: List&lt;f32&gt;, b: List&lt;f32&gt;): f32 {
+    require(a.count == b.count)
+    var acc = Simd&lt;f32, auto&gt;.splat(0.0)
+    for (x, y) in a.lanes(acc).zip(b.lanes(acc)) {     // full vectors, then a masked tail
+        acc = x.fma(y, acc)
+    }
+    acc.sum()
+}
+
+fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
+    for (i, v) in xs.lanes(Simd&lt;f32, auto&gt;.splat(0.0)).indexed() {
+        xs.storePartial(i, v.max(Simd.splat(lo)).min(Simd.splat(hi)))
+    }
+}</code></pre></div>
+<ul>
+<li><strong>Types.</strong> <code>Simd&lt;T, N&gt;</code> for any numeric <code>T</code>, <code>f16</code> and <code>bf16</code> included, and power-of-two <code>N</code>, and <code>Mask&lt;N&gt;</code> for lane conditions. Half-precision lanes use the native instructions where the target has them (AVX-512 FP16, Armv8.2 FP16, BF16 dot products) and widen to <code>f32</code> otherwise. <code>N = auto</code> picks the widest efficient width of the target, including the scalable widths of SVE. It depends on the target and <code>--cpu</code> only, never on the build mode, so a program's results (the order of a reduction's additions follows the lane count) are the same in dev and release builds.</li>
+<li><strong>Operators.</strong> The arithmetic, bitwise and comparison operators of <a href="14-numerics-and-ai.html">chapter 14</a> apply lane by lane. A comparison returns a <code>Mask</code>, and <code>mask.select(a, b)</code> chooses lanes.</li>
+<li><strong>Operations.</strong> <code>load</code>, <code>store</code>, masked <code>loadPartial</code> and <code>storePartial</code>, <code>gather</code>, <code>scatter</code>, <code>shuffle</code>, <code>fma</code>, <code>min</code>, <code>max</code>, <code>abs</code>, <code>sqrt</code>, lane-wise <code>wrappingAdd</code>, <code>wrappingSub</code> and <code>wrappingMul</code> (integer lanes wrap instead of failing, as <code>Int.wrappingAdd</code> does), conversions between lane types, widening dot products of 8-bit integers into 32-bit lanes (<code>dotAccumulate</code>, on VNNI, SDOT and <code>simd128</code> relaxed dot products) for quantized vectors, and reductions <code>sum</code>, <code>product</code>, <code>reduceMin</code>, <code>reduceMax</code>, and <code>any</code> and <code>all</code> on masks.</li>
+<li><strong><code>fma</code> is fused.</strong> <code>x.fma(y, acc)</code> computes <code>x * y + acc</code> in each lane with a single rounding, the fusedMultiplyAdd of IEEE 754, on every target and in every build mode, so its result does not depend on the machine: a target without a fused instruction computes it in software. A multiply and an add written separately are never fused by the compiler, since that would change their results. Reductions run in lane order, so <code>sum</code> gives the same bits everywhere.</li>
+<li><strong>Iteration.</strong> <code>list.lanes(like)</code> yields vectors as wide as <code>like</code>: full vectors and then one masked tail, so loops need no separate scalar tail. In the tail, the inactive lanes hold the operation's identity and never touch memory: a masked load reads nothing beyond the list and gives zero, a masked store writes nothing, an arithmetic operation cannot fail or trap in an inactive lane, and a reduction skips inactive lanes (<code>sum</code> adds 0, <code>product</code> multiplies by 1, <code>min</code> and <code>max</code> ignore them, <code>any</code> sees false, <code>all</code> sees true). A loop over <code>lanes</code> therefore gives the result of the scalar loop over the same elements, up to the order of floating-point additions, which is fixed by the lane count. Like every <code>for</code> loop over a list, it sees the list as it was when it started; when the body changes the list only by storing at the lanes it is at, <code>xs.storePartial(i, ...)</code> as in <code>clampAll</code>, the lanes still to come are the same either way, so the compiler reads the list itself and the store copies nothing.</li>
+<li><strong>Mathematics.</strong> <code>math</code> functions such as <code>exp</code>, <code>log</code>, <code>sin</code> and <code>tanh</code> accept <code>Simd</code> values and use vectorized implementations.</li>
+<li><strong>Auto-vectorization</strong> stays the default for plain loops (14.5). <code>Simd</code> is for code the compiler cannot vectorize on its own, and <code>--explain</code> says when that is the case.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> <code>Simd&lt;T, N&gt;</code> and <code>Mask&lt;N&gt;</code> work in every build mode and in the reference interpreter, for any integer or floating-point lane type (<code>f16</code> and <code>bf16</code> included) and any power-of-two <code>N</code> up to 64.</p>
+<ul>
+<li><strong>Done:</strong> loads and stores (masked too), <code>gather</code>, <code>scatter</code>, <code>shuffle</code>, <code>convert</code> and <code>bits</code>; arithmetic, bitwise and shift operators; comparisons giving a <code>Mask</code>; <code>fma</code> (fused on <code>f32</code> and <code>f64</code>), <code>min</code>, <code>max</code>, <code>abs</code>, <code>sqrt</code>; reductions; wrapping integer arithmetic; scalars on either side (<code>v * 2.0</code>, <code>2.0 * v</code>); <code>list.lanes(like)</code> iteration; <code>N = auto</code> (16, 32 or 64 bytes depending on <code>--cpu</code>); and <code>dotAccumulate</code> for quantized dot products, compiled to VNNI or <code>sdot</code> where the processor has them.</li>
+<li><strong>Vector registers:</strong> release builds keep a <code>Simd</code> in a vector register across loops; integer lanes stay checked for overflow lane by lane.</li>
+<li><strong>Wavefront kernels:</strong> <code>text.localAlignmentScore</code> (Smith-Waterman), <code>text.globalAlignmentScore</code> (Needleman-Wunsch) and <code>math.dtw</code> fill their tables a diagonal at a time, three to five times faster than row by row.</li>
+<li><strong>Recognised algorithms:</strong> a function that is exactly the textbook two-row edit distance runs as the bit-parallel Myers–Hyyrö algorithm, with the same result. <code>@AsWritten</code> turns this off.</li>
+<li><strong>Not yet:</strong> SVE's scalable widths for <code>auto</code>, fused <code>fma</code> on half-precision lanes, the vectorized <code>math</code> functions, and the benchmark gate of 27.1.</li>
+</ul>
+</details>
+<h2 id="276-tensors">27.6 Tensors</h2>
+<p><code>Tensor&lt;T&gt;</code> is part of 1.0, in the <code>tensor</code> package described in <a href="14-numerics-and-ai.html#147-native-tensors">chapter 14</a>.</p>
+<ul>
+<li><strong>One type for CPU and GPU.</strong> A tensor lives on a device: <code>Tensor.zeros([1024, 1024], on = gpu)</code>. Operations run where their operands are; moving data is explicit with <code>x.to(device)</code>.</li>
+<li><strong>Fusion.</strong> Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, by the MLIR backend (<a href="21-implementation.html#how-the-mlir-path-works">21.8</a>). For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is (<a href="23-targets-and-execution.html#where-compilation-at-run-time-does-appear">23.1</a>).<ul><li><strong>Status.</strong> A function marked <code>@Fused</code> is fused on the CPU. Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>). Its body is <code>let</code>s and one result made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>. The compiler reads it as a <code>dovy.tensor</code> graph and lowers it to one <code>linalg.generic</code>, which <code>mlir-opt</code>, <code>mlir-translate</code> and clang compile into an object linked with the program. The function calls that kernel on the tensors' buffers, after making views contiguous. A tensor of another shape is a failure. Without MLIR's tools, when building for another machine, and in the interpreter, the function runs the same operations as a loop written in Dovy. Both call the C library's functions on each element, so they give the same bytes. Not yet: fusion found without <code>@Fused</code>, the planner for graphs built at run time, horizontal fusion, reductions in a fused loop, and vector math inside kernels.</li></ul></li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Horizontal fusion.</strong> Independent operations of the same kind in one step, such as the small heads of a multi-task model or the per-layer updates of an optimizer, are batched into one kernel when their shapes allow it, so many small operations cost one launch.</li>
+<li><strong>Ragged tensors.</strong> <code>RaggedTensor&lt;T&gt;</code> (<a href="14-numerics-and-ai.html#147-native-tensors">14.7</a>) is fused like a dense tensor, and attention over it skips the padding a dense batch would carry.</li>
+<li><strong>Vendor libraries for the heavy operations.</strong> Matrix products, convolutions and attention call the best library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN on NVIDIA, rocBLAS and MIOpen on AMD, Metal Performance Shaders on Apple, and oneDNN where it is faster. They run at the library's own speed: buffers are passed directly, with no copies and no wrapper runtime.</li>
+<li><strong>Zero-copy exchange.</strong> Tensors share memory with other frameworks through DLPack and the buffer protocol, on the CPU and on the GPU.</li>
+</ul>
+</details>
+<h2 id="277-gpu-programming">27.7 GPU programming</h2>
+<p>GPU support is first class. Kernels are written in Dovy, read like ordinary Dovy, and are compiled by the same compiler.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun saxpy(thread: Thread, a: f32, x: GpuSlice&lt;f32&gt;, y: GpuSlice&lt;f32&gt;) {
+    let i = thread.global.x
+    if i &lt; x.count { y[i] = a * x[i] + y[i] }
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.best()?                         // CUDA when the machine has it, else the CPU
+    let x = dev.upload(xs)?
+    let y = dev.upload(ys)?
+    launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = xs.count)?
+    print(y.download()?.take(4))
+    Ok(Unit)
+}</code></pre></div>
+<ul>
+<li><strong>A kernel and its launcher.</strong> The first parameter of a <code>@Kernel</code> function is the <code>gpu.Thread</code> it runs as: its <code>global</code>, <code>local</code> and <code>block</code> positions and the <code>blockSize</code> and <code>gridSize</code> of the launch, each a <code>Dim3</code>. The others are plain values: numbers, <code>@Layout(C)</code> value types and <code>GpuSlice&lt;T&gt;</code>, a view of device memory that a kernel reads and writes through. Next to the kernel the compiler declares <code>launchSaxpy(a, x, y, on: Device, threads: Int, block: Int = 0): Result&lt;Unit, GpuError&gt;</code>, of the kernel's visibility, which runs <code>threads</code> threads in blocks of <code>block</code> (256 when 0). On <code>Device.cpu()</code> it calls the kernel once per thread; a kernel that fails (an index out of range, an overflow) gives an <code>Err</code> naming the first thread that failed, on every backend. A kernel cannot be generic, returns nothing and takes no <code>inout</code>, <code>lazy</code>, variadic or default parameter.</li>
+<li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR (<a href="21-implementation.html#how-the-mlir-path-works">21.8</a>), and LLVM's GPU code generators where they are the last step, to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</li>
+<li><strong>What a kernel may use.</strong> Numbers, value types of C layout, <code>GpuSlice</code>, the functions it calls, loops, branches and the mathematical functions of <code>f32</code> and <code>f64</code> (<code>exp</code>, <code>log</code>, <code>tanh</code>, <code>pow</code>, <code>erf</code>, <code>atan2</code>, <code>floor</code> and the others the C library has, but <code>gamma</code> and <code>lnGamma</code>); the block's shared memory, <code>thread.shared&lt;T&gt;(n)</code>, a <code>GpuSlice</code> that every thread of the block sees (<code>n</code> a constant on a GPU), and its barrier, <code>thread.sync()</code>; later <code>Simd</code> and <code>Array</code>. On the CPU, a kernel that calls <code>thread.sync()</code> in its own body runs each block's threads together as fibers that meet at each call, and one that calls <code>thread.shared</code> runs block by block with the block's arrays (zeroed there, unset on a GPU); <code>sync</code> reached only through a function the kernel calls fails on the CPU with a message saying so, since the launcher sees only the kernel's body. On CUDA the arrays are in shared memory and <code>sync</code> is <code>bar.sync</code>; on Metal they are <code>threadgroup</code> arrays and <code>sync</code> is <code>threadgroup_barrier</code>. Launch a multiple of the block size when a kernel syncs: a thread past the launch's count returns at once, before any barrier. The <code>gpu</code> package's own kernels are written this way: <code>gpu.matmul(a, b, c, m, k, n, on = device)</code> (row-major <code>f32</code> matrices, tiles of 16 by 16 in shared memory, the same sums in the same order as the plain loop), <code>gpu.softmaxRows(x, y, rows, cols, on = device)</code> and <code>gpu.layerNormRows(x, gamma, beta, y, rows, cols, eps, on = device)</code>, a block per row; each checks its slices' lengths and gives a <code>GpuError</code> when they are short. On CUDA the mathematical functions are the compiler's own, written in plain arithmetic from fdlibm's algorithms: within 4 ulp of the C library for <code>f64</code> (16 for <code>pow</code>; <code>floor</code>, <code>ceil</code>, <code>round</code>, <code>trunc</code> and <code>abs</code> exact) and 2 ulp for <code>f32</code>, computed in <code>f64</code> and rounded once. On Metal they are its <code>precise</code> functions, whose bounds Metal's specification gives, with <code>expm1</code>, <code>log1p</code>, <code>cbrt</code>, <code>erf</code> and <code>erfc</code>, which Metal lacks, written from them. Another C function in a kernel is a compile error that names it. Strings, lists, class references, allocation, fibers, recursion, function values and I/O are compile errors inside a kernel or any function it calls, told where they are used, so a kernel can never hide a slow path. Metal has no <code>f64</code>, so a kernel that uses it has no Metal form and runs on CUDA and the CPU.</li>
+<li><strong>Control.</strong> <code>thread</code>, <code>block</code> and <code>grid</code> indices, <code>gpu.sync()</code>, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, and streams for overlapping copies and kernels.</li>
+<li><strong>Launch graphs.</strong> <code>dev.capture { step(batch) }</code> records the kernels, copies and collectives of a block once and returns a <code>LaunchGraph</code> that <code>graph.replay(...)</code> runs again with one call, through CUDA graphs, Metal indirect command buffers or Vulkan secondary command buffers, and as a recorded sequence elsewhere. A replay may change the contents of buffers but not their shapes; a block whose shapes change is captured once per shape.</li>
+<li><strong>Libraries.</strong> The <code>gpu</code> package binds the vendor libraries of 27.6 and NCCL for multi-GPU collectives. Any other GPU library is bound through the C interop of <a href="15-interop.html">chapter 15</a>, and its device buffers are usable as <code>GpuSlice</code> directly.</li>
+<li><strong>Debugging and profiling.</strong> Kernels carry debug information; <code>dovy profile</code> shows kernel times next to CPU time and exports to the vendor profilers.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<div class="table"><table>
+<tr><th>Backend</th><th>Platforms</th><th>Status</th></tr>
+<tr><td>CUDA</td><td>Linux and Windows, x64 and arm64</td><td>Tier 1</td></tr>
+<tr><td>Metal</td><td>macOS arm64</td><td>Tier 1</td></tr>
+<tr><td>Vulkan compute</td><td>Linux and Windows</td><td>Tier 1</td></tr>
+<tr><td>WebGPU</td><td><code>wasm32-web</code></td><td>Tier 1</td></tr>
+<tr><td>ROCm</td><td>Linux x64</td><td>Tier 2</td></tr>
+</table></div>
+<p>Today the build compiles each kernel to PTX (for <code>sm_70</code> and later) through LLVM's NVPTX code generator, and to Metal Shading Language, and embeds both in the binary; <code>Device.openCuda()</code> loads the CUDA driver at run time and launches the PTX, and <code>Device.cpu()</code> runs the launcher's loop. <code>DOVY_EMIT_KERNELS=dir</code> writes each kernel's LLVM IR, PTX and Metal source to <code>dir</code>. The Metal launch, the MLIR path, ROCm, Vulkan and WebGPU, and the controls above beyond <code>Thread</code> are not built yet.</p>
+</details>
+<h3 id="backend-specific-operations">Backend-specific operations</h3>
+<p>Portable code is the default: a tensor operation or a <code>@Kernel</code> runs on every backend. When one platform has something faster or something no other has, code can use it directly, and the rest of the program stays portable.</p>
+<ul>
+<li><strong>Per-backend packages.</strong> <code>gpu.cuda</code>, <code>gpu.rocm</code>, <code>gpu.metal</code>, <code>gpu.vulkan</code> and <code>gpu.webgpu</code> each expose what only that backend has. CUDA: cuBLASLt with epilogues (bias, GELU, FP8 scaling), cuDNN's fused graphs, CUTLASS-style tensor-core operations (<code>mma</code>, <code>wgmma</code>), the tensor memory accelerator (<code>tma.load</code>), thread-block clusters and distributed shared memory, NCCL, NVSHMEM, CUDA graphs, streams with priorities, unified and pinned memory, MIG and MPS queries. ROCm: rocBLAS, hipBLASLt, MIOpen, rocWMMA matrix cores, RCCL. Metal: Metal Performance Shaders and MPSGraph, <code>simdgroup_matrix</code> operations, unified memory without copies, and the Neural Engine through Core ML for inference. Vulkan: cooperative matrices, subgroup operations, push constants. WebGPU: subgroups and <code>f16</code> where the browser has them.</li>
+<li><strong>Asking what a device has.</strong> <code>dev.backend</code> (<code>Cuda</code>, <code>Rocm</code>, <code>Metal</code>, <code>Vulkan</code>, <code>WebGpu</code>, <code>Cpu</code>), <code>dev.cuda?.computeCapability</code> (<code>sm_90</code>), <code>dev.has(Feature.TensorCores)</code>, <code>Feature.Fp8</code>, <code>Feature.Bf16</code>, <code>Feature.Tma</code>, <code>Feature.UnifiedMemory</code>, <code>Feature.SubgroupMatrix</code>. <code>dev.cuda</code> is null on any other device, so the compiler makes code check before it uses CUDA-only calls.</li>
+<li><strong>Variants of one kernel.</strong> A <code>@Kernel</code> may have variants for a backend or a capability; the launch picks the most specific one the device supports, and the portable one otherwise:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Kernel
+fun matmul(a: GpuSlice&lt;bf16&gt;, b: GpuSlice&lt;bf16&gt;, c: inout GpuSlice&lt;f32&gt;, n: Int) { /* portable tiles */ }
+
+@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)
+fun matmulHopper(a: GpuSlice&lt;bf16&gt;, b: GpuSlice&lt;bf16&gt;, c: inout GpuSlice&lt;f32&gt;, n: Int) {
+    let tile = cuda.tma.load(a, ...)            // CUDA-only calls are allowed here
+    cuda.wgmma(tile, ...)
+}
+
+@Kernel(variantOf = matmul, on = Metal)
+fun matmulApple(a: GpuSlice&lt;bf16&gt;, b: GpuSlice&lt;bf16&gt;, c: inout GpuSlice&lt;f32&gt;, n: Int) {
+    metal.simdgroupMatrixMultiply(...)
+}</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p>Inside a variant, that backend's intrinsics are in scope; outside one, using them is a compile error, so portable code can never call a CUDA instruction by accident. Every variant is tested against the portable kernel's results.</p>
+<ul>
+<li><strong>Custom tensor operations with dispatch.</strong> <code>@Op</code> declares a tensor operation once, with its shape rule and its derivative, and registers implementations per backend (a <code>@Kernel</code>, a vendor library call, or plain tensor code as the fallback). Layers call the operation; the dispatcher picks the implementation for the tensors' device. This is how <code>ml</code> reaches FlashAttention-style fused attention on CUDA, MPSGraph on Apple and the portable kernel elsewhere, and how a user adds their own fused operation, as <code>torch.library</code> and custom CUDA extensions do in PyTorch, with no C++ and no separate build:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Op
+fun fusedRmsNorm(x: Tensor&lt;bf16&gt;, weight: Tensor&lt;bf16&gt;, eps: f32): Tensor&lt;bf16&gt;
+    = rmsNormReference(x, weight, eps)          // fallback, and the reference in tests
+
+@Op.impl(fusedRmsNorm, on = Cuda) fun rmsNormCuda(...) = rmsNormKernel.launch(...)
+@Op.impl(fusedRmsNorm, on = Metal) fun rmsNormMetal(...) = metal.mpsGraph { ... }
+@Op.grad(fusedRmsNorm) fun rmsNormBack(...) = ...</code></pre></div>
+<ul>
+<li><strong>Existing vendor code.</strong> A <code>.cubin</code>, <code>.ptx</code>, <code>.hsaco</code> or <code>.metallib</code> loads with <code>gpu.cuda.Module.load(path)</code> (and its ROCm and Metal counterparts) and its kernels launch like Dovy ones; CUDA C++ or Metal Shading Language sources compile at build time with the vendor compiler through <code>[gpu] sources</code> in <code>dovy.toml</code>. Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.</li>
+<li><strong>Builds and tests.</strong> A program built for a target without a backend leaves that backend's variants out. <code>dovy test --device cuda,metal,cpu</code> runs the same tests on each device present and compares every variant with the portable result; CI marks the tests of a missing device as skipped, never passed.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Partly built, roadmap step 5.4, *Backend-specific operations*. Built: <code>dev.backend</code> with every backend named, <code>dev.has(Feature...)</code>, <code>dev.cuda?.computeCapability</code> (read from the CUDA driver), <code>Device.planned(backend, capability)</code>, a device that answers what it has and runs nothing, for choosing code and testing that choice on a machine without the device, and dispatch as a library, <code>gpu.Op</code>: a reference implementation, implementations per backend and per minimum capability, the most specific one the device has chosen at each call, a registered derivative, and <code>verify</code>, which compares each implementation the device can run with the reference (<code>run/gpu_devices</code>). <code>Device.cuda()</code> is now <code>Device.openCuda()</code>, the property <code>cuda</code> taking its name. The annotations are built in both compilers: <code>@Kernel(variantOf = "matmul", on = "Cuda", minCapability = "sm_90")</code>, whose base kernel's launcher picks the most specific variant for the device (<code>run/gpu_kernel_variants</code>); <code>@Op</code> with <code>@OpImpl(of = "name", on = "Cuda")</code> and <code>@OpGrad(of = "name")</code> in place of <code>@Op.impl</code> and <code>@Op.grad</code>, a dotted annotation name meaning a package, the compiler declaring <code>nameOn(..., on)</code> and <code>nameOp()</code>, a <code>gpu.Op</code> (<code>run/gpu_ops</code>); and <code>@BackendOnly(on = "Cuda")</code> for what only one backend runs, whose call from anything but code of that backend is a compile error (<code>errors/gpu_kernel_variants</code>, <code>errors/gpu_ops</code>). Their arguments are strings, not bare names. Left: the per-backend packages with their intrinsics marked <code>@BackendOnly</code>, loading vendor modules and building their sources, and <code>dovy test --device</code>.</p>
+</details>
+<h2 id="278-automatic-differentiation">27.8 Automatic differentiation</h2>
+<p><code>@Differentiable</code> is part of 1.0. The compiler differentiates functions as a source transformation on its intermediate representation, before optimization, so the derivative is optimized together with the original code and runs as compiled code, with no tape interpreter.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{valueAndGrad}
+
+@Differentiable
+fun loss(w: Tensor&lt;f32&gt;, b: Tensor&lt;f32&gt;, x: Tensor&lt;f32&gt;, y: Tensor&lt;f32&gt;): f32 {
+    let pred = (x @ w + b).relu()
+    ((pred - y) ** 2).mean()
+}
+
+let (l, (dw, db)) = valueAndGrad(loss, wrt = (0, 1))(w, b, batch.x, batch.y)
+w -= rate * dw
+b -= rate * db</code></pre></div>
+<ul>
+<li><strong>Modes.</strong> Reverse mode with <code>grad</code>, <code>valueAndGrad</code> and <code>vjp</code>; forward mode with <code>jvp</code>.</li>
+<li><strong>Reusable pullbacks.</strong> <code>vjp(f)(x)</code> returns the value and a pullback. The pullback keeps what the backward pass needs and can be called several times with different cotangents without running the forward pass again, which gives per-task gradients over shared layers from one forward pass (gradient surgery, GradNorm). <code>jacobian(losses, wrt = ...)</code> gives the gradient of each of several outputs at once, batched into one backward pass where the compiler can.</li>
+<li><strong>What it differentiates.</strong> Scalars, <code>Simd</code>, value types made of differentiable fields, and tensors on any device; through <code>if</code>, <code>match</code>, loops, recursion and calls to other differentiable functions.</li>
+<li><strong>Custom derivatives.</strong> <code>@Derivative(of = f)</code> supplies a derivative by hand, for numerical stability or to call a fused vendor kernel.</li>
+<li><strong>Memory.</strong> Because the backward pass is compiled, not recorded on a tape, the compiler knows the whole training step and plans its memory ahead of time:<ul><li><strong>Only what the backward pass reads is kept.</strong> Each forward value is kept only if some derivative needs it, and freed at its last use in the backward pass; values a derivative can recompute cheaply (activations of element-wise operations, normalization statistics) are recomputed instead of stored.</li><li><strong>Checkpointing under a budget.</strong> Given a memory budget for the step (<code>@MemoryBudget</code>, or the <code>memory</code> package's budget of 17.10), the compiler picks which activations to store and which to recompute so the step fits, minimizing the added compute; <code>@Checkpoint</code> forces it for a call.</li><li><strong>One plan for the step.</strong> Tensors whose lifetimes do not overlap share storage, from an arena laid out once per input shape, so a step allocates nothing and memory does not fragment.</li><li><strong>In place where it is safe.</strong> An update is done in place when the compiler can prove no one else holds the tensor (reference count 1, 10.3), in the forward pass, the backward pass and the optimizer.</li><li><strong>The optimizer inside the backward pass.</strong> A parameter's update is applied as soon as its gradient is complete, and the gradient freed, so the gradients of the whole model never exist at once.</li><li><strong>No gradient that is not used.</strong> Gradients are computed only for the values asked for: frozen parameters and inputs cost nothing in the backward pass.</li><li><strong>Fused backward kernels.</strong> The derivative of a fused chain of operations is itself fused, so intermediate gradients stay in registers instead of memory.</li></ul></li>
+<li><strong>Training library.</strong> The <code>ml</code> package provides layers, losses, optimizers, data loading on fibers, mixed precision, distributed data parallelism over NCCL, and model files in safetensors and ONNX.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Reverse mode and forward mode are compiled.</p>
+<ul>
+<li><strong>Functions:</strong> <code>@Differentiable</code> functions of <code>f32</code>, <code>f64</code> or <code>Tensor</code> parameters (<code>Int</code> parameters are constants), or of value types whose fields are those or such value types, returning <code>f32</code>, <code>f64</code> or a <code>Tensor</code>. The gradient of a value parameter is a value of its type; in the body, a value parameter is read through its fields or passed whole (or one of its value fields, or <code>T(...)</code> with every field by position) to another such function (<code>run/autodiff_values.dovy</code>). Forward mode takes a tangent of the value's type, <code>jacobian</code> by a value gives a value whose fields are the jacobians by each field (a tensor result needs every field to be a tensor), and <code>valueAndStep</code> gives the optimizer the value's tensors in the order of its fields (<code>run/autodiff_values_forward.dovy</code>). A <code>List&lt;Tensor&lt;f64&gt;&gt;</code> or <code>List&lt;Tensor&lt;f32&gt;&gt;</code> parameter has a list of the same length as its gradient; in the body it is looped over (<code>for w in ws</code>), read by index (<code>ws[i]</code>) or passed whole to another such function (<code>run/autodiff_lists.dovy</code>).</li>
+<li><strong>Bodies:</strong> <code>let</code>s, <code>var</code>s and their assignments, nested <code>for</code> and <code>while</code> loops, <code>if</code> expressions and statements, with loops, <code>var</code>s, mesh operations and further <code>if</code>s inside their branches, and <code>break</code> and <code>continue</code> anywhere in a loop's <code>if</code> statements (<code>run/autodiff_branch_loops.dovy</code>, <code>run/autodiff_mesh_branches.dovy</code>). A branch holding a loop, or making tensors on a mesh from a <code>Mesh</code>, is compiled as a loop that runs once or not at all; a <code>continue</code> inside a branch skips the rest of its iteration through a flag of the iteration's own.</li>
+<li><strong>Operations:</strong> the elementary functions of <code>math.diff</code> (<code>exp</code>, <code>log</code>, <code>sqrt</code>, <code>tanh</code>, <code>erf</code>, <code>abs</code>, <code>sin</code>, <code>cos</code>), the same functions and <code>asinh</code> and <code>log1p</code> called as methods of a scalar (<code>x.erf()</code>), <code>min</code>, <code>max</code> and <code>clamp</code> of scalars, matrix products (batched too: over the last two axes, each adjoint summed back over the batch axes its operand was broadcast along, vectors on either side as <code>@</code> takes them; <code>run/autodiff_batched_matmul</code>), reductions, <code>softmax</code>, <code>max</code>, <code>min</code>, activations (<code>relu</code>, <code>tanh</code>, <code>gelu</code>, <code>geluExact</code>), <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>asinh</code>, <code>erf</code> and <code>abs</code> of tensors, element by element, the selecting operations (<code>clamp(low, high)</code>, <code>atLeast(k)</code>, <code>atMost(k)</code>, <code>maximum(other)</code>, <code>minimum(other)</code>, <code>masked(mask)</code>, <code>unmasked(mask)</code> and <code>select(mask, a, b)</code>, with PyTorch's subgradients: 1 on a clamp's bounds, 0 for <code>abs</code> at 0, a tie of <code>maximum</code> or <code>minimum</code> to the receiver), masks (<code>above</code>, <code>below</code>, <code>greater</code>, <code>less</code>, <code>sign</code>, <code>step</code>, <code>inside</code>) as constants, a scalar on either side of a tensor operator (<code>f32(1) - x</code>), tensors made from constants inside the function (<code>zeros&lt;f32&gt;([b, n])</code>), reshapes, transposes, slices, indexing and scatter-style writes, and calls to other <code>@Differentiable</code> functions (imported ones too).</li>
+<li><strong>Clusters:</strong> <code>ShardedTensor</code> and <code>PerDevice</code> parameters, the mesh's operations and the collectives, with gradients equal to the same computation on plain tensors.</li>
+<li><strong>API:</strong> <code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>, <code>jvp</code>, <code>jacobian</code>, <code>wrt</code> to choose the gradients, <code>valueAndStep</code> for a training step, and <code>@Derivative(of = f)</code> for a hand-written derivative. Package <code>ml</code>'s layers and losses are differentiable functions.</li>
+<li><strong>Memory (done):</strong> the pullback keeps only what derivatives read; unused gradients are not computed; the optimizer runs inside the backward pass; <code>@Checkpoint</code> and <code>@MemoryBudget</code> recompute instead of storing; sums into gradients happen in place; the pullbacks of <code>relu</code>, <code>tanh</code> and <code>sqrt</code> are fused kernels.</li>
+<li><strong>Not yet:</strong> a <code>return</code> inside a branch; <code>break</code> and <code>continue</code> inside an <code>if</code> expression; an <code>if</code> expression giving a tensor on a mesh none of whose kind it names; <code>Simd</code>; forward mode, <code>jacobian</code> and <code>valueAndStep</code> of functions of <code>List&lt;Tensor&gt;</code> parameters; value types as results; forward mode through <code>max</code>, <code>min</code> and hand-written derivatives; freeing values at their last use inside the backward pass; and fused kernels beyond the elementwise activations.</li>
+</ul>
+</details>
+<h2 id="279-benchmark-gates">27.9 Benchmark gates</h2>
+<p>Every release, including each eight-week release of <a href="26-evolution.html">chapter 26</a>, passes these gates. A release that fails one does not ship until it is fixed or the project owner records a decision in the <a href="decisions.html">decision log</a>.</p>
+<ul>
+<li><strong>The suite.</strong> <code>bench/</code> in the compiler repository holds the benchmark programs, their reference implementations and the comparison programs for managed stacks. It covers:<ul><li>the forms suite: kernels of the other suites written the other ways programs write them (<code>while</code> loops, an index helper, a value type with its own accessors, a program that has started a fiber), each against the reference of the kernel itself, so that a form the compiler treats worse than the plain one is a miss and not a surprise;</li><li>the general suite: classic benchmark programs (n-body, spectral norm, fannkuch, binary trees, regex, k-nucleotide and similar), plus string, collection and allocation workloads;</li><li>the numeric suite: loops over value types, SIMD kernels, linear algebra, FFT, Monte Carlo;</li><li>the tensor and GPU suite: matrix products, convolutions, attention, fused element-wise chains;</li><li>the AI suite: training steps and inference latency for a multilayer perceptron, a convolutional image classifier and a small transformer language model;</li><li>the web suite: the six standard web framework tests (plaintext, JSON, single query, multiple queries, fortunes, updates), p99 latency at fixed load, memory, connection scaling and startup;</li><li>the runtime suite: fiber spawn, context switch, channels, JSON, TLS handshakes;</li><li>the collections and streams suite: the operations and pipelines of <a href="28-collections-and-streams.html#2811-performance-requirements">chapter 28</a>.</li></ul></li>
+<li><strong>Fair comparisons.</strong> Comparison programs are idiomatic, use each language's fastest maintained libraries, run on its latest stable release with tuned settings and warm-up, and are open to review by those languages' communities.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Machines.</strong> Dedicated, unshared hardware: Linux x64, Linux arm64, macOS arm64 and Windows x64, one NVIDIA GPU, one AMD GPU and an Apple GPU. Each figure is the median of repeated runs with its variance reported. A tier-1 target with no machine of its own in this list is gated on correctness only, and the published results say so.</li>
+<li><strong>The manifest.</strong> Each benchmark has an entry in <code>bench/manifest.toml</code>, versioned with the compiler, and a gate is defined by that entry and nothing else:</li>
+</ul>
+<p>| Field | Fixes | |---|---| | <code>workload</code> | The program, its input data by content hash, and the problem size | | <code>metric</code>, <code>unit</code> | What is measured: wall time, throughput, p99 latency, peak memory, startup; cold or warm is stated for each | | <code>precision</code> | Float width and the accepted error for numeric and tensor results; a faster wrong answer fails | | <code>targets</code> | The machines the entry runs on, with their CPU governor, core pinning and SMT setting | | <code>baseline</code> | The reference implementation and comparison programs with pinned versions and flags. Versions move forward only in a commit that changes the manifest, once per release cycle | | <code>runs</code> | Warm-up count and repetitions, at least 10 | | <code>tolerance</code> | The threshold for this entry when it differs from gate 2 | | <code>exception</code> | A link to the decision-log row that allows a miss, with its expiry release |</p>
+<ul>
+<li><strong>A regression, exactly.</strong> A benchmark has regressed when the medians differ by more than the tolerance *and* the difference is significant at 1% by a Mann-Whitney test over the runs. A result inside the tolerance or within noise is not a regression. Correctness of the output is checked first and separately: a benchmark whose result is wrong fails whatever its speed.</li>
+<li><strong>Gates.</strong> 1. Every target of 27.2 that is in force for the phase is met. 2. No regression against the previous release over 2% on a suite's geometric mean or over 5% on a single benchmark. 3. Compile-time and binary-size budgets hold, so speed is not bought with slow builds.</li>
+<li><strong>Continuous runs.</strong> The suite runs on every merge to the main branch. A change that regresses a benchmark beyond the thresholds is reverted or fixed before more work lands on top of it.</li>
+<li><strong>Publication.</strong> Results are published with every release on the project site, with the programs, the machines and the raw data, including the benchmarks Dovy loses.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status on 2026-12-12.</strong> The suite and its runner exist: <code>bench/manifest.toml</code> defines each gate with the fields above, and <code>dovy bench-gate</code> builds each program in a release build and its C reference with the manifest's flags, checks that both print the same results within the entry's precision, alternates warm-up and timed runs, and applies the targets of 27.2 and the regression thresholds of gate 2 (medians, Mann-Whitney at 1%) against a run saved with <code>--save</code>. A run on a machine that is not in the manifest's list is reported, not gated; the test suite runs every benchmark at small sizes to check its results. The latest run, on a shared 4-core cloud machine rather than a gate machine (<code>bench/results/2026-12-12-gate-linux-x64.json</code>), with k-nucleotide, an FFT and a Monte Carlo loop new in it:</p>
+<div class="table"><table>
+<tr><th>Benchmark</th><th>Suite</th><th>Time against the C reference</th><th>Target</th></tr>
+<tr><td>n-body</td><td>general</td><td>0.83x</td><td>met</td></tr>
+<tr><td>spectral norm</td><td>general</td><td>1.27x</td><td>met (single 1.50x)</td></tr>
+<tr><td>binary trees</td><td>general</td><td>0.73x</td><td>met</td></tr>
+<tr><td>hash map</td><td>general</td><td>1.27x</td><td>met (single 1.50x)</td></tr>
+<tr><td>words (strings)</td><td>general</td><td>1.24x</td><td>met (single 1.50x)</td></tr>
+<tr><td>regex (three patterns over a text)</td><td>general</td><td>0.49x</td><td>met</td></tr>
+<tr><td>fannkuch</td><td>general</td><td>0.83x</td><td>met</td></tr>
+<tr><td>matrix product (flat lists)</td><td>general</td><td>0.99x</td><td>met</td></tr>
+<tr><td>stencil (grid as a list of rows)</td><td>general</td><td>1.02x</td><td>met</td></tr>
+<tr><td>format (text records)</td><td>general</td><td>0.95x</td><td>met</td></tr>
+<tr><td>append (a text grown with <code>+=</code>)</td><td>general</td><td>0.99x</td><td>met</td></tr>
+<tr><td>sort</td><td>general</td><td>0.38x</td><td>met</td></tr>
+<tr><td>dynamic dispatch</td><td>general</td><td>0.93x</td><td>met</td></tr>
+<tr><td>stream pipeline</td><td>general</td><td>1.02x</td><td>met</td></tr>
+<tr><td>channels</td><td>general</td><td>0.16x</td><td>met</td></tr>
+<tr><td>k-nucleotide (k-mers counted in a map)</td><td>general</td><td>1.26x</td><td>met (single 1.50x)</td></tr>
+<tr><td>matrix product, loops written <code>while</code></td><td>forms</td><td>0.98x</td><td>met (13 December)</td></tr>
+<tr><td>matrix product, indices through a helper function</td><td>forms</td><td>0.95x</td><td>met (13 December)</td></tr>
+<tr><td>matrix product, a <code>Matrix</code> value with its own <code>get</code></td><td>forms</td><td>0.96x</td><td>met (13 December)</td></tr>
+<tr><td>matrix product, in a program that has started a fiber</td><td>forms</td><td>1.04x</td><td>met (13 December)</td></tr>
+<tr><td>interpreter (a script read, parsed and run)</td><td>apps</td><td>0.90x</td><td>met</td></tr>
+<tr><td>raytracer (spheres, shadows, mirrors)</td><td>apps</td><td>0.86x</td><td>met</td></tr>
+<tr><td>logs (a server log split, summed and sorted)</td><td>apps</td><td>1.27x</td><td>met (single 1.50x)</td></tr>
+<tr><td>dot product</td><td>numeric</td><td>1.02x</td><td>met; 1.04x and 1.28x in two runs alone</td></tr>
+<tr><td>FFT (radix 2, 2^20 points)</td><td>numeric</td><td>0.95x</td><td>met</td></tr>
+<tr><td>Monte Carlo (points in a quarter circle)</td><td>numeric</td><td>1.00x</td><td>met</td></tr>
+<tr><td><code>Simd</code> dot product</td><td>SIMD</td><td>1.33x</td><td><strong>missed</strong> in this run; 0.69x and 1.01x in two runs alone</td></tr>
+<tr><td>quantized dot product</td><td>SIMD</td><td>1.06x</td><td><strong>missed</strong> by a hair; 0.82x and 1.06x alone</td></tr>
+<tr><td><code>clampAll</code></td><td>SIMD</td><td>0.74x</td><td>met</td></tr>
+<tr><td>saxpy</td><td>autovec</td><td>1.01x</td><td>met</td></tr>
+<tr><td>checked <code>Int</code> sum</td><td>autovec</td><td>1.20x</td><td><strong>missed</strong> (1.05x)</td></tr>
+<tr><td><strong>General suite, geometric mean</strong></td><td><strong>0.80x</strong></td><td>met (1.10x)</td></tr>
+<tr><td><strong>Apps suite, geometric mean</strong></td><td><strong>0.99x</strong></td><td>met (1.10x)</td></tr>
+<tr><td><strong>Numeric suite, geometric mean</strong></td><td><strong>0.99x</strong></td><td>met (1.05x)</td></tr>
+<tr><td><strong>SIMD suite, geometric mean</strong></td><td><strong>1.01x</strong></td><td>met (1.05x)</td></tr>
+<tr><td><strong>Autovec suite, geometric mean</strong></td><td><strong>1.10x</strong></td><td><strong>missed</strong> (1.05x)</td></tr>
+</table></div>
+<p><strong>Missed gates.</strong></p>
+<ul>
+<li><strong>Checked <code>Int</code> sum</strong> (and so the autovec suite's mean): C's reference adds without checking, while Dovy keeps the overflow check. Against C with the same checks, Dovy is 1.2 to 2 times faster. The owner decides between a recorded exception and a checked reference.</li>
+<li><strong>SIMD dot products:</strong> their times on the shared machine vary by a third between runs; a dedicated gate machine will settle them.</li>
+<li><strong>FFT:</strong> it meets its target at 2^20 points, but takes about 1.2 times C's time at 2^18 points, where index and overflow checks the range analysis cannot yet prove weigh more.</li>
+</ul>
+<p><strong>Not yet in place:</strong> the rest of each suite (JSON, runtime, collections), compile-time and binary-size budgets, dedicated machines, and runs on every merge. This table is replaced at each measurement; earlier ones are in <code>bench/results/HISTORY.md</code>.</p>
+<p><strong>The runtime and collections suites, 15 December 2026</strong>, on the same kind of shared 4-core machine, each against its C reference: fiber spawn 0.22x (met), context switch through a channel 1.40x (met as a single benchmark, under 1.50x), JSON encoded and decoded with the standard library 3.5x of a hand-written C writer and reader (<strong>missed</strong>), TLS 1.3 handshakes against OpenSSL 0.77x (met); <code>List</code> 1.20x (<strong>missed</strong>, target 1.10x), <code>Map</code> 0.61x (met), <code>Set</code> 1.96x (<strong>missed</strong>), a <code>Seq</code> pipeline 1.09x (met; 44x before a chain made and run in one expression became one loop, and as fast as the hand-written Dovy loop, so its C reference checks overflow as the Dovy loop does) and <code>ConcurrentMap</code> reads and writes 16x of a C table under a reader-writer lock (<strong>missed</strong>). The <code>int-sum</code> and <code>fft</code> entries keep their checks by decisions of the same day. The misses, <code>mir(instance)</code>, the dedicated machines and the runs on every merge are Phase 7's performance row (<a href="roadmap.html">roadmap</a>).</p>
+<p>Targets come into force with the phase that builds what they measure (<a href="roadmap.html">roadmap</a>): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 3; CPU tensors, CUDA and Metal, training and inference from Phase 5, and every GPU backend at 1.0.</p>
+</details>
+<h2 id="2710-web-and-io">27.10 Web and I/O</h2>
+<ul>
+<li><strong>Native I/O on each system.</strong> <code>io_uring</code> on Linux, with registered buffers and multishot accept and receive; <code>kqueue</code> on macOS; IOCP on Windows; the host's event loop on WebAssembly. <code>epoll</code> is the fallback for older Linux kernels.</li>
+<li><strong>Zero copy.</strong> <code>Bytes</code> is a reference-counted slice, so the request body, headers and path are views into the receive buffer, not copies. Static files are sent with <code>sendfile</code> or <code>splice</code>, and responses are written with vectored writes.</li>
+<li><strong>The HTTP stack.</strong> The parser works in place over the buffer and uses SIMD to find delimiters. Routes from <code>@Controller</code> are compiled into a matching tree at build time. <code>@Derive(Json)</code> generates a parser and writer for each type at compile time, with no reflection and no intermediate tree.</li>
+</ul>
+<ul>
+<li><strong>Scheduling.</strong> Each core runs its own accept loop with <code>SO_REUSEPORT</code> where available, and a connection's fiber stays on the core that accepted it unless work stealing moves it. No allocation happens per request in the steady state of the plaintext and JSON tests.</li>
+<li><strong>Databases.</strong> Drivers pipeline queries and use binary protocols; <code>@Query</code> statements are prepared once at startup.</li>
+</ul>
+<h2 id="2711-what-is-written-where">27.11 What is written where</h2>
+<div class="table"><table>
+<tr><th>Concern</th><th>Chapter</th></tr>
+<tr><td>Backends and build modes</td><td><a href="21-implementation.html">21</a>, <a href="23-targets-and-execution.html">23</a></td></tr>
+<tr><td>Reference counting and layout</td><td><a href="10-memory.html">10</a></td></tr>
+<tr><td>Fibers and the scheduler</td><td><a href="11-concurrency.html">11</a>, <a href="21-implementation.html#217-runtime">21</a></td></tr>
+<tr><td>Numeric types, tensors, AD summary</td><td><a href="14-numerics-and-ai.html">14</a></td></tr>
+<tr><td>Collections, pipeline fusion, streams</td><td><a href="28-collections-and-streams.html">28</a></td></tr>
+<tr><td>Benchmarks in user projects</td><td><a href="19-testing.html">19</a></td></tr>
+<tr><td>Floating-point rules and <code>@FastMath</code></td><td><a href="25-semantics.html#259-floating-point">25</a></td></tr>
+</table></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="26-evolution.html"><small>Previous</small>26. Versions, evolution and governance</a><a class="next" href="28-collections-and-streams.html"><small>Next</small>28. Collections and streams</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#271-the-rule">27.1 The rule</a></li>
+<li><a href="#272-targets">27.2 Targets</a></li>
+<li><a href="#273-the-release-backend">27.3 The release backend</a></li>
+<li><a href="#274-checks-that-cost-nothing-in-hot-loops">27.4 Checks that cost nothing in hot loops</a></li>
+<li><a href="#275-simd-portable-vectors-first-class-from-the-first-release">27.5 SIMD: portable vectors, first class from the first release</a></li>
+<li><a href="#276-tensors">27.6 Tensors</a></li>
+<li><a href="#277-gpu-programming">27.7 GPU programming</a></li>
+<li><a href="#278-automatic-differentiation">27.8 Automatic differentiation</a></li>
+<li><a href="#279-benchmark-gates">27.9 Benchmark gates</a></li>
+<li><a href="#2710-web-and-io">27.10 Web and I/O</a></li>
+<li><a href="#2711-what-is-written-where">27.11 What is written where</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

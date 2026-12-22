@@ -1,0 +1,212 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data tables (30.5): rows of the program's own type under a header of
+// columns, built lazily like `LazyColumn` (a million rows cost what the
+// screen shows), sorted by a click on a column's header, with one row
+// selected by click or keys and opened by Enter or a double action.
+
+internal const C_TABLE_ROW: u8 = 30
+internal const C_TABLE_HEAD: u8 = 31
+
+/// A column of a `DataTable`: its title, its share of the width, the text
+/// of each row in it, and, to make it sortable, the order of two rows.
+pub class TableColumn<T>(
+    pub title: String,
+    pub text: (T) -> String,
+    pub width: Track = Track.Fr(1),
+    pub order: ((T, T) -> Int)? = null,
+    pub align: Align = Align.Start,
+) {}
+
+/// Rows of `rows` under `columns`. `selected` holds the key of the chosen
+/// row, if any; `onOpen` runs on Enter or a click on the chosen row. On a
+/// compact width (30.2) each row shows as a card, its first column on top
+/// and each other column under it beside its title, with no header.
+@Component
+pub fun DataTable<T, K: Hash>(
+    rows: List<T>,
+    columns: List<TableColumn<T>>,
+    key: (T) -> K,
+    label: String,
+    selected: State<K?>? = null,
+    onOpen: ((T) -> Unit)? = null,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let w = win()
+    // The sort: a column and its direction, or none (-1).
+    let sort = sortState()
+    let tracks = columns.map { it.width }
+    let by = sort.value
+    var shown = rows
+    if by >= 0 and by / 2 < columns.count {
+        let order = columns[by / 2].order
+        if order != null {
+            let f: (T, T) -> Int = order
+            let up = by % 2 == 0
+            shown = rows.sortedWith { a, b -> if up then f(a, b) else f(b, a) }
+        }
+    }
+    let first = if columns.isEmpty then null else columns[0].text
+    let cards = sizeClassOf(device().width) == SizeClass.Compact
+    line(K_COLUMN, 0.dp, Align.Stretch, Modifier.role(Role.Table) + Modifier.label(label) + Modifier.component("DataTable") + modifier, site, {
+        // The header, but over cards.
+        if not cards {
+            Grid(columns = tracks, gap = 16.dp, modifier = Modifier.role(Role.Row) + Modifier.paddingXY(12.dp, 0.dp)) {
+                for (i, c) in columns.indexed() {
+                    keyed(i) {
+                        let p = control(C_TABLE_HEAD, c.title, c.order != null, Modifier.NONE, site)
+                        p.index = i
+                        p.choice = sort
+                        p.flagged = c.align == Align.End
+                        w.arena.set(w.lastEmitted, F_FOCUSABLE, c.order != null)
+                    }
+                }
+            }
+            Divider()
+        }
+        let pick = selected
+        let opens = onOpen != null
+        let opener: (T) -> Unit = onOpen ?? { _ -> }
+        LazyColumn(shown, key = key, label = first, estimate = if cards then f32(24 + 22 * columns.count) else 40, modifier = Modifier.weight(1)) { r ->
+            let k = key(r)
+            let chosen = pick != null and pick.value == k
+            tableRow(chosen, site, {
+                if pick != null {
+                    if pick.peek() == k and opens {
+                        opener(r)
+                    }
+                    pick.value = k
+                }
+            }, {
+                if opens {
+                    opener(r)
+                }
+            }) {
+                if cards {
+                    Column(gap = 4.dp, modifier = Modifier.fillWidth() + Modifier.paddingXY(16.dp, 12.dp)) {
+                        for (i, c) in columns.indexed() {
+                            keyed(i) {
+                                if i == 0 {
+                                    Text(c.text(r), Type.Title, modifier = Modifier.role(Role.Cell))
+                                } else {
+                                    Row(gap = 8.dp, align = Align.Center) {
+                                        Text(c.title, Type.Caption)
+                                        Text(c.text(r), modifier = Modifier.role(Role.Cell))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Grid(columns = tracks, gap = 16.dp, modifier = Modifier.paddingXY(12.dp, 0.dp)) {
+                        for (i, c) in columns.indexed() {
+                            keyed(i) {
+                                if c.align == Align.End {
+                                    Row(modifier = Modifier.fillWidth() + Modifier.paddingEdges(end = 18.dp)) {
+                                        Spacer(modifier = Modifier.weight(1))
+                                        Text(c.text(r), modifier = Modifier.role(Role.Cell))
+                                    }
+                                } else {
+                                    Text(c.text(r), modifier = Modifier.role(Role.Cell))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+// Kept out of the generic table, which would otherwise reflect.
+internal fun sortState(): State<Int> = state(-1)
+
+// A row of a table: a focusable container that draws its selection.
+internal fun tableRow(chosen: Bool, site: Int, onClick: () -> Unit, onOpen: () -> Unit, content: () -> Unit) {
+    let w = win()
+    let e = w.emit(K_CONTROL, Modifier.role(Role.Row), site)
+    let found = w.controls.find(w.arena.props[Int(e)])
+    var p = ControlProps(C_TABLE_ROW, "", true)
+    if found == null {
+        w.arena.props[Int(e)] = w.controls.put(p)
+    } else {
+        found.style = C_TABLE_ROW
+        p = found
+    }
+    p.checkedItem = chosen
+    p.onClick = onClick
+    p.onOpen = onOpen
+    w.arena.set(e, F_FOCUSABLE, true)
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+extend Window {
+    internal fun paintTablePart(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+        let pal = palette()
+        if p.style == C_TABLE_ROW {
+            if p.checkedItem {
+                ops.add(Op.Fill(b, Color(pal.accent.r, pal.accent.g, pal.accent.b, 40)))
+            } else if hovered == e {
+                ops.add(Op.Fill(b, pal.surface))
+            }
+            ops.add(Op.Fill(Rect(b.x, b.y + b.h - 1, b.w, 1), pal.surface))
+            return
+        }
+        // A header cell, with an arrow when the table is sorted by it.
+        let sortBy = p.choice?.peek() ?? -1
+        let mine = sortBy >= 0 and sortBy / 2 == p.index
+        let s = textSize(p.label, 12, INF, Weight.SemiBold)
+        let x = if p.flagged then b.x + b.w - s.w - 18 else b.x
+        let y = b.y + ((b.h - s.h) / 2).floor()
+        ops.add(Op.Text(x, y, p.label.upper(), 12, Weight.SemiBold, if mine then pal.ink else pal.muted))
+        if mine {
+            let ax = x + textSize(p.label.upper(), 12, INF, Weight.SemiBold).w + 10
+            let up = sortBy % 2 == 0
+            let cy = y + 8
+            let pts: List<f32> =
+                if up then [ax - 4, cy + 2, ax, cy - 3, ax + 4, cy + 2] else [ax - 4, cy - 2, ax, cy + 3, ax + 4, cy - 2]
+            ops.add(Op.Polygon(pts, pal.ink))
+        }
+    }
+
+    internal fun measureTablePart(e: u32, p: ControlProps, c: Constraints): Size {
+        if p.style == C_TABLE_ROW {
+            let s = measureStack(e, Constraints(c.minW, c.maxW, 40, INF), Align.Center)
+            return Size(c.clampW(max(s.w, c.minW)), c.clampH(max(40, s.h)))
+        }
+        // A header cell fills its column, so it can align to its end.
+        let s = textSize(p.label.upper(), 12, INF, Weight.SemiBold)
+        let w = if c.maxW < INF then c.maxW else s.w + 16
+        return Size(c.clampW(w), c.clampH(36))
+    }
+
+    // A click on a header sorts by its column: up, then down, then up.
+    internal fun activateTablePart(e: u32, p: ControlProps) {
+        if p.style == C_TABLE_ROW {
+            focusElement(e, false)
+            let f = p.onClick ?? return
+            inWindow(f)
+            return
+        }
+        let s = p.choice ?? return
+        let now = s.peek()
+        s.value = if now == p.index * 2 then p.index * 2 + 1 else p.index * 2
+    }
+
+    internal fun tableKey(e: u32, p: ControlProps, k: Key): Bool {
+        if p.style == C_TABLE_ROW and k == Key.Enter {
+            let f = p.onOpen ?? return false
+            inWindow(f)
+            return true
+        }
+        if k == Key.Space or (k == Key.Enter and p.style == C_TABLE_HEAD) {
+            activateTablePart(e, p)
+            return true
+        }
+        return false
+    }
+}

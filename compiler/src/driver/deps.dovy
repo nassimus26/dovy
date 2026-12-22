@@ -185,6 +185,13 @@ pub class AddRequest {
     pub var features: List<String> = []
     // Part of a build only when a feature enables it (12.7).
     pub var optional: Bool = false
+    // A Go module of `[go-dependencies]` (15.11).
+    pub var go: Bool = false
+    // A Rust crate of `[rust-dependencies]` (15.4), maybe from Git, maybe
+    // without its default features.
+    pub var rust: Bool = false
+    pub var git: String? = null
+    pub var noDefaultFeatures: Bool = false
 }
 
 // The default key of a repository: its last path segment, as an
@@ -460,6 +467,12 @@ fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String,
 // around `start`, resolve, and lock; what to say. The manifest is left
 // as it was when the graph cannot be resolved.
 pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    if a.go {
+        return addGoDependency(start, a, offline)
+    }
+    if a.rust or (a.repo ?? "").startsWith("rust:") {
+        return addRustDependency(start, a, offline)
+    }
     let root = findRoot(start)?
     let tomlPath = joinPath(root, "dovy.toml")
     let text = match fs.readText(tomlPath) {

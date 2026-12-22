@@ -26,6 +26,9 @@ pub enum TlsErrorKind {
 }
 
 pub value TlsError(pub kind: TlsErrorKind, pub detail: String) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String = match kind {
         TlsErrorKind.Protocol -> "TLS: $detail"
         TlsErrorKind.Certificate -> "TLS certificate: $detail"
@@ -120,7 +123,35 @@ pub value TlsServerConfig(
     // The groups accepted, first preferred. A share the client sent wins
     // over a better group it did not send one for.
     pub groups: List<TlsGroup> = allGroups()
-)
+) {
+    // A configuration from PEM text, as servers keep their certificates:
+    // the certificate chain, leaf first, and its PKCS#8 private key (EC
+    // P-256 or P-384, RSA or Ed25519). The error says what is missing.
+    pub static fun fromPem(certificates: String, privateKey: String): Result<TlsServerConfig, String> {
+        let chain = pemBlocks(certificates, "CERTIFICATE")
+        if chain.isEmpty {
+            return Err("no CERTIFICATE block in the certificate file")
+        }
+        let keys = pemBlocks(privateKey, "PRIVATE KEY")
+        if keys.isEmpty {
+            return Err("no PRIVATE KEY block (PKCS#8) in the key file")
+        }
+        let der = keys[0]
+        let hex = der.hex()
+        let algorithm = match {
+            hex.contains("2a8648ce3d0201") and hex.contains("2b81040022") -> SignatureAlgorithm.EcdsaSha384
+            hex.contains("2a8648ce3d0201") -> SignatureAlgorithm.EcdsaSha256
+            hex.contains("2a864886f70d010101") or hex.contains("2a864886f70d01010a") -> SignatureAlgorithm.RsaPssSha256
+            hex.contains("06032b6570") -> SignatureAlgorithm.Ed25519
+            else -> return Err("the key is not EC, RSA or Ed25519")
+        }
+        let key = match SigningKey.fromDer(algorithm, der) {
+            Ok(k) -> k
+            Err(e) -> return Err(e.message)
+        }
+        return Ok(TlsServerConfig(chain, key))
+    }
+}
 
 // One side's ephemeral keys for a group.
 internal value KeyShare(group: TlsGroup, x: X25519Key?, p: P256Key?, k: MlKemKey?) {
@@ -883,6 +914,29 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             alert.put8(2)
             alert.put8(description)
             _ = sendRecord(ALERT, alert.done())
+            // Closing with the peer's records still unread makes TCP send a
+            // reset, which can discard the alert before the peer reads it.
+            // So: end this side, read what the peer still sends until it
+            // closes (for a second at most), then close.
+            let ended = match tcp.shutdownWrite() {
+                Ok(_) -> true
+                Err(_) -> false
+            }
+            if ended {
+                _ = timeout(Duration(1000000000)) {
+                    var left = 64
+                    while left > 0 {
+                        left -= 1
+                        let more = match tcp.read() {
+                            Ok(got) -> got.count > 0
+                            Err(_) -> false
+                        }
+                        if not more {
+                            break
+                        }
+                    }
+                }
+            }
         }
         closed = true
         tcp.close()

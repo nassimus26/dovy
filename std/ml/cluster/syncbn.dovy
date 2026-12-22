@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Batch normalization whose statistics are shared by every worker of a
+// data-parallel step (29.10), as PyTorch's SyncBatchNorm: the forward
+// pass normalizes each channel by the mean and variance of the whole
+// batch, not of the worker's rows, and the backward pass adds the
+// gradient's sums over the whole batch too, so a model trained by
+// `DataParallel` takes the step one model with `BatchNorm2d` takes on
+// the whole batch, running statistics included.
+//
+// The workers of a step meet at each such layer: each keeps its partial
+// sums on its node and fetches the others' from theirs, adding them in
+// share order, so every worker gets the same totals. Outside a step of
+// `DataParallel` with all-reduce (on one machine, in evaluation, or with
+// the gradients gathered on the caller) it is `BatchNorm2d`, on its own
+// rows.
+
+import cluster
+import cluster.{Cluster, Node}
+import tensor.{Tensor, tensor, zeros, ones}
+import ml.{Layer, Parameter}
+
+// Where a worker's synchronized layers meet the step's other shares: the
+// run, its step, this share and the node of each share by index, and
+// this share's weight in the batch.
+internal shared class SyncPoint(
+    internal let run: String,
+    internal let version: Int,
+    internal let attempt: Int,
+    internal let share: Int,
+    internal let nodes: List<Node>,
+    internal let weight: f32,
+    internal let tensorParallel: Bool = false,
+    internal let space: String = "",
+) {
+    var calls = 0
+    var axes: List<(List<Int>, Int)> = []
+    var sequence: List<Int> = []
+
+    // The shape of the input a `SequenceSplit` cut into rows, which the
+    // layers after it give back.
+    internal fun setSequence(shape: List<Int>) {
+        sequence = shape
+    }
+
+    internal fun sequenceShape(): List<Int> = sequence
+
+    // A tensor-parallel layer's parameter of shape `shape`, split along
+    // `axis` (-1: whole on every shard), in the order they are made.
+    internal fun register(shape: List<Int>, axis: Int) {
+        axes.add((shape, axis))
+    }
+
+    internal fun registered(): List<(List<Int>, Int)> = axes
+
+    // The number of the next exchange: every worker makes them in the
+    // same order, so the numbers match.
+    internal fun next(): Int {
+        calls += 1
+        return calls
+    }
+}
+
+// The mark that attempt `attempt` at step `version` of `run` failed on
+// some node, which wakes every wait of the attempt on this node.
+internal fun failKey(me: Cluster, run: String, version: Int, attempt: Int): String = "${me.node.id}|${run}|${version}|failed|${attempt}"
+
+// The attempt of an exchange tag `syncA.N`.
+fun attemptOf(tag: String): Int = tag.drop(4).split(".")[0].toInt() ?? 0
+
+// On a node: marks attempt `attempt` at step `version` of `run` failed.
+internal fun markFailed(run: String, version: Int, attempt: Int): Int {
+    let me = cluster.here() ?? fail("a mark is kept on a node")
+    runs.mark(failKey(me, run, version, attempt))
+    return 0
+}
+
+internal lazy let syncKey: ContextKey<SyncPoint> = ContextKey<SyncPoint>()
+
+// The sum over every share of the step of each share's `local`, added in
+// share order; `local` itself when this runs outside a step.
+internal fun exchange(local: List<f32>): List<f32> {
+    let parts = collect(local, 0, -1) ?? return local
+    return added(parts)
+}
+
+// Every share's `local`, joined in share order (an all-gather); `local`
+// itself outside a step.
+internal fun gatherAll(local: List<f32>): List<f32> {
+    let parts = collect(local, 0, -1) ?? return local
+    var out: List<f32> = []
+    for part in parts {
+        out.addAll(part)
+    }
+    return out
+}
+
+// Elements `from..<to` of the sum of every share's `local` (a
+// reduce-scatter: only those elements cross machines); `local`'s own
+// outside a step.
+internal fun scatterSum(local: List<f32>, from: Int, to: Int): List<f32> {
+    let parts = collect(local, from, to) ?? return local.slice(from, to)
+    return added(parts)
+}
+
+fun added(parts: List<List<f32>>): List<f32> {
+    var sum: List<f32> = []
+    for (i, part) in parts.indexed() {
+        if i == 0 {
+            sum = part
+        } else {
+            for k in 0..<sum.count {
+                sum[k] = sum[k] + part[k]
+            }
+        }
+    }
+    return sum
+}
+
+// Every share's `local` of the next exchange, in share order (elements
+// `from..<to` of each when `to` is not negative); null outside a step.
+fun collect(local: List<f32>, from: Int, to: Int): List<List<f32>>? {
+    let point = syncKey.get() ?? return null
+    let me = cluster.here() ?? return null
+    let n = point.next()
+    let run = point.run
+    let version = point.version
+    let tag = "sync${point.attempt}.${point.space}${n}"
+    runs.putVector(slotOf(me, run, version, tag, point.share), local)
+    var order: List<Int> = []
+    for i in 0..<point.nodes.count {
+        order.add(i)
+    }
+    let nodes = point.nodes
+    let parts = order.parMap { i -> syncFrom(me, nodes[i], run, version, tag, i, from, to) }
+    var out: List<List<f32>> = []
+    for (i, part) in parts.indexed() {
+        out.add(part ?? fail("lost share: share ${i} of step ${version} did not reach exchange ${n}"))
+    }
+    return out
+}
+
+// Share `share`'s partial sums of exchange `tag` (elements `from..<to`
+// when `to` is not negative), from its node.
+fun syncFrom(me: Cluster, node: Node, run: String, version: Int, tag: String, share: Int, from: Int, to: Int): List<f32>? {
+    if node.id == me.node.id {
+        let got = syncHere(run, version, tag, share)
+        if got.isEmpty {
+            return null
+        }
+        return if to < 0 { got } else { got.slice(from, to) }
+    }
+    if to < 0 {
+        let got = me.run(node) { syncHere(run, version, tag, share) }.ok() ?? return null
+        return if got.isEmpty { null } else { got }
+    }
+    let got = me.run(node) { syncSlice(run, version, tag, share, from, to) }.ok() ?? return null
+    return if got.count != to - from { null } else { got }
+}
+
+// On a node: elements `from..<to` of share `share`'s vector of exchange
+// `tag`, once it is kept here; nothing after a minute.
+fun syncSlice(run: String, version: Int, tag: String, share: Int, from: Int, to: Int): List<f32> {
+    let got = syncHere(run, version, tag, share)
+    return if got.isEmpty { [] } else { got.slice(from, to) }
+}
+
+// On a node: share `share`'s partial sums of exchange `tag` (the
+// attempt at the step and the exchange's number) once they are kept
+// here, or nothing after a minute.
+fun syncHere(run: String, version: Int, tag: String, share: Int): List<f32> {
+    let me = cluster.here() ?? fail("a share is kept on a node")
+    let key = slotOf(me, run, version, tag, share)
+    let failed = failKey(me, run, version, attemptOf(tag))
+    let got = timeout(Duration(60000000000)) { runs.whenPutOr(key, failed) ?? [] }
+    return got ?? []
+}
+
+// Batch normalization over `[batch, channels, height, width]` with the
+// statistics of the whole data-parallel batch; the same parameters,
+// buffers and names as `BatchNorm2d`, so checkpoints move between them.
+pub class SyncBatchNorm2d(channels: Int, momentum: f32 = f32(0.1), epsilon: f32 = f32(1e-5)) : Layer {
+    pub let weight: Parameter = Parameter(ones([channels]))
+    pub let bias: Parameter = Parameter(zeros([channels]))
+    pub let runningMean: Parameter = Parameter(zeros([channels]))
+    pub let runningVar: Parameter = Parameter(ones([channels]))
+    var training: Bool = true
+    var normal: Tensor<f32> = zeros([0])
+    var inverse: Tensor<f32> = zeros([0])
+    var shape: List<Int> = []
+    var count: f32 = f32(0)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 or x.shape[1] != channels {
+            fail("SyncBatchNorm2d takes [batch, ${channels}, height, width], not ${x.shape}")
+        }
+        shape = x.shape
+        let flat = x.transposed(1, 3).transposed(1, 2).reshaped([-1, channels])
+        let one = f32(1)
+        if training {
+            // The count and sums of the whole batch, then the sums of
+            // squares about its mean.
+            var local = [f32(flat.shape[0])]
+            local.addAll(flat.sum(0).toList())
+            let totals = exchange(local)
+            count = totals[0]
+            let mean = tensor(totals.slice(1, 1 + channels), [channels]) / count
+            let centered = flat - mean
+            let squares = exchange((centered * centered).sum(0).toList())
+            let variance = tensor(squares, [channels]) / count
+            inverse = (variance + epsilon).sqrt().map { one / it }
+            normal = centered * inverse
+            let unbiased = if count > one { variance * (count / (count - one)) } else { variance }
+            runningMean.value = runningMean.value * (one - momentum) + mean * momentum
+            runningVar.value = runningVar.value * (one - momentum) + unbiased * momentum
+        } else {
+            inverse = (runningVar.value + epsilon).sqrt().map { one / it }
+            normal = (flat - runningMean.value) * inverse
+        }
+        let y = normal * weight.value + bias.value
+        return y.reshaped([shape[0], shape[2], shape[3], channels]).transposed(1, 2).transposed(1, 3).contiguous()
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let g = grad.transposed(1, 3).transposed(1, 2).reshaped([-1, channels])
+        weight.accumulate((g * normal).sum(0))
+        bias.accumulate(g.sum(0))
+        var dx = g * weight.value * inverse
+        if training {
+            // The gradient of the batch's loss is this share's times its
+            // weight; the sums run over the whole batch, and the result
+            // goes back to this share's scale, which the step weighs.
+            let point = syncKey.get()
+            let w = if point == null { f32(1) } else { point.weight }
+            let d = g * weight.value * w
+            var local = d.sum(0).toList()
+            local.addAll((d * normal).sum(0).toList())
+            let sums = exchange(local)
+            let first = tensor(sums.slice(0, channels), [channels])
+            let second = tensor(sums.slice(channels, 2 * channels), [channels])
+            dx = (d * count - first - normal * second) * inverse / (count * w)
+        }
+        return dx.reshaped([shape[0], shape[2], shape[3], channels]).transposed(1, 2).transposed(1, 3).contiguous()
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+
+    pub override fun buffers(): List<(String, Parameter)> = [("running_mean", runningMean), ("running_var", runningVar)]
+
+    pub override fun train(on: Bool) {
+        training = on
+    }
+}

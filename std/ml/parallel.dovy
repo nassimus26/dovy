@@ -107,4 +107,4 @@ pub fun dataParallel(
 }
 
 @Foreign
-unsafe fun dovy_rt_worker_count(): i64
+internal unsafe fun dovy_rt_worker_count(): i64

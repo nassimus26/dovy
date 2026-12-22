@@ -1,0 +1,5 @@
+MLP block, two shards, same as one model: true, parameters: true, learns: true
+MLP block, three shards (rows 4, 4, 4), same as one model: true, parameters: true
+attention block, three shards (positions 5, 5, 5), same as one model: true, parameters: true
+attention block, two shards (positions 8, 7), same as one model: true, parameters: true
+shards moved after the loss: 1

@@ -1,0 +1,554 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The web host: the semantic DOM layer, its changes, frame messages and
+// prerendered pages; and the real page in Chromium (Playwright, when
+// `node` and `playwright` are there), driven like a person and like a
+// screen reader.
+
+import ui.{Column, Row, Button, TextField, Switch, Text, Avatar, LazyColumn, Modifier, dp, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
+import os
+import json
+
+@View
+fun Counter() {
+    let n = state(0)
+    let name = state("")
+    let on = state(false)
+    Column {
+        Button("Clicked ${n.value}") {
+            n.value += 1
+        }
+        TextField(name, label = "Name")
+        Switch(on, label = "Lights")
+        ContextMenu(menu = { MenuItem("Copy ready") {} }) {
+            Text("ready")
+        }
+    }
+}
+
+fun counterWindow(): Window {
+    let w = Window("Counter", { Counter() })
+    w.width = 400
+    w.height = 300
+    w.settle()
+    return w
+}
+
+fun nodeOf(nodes: List<DomNode>, tag: String): DomNode = nodes.find { it.tag == tag } ?? fail("no <$tag>")
+
+test "the page reports the safe area and the on-screen keyboard with its size" {
+    let v = json.parse("""{"t":"resize","w":390,"h":844,"touch":true,"hover":false,"st":47,"sr":0,"sb":34,"sl":0,"kb":291}""").ok() ?? fail("bad JSON")
+    let d = deviceOf(v, 390, 844)
+    assert(d.pointer == PointerKind.Touch and not d.hover)
+    assert(d.safeArea == Insets(47, 0, 34, 0))
+    assert(d.keyboard == 291)
+    // An older page, or a desktop browser: none of either.
+    let plain = deviceOf(json.parse("""{"t":"resize","w":800,"h":600}""").ok() ?? fail("bad JSON"), 800, 600)
+    assert(plain.safeArea == Insets() and plain.keyboard == 0 and plain.pointer == PointerKind.Mouse)
+}
+
+test "the semantic DOM layer has one element per element a person reads or uses" {
+    let w = counterWindow()
+    let nodes = domNodes(w)
+    let b = nodeOf(nodes, "button")
+    assert(b.attrs.contains("\"aria-label\":\"Clicked 0\""))
+    assert(b.focusable)
+    let field = nodeOf(nodes, "input")
+    assert(field.type == "text")
+    assert(field.attrs.contains("\"aria-label\":\"Name\""))
+    let sw = nodes.find { it.attrs.contains("\"role\":\"switch\"") } ?? fail("no switch")
+    assert(sw.attrs.contains("\"aria-checked\":\"false\""))
+    assert(nodeOf(nodes, "span").text == "ready")
+    // The button's own text is its label, not a second element.
+    assert(nodes.filter { it.text == "Clicked 0" and it.tag == "span" }.isEmpty)
+    // Each sits on its element.
+    let h = Screen(w).find(byText("Clicked 0")).first() ?? fail("no button")
+    assert(b.box == h.bounds)
+}
+
+test "the DOM layer goes to the page as changes" {
+    let w = counterWindow()
+    let d = DomDiff()
+    let first = d.next(domNodes(w), null, w.title) ?? fail("no first message")
+    assert(first.contains("\"op\":\"put\""))
+    assert(first.contains("\"order\":["))
+    assert(first.contains("\"title\":\"Counter\""))
+    assert(d.next(domNodes(w), null, w.title) == null)
+    (Screen(w).find(byText("Clicked 0")).first() ?? fail("no button")).click()
+    w.settle()
+    let next = d.next(domNodes(w), "x", w.title) ?? fail("no change sent")
+    assert(next.contains("\"aria-label\":\"Clicked 1\""))
+    assert(not next.contains("\"order\""))
+    assert(next.contains("\"focus\":\"x\""))
+    assert(next.split("\"op\":\"put\"").count == 2)
+}
+
+test "a frame message is a header and the box's pixels" {
+    let w = counterWindow()
+    let img = w.drawn(1)
+    let m = frameMessage(img, 10, 20, 30, 4, 1.5)
+    assert(m.count == 32 + 30 * 4 * 4)
+    assert(m[0] == u8(1))
+    assert(Int(m[4]) + Int(m[5]) * 256 == 400)
+    assert(Int(m[28]) == 150)
+    let px = img.rgba()
+    assert(m[32] == px[(20 * 400 + 10) * 4])
+}
+
+test "a prerendered page shows the first frame and its DOM before any script runs" {
+    let html = prerender("Counter <1>", 400, 300) { Counter() }
+    assert(html.startsWith("<!DOCTYPE html>"))
+    assert(html.contains("<title>Counter &lt;1&gt;</title>"))
+    assert(html.contains("src=\"data:image/png;base64,iVBOR"))
+    assert(html.contains("<button data-id="))
+    assert(html.contains("aria-label=\"Clicked 0\""))
+    assert(html.contains(">ready</span>"))
+    assert(html.contains("<script src=\"/dovy-ui/host.js\"></script>"))
+    assert(quoted("a\"<b") == "\"a\\\"\\u003cb\"")
+}
+
+// The page, driven in Chromium: a person's click on the button, a screen
+// reader's activation of it, the canvas's pixels against the frame the
+// program drew, typing in the field, and find-in-page text.
+const DRIVER: String = """
+const { chromium } = require('playwright');
+(async () => {
+  const url = process.argv[1];
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+  const out = {};
+  try {
+    // The program's own pixels: this test hashes them on a 2D canvas.
+    await page.goto(url + '?renderer=cpu');
+    out.prerendered = await page.evaluate(() => !!document.querySelector('.dovy-prerendered'));
+    await page.waitForFunction(() => window.dovyUi && window.dovyUi.frames > 0);
+    await page.getByRole('button', { name: 'Clicked 0' }).click();
+    await page.getByRole('button', { name: 'Clicked 1' }).waitFor({ timeout: 5000 });
+    await page.evaluate(() => document.querySelector('.dovy-dom button').click());
+    await page.getByRole('button', { name: 'Clicked 2' }).waitFor({ timeout: 5000 });
+    out.switchRole = await page.getByRole('switch', { name: 'Lights' }).count();
+    out.title = await page.title();
+    // Wait for the frames to stop, then hash the canvas.
+    let last = -1;
+    for (let i = 0; i < 50; i++) {
+      const f = await page.evaluate(() => window.dovyUi.frames);
+      if (f === last) break;
+      last = f;
+      await page.waitForTimeout(150);
+    }
+    out.hash = await page.evaluate(() => {
+      const c = document.querySelector('#dovy-ui canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let h = 0x811c9dc5;
+      for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+      return h >>> 0;
+    });
+    out.size = await page.evaluate(() => { const c = document.querySelector('#dovy-ui canvas'); return c.width + 'x' + c.height; });
+    await page.getByRole('textbox', { name: 'Name' }).click();
+    await page.keyboard.type('ada');
+    await page.waitForFunction(() => [...document.querySelectorAll('.dovy-dom input')].some(e => e.getAttribute('aria-valuetext') === 'ada'), null, { timeout: 5000 });
+    out.typed = true;
+    out.found = await page.evaluate(() => window.find('ready'));
+    // A secondary click opens the toolkit's context menu, not the browser's.
+    const box = await page.getByText('ready', { exact: true }).boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+    await page.getByRole('menuitem', { name: 'Copy ready' }).waitFor({ timeout: 5000 });
+    out.menu = await page.getByRole('menuitem').count();
+  } catch (e) {
+    out.error = String(e);
+  }
+  console.log(JSON.stringify(out));
+  await browser.close();
+})();
+"""
+
+shared class Finished(var done: Bool = false) {
+    pub fun set() {
+        done = true
+    }
+
+    pub fun get(): Bool = done
+}
+
+@Serial
+test "in Chromium the page shows the program, takes a person's input and a screen reader's" {
+    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
+    if node == null or node.status != 0 {
+        print("node with playwright not found: browser test skipped")
+        return Ok(())
+    }
+    let host = startWeb("Counter", port = 0, hashFrames = true) { Counter() }?
+    let finished = Finished()
+    let url = "http://127.0.0.1:${host.port}/"
+    let driver = async {
+        let out = os.run("node", ["-e", DRIVER, url], timeout = 90s)
+        finished.set()
+        out
+    }
+    // The test's own fiber keeps turning while the browser drives the page.
+    var turns = 0
+    while not finished.get() and turns < 20000 {
+        sleep(5ms)
+        turns += 1
+    }
+    let run = (await driver)?
+    host.stop()
+    print(run.stdout)
+    printError(run.stderr)
+    let out = json.parse(run.stdout.trim()).ok() ?? fail("no result")
+    assert(out.get("error") == null)
+    assert(out.get("prerendered") == json.JsonValue.Bool(true))
+    assert(out.get("switchRole") == json.JsonValue.Integer(1))
+    assert(out.get("title") == json.JsonValue.Str("Counter"))
+    assert(out.get("size") == json.JsonValue.Str("400x300"))
+    assert(out.get("typed") == json.JsonValue.Bool(true))
+    assert(out.get("found") == json.JsonValue.Bool(true))
+    assert(out.get("menu") == json.JsonValue.Integer(1))
+    assert(host.tabs == 1)
+    assert(host.lastDevice == "400x300 mouse")
+    // The canvas holds exactly the pixels of a frame the program drew.
+    assert(out.get("hash") != null)
+    let hash = match out.get("hash") {
+        json.JsonValue.Integer(h) -> h
+        else -> -1
+    }
+    assert(host.sentHash(hash))
+}
+
+// The header's `i`th 32-bit value.
+fun headerAt(m: Bytes, i: Int): Int {
+    let b = m.toList()
+    return Int(b[i * 4]) | (Int(b[i * 4 + 1]) << 8) | (Int(b[i * 4 + 2]) << 16) | (Int(b[i * 4 + 3]) << 24)
+}
+
+test "a GPU frame carries only the glyph atlas rows that changed" {
+    let w = counterWindow()
+    let g = WebGpu()
+    let first = (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    // The first frame: the rows holding glyphs, from the top, not all 1024.
+    let rows = headerAt(first, 8)
+    assert(headerAt(first, 17) == 0)
+    assert(rows > 0 and rows < 128)
+    assert(rows == g.frame.atlas.filledTo)
+    // A new digit: only rows from the shelf being filled down.
+    let shelf = g.frame.atlas.shelfTop
+    Screen(w).find(byText("Clicked 0")).first()?.click()
+    w.settle()
+    let second = (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    assert(headerAt(second, 17) == shelf)
+    assert(headerAt(second, 8) == g.frame.atlas.filledTo - shelf)
+    assert(headerAt(second, 8) < 64)
+    // Up to "Clicked 10", then "Clicked 11", whose glyphs are all there:
+    // no rows.
+    Screen(w).find(byText("Clicked 1")).first()?.click()
+    Screen(w).find(byText("Clicked 2")).first()?.click()
+    Screen(w).find(byText("Clicked 3")).first()?.click()
+    Screen(w).find(byText("Clicked 4")).first()?.click()
+    Screen(w).find(byText("Clicked 5")).first()?.click()
+    Screen(w).find(byText("Clicked 6")).first()?.click()
+    Screen(w).find(byText("Clicked 7")).first()?.click()
+    Screen(w).find(byText("Clicked 8")).first()?.click()
+    Screen(w).find(byText("Clicked 9")).first()?.click()
+    w.settle()
+    (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    let sent = g.atlasRows
+    Screen(w).find(byText("Clicked 10")).first()?.click()
+    w.settle()
+    let last = (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    assert(headerAt(last, 8) == 0)
+    assert(g.atlasRows == sent)
+    assert(sent < 3 * rows)
+}
+
+// The page drawing GPU frames with WebGPU (SwiftShader in headless
+// Chromium): its kept frame after the first frame and after a click,
+// read back as hex, and whether the canvas shows it.
+const GPU_DRIVER: String = """
+const { chromium } = require('playwright');
+(async () => {
+  const url = process.argv[1], query = process.argv[2];
+  const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+  const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+  const out = { console: [] };
+  page.on('console', (m) => out.console.push(m.text().slice(0, 300)));
+  const settle = async () => {
+    let last = -1;
+    for (let i = 0; i < 60; i++) {
+      const f = await page.evaluate(() => window.dovyUi.frames);
+      if (f === last) break;
+      last = f;
+      await page.waitForTimeout(200);
+    }
+  };
+  const hex = () => page.evaluate(async () => {
+    const px = await window.dovyUi.readGpu();
+    let s = '';
+    for (let i = 0; i < px.length; i++) s += (px[i] < 16 ? '0' : '') + px[i].toString(16);
+    return s;
+  });
+  try {
+    await page.goto(url + query);
+    await page.waitForFunction(() => window.dovyUi && window.dovyUi.frames > 0, null, { timeout: 20000 });
+    out.renderer = await page.evaluate(() => window.dovyUi.renderer);
+    await settle();
+    out.first = await hex();
+    // What the canvas shows is the kept frame (a WebGL canvas is copied
+    // as the page shows it).
+    out.shown = query.includes('webgl') ? await page.evaluate(async (png) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + png;
+      await img.decode();
+      const d = document.createElement('canvas');
+      d.width = img.width; d.height = img.height;
+      const x = d.getContext('2d');
+      x.drawImage(img, 0, 0);
+      const a = x.getImageData(0, 0, d.width, d.height).data;
+      const b = await window.dovyUi.readGpu();
+      if (a.length !== b.length) return 'sizes ' + a.length + ' ' + b.length;
+      let differ = 0;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) differ++;
+      return differ;
+    }, (await page.locator('#dovy-ui canvas').screenshot()).toString('base64')) : await page.evaluate(async () => {
+      const c = document.querySelector('#dovy-ui canvas');
+      const d = document.createElement('canvas');
+      d.width = c.width; d.height = c.height;
+      const x = d.getContext('2d');
+      x.drawImage(c, 0, 0);
+      const a = x.getImageData(0, 0, d.width, d.height).data;
+      const b = await window.dovyUi.readGpu();
+      let differ = 0;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) differ++;
+      return differ;
+    });
+    await page.getByRole('button', { name: 'Clicked 0' }).click();
+    await page.getByRole('button', { name: 'Clicked 1' }).waitFor({ timeout: 5000 });
+    await settle();
+    out.clicked = await hex();
+    if (query.includes('webgl')) throw 'done';
+    // Shown on a WebGPU canvas: a headless browser loses the device there,
+    // and the page goes on with the program's pixels.
+    const other = await browser.newPage({ viewport: { width: 400, height: 300 } });
+    other.on('console', (m) => out.console.push(m.text().slice(0, 300)));
+    await other.goto(url);
+    await other.waitForFunction(() => window.dovyUi && window.dovyUi.frames > 0, null, { timeout: 20000 });
+    await other.waitForTimeout(1500);
+    await other.getByRole('button', { name: 'Clicked 0' }).click();
+    await other.getByRole('button', { name: 'Clicked 1' }).waitFor({ timeout: 5000 });
+    out.canvasRenderer = await other.evaluate(() => window.dovyUi.renderer);
+    out.canvasFrames = await other.evaluate(() => window.dovyUi.frames);
+  } catch (e) {
+    if (e !== 'done') out.error = String(e);
+  }
+  console.log(JSON.stringify(out));
+  await browser.close();
+})();
+"""
+
+// Whether GPU pixels show the reference rasterizer's: each colour channel
+// within a level, within two on a few pixels (where two roundings meet).
+fun nearly(a: List<u8>, b: List<u8>): Bool {
+    if a.count != b.count {
+        print("sizes differ: ${a.count} and ${b.count}")
+        return false
+    }
+    var two = 0
+    var worst = 0
+    var i = 0
+    while i < a.count {
+        if i % 4 != 3 {
+            let d = Int(a[i]) - Int(b[i])
+            let far = if d < 0 then -d else d
+            worst = max(worst, far)
+            if far == 2 {
+                two += 1
+            }
+            if far > 2 {
+                print("pixel ${i / 4} differs by $far")
+                return false
+            }
+        }
+        i += 1
+    }
+    print("GPU frame: at most $worst levels off, $two channels by two")
+    return two <= 16
+}
+
+fun hexOf(out: json.JsonValue, key: String): List<u8> = match out.get(key) {
+    json.JsonValue.Str(s) -> (Bytes.fromHex(s) ?? fail("bad hex")).toList()
+    else -> fail("no $key")
+}
+
+@Serial
+test "with WebGPU the page draws the program's GPU frames, the reference rasterizer's pixels" {
+    return gpuPage("?present=readback", "webgpu")
+}
+
+@Serial
+test "with WebGL 2 the page draws the program's GPU frames, the reference rasterizer's pixels, and shows them" {
+    return gpuPage("?renderer=webgl", "webgl")
+}
+
+// The Counter on a page with `query`, drawn by the `renderer` back end
+// when the browser has it: the kept frame before and after a click.
+fun gpuPage(query: String, renderer: String): Result<Unit, any Error> {
+    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
+    if node == null or node.status != 0 {
+        print("node with playwright not found: browser test skipped")
+        return Ok(())
+    }
+    let host = startWeb("Counter", port = 0, hashFrames = true) { Counter() }?
+    let finished = Finished()
+    let url = "http://127.0.0.1:${host.port}/"
+    let driver = async {
+        let out = os.run("node", ["-e", GPU_DRIVER, url, query], timeout = 120s)
+        finished.set()
+        out
+    }
+    var turns = 0
+    while not finished.get() and turns < 24000 {
+        sleep(5ms)
+        turns += 1
+    }
+    let run = (await driver)?
+    host.stop()
+    printError(run.stderr)
+    print(run.stdout.take(600))
+    let out = json.parse(run.stdout.trim()).ok() ?? fail("no result")
+    assert(out.get("error") == null)
+    print("console: ${out.get("console")}")
+    if out.get("renderer") != json.JsonValue.Str(renderer) {
+        print("no $renderer in this Chromium: GPU test skipped")
+        return Ok(())
+    }
+    assert(host.gpuFrames > 0)
+    assert(out.get("shown") == json.JsonValue.Integer(0))
+    let refs = host.gpuReferences
+    assert(refs.any { nearly(hexOf(out, "first"), it) })
+    // After the click only the button was drawn again, over the kept
+    // frame: still the reference rasterizer's pixels.
+    assert(refs.any { nearly(hexOf(out, "clicked"), it) })
+    if renderer == "webgpu" {
+        // The second page, on a WebGPU canvas, kept drawing: on the GPU
+        // where the browser shows such a canvas, else with the program's
+        // pixels.
+        let r = out.get("canvasRenderer")
+        assert(r == json.JsonValue.Str("webgpu") or r == json.JsonValue.Str("cpu"))
+        assert(host.tabs == 2)
+    }
+    return Ok(())
+}
+
+class Item(pub id: Int, pub name: String) {}
+
+fun listItems(): List<Item> {
+    var items: List<Item> = []
+    for i in 0..<200 {
+        items.add(Item(i, "Item number $i"))
+    }
+    return items
+}
+
+@View
+fun ScrollingList(items: List<Item>) {
+    Column {
+        Text("A list that scrolls")
+        LazyColumn(items, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { it ->
+            Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+                Avatar(it.name, size = 32.dp)
+                Text(it.name)
+            }
+        }
+    }
+}
+
+// A list scrolled by the wheel on a page drawing GPU frames: hex of the
+// kept frame once it settled.
+const SCROLL_DRIVER: String = """
+const { chromium } = require('playwright');
+(async () => {
+  const url = process.argv[1], query = process.argv[2];
+  const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+  const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
+  const out = {};
+  const settle = async () => {
+    let last = -1;
+    for (let i = 0; i < 60; i++) {
+      const f = await page.evaluate(() => window.dovyUi.frames);
+      if (f === last) break;
+      last = f;
+      await page.waitForTimeout(200);
+    }
+  };
+  try {
+    await page.goto(url + query);
+    await page.waitForFunction(() => window.dovyUi && window.dovyUi.frames > 0, null, { timeout: 20000 });
+    out.renderer = await page.evaluate(() => window.dovyUi.renderer);
+    await settle();
+    await page.mouse.move(160, 140);
+    for (let i = 0; i < 3; i++) {
+      await page.mouse.wheel(0, 40);
+      await page.waitForTimeout(100);
+    }
+
+    await settle();
+    out.scrolled = await page.evaluate(async () => {
+      const px = await window.dovyUi.readGpu();
+      let s = '';
+      for (let i = 0; i < px.length; i++) s += (px[i] < 16 ? '0' : '') + px[i].toString(16);
+      return s;
+    });
+  } catch (e) {
+    out.error = String(e);
+  }
+  console.log(JSON.stringify(out));
+  await browser.close();
+})();
+"""
+
+@Serial
+test "with WebGPU a scrolled list's pixels are moved on the page, and the frame is the reference rasterizer's" {
+    return scrollPage("?present=readback", "webgpu")
+}
+
+@Serial
+test "with WebGL 2 a scrolled list's pixels are moved on the page, and the frame is the reference rasterizer's" {
+    return scrollPage("?renderer=webgl", "webgl")
+}
+
+// The scrolling list on a page with `query`, drawn by `renderer`.
+fun scrollPage(query: String, renderer: String): Result<Unit, any Error> {
+    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
+    if node == null or node.status != 0 {
+        print("node with playwright not found: browser test skipped")
+        return Ok(())
+    }
+    let host = startWeb("List", port = 0, hashFrames = true) { ScrollingList(listItems()) }?
+    let finished = Finished()
+    let url = "http://127.0.0.1:${host.port}/"
+    let driver = async {
+        let out = os.run("node", ["-e", SCROLL_DRIVER, url, query], timeout = 120s)
+        finished.set()
+        out
+    }
+    var turns = 0
+    while not finished.get() and turns < 24000 {
+        sleep(5ms)
+        turns += 1
+    }
+    let run = (await driver)?
+    host.stop()
+    printError(run.stderr)
+    let out = json.parse(run.stdout.trim()).ok() ?? fail("no result")
+    assert(out.get("error") == null)
+    if out.get("renderer") != json.JsonValue.Str(renderer) {
+        print("no $renderer in this Chromium: GPU test skipped")
+        return Ok(())
+    }
+    print("GPU frames ${host.gpuFrames}, moved ${host.gpuMoves}")
+    assert(host.gpuMoves > 0)
+    let refs = host.gpuReferences
+    assert(nearly(hexOf(out, "scrolled"), refs[refs.count - 1]))
+    return Ok(())
+}
+

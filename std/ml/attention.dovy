@@ -10,7 +10,7 @@ import tensor.{Tensor, zeros, tensor}
 // Self-attention over `size` features split into `heads` heads of
 // `size / heads`. When `causal`, position `i` sees positions up to `i`
 // only. Its projections are `query`, `key`, `value` and `output`.
-pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: Int = 0) : Layer {
+pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true, seed: Int = 0) : Layer {
     pub let query: Linear = Linear(size, size, seed = seed * 4 + 1)
     pub let key: Linear = Linear(size, size, seed = seed * 4 + 2)
     pub let value: Linear = Linear(size, size, seed = seed * 4 + 3)
@@ -34,18 +34,99 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         k = split(key.forward(x))
         v = split(value.forward(x))
         weights = product(q, k.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
-        return output.forward(merge(product(weights, v, precision)))
+        return output.forward(merged(weights, v))
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
         let dcontext = split(output.backward(grad))
         let dweights = product(dcontext, v.transposed(-2, -1), precision)
-        let dv = product(weights.transposed(-2, -1), dcontext, precision)
+        let dv = merged(weights.transposed(-2, -1), dcontext)
         // The softmax's adjoint, row by row: p * (d - sum(d * p)) * scale.
         let dscores = weights.softmaxBackward(dweights, scale())
-        let dq = product(dscores, k, precision)
-        let dk = product(dscores.transposed(-2, -1), q, precision)
-        return query.backward(merge(dq)) + key.backward(merge(dk)) + value.backward(merge(dv))
+        let dq = merged(dscores, k)
+        let dk = merged(dscores.transposed(-2, -1), q)
+        return query.backward(dq) + key.backward(dk) + value.backward(dv)
+    }
+
+    // The same steps through the projections' own pullbacks, with this
+    // call's queries, keys, values and weights.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        if x.rank != 3 or x.shape[2] != size {
+            fail("MultiHeadAttention takes [batch, positions, ${size}], not ${x.shape}")
+        }
+        if size % heads != 0 {
+            fail("MultiHeadAttention: ${size} features do not split into ${heads} heads")
+        }
+        shape = x.shape
+        let was = shape
+        let (qy, qBack) = query.apply(x)
+        let (ky, kBack) = key.apply(x)
+        let (vy, vBack) = value.apply(x)
+        let (cq, ck, cv) = (split(qy), split(ky), split(vy))
+        let w = product(cq, ck.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
+        let (y, oBack) = output.apply(merged(w, cv))
+        return (y, { g ->
+            shape = was
+            let dcontext = split(oBack(g))
+            let dweights = product(dcontext, cv.transposed(-2, -1), precision)
+            let dv = merged(w.transposed(-2, -1), dcontext)
+            let dscores = w.softmaxBackward(dweights, scale())
+            let dq = merged(dscores, ck)
+            let dk = merged(dscores.transposed(-2, -1), cq)
+            qBack(dq) + kBack(dk) + vBack(dv)
+        })
+    }
+
+    // Attention of `queries` (`[batch, tq, size]`) over `keys` and
+    // `values` (`[batch, tk, size]`): cross-attention, or self-attention
+    // with the three the same. `mask` is added to the scores before the
+    // softmax and broadcasts to `[batch, heads, tq, tk]`: 0 where a query
+    // may look, a large negative number where it may not (`causalMask`,
+    // `paddingMask`). The layer's `causal` applies too when `tq` is `tk`.
+    pub fun attend(queries: Tensor<f32>, keys: Tensor<f32>, values: Tensor<f32>, mask: Tensor<f32>? = null): Tensor<f32> =
+        attendApply(queries, keys, values, mask).0
+
+    // `attend` and its pullback: from the output's gradient, those of the
+    // queries, the keys and the values; the projections' gradients grow.
+    pub fun attendApply(
+        queries: Tensor<f32>,
+        keys: Tensor<f32>,
+        values: Tensor<f32>,
+        mask: Tensor<f32>? = null,
+    ): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>, Tensor<f32>)) {
+        if queries.rank != 3 or keys.rank != 3 or queries.shape[2] != size or keys.shape != values.shape or keys.shape[2] != size or keys.shape[0] != queries.shape[0] {
+            fail("MultiHeadAttention.attend takes [batch, tq, ${size}] and two [batch, tk, ${size}], not ${queries.shape}, ${keys.shape} and ${values.shape}")
+        }
+        if size % heads != 0 {
+            fail("MultiHeadAttention: ${size} features do not split into ${heads} heads")
+        }
+        let b = queries.shape[0]
+        let tq = queries.shape[1]
+        let tk = keys.shape[1]
+        let (qy, qBack) = query.apply(queries)
+        let (ky, kBack) = key.apply(keys)
+        let (vy, vBack) = value.apply(values)
+        let cq = splitAs(qy, b, tq)
+        let ck = splitAs(ky, b, tk)
+        let cv = splitAs(vy, b, tk)
+        var scores = product(cq, ck.transposed(-2, -1), precision) * scale()
+        if mask != null {
+            scores = scores + mask
+        }
+        if causal and tq == tk {
+            scores = scores + causalMask(tq)
+        }
+        let w = scores.softmax(-1)
+        let (y, oBack) = output.apply(merged(w, cv))
+        return (y, { g ->
+            let dcontext = splitAs(oBack(g), b, tq)
+            let dweights = product(dcontext, cv.transposed(-2, -1), precision)
+            let dv = merged(w.transposed(-2, -1), dcontext)
+            let dscores = w.softmaxBackward(dweights, f32(1)) * scale()
+            let dq = merged(dscores, ck)
+            let dk = merged(dscores.transposed(-2, -1), cq)
+            (qBack(dq), kBack(dk), vBack(dv))
+        })
     }
 
     pub fun named(): List<(String, Parameter)> {
@@ -70,7 +151,271 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
     // [b, t, size] to [b, heads, t, size / heads].
     fun split(x: Tensor<f32>): Tensor<f32> = x.reshaped([shape[0], shape[1], heads, size / heads]).transposed(1, 2)
 
-    // [b, heads, t, size / heads] to [b, t, size].
-    fun merge(x: Tensor<f32>): Tensor<f32> = x.transposed(1, 2).reshaped([shape[0], shape[1], size])
+    // `product(a, b)` of `[b, heads, t, ...]` merged back into
+    // `[b, t, size]`: in `f32`, each head's product written where its
+    // rows go in the merged result, with no copy after.
+    fun merged(a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> {
+        if precision != Precision.F32 {
+            let r = product(a, b, precision)
+            return r.transposed(1, 2).contiguous().reshaped([r.shape[0], r.shape[2], size])
+        }
+        return a.matmulHeads(b)
+    }
+
+    // `split` for `b` sequences of `t` positions.
+    fun splitAs(x: Tensor<f32>, b: Int, t: Int): Tensor<f32> = x.reshaped([b, t, heads, size / heads]).transposed(1, 2)
+}
+
+// The scores a mask gives a position that may not be looked at: added
+// before the softmax, its weight is zero.
+pub const MASKED: f32 = f32(-1e9)
+
+// `[steps, steps]`: 0 where query `i` may look at key `j <= i`, `MASKED`
+// after, for `attend`'s `mask`.
+pub fun causalMask(steps: Int): Tensor<f32> {
+    var values: List<f32> = []
+    values.reserve(steps * steps)
+    for i in 0..<steps {
+        for j in 0..<steps {
+            values.add(if j > i { MASKED } else { f32(0) })
+        }
+    }
+    return tensor(values, [steps, steps])
+}
+
+// `[batch, 1, 1, steps]`: `MASKED` at the keys past each sequence's
+// length, so padded positions get no attention.
+pub fun paddingMask(lengths: List<Int>, steps: Int): Tensor<f32> {
+    var values: List<f32> = []
+    values.reserve(lengths.count * steps)
+    for n in lengths {
+        for j in 0..<steps {
+            values.add(if j >= n { MASKED } else { f32(0) })
+        }
+    }
+    return tensor(values, [lengths.count, 1, 1, steps])
+}
+
+// The two linear layers of a transformer block, with an activation and
+// dropout between them and after.
+class FeedForward(size: Int, hidden: Int, rate: f32, gelu: Bool, seed: Int) {
+    pub let linear1: Linear = Linear(size, hidden, seed = seed * 2 + 1)
+    pub let linear2: Linear = Linear(hidden, size, seed = seed * 2 + 2)
+    let activation: any Layer = if gelu { GELU() } else { ReLU() }
+    let inner: Dropout = Dropout(rate = rate, seed = seed * 2 + 1)
+    let after: Dropout = Dropout(rate = rate, seed = seed * 2 + 2)
+
+    pub fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        var y = x
+        var backs: List<(Tensor<f32>) -> Tensor<f32>> = []
+        let layers: List<any Layer> = [linear1, activation, inner, linear2, after]
+        for layer in layers {
+            let (out, back) = layer.apply(y)
+            y = out
+            backs.add(back)
+        }
+        return (y, { g -> chainBack(backs, g) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = joinNamed([("linear1", linear1.named()), ("linear2", linear2.named())])
+
+    pub fun train(on: Bool) {
+        inner.train(on)
+        after.train(on)
+    }
+
+    pub fun autocast(precision: Precision) {
+        linear1.autocast(precision)
+        linear2.autocast(precision)
+    }
+}
+
+// The parameters of several parts, each name after its part's prefix.
+fun joinNamed(parts: List<(String, List<(String, Parameter)>)>): List<(String, Parameter)> {
+    var out: List<(String, Parameter)> = []
+    for (prefix, named) in parts {
+        for (name, p) in named {
+            out.add((if prefix.isEmpty then name else "${prefix}.${name}", p))
+        }
+    }
+    return out
+}
+
+// The sum of the three gradients `attendApply`'s pullback gives, for
+// self-attention.
+fun sumOf(parts: (Tensor<f32>, Tensor<f32>, Tensor<f32>)): Tensor<f32> = parts.0 + parts.1 + parts.2
+
+// A transformer encoder block on `[batch, steps, size]`, as PyTorch's
+// `TransformerEncoderLayer` with `batch_first=True`: self-attention, then
+// a feed-forward network of `feedforward` units, each added to its input
+// and normalized, after the sum (`normFirst = false`, PyTorch's default)
+// or before the step (`normFirst = true`). `gelu` picks GELU over ReLU.
+pub class TransformerEncoderLayer(
+    size: Int,
+    heads: Int,
+    feedforward: Int = 2048,
+    dropout: f32 = f32(0.1),
+    normFirst: Bool = false,
+    gelu: Bool = false,
+    seed: Int = 0,
+) : Layer {
+    pub let selfAttention: MultiHeadAttention = MultiHeadAttention(size, heads, causal = false, seed = seed * 8 + 1)
+    let ff: FeedForward = FeedForward(size, feedforward, dropout, gelu, seed * 8 + 2)
+    pub let norm1: LayerNorm = LayerNorm(size)
+    pub let norm2: LayerNorm = LayerNorm(size)
+    let drop1: Dropout = Dropout(rate = dropout, seed = seed * 8 + 3)
+    var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    // The block on `x`, its attention masked by `mask` (see `attend`).
+    pub fun encode(x: Tensor<f32>, mask: Tensor<f32>? = null): Tensor<f32> = encodeApply(x, mask).0
+
+    // `encode` and its pullback.
+    pub fun encodeApply(x: Tensor<f32>, mask: Tensor<f32>? = null): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        if normFirst {
+            let (n1, n1Back) = norm1.apply(x)
+            let (a, aBack) = selfAttention.attendApply(n1, n1, n1, mask)
+            let (ad, dBack) = drop1.apply(a)
+            let x1 = x + ad
+            let (n2, n2Back) = norm2.apply(x1)
+            let (f, fBack) = ff.apply(n2)
+            return (x1 + f, { g ->
+                let dx1 = g + n2Back(fBack(g))
+                dx1 + n1Back(sumOf(aBack(dBack(dx1))))
+            })
+        }
+        let (a, aBack) = selfAttention.attendApply(x, x, x, mask)
+        let (ad, dBack) = drop1.apply(a)
+        let (x1, n1Back) = norm1.apply(x + ad)
+        let (f, fBack) = ff.apply(x1)
+        let (y, n2Back) = norm2.apply(x1 + f)
+        return (y, { g ->
+            let ds2 = n2Back(g)
+            let ds1 = n1Back(ds2 + fBack(ds2))
+            ds1 + sumOf(aBack(dBack(ds1)))
+        })
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = encodeApply(x)
+        last = back
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = (last ?? fail("TransformerEncoderLayer.backward before forward"))(grad)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = encodeApply(x)
+
+    pub fun named(): List<(String, Parameter)> =
+        joinNamed([("self_attn", selfAttention.named()), ("", ff.named()), ("norm1", norm1.named()), ("norm2", norm2.named())])
+
+    pub override fun train(on: Bool) {
+        ff.train(on)
+        drop1.train(on)
+    }
+
+    pub override fun autocast(precision: Precision) {
+        selfAttention.autocast(precision)
+        ff.autocast(precision)
+    }
+}
+
+// A transformer decoder block, as PyTorch's `TransformerDecoderLayer`
+// with `batch_first=True`: self-attention over the target (causal unless
+// `causal = false`), attention over the encoder's output `memory`, then
+// the feed-forward network, each added to its input and normalized as in
+// `TransformerEncoderLayer`. It takes two inputs, so it runs with
+// `decode`; its `forward` refuses.
+pub class TransformerDecoderLayer(
+    size: Int,
+    heads: Int,
+    feedforward: Int = 2048,
+    dropout: f32 = f32(0.1),
+    normFirst: Bool = false,
+    gelu: Bool = false,
+    causal: Bool = true,
+    seed: Int = 0,
+) : Layer {
+    pub let selfAttention: MultiHeadAttention = MultiHeadAttention(size, heads, causal = causal, seed = seed * 8 + 1)
+    pub let crossAttention: MultiHeadAttention = MultiHeadAttention(size, heads, causal = false, seed = seed * 8 + 2)
+    let ff: FeedForward = FeedForward(size, feedforward, dropout, gelu, seed * 8 + 3)
+    pub let norm1: LayerNorm = LayerNorm(size)
+    pub let norm2: LayerNorm = LayerNorm(size)
+    pub let norm3: LayerNorm = LayerNorm(size)
+    let drop1: Dropout = Dropout(rate = dropout, seed = seed * 8 + 4)
+    let drop2: Dropout = Dropout(rate = dropout, seed = seed * 8 + 5)
+
+    // The block on `target` (`[batch, tt, size]`) attending to `memory`
+    // (`[batch, tm, size]`), with masks for each attention.
+    pub fun decode(target: Tensor<f32>, memory: Tensor<f32>, targetMask: Tensor<f32>? = null, memoryMask: Tensor<f32>? = null): Tensor<f32> =
+        decodeApply(target, memory, targetMask, memoryMask).0
+
+    // `decode` and its pullback: from the output's gradient, those of the
+    // target and of the memory.
+    pub fun decodeApply(
+        target: Tensor<f32>,
+        memory: Tensor<f32>,
+        targetMask: Tensor<f32>? = null,
+        memoryMask: Tensor<f32>? = null,
+    ): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)) {
+        if normFirst {
+            let (n1, n1Back) = norm1.apply(target)
+            let (a, aBack) = selfAttention.attendApply(n1, n1, n1, targetMask)
+            let (ad, d1Back) = drop1.apply(a)
+            let x1 = target + ad
+            let (n2, n2Back) = norm2.apply(x1)
+            let (c, cBack) = crossAttention.attendApply(n2, memory, memory, memoryMask)
+            let (cd, d2Back) = drop2.apply(c)
+            let x2 = x1 + cd
+            let (n3, n3Back) = norm3.apply(x2)
+            let (f, fBack) = ff.apply(n3)
+            return (x2 + f, { g ->
+                let dx2 = g + n3Back(fBack(g))
+                let (dq, dk, dv) = cBack(d2Back(dx2))
+                let dx1 = dx2 + n2Back(dq)
+                (dx1 + n1Back(sumOf(aBack(d1Back(dx1)))), dk + dv)
+            })
+        }
+        let (a, aBack) = selfAttention.attendApply(target, target, target, targetMask)
+        let (ad, d1Back) = drop1.apply(a)
+        let (x1, n1Back) = norm1.apply(target + ad)
+        let (c, cBack) = crossAttention.attendApply(x1, memory, memory, memoryMask)
+        let (cd, d2Back) = drop2.apply(c)
+        let (x2, n2Back) = norm2.apply(x1 + cd)
+        let (f, fBack) = ff.apply(x2)
+        let (y, n3Back) = norm3.apply(x2 + f)
+        return (y, { g ->
+            let ds3 = n3Back(g)
+            let ds2 = n2Back(ds3 + fBack(ds3))
+            let (dq, dk, dv) = cBack(d2Back(ds2))
+            let ds1 = n1Back(ds2 + dq)
+            (ds1 + sumOf(aBack(d1Back(ds1))), dk + dv)
+        })
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = fail("TransformerDecoderLayer takes a target and a memory: call `decode(target, memory)`")
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = fail("TransformerDecoderLayer runs back through `decodeApply`'s pullback")
+
+    pub fun named(): List<(String, Parameter)> =
+        joinNamed([
+            ("self_attn", selfAttention.named()),
+            ("multihead_attn", crossAttention.named()),
+            ("", ff.named()),
+            ("norm1", norm1.named()),
+            ("norm2", norm2.named()),
+            ("norm3", norm3.named()),
+        ])
+
+    pub override fun train(on: Bool) {
+        ff.train(on)
+        drop1.train(on)
+        drop2.train(on)
+    }
+
+    pub override fun autocast(precision: Precision) {
+        selfAttention.autocast(precision)
+        crossAttention.autocast(precision)
+        ff.autocast(precision)
+    }
 }
 

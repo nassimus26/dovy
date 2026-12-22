@@ -1,0 +1,953 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `import rust "textkit::geo"` (chapter 15.4): a Rust crate called
+//! through one static library that Cargo builds for the whole program.
+//!
+//! The program's bridge is a Cargo crate in `target/<profile>/rust/bridge`
+//! whose dependencies are the `[rust-dependencies]` of every project of the
+//! build, with Cargo's own keys. Cargo resolves them (its `Cargo.lock` is
+//! kept as the `rust` entries of `dovy.lock`) and rustdoc writes each
+//! imported crate's public API as JSON; the bridge generator
+//! (`compiler/src/driver/rustbridge_gen.rs`, built once with `rustc` into
+//! `target/<profile>/rust/gen`) reads it and writes the bridge's
+//! `extern "C"` functions and one Dovy package of bindings per module.
+//! Cargo then builds the bridge as a static library, which is linked
+//! into one relocatable object that exports only the bridge functions:
+//! its copy of Rust's standard library stays private, beside the Dovy
+//! runtime's own Rust code. Nothing runs again while the inputs, recorded
+//! in `rust/stamp`, are the same. compiler/src/driver/rustbridge.dovy does
+//! the same for the compiler written in Dovy.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use dovy_syntax::ast::ForeignImport;
+
+use crate::project::{File, Unit};
+
+/// The generator, the same file both compilers build.
+const GENERATOR: &str = include_str!("../../../compiler/src/driver/rustbridge_gen.rs");
+
+/// The oldest Rust release the bridge reads rustdoc's JSON from.
+const MIN_MINOR: u32 = 85;
+
+/// The name of the bridge crate, and of its library.
+const BRIDGE: &str = "dovybridge";
+
+/// What the manifest at `dir` says about Rust: `[rust] version` and its
+/// `[rust-dependencies]`, as Cargo's own tables, with `path` made absolute.
+fn manifest(dir: &Path) -> Result<(Option<String>, BTreeMap<String, toml::Value>), String> {
+    let path = dir.join("dovy.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok((None, BTreeMap::new())) };
+    let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
+    let version = doc.get("rust").and_then(|g| g.get("version")).and_then(|v| v.as_str()).map(str::to_string);
+    let mut out = BTreeMap::new();
+    if let Some(deps) = doc.get("rust-dependencies") {
+        let deps = deps.as_table().ok_or_else(|| {
+            format!("{}: [rust-dependencies] must be a table, like `serde_json = \"1.0\"`", path.display())
+        })?;
+        for (key, v) in deps {
+            let v = match v {
+                toml::Value::String(_) => v.clone(),
+                toml::Value::Table(t) => {
+                    let mut t = t.clone();
+                    if let Some(p) = t.get("path").and_then(|p| p.as_str()) {
+                        let full = dir.join(p);
+                        let full = std::fs::canonicalize(&full).map_err(|e| {
+                            format!("{}: Rust dependency `{key}`: {}: {e}", path.display(), full.display())
+                        })?;
+                        t.insert("path".into(), toml::Value::String(full.display().to_string()));
+                    }
+                    if !["version", "path", "git"].iter().any(|k| t.contains_key(*k)) {
+                        return Err(format!(
+                            "{}: Rust dependency `{key}` needs a `version`, a `git` or a `path`",
+                            path.display()
+                        ));
+                    }
+                    toml::Value::Table(t)
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: Rust dependency `{key}` must be a version (\"1.0\") or a table of Cargo's keys",
+                        path.display()
+                    ));
+                }
+            };
+            out.insert(key.clone(), v);
+        }
+    }
+    Ok((version, out))
+}
+
+/// The name a dependency's library is imported by: its key, with `-` as
+/// `_`, as Cargo names the crate in Rust code.
+fn crate_name(key: &str) -> String {
+    key.replace('-', "_")
+}
+
+/// The directory of the manifest nearest above `file`.
+fn project_of(file: &Path) -> Option<PathBuf> {
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d.join("dovy.toml").is_file() {
+            return Some(d.to_path_buf());
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// A program of the installed Rust toolchain: `DOVY_CARGO` or
+/// `DOVY_RUSTC` for those two, else on the path or in `~/.cargo/bin`.
+fn tool(name: &str) -> Option<PathBuf> {
+    let var = format!("DOVY_{}", name.to_uppercase());
+    if let Some(p) = std::env::var_os(var) {
+        return Some(PathBuf::from(p));
+    }
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&paths) {
+            if d.join(&exe).is_file() {
+                return Some(d.join(&exe));
+            }
+        }
+    }
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")))?;
+    let p = home.join("bin").join(&exe);
+    p.is_file().then_some(p)
+}
+
+/// The toolchain a build uses: its `cargo` and `rustc`, maybe run through
+/// rustup for a pinned release, and its version.
+pub struct Toolchain {
+    cargo: PathBuf,
+    rustc: PathBuf,
+    /// `rustup run <release>` before each command, for a pinned release
+    /// that is not the installed one.
+    rustup: Option<(PathBuf, String)>,
+    pub version: String,
+}
+
+impl Toolchain {
+    fn command(&self, which: &Path) -> Command {
+        match &self.rustup {
+            Some((rustup, release)) => {
+                let mut c = Command::new(rustup);
+                c.arg("run").arg(release).arg(which.file_name().unwrap_or(which.as_os_str()));
+                c
+            }
+            None => Command::new(which),
+        }
+    }
+    fn cargo(&self) -> Command {
+        self.command(&self.cargo)
+    }
+    fn rustc(&self) -> Command {
+        self.command(&self.rustc)
+    }
+}
+
+fn missing() -> String {
+    "`import rust` needs a Rust toolchain (cargo and rustc), which was not found; install it from https://rustup.rs, or name them with DOVY_CARGO and DOVY_RUSTC".into()
+}
+
+/// The release of a `rustc -V` line: `1.97.0`.
+fn release_of(line: &str) -> String {
+    line.split_whitespace().nth(1).unwrap_or("").to_string()
+}
+
+/// The toolchain for `[rust] version`: `"system"` (or none) is the
+/// installed one; a release is the installed one when it is that release,
+/// else the one rustup has or installs, with the standard library of
+/// `triple`.
+pub fn toolchain(pinned: Option<&str>, triple: &str) -> Result<Toolchain, String> {
+    let cargo = tool("cargo").ok_or_else(missing)?;
+    let rustc = tool("rustc").ok_or_else(missing)?;
+    let installed = Toolchain { cargo, rustc, rustup: None, version: String::new() };
+    let line = run(installed.rustc().arg("-V"), "`rustc -V`")?;
+    let system = release_of(&line);
+    let mut chosen = installed;
+    match pinned {
+        None | Some("system") => chosen.version = system,
+        Some(v) if v == system => chosen.version = system,
+        Some(v) => {
+            let Some(rustup) = tool("rustup") else {
+                return Err(format!(
+                    "[rust] version pins Rust {v}, but the installed toolchain is {system} and rustup, which would fetch {v}, was not found; set `version = \"system\"` or `\"{system}\"`"
+                ));
+            };
+            let has = Command::new(&rustup).args(["run", v, "rustc", "-V"]).output().is_ok_and(|o| o.status.success());
+            if !has {
+                if crate::OFFLINE.get().copied().unwrap_or(false) {
+                    return Err(format!("Rust {v} is not installed, and --offline does not fetch it"));
+                }
+                run(
+                    Command::new(&rustup).args(["toolchain", "install", v, "--profile", "minimal", "--no-self-update"]),
+                    &format!("fetching Rust {v}"),
+                )?;
+            }
+            chosen.rustup = Some((rustup, v.to_string()));
+            chosen.version = v.to_string();
+        }
+    }
+    let minor: u32 = chosen.version.split('.').nth(1).and_then(|m| m.parse().ok()).unwrap_or(0);
+    if !chosen.version.starts_with("1.") || minor < MIN_MINOR {
+        return Err(format!("`import rust` needs Rust 1.{MIN_MINOR} or newer; the toolchain is {}", chosen.version));
+    }
+    // The standard library of a target other than the host's.
+    if crate::targets::cross() {
+        let rustup = chosen.rustup.as_ref().map(|(r, _)| r.clone()).or_else(|| tool("rustup"));
+        let has_std = chosen
+            .rustc()
+            .args(["--print", "target-libdir", "--target", triple])
+            .output()
+            .ok()
+            .and_then(|o| o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()))
+            .is_some_and(|d| Path::new(&d).is_dir());
+        if !has_std {
+            let Some(rustup) = rustup else {
+                return Err(format!(
+                    "the Rust standard library for `{triple}` is not installed, and rustup, which would fetch it, was not found"
+                ));
+            };
+            run(
+                Command::new(&rustup).args(["target", "add", "--toolchain", &chosen.version, triple]),
+                &format!("fetching Rust's standard library for {triple}"),
+            )?;
+        }
+    }
+    Ok(chosen)
+}
+
+fn run(cmd: &mut Command, what: &str) -> Result<String, String> {
+    let out = cmd.output().map_err(|e| format!("cannot run {what}: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{what} failed:\n{}", err.trim_end()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A hash of the text, for the stamp.
+fn hash(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Each file under `dir` with its size and time, so that changing the
+/// code of a local crate builds the bridge again.
+fn tree_state(dir: &Path, out: &mut String) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let p = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "target" {
+            continue;
+        }
+        if p.is_dir() {
+            tree_state(&p, out);
+        } else if let Ok(m) = e.metadata() {
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            out.push_str(&format!("{} {} {t}\n", p.display(), m.len()));
+        }
+    }
+}
+
+fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    }
+    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// The packages of a `Cargo.lock`, as the `rust` entries of `dovy.lock`:
+/// each crate with its version, its source, its checksum and what it
+/// depends on. The bridge crate itself is left out.
+pub fn lock_entries(cargo_lock: &str) -> Result<Vec<dovy_pkg::lock::Foreign>, String> {
+    let doc: toml::Table = cargo_lock.parse().map_err(|e| format!("Cargo.lock: {e}"))?;
+    let mut out = Vec::new();
+    for p in doc.get("package").and_then(|p| p.as_array()).map(Vec::as_slice).unwrap_or(&[]) {
+        let s = |k: &str| p.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let name = s("name").unwrap_or_default();
+        if name == BRIDGE {
+            continue;
+        }
+        out.push(dovy_pkg::lock::Foreign {
+            kind: "rust".into(),
+            name,
+            source: s("source").unwrap_or_else(|| "path".into()),
+            version: s("version"),
+            sha256: s("checksum"),
+            requires: p
+                .get("dependencies")
+                .and_then(|d| d.as_array())
+                .map(|d| d.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+    out.sort_by(|a, b| (&a.name, &a.version, &a.source).cmp(&(&b.name, &b.version, &b.source)));
+    Ok(out)
+}
+
+/// The `Cargo.lock` of the `rust` entries of a lock file, or nothing when
+/// there are none. Cargo adds the bridge crate itself.
+pub fn cargo_lock_of(foreign: &[dovy_pkg::lock::Foreign]) -> String {
+    let entries: Vec<_> = foreign.iter().filter(|f| f.kind == "rust").collect();
+    if entries.is_empty() {
+        return String::new();
+    }
+    let q = |s: &str| toml::Value::String(s.to_string()).to_string();
+    let mut out = String::from(
+        "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n",
+    );
+    for f in entries {
+        out.push_str(&format!(
+            "\n[[package]]\nname = {}\nversion = {}\n",
+            q(&f.name),
+            q(f.version.as_deref().unwrap_or(""))
+        ));
+        if f.source != "path" {
+            out.push_str(&format!("source = {}\n", q(&f.source)));
+        }
+        if let Some(c) = &f.sha256 {
+            out.push_str(&format!("checksum = {}\n", q(c)));
+        }
+        if !f.requires.is_empty() {
+            out.push_str("dependencies = [\n");
+            for r in &f.requires {
+                out.push_str(&format!(" {},\n", q(r)));
+            }
+            out.push_str("]\n");
+        }
+    }
+    out
+}
+
+/// The `Cargo.lock` the lock file of the project at `root` holds.
+fn locked(root: &Path) -> String {
+    let lock = crate::lockfile::read(root).unwrap_or_default();
+    dovy_pkg::lock::parse_foreign(&lock).map(|f| cargo_lock_of(&f)).unwrap_or_default()
+}
+
+/// Keep the crates Cargo resolved as the `rust` entries of the lock file
+/// of the project at `root`, the other entries as they are.
+fn keep_lock(root: &Path, cargo_lock: &str) -> Result<(), String> {
+    let old = crate::lockfile::read(root).unwrap_or_else(|| dovy_pkg::lock::HEADER.to_string());
+    let mut foreign: Vec<_> = dovy_pkg::lock::parse_foreign(&old)?.into_iter().filter(|f| f.kind != "rust").collect();
+    foreign.extend(lock_entries(cargo_lock)?);
+    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
+    if new != old {
+        crate::lockfile::write(root, &new)?;
+    }
+    Ok(())
+}
+
+/// A TOML key: bare when it can be.
+fn toml_key(k: &str) -> String {
+    if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        k.to_string()
+    } else {
+        quoted(k)
+    }
+}
+
+/// A value as one line of TOML: tables inline, their keys in order
+/// (compiler/src/driver/rustbridge.dovy writes the same).
+fn inline(v: &toml::Value) -> String {
+    match v {
+        toml::Value::String(s) => quoted(s),
+        toml::Value::Integer(n) => n.to_string(),
+        toml::Value::Float(f) => f.to_string(),
+        toml::Value::Boolean(b) => b.to_string(),
+        toml::Value::Datetime(d) => d.to_string(),
+        toml::Value::Array(a) => format!("[{}]", a.iter().map(inline).collect::<Vec<_>>().join(", ")),
+        toml::Value::Table(t) => {
+            let mut keys: Vec<&String> = t.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys.iter().map(|k| format!("{} = {}", toml_key(k), inline(&t[*k]))).collect();
+            if parts.is_empty() { "{}".into() } else { format!("{{ {} }}", parts.join(", ")) }
+        }
+    }
+}
+
+/// The `Cargo.toml` of the bridge crate.
+fn bridge_manifest(deps: &BTreeMap<String, toml::Value>) -> String {
+    let mut lines = String::new();
+    for (k, v) in deps {
+        lines.push_str(&format!("{} = {}\n", toml_key(k), inline(v)));
+    }
+    format!(
+        "# Written by `dovy` for `import rust` (chapter 15.4): the program's bridge to its Rust crates.\n\
+         [package]\nname = \"{BRIDGE}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
+         [lib]\npath = \"src/lib.rs\"\ncrate-type = [\"staticlib\"]\n\n\
+         [dependencies]\n{lines}\n\
+         [profile.release]\npanic = \"unwind\"\nopt-level = 3\ndebug = false\nincremental = false\n\n\
+         # A workspace of its own, whatever lies above it.\n[workspace]\n"
+    )
+}
+
+/// Adds a package of bindings for each Rust module the unit's files
+/// import, and the bridge to the link.
+pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
+    // The Rust modules imported, the scopes importing any, and the
+    // projects that do.
+    let mut targets: Vec<String> = Vec::new();
+    let mut scopes: Vec<Option<usize>> = Vec::new();
+    let mut projects: Vec<PathBuf> = Vec::new();
+    let mut first: Option<usize> = None;
+    for (i, f) in unit.files.iter().enumerate() {
+        if !f.text.contains("rust") || f.generated {
+            continue;
+        }
+        let parse = unit.scan_parse(i);
+        for decl in parse.tree().decls() {
+            let Some(imp) = ForeignImport::of(&decl) else { continue };
+            if imp.lang != "rust" {
+                continue;
+            }
+            first.get_or_insert(i);
+            if !targets.contains(&imp.target) {
+                targets.push(imp.target);
+            }
+            let scope = unit.file_scope.get(i).copied();
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+            let project = project_of(&f.path)
+                .or_else(|| unit.root.clone())
+                .unwrap_or_else(|| f.path.parent().map(Path::to_path_buf).unwrap_or_default());
+            if !projects.contains(&project) {
+                projects.push(project);
+            }
+        }
+    }
+    let Some(first) = first else { return Ok(()) };
+    let shown = unit.files[first].display.clone();
+    let wrap = |e: String| format!("{shown}: `import rust`: {e}");
+    let triple = crate::targets::current();
+    if crate::targets::msvc(triple) || triple.contains("windows") || triple.contains("apple") || triple.contains("wasm")
+    {
+        return Err(wrap(format!(
+            "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux and the BSDs (chapter 15.4)"
+        )));
+    }
+
+    // The crates: the root project's entry wins over a dependency's; the
+    // root project's `[rust] version` pins the toolchain.
+    let mut deps: BTreeMap<String, toml::Value> = BTreeMap::new();
+    let mut pinned: Option<String> = None;
+    let root = unit.root.clone().or_else(|| projects.first().cloned());
+    let mut ordered = projects.clone();
+    if let Some(r) = &root {
+        ordered.retain(|p| p != r);
+        ordered.insert(0, r.clone());
+    }
+    let mut local_state = String::new();
+    for (n, dir) in ordered.iter().enumerate() {
+        let (version, found) = manifest(dir).map_err(wrap)?;
+        if n == 0 {
+            pinned = version;
+        }
+        for (key, v) in found {
+            if let Some(p) = v.get("path").and_then(|p| p.as_str()) {
+                tree_state(Path::new(p), &mut local_state);
+            }
+            deps.entry(key).or_insert(v);
+        }
+    }
+    // Each module comes from a crate the manifests name.
+    let mut crate_of: BTreeMap<String, String> = BTreeMap::new();
+    for t in &targets {
+        let name = t.split("::").next().unwrap_or("");
+        // A renamed crate (`package = ...`) goes by its key, as in Rust.
+        let key = deps.keys().find(|k| crate_name(k) == name).cloned();
+        match key {
+            Some(k) => {
+                crate_of.insert(t.clone(), k);
+            }
+            None => {
+                return Err(wrap(format!(
+                    "the crate `{name}` is not in [rust-dependencies]; add it with `dovy add --rust {name}`"
+                )));
+            }
+        }
+    }
+
+    let tc = toolchain(pinned.as_deref(), triple).map_err(wrap)?;
+    let dir = unit.out_dir.join("rust");
+    let bridge = dir.join("bridge");
+    let target_dir = dir.join("target");
+    let gen_dir = dir.join("gen");
+    let offline = crate::OFFLINE.get().copied().unwrap_or(false);
+    let cross = crate::targets::cross();
+    let cargo_cmd = |args: &[&str]| {
+        let mut c = tc.cargo();
+        c.args(args).current_dir(&bridge).env("CARGO_TARGET_DIR", &target_dir).env_remove("RUSTFLAGS");
+        if offline {
+            c.arg("--offline");
+        }
+        c
+    };
+
+    let manifest_text = bridge_manifest(&deps);
+    let lock = root.as_deref().map(locked).unwrap_or_default();
+    let mut wanted: Vec<(String, String)> = targets
+        .iter()
+        .map(|t| {
+            let package =
+                ForeignImport { lang: "rust".into(), target: t.clone(), alias: None, target_range: Default::default() }
+                    .package();
+            (t.clone(), package)
+        })
+        .collect();
+    wanted.sort();
+    let object = dir.join("dovyrs.o");
+    let stamp_text = format!(
+        "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n",
+        hash(GENERATOR),
+        tc.version,
+        hash(&lock),
+        wanted,
+    );
+    let stamp = dir.join("stamp");
+    let fresh = std::fs::read_to_string(&stamp).is_ok_and(|s| s == stamp_text)
+        && object.is_file()
+        && wanted.iter().all(|(_, p)| dir.join(format!("{p}.dovy")).is_file());
+    let libs_file = dir.join("native-libs");
+    if !fresh {
+        let _ = std::fs::remove_file(&stamp);
+        write_if_changed(&bridge.join("Cargo.toml"), &manifest_text)?;
+        if lock.is_empty() {
+            let _ = std::fs::remove_file(bridge.join("Cargo.lock"));
+        } else {
+            write_if_changed(&bridge.join("Cargo.lock"), &lock)?;
+        }
+        let lib_rs = bridge.join("src").join("lib.rs");
+        if !lib_rs.is_file() {
+            write_if_changed(&lib_rs, "")?;
+        }
+        // Resolve: Cargo completes the lock with what the manifests add.
+        run(&mut cargo_cmd(&["metadata", "--format-version", "1"]), "`cargo metadata`").map_err(wrap)?;
+        // Each imported crate's API, as rustdoc's JSON.
+        let mut docs: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for key in crate_of.values() {
+            if docs.contains_key(key) {
+                continue;
+            }
+            let package = deps.get(key).and_then(|v| v.get("package")).and_then(|p| p.as_str()).unwrap_or(key);
+            let mut c = cargo_cmd(&["rustdoc", "--locked", "--lib", "-p", package]);
+            if cross {
+                c.args(["--target", triple]);
+            }
+            c.args(["--", "-Z", "unstable-options", "--output-format", "json"]).env("RUSTC_BOOTSTRAP", "1");
+            run(&mut c, &format!("reading the API of the crate `{key}` with rustdoc")).map_err(wrap)?;
+            let doc_dir = if cross { target_dir.join(triple).join("doc") } else { target_dir.join("doc") };
+            // rustdoc names the file after the library, which may differ
+            // from the package (`package = ...`, or a `[lib] name`).
+            let file = [crate_name(package), crate_name(key)]
+                .iter()
+                .map(|n| doc_dir.join(format!("{n}.json")))
+                .find(|p| p.is_file())
+                .ok_or_else(|| wrap(format!("rustdoc wrote no JSON for the crate `{key}` in {}", doc_dir.display())))?;
+            docs.insert(key.clone(), file);
+        }
+        // The bindings and the bridge's code.
+        let gen_exe = generator(&tc, &gen_dir).map_err(wrap)?;
+        let mut generator = Command::new(&gen_exe);
+        generator.arg("-out").arg(&dir);
+        for (t, p) in &wanted {
+            let key = &crate_of[t];
+            // In Rust code the crate goes by its key in [rust-dependencies].
+            let rust_path = match t.split_once("::") {
+                Some((_, rest)) => format!("{}::{rest}", crate_name(key)),
+                None => crate_name(key),
+            };
+            generator.arg(format!("{rust_path}={p}={}", docs[key].display()));
+        }
+        run(&mut generator, "the Rust bridge generator").map_err(wrap)?;
+        let code = std::fs::read_to_string(dir.join("lib.rs")).map_err(|e| wrap(format!("cannot read lib.rs: {e}")))?;
+        write_if_changed(&lib_rs, &code)?;
+        // The bridge, as a static library.
+        let mut c = cargo_cmd(&["rustc", "--locked", "--release", "--lib"]);
+        if cross {
+            c.args(["--target", triple]);
+        }
+        c.args(["--", "--print", "native-static-libs"]);
+        let out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() {
+            return Err(wrap(format!("building the Rust crates failed:\n{}", err.trim_end())));
+        }
+        let native = err
+            .lines()
+            .find_map(|l| l.split_once("native-static-libs:").map(|(_, r)| r.trim().to_string()))
+            .unwrap_or_default();
+        let lib_dir = if cross { target_dir.join(triple).join("release") } else { target_dir.join("release") };
+        prelink(&lib_dir.join(format!("lib{BRIDGE}.a")), &object, triple).map_err(wrap)?;
+        write_if_changed(&libs_file, &native)?;
+        // The crates Cargo resolved, kept in the lock file.
+        if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("Cargo.lock"))) {
+            keep_lock(r, &now).map_err(wrap)?;
+        }
+        let lock_now = root.as_deref().map(locked).unwrap_or_default();
+        let stamp_text = stamp_text.replacen(&hash(&lock), &hash(&lock_now), 1);
+        let _ = std::fs::write(&stamp, stamp_text);
+    }
+
+    // Every scope that imports from Rust sees every binding.
+    for (target, package) in &wanted {
+        let path = dir.join(format!("{package}.dovy"));
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for scope in &scopes {
+            let full = match scope.and_then(|s| unit.scopes.get(s)) {
+                Some(s) if !s.prefix.is_empty() => format!("{}.{package}", s.prefix),
+                _ => package.clone(),
+            };
+            unit.files.push(File {
+                display: format!("<rust \"{target}\">"),
+                path: path.clone(),
+                text: text.clone(),
+                package: full,
+                generated: true,
+                script: false,
+            });
+            if let Some(s) = scope {
+                unit.file_scope.push(*s);
+            }
+        }
+    }
+    unit.c_libs.link.push(object.display().to_string());
+    let native = std::fs::read_to_string(&libs_file).unwrap_or_default();
+    for l in native.split_whitespace() {
+        // The C library and its start files are the linker's own.
+        if l != "-lc" {
+            unit.c_libs.link.push(l.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The bridge's static library as one relocatable object that exports
+/// only the bridge's functions (`dovyrs_*`): its copy of Rust's standard
+/// library, which defines what the Dovy runtime's Rust code also defines
+/// (`rust_eh_personality`, the compiler's builtins), stays inside it.
+fn prelink(archive: &Path, object: &Path, triple: &str) -> Result<(), String> {
+    let whole = object.with_extension("whole.o");
+    let ld = std::env::var_os("DOVY_LD").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("ld"));
+    let mut c = Command::new(&ld);
+    if crate::targets::cross() {
+        // A linker for the target's objects: clang's lld.
+        c = Command::new("clang");
+        c.arg(format!("--target={triple}")).args(["-fuse-ld=lld", "-nostdlib", "-Wl,-r"]);
+        c.arg("-Wl,--whole-archive").arg(archive).arg("-Wl,--no-whole-archive");
+    } else {
+        c.arg("-r").arg("--whole-archive").arg(archive).arg("--no-whole-archive");
+    }
+    c.arg("-o").arg(&whole);
+    run(&mut c, "linking the Rust bridge")?;
+    let objcopy = std::env::var_os("DOVY_OBJCOPY").map(PathBuf::from).unwrap_or_else(|| {
+        if crate::targets::cross() { PathBuf::from("llvm-objcopy") } else { PathBuf::from("objcopy") }
+    });
+    run(
+        Command::new(&objcopy)
+            .args(["-w", "--keep-global-symbol=dovyrs_*"])
+            // The data a function's unwinding tables use to find the
+            // personality is shared by name between objects (a COMDAT
+            // group): the bridge's own, renamed, stays with its personality.
+            .args(["--redefine-sym", "DW.ref.rust_eh_personality=DW.ref.dovyrs_eh_personality"])
+            .arg(&whole)
+            .arg(object),
+        "hiding the Rust bridge's standard library",
+    )?;
+    let _ = std::fs::remove_file(&whole);
+    Ok(())
+}
+
+/// The bridge generator, built for this machine into `dir` when its
+/// source changed.
+fn generator(tc: &Toolchain, dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let src = dir.join("main.rs");
+    let exe = dir.join(if cfg!(windows) { "dovy-rustbridge.exe" } else { "dovy-rustbridge" });
+    let stale = std::fs::read_to_string(&src).map_or(true, |t| t != GENERATOR) || !exe.is_file();
+    if stale {
+        std::fs::write(&src, GENERATOR).map_err(|e| format!("cannot write {}: {e}", src.display()))?;
+        run(
+            tc.rustc().args(["--edition", "2021", "-O", "-o"]).arg(&exe).arg(&src),
+            "building the Rust bridge generator",
+        )?;
+    }
+    Ok(exe)
+}
+
+/// What `dovy add --rust` is asked for.
+#[derive(Debug, Clone, Default)]
+pub struct AddRust {
+    /// `serde_json`, maybe with a requirement: `serde_json@1.0`.
+    pub spec: Option<String>,
+    pub path: Option<String>,
+    pub git: Option<String>,
+    pub tag: Option<String>,
+    pub branch: Option<String>,
+    pub rev: Option<String>,
+    pub features: Vec<String>,
+    pub no_default_features: bool,
+}
+
+/// A TOML string.
+fn quoted(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
+/// The `[package] name` of the crate in `dir`.
+fn package_name(dir: &Path) -> Result<String, String> {
+    let path = dir.join("Cargo.toml");
+    let text = std::fs::read_to_string(&path).map_err(|_| format!("{} has no Cargo.toml", dir.display()))?;
+    let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
+    doc.get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("{} names no package; a workspace's crates are added one by one", path.display()))
+}
+
+/// `dovy add --rust` in the project at `root`: the entry written into
+/// `[rust-dependencies]`, a toolchain pinned in `[rust]` when none is, the
+/// crate graph resolved by Cargo into the lock file. What to say.
+pub fn add_rust(root: &Path, a: &AddRust, offline: bool) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join("dovy.toml")).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let doc: toml::Table = text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let pinned = doc.get("rust").and_then(|g| g.get("version")).and_then(|v| v.as_str()).map(str::to_string);
+    let triple = crate::targets::current();
+    let tc = toolchain(pinned.as_deref(), triple)?;
+    let (name, req) = match a.spec.as_deref() {
+        Some(s) => match s.split_once('@') {
+            Some((n, r)) => (Some(n.to_string()), Some(r.to_string())),
+            None => (Some(s.to_string()), None),
+        },
+        None => (None, None),
+    };
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    let key = if let Some(p) = &a.path {
+        let found = package_name(&root.join(p))?;
+        if let Some(n) = &name
+            && crate_name(n) != crate_name(&found)
+        {
+            return Err(format!("{p} holds the crate `{found}`, not `{n}`"));
+        }
+        fields.push(("path", quoted(p)));
+        found
+    } else {
+        let name = name.ok_or("name a crate, such as `dovy add --rust serde_json`, or give --path")?;
+        // Cargo finds the version and checks the features, in a crate of
+        // its own.
+        let scratch = std::env::temp_dir().join(format!("dovy-rust-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(scratch.join("src"))
+            .map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
+        std::fs::write(scratch.join("src/lib.rs"), "").map_err(|e| format!("cannot write: {e}"))?;
+        std::fs::write(
+            scratch.join("Cargo.toml"),
+            "[package]\nname = \"dovy-add\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .map_err(|e| format!("cannot write: {e}"))?;
+        let mut c = tc.cargo();
+        c.arg("add").current_dir(&scratch).env("CARGO_TARGET_DIR", scratch.join("target"));
+        match &a.git {
+            Some(g) => {
+                c.args(["--git", g]);
+                for (flag, v) in [("--tag", &a.tag), ("--branch", &a.branch), ("--rev", &a.rev)] {
+                    if let Some(v) = v {
+                        c.args([flag, v]);
+                    }
+                }
+                c.arg(&name);
+            }
+            None => {
+                c.arg(match &req {
+                    Some(r) => format!("{name}@{r}"),
+                    None => name.clone(),
+                });
+            }
+        }
+        if !a.features.is_empty() {
+            c.args(["--features", &a.features.join(",")]);
+        }
+        if a.no_default_features {
+            c.arg("--no-default-features");
+        }
+        if offline {
+            c.arg("--offline");
+        }
+        let out = c.output().map_err(|e| format!("cannot run cargo: {e}"))?;
+        let added = std::fs::read_to_string(scratch.join("Cargo.toml")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&scratch);
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.lines().filter(|l| l.trim_start().starts_with("error")).collect::<Vec<_>>().join("\n");
+            return Err(format!("Cargo cannot add the crate `{name}`:\n{}", err.trim_end()));
+        }
+        let added: toml::Table = added.parse().map_err(|e| format!("Cargo.toml: {e}"))?;
+        let entry = added.get("dependencies").and_then(|d| d.as_table()).and_then(|d| d.get(&name)).cloned();
+        let version = match &entry {
+            Some(toml::Value::String(v)) => Some(v.clone()),
+            Some(toml::Value::Table(t)) => t.get("version").and_then(|v| v.as_str()).map(str::to_string),
+            _ => None,
+        };
+        if a.git.is_none() {
+            fields.push(("version", quoted(&version.unwrap_or_else(|| "*".into()))));
+        }
+        if let Some(g) = &a.git {
+            fields.push(("git", quoted(g)));
+            for (k, v) in [("tag", &a.tag), ("branch", &a.branch), ("rev", &a.rev)] {
+                if let Some(v) = v {
+                    fields.push((k, quoted(v)));
+                }
+            }
+        }
+        name
+    };
+    if !a.features.is_empty() {
+        let list: Vec<String> = a.features.iter().map(|f| quoted(f)).collect();
+        fields.push(("features", format!("[{}]", list.join(", "))));
+    }
+    if a.no_default_features {
+        fields.push(("default-features", "false".into()));
+    }
+    let value = if fields.len() == 1 && fields[0].0 == "version" {
+        fields[0].1.clone()
+    } else {
+        let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+        format!("{{ {} }}", parts.join(", "))
+    };
+
+    let mut edit: toml_edit::DocumentMut = text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let table = edit
+        .entry("rust-dependencies")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or("[rust-dependencies] in dovy.toml is not a table")?;
+    if table.contains_key(&key) {
+        return Err(format!("`{key}` is already a Rust dependency; remove it first with `dovy remove --rust {key}`"));
+    }
+    let item: toml_edit::Value = value.parse().map_err(|e| format!("cannot write the entry of `{key}`: {e}"))?;
+    table.insert(&key, toml_edit::value(item));
+    let mut said = vec![format!(
+        "Added rust {key} {}",
+        fields
+            .iter()
+            .find(|(k, _)| *k == "version" || *k == "path" || *k == "git")
+            .map(|(_, v)| v.trim_matches('"').to_string())
+            .unwrap_or_default()
+    )];
+    if pinned.is_none() {
+        let rust = edit
+            .entry("rust")
+            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+            .as_table_mut()
+            .ok_or("[rust] in dovy.toml is not a table")?;
+        rust.insert("version", toml_edit::value(tc.version.clone()));
+        said.push(format!("  rust     {} (pinned toolchain; none was set)", tc.version));
+    }
+    let before = text.clone();
+    std::fs::write(root.join("dovy.toml"), edit.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))?;
+    // The graph, resolved and locked.
+    match resolve(root, &tc, offline) {
+        Ok(crates) => {
+            let mut shown: Vec<String> = Vec::new();
+            for (n, v) in crates.iter().filter(|(n, _)| *n == key).chain(crates.iter().filter(|(n, _)| *n != key)) {
+                shown.push(format!("{n} {v}"));
+            }
+            said.push(format!("  resolve  {}", shown.join(", ")));
+        }
+        Err(e) => {
+            let _ = std::fs::write(root.join("dovy.toml"), before);
+            return Err(e);
+        }
+    }
+    said.push(format!("  use      import rust \"{}\"", crate_name(&key)));
+    Ok(said.join("\n"))
+}
+
+/// Cargo's resolution of the `[rust-dependencies]` of the project at
+/// `root`, kept in its lock file: each crate and its version, by name.
+fn resolve(root: &Path, tc: &Toolchain, offline: bool) -> Result<Vec<(String, String)>, String> {
+    let (_, deps) = manifest(root)?;
+    let dir = root.join("target").join("dev").join("rust");
+    let bridge = dir.join("bridge");
+    write_if_changed(&bridge.join("Cargo.toml"), &bridge_manifest(&deps))?;
+    let lock = locked(root);
+    if lock.is_empty() {
+        let _ = std::fs::remove_file(bridge.join("Cargo.lock"));
+    } else {
+        write_if_changed(&bridge.join("Cargo.lock"), &lock)?;
+    }
+    let lib_rs = bridge.join("src").join("lib.rs");
+    if !lib_rs.is_file() {
+        write_if_changed(&lib_rs, "")?;
+    }
+    let mut c = tc.cargo();
+    c.args(["metadata", "--format-version", "1"]).current_dir(&bridge).env("CARGO_TARGET_DIR", dir.join("target"));
+    if offline {
+        c.arg("--offline");
+    }
+    run(&mut c, "`cargo metadata`")?;
+    let now =
+        std::fs::read_to_string(bridge.join("Cargo.lock")).map_err(|e| format!("Cargo wrote no Cargo.lock: {e}"))?;
+    keep_lock(root, &now)?;
+    let mut out: Vec<(String, String)> =
+        lock_entries(&now)?.into_iter().map(|f| (f.name, f.version.unwrap_or_default())).collect();
+    out.sort();
+    Ok(out)
+}
+
+/// `dovy remove --rust <crate>`: what to say.
+pub fn remove_rust(root: &Path, name: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join("dovy.toml")).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let found =
+        doc.get_mut("rust-dependencies").and_then(|t| t.as_table_mut()).is_some_and(|t| t.remove(name).is_some());
+    if !found {
+        return Err(format!("`{name}` is not a Rust dependency"));
+    }
+    std::fs::write(root.join("dovy.toml"), doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))?;
+    // Its crates leave the lock file.
+    let lock = crate::lockfile::read(root).unwrap_or_default();
+    if let Ok(foreign) = dovy_pkg::lock::parse_foreign(&lock)
+        && foreign.iter().any(|f| f.kind == "rust")
+    {
+        let tc = manifest(root)
+            .ok()
+            .and_then(|(v, deps)| (!deps.is_empty()).then_some(v))
+            .map(|v| toolchain(v.as_deref(), crate::targets::current()));
+        match tc {
+            Some(Ok(tc)) => {
+                let _ = resolve(root, &tc, true);
+            }
+            _ => {
+                let kept: Vec<_> = foreign.into_iter().filter(|f| f.kind != "rust").collect();
+                let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&lock)?, &kept);
+                crate::lockfile::write(root, &new)?;
+            }
+        }
+    }
+    Ok(format!("Removed rust {name}"))
+}

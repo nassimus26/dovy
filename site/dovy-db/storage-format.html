@@ -15,7 +15,12 @@
 <meta property="og:description" content="How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in decisions.md (&quot;Dovy-DB storage engine&quot;).">
 <meta property="og:url" content="https://dovy.cc/dovy-db/storage-format.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -87,6 +92,7 @@
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="operations.html">Operations</a></li>
@@ -104,19 +110,25 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Storage format</h1>
-<p class="hero-lead">How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decisions.md</a> ("Dovy-DB storage engine").</p>
+<p class="hero-lead">How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in <a href="../spec/decisions.html">decisions.md</a> ("Dovy-DB storage engine").</p>
 </header>
 <h2 id="the-decision-a-log-structured-merge-tree">The decision: a log-structured merge tree</h2>
 <p>Every data model writes ordinary versioned keys into one key space, and one engine per node stores that key space as an <strong>LSM tree</strong>: commits go to a write-ahead log and an in-memory sorted table (the memtable); a full memtable is written out as an immutable sorted file (a table, often called an SSTable); background compaction merges tables.</p>
 <p>It was chosen in the database's design (<a href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/01-sharded-database.md#33-storage-engine">First projects, 3.3</a>) for four reasons, in order of weight:</p>
-<p>1. <strong>The cluster needs files it can ship.</strong> Dovy-DB's second milestone shards the key space into ranges replicated by Raft. Moving a range or catching up a replica is cheapest when the data is in immutable sorted files that can be copied whole and checked by checksum; a B-tree's pages are changed in place and must be copied at one consistent moment or rebuilt row by row. The same property makes hot backups simple: a backup pins the current tables (they never change), copies them, and copies the log written since. Incremental backups and the shared-table object store come from the same fact. 2. <strong>Writes are sequential.</strong> A commit appends to one file and syncs it once (and concurrent commits share that sync); flushes and compactions write whole files from start to end. On SSDs, sequential writes keep the drive's own write amplification low and its lifetime long; on cloud volumes they get the full bandwidth that random page writes do not. 3. <strong>MVCC fits it naturally.</strong> Each key is stored with its commit timestamp, newest first, so a snapshot read is a seek to <code>(key, snapshot timestamp)</code>; old versions are dropped by compaction once no open snapshot can see them. A B-tree must keep old versions elsewhere (an undo log, as InnoDB and Oracle do) or in the heap with a vacuum process (as PostgreSQL does). 4. <strong>It compresses.</strong> Immutable blocks can be compressed whole (planned, see below), and column chunks are already encoded per column; pages that are rewritten in place compress poorly and fragment.</p>
+<ol>
+<li><strong>The cluster needs files it can ship.</strong> Dovy-DB's second milestone shards the key space into ranges replicated by Raft. Moving a range or catching up a replica is cheapest when the data is in immutable sorted files that can be copied whole and checked by checksum; a B-tree's pages are changed in place and must be copied at one consistent moment or rebuilt row by row. The same property makes hot backups simple: a backup pins the current tables (they never change), copies them, and copies the log written since. Incremental backups and the shared-table object store come from the same fact.</li>
+<li><strong>Writes are sequential.</strong> A commit appends to one file and syncs it once (and concurrent commits share that sync); flushes and compactions write whole files from start to end. On SSDs, sequential writes keep the drive's own write amplification low and its lifetime long; on cloud volumes they get the full bandwidth that random page writes do not.</li>
+<li><strong>MVCC fits it naturally.</strong> Each key is stored with its commit timestamp, newest first, so a snapshot read is a seek to <code>(key, snapshot timestamp)</code>; old versions are dropped by compaction once no open snapshot can see them. A B-tree must keep old versions elsewhere (an undo log, as InnoDB and Oracle do) or in the heap with a vacuum process (as PostgreSQL does).</li>
+<li><strong>It compresses.</strong> Immutable blocks can be compressed whole (planned, see below), and column chunks are already encoded per column; pages that are rewritten in place compress poorly and fragment.</li>
+</ol>
 <p>The costs, accepted knowingly:</p>
 <ul>
 <li><strong>Read amplification</strong>: a point read may look in the memtable and in several tables. Bloom filters (10 bits per key, about 1% false positives) skip the tables that do not hold the key, and a block index finds the one block to read.</li>
@@ -141,7 +153,15 @@
 </table></div>
 <p><strong>Log records.</strong> Each committed transaction is one record: its length (4 bytes) and CRC-32C (4 bytes), then the commit timestamp, wall-clock time (for point-in-time recovery) and its changes (key, and value or deletion). A commit returns after <code>fdatasync</code> of its record; commits that arrive while a sync is running are written together and share the next one (group commit).</p>
 <p><strong>Tables.</strong> Entries <code>(key, commit timestamp) -&gt; value or deletion</code> sorted by key, then newest timestamp first, in data blocks of about 4 KiB; each block ends with its CRC-32C. After the data blocks come an index block (the last key, offset and length of each data block), the Bloom filter (whole bytes, 7 probes), and a 40-byte footer with the index and filter positions and a magic number. A table is opened by reading the footer, then the index and filter, all checked.</p>
-<p><strong>Compaction.</strong> When there are more than <code>maxTables</code> tables (4 by default), the newest tables are merged into one, taking older tables in while each is no bigger than those taken together (size-tiered): small tables from recent flushes merge often, and a big old table is rewritten only once the tables above it add up to its size. The merge streams, a block of each table at a time, so it needs little memory however large the tables are. It keeps of each key every version an open snapshot may still read, and drops a deletion only when no older table may hold its key. <code>Db.compact()</code> merges every table. A flush applies the same rule to the memtable: versions no snapshot can read are left out, and so is a deletion that is the oldest version of its key when no table may hold the key (checked by each table's Bloom filter), so rows written and then moved to column chunks or deleted before a flush leave nothing for scans to step over. With <code>Options(backgroundMerges = true)</code> the merge runs in a fiber of its own while writes go on: it reads tables that no longer change, writes a new file, and the new table replaces the merged ones at the next flush or call (the manifest is written then, so a crash before leaves the old tables in place, and the next open removes the unfinished file). Writes wait for a merge only when the tables reach three times <code>maxTables</code>. Leveled compaction (key ranges per level, bounded rewrite per level) is planned.</p>
+<p><strong>Compaction.</strong> When there are more than <code>maxTables</code> tables (4 by default), the newest tables are merged into one (size-tiered).</p>
+<ul>
+<li>Small tables from recent flushes merge often. A big old table is rewritten only once the tables above it add up to its size.</li>
+<li>The merge streams a block of each table at a time, so it needs little memory.</li>
+<li>It keeps every version an open snapshot may still read, and drops a deletion only when no older table may hold its key. A flush applies the same rule.</li>
+<li><code>Db.compact()</code> merges every table.</li>
+<li>With <code>Options(backgroundMerges = true)</code> the merge runs in its own fiber while writes go on. A crash mid-merge leaves the old tables in place. Writes wait only when the tables reach three times <code>maxTables</code>.</li>
+</ul>
+<p>Leveled compaction is planned.</p>
 <p><strong>Column tables</strong> are not a separate file format. A chunk of up to 65,536 rows is stored as keys of the same engine: per column, the encoded values (run lengths, a dictionary, bit packing from the minimum, or plain, whichever is smallest) and their statistics (minimum, maximum, null count). The row-format delta store and the delete marks are keys too, so column tables get snapshots, locks, recovery and backups from the engine unchanged, and a scan reads only the keys of the columns it names.</p>
 <p><strong>Recovery.</strong> Open reads the manifest, opens the tables it names, removes files it does not name (half-written tables, staging files a crash left), then replays the log segments in order. A record that is short or fails its checksum ends the newest segment (the write a crash cut short, never acknowledged): that tail is cut off before anything new is written. A bad record in a segment that later segments follow is damage, and opening fails with <code>XX001</code> rather than replaying around a gap. A block that fails its checksum is reported, never read as data. Tested in <code>db/core/src/crash_test.dovy</code>.</p>
 <p><strong>Direct I/O for the log.</strong> With <code>Options(directLog = true)</code> log segments are opened with direct I/O (<code>O_DIRECT</code>, or <code>F_NOCACHE</code> on macOS), so commits do not fill the page cache the tables' block cache already covers. Direct writes cover whole 4096-byte blocks: each record is written with the bytes of the block it starts in, padded with zeros to the end of its last block, and the segment keeps that partial block in memory to write again with the next record. Recovery stops at a record header of length 0 whose rest of the segment is all zeros: that is padding, not a torn write, so a padded segment that later segments follow is not damage. Where the file system refuses direct I/O (tmpfs on older kernels, some network file systems) the segment is written buffered, as by default.</p>
@@ -192,7 +212,7 @@
 <li>If a deployment is single-node, read-heavy and never moves data, a B+tree engine could be offered as a second engine behind the same key-value interface (<code>Kv</code>), since no data model depends on the LSM directly.</li>
 </ul>
 <h2 id="encryption-at-rest">Encryption at rest</h2>
-<p>Encryption is decided in <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decisions.md</a> ("Dovy-DB encryption at rest") and specified in <a href="security.html">Security</a>: per database (every file), per table or collection, and per column or field, with envelope keys and rotation.</p>
+<p>Encryption is decided in <a href="../spec/decisions.html">decisions.md</a> ("Dovy-DB encryption at rest") and specified in <a href="security.html">Security</a>: per database (every file), per table or collection, and per column or field, with envelope keys and rotation.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -215,12 +235,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

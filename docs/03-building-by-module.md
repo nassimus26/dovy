@@ -14,12 +14,25 @@ This holds at two levels: when you build this repository, and when your own proj
 | `stream` | `stream/` | Dovy-Stream ([docs](../stream/docs/README.md)), Phase 5: `stream/broker` (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), `stream/server` (the `dovy-stream` command) | `dovy` |
 | `ui` | `ui/` | Dovy-UI ([chapter 30](../spec/30-user-interfaces.md)), Phase 5 | `dovy` |
 | `ai` | `ai/` | Dovy-AI, Phase 5 | `dovy` |
+| `3d` | `3d/` | Dovy-3D ([docs](../3d/docs/README.md)): `3d` (the `dovy3d` package: meshes, transforms, PLY, OBJ, glTF and STL, a CPU rasterizer), `3d/ui` (`dovy3dui`, the `Viewport3D` widget), `3d/examples/viewer` (a model viewer) | `dovy` |
+| `hosting` | `hosting/` | Shared hosting ([chapter 31.11](../spec/31-scripting.md)): `hosting/serve`, the `dovy-serve` program behind `dovy serve`, which serves a folder of `.dovy` pages over HTTP, FastCGI or CGI | `dovy` |
 | `kafka` | `packages/kafka*` | The Kafka client | `dovy` |
 | `keystores` | `packages/keystore-*` | Key stores (Java key stores) | `dovy` |
+| `ml-native` | `packages/xgboost`, `packages/lightgbm`, `packages/onnxruntime` | XGBoost, LightGBM and ONNX Runtime through their C APIs, and `ml` layers exported to ONNX: models run with no Python | `dovy` |
 
 `core` is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's [`dovy.toml`](../dovy.toml) as a [workspace](../spec/12-modules-and-packages.md) with one group per module. The `dovy` tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as `ui/` before Phase 5, is a module with no packages, and building it does nothing.
 
-**The rule between modules.** `core` depends on no other module. Every other module depends on `core` and on the modules it declares, through `path` dependencies in its packages' `dovy.toml`, never by reaching into another module's files. Today `db-drivers` depends on `core` only; `db` may depend on `db-drivers` (its server's tests speak to it with the PostgreSQL driver) and on the Kafka client of `packages` (`db/replicate-stream`, replication into Kafka topics, a package of its own so that only the programs that use it link librdkafka), and its tests alone may use `stream`, as a development dependency: Dovy-Stream is built on Dovy-DB, and that replication is tested against it; `ai` may depend on `db`. Building or testing the `db` group therefore needs librdkafka on the machine (`sudo apt install librdkafka-dev`, `brew install librdkafka`). A test (`modules_depend_only_on_what_they_declare` in `crates/dovy_cli/tests/build.rs`) fails when a package depends on a module it has not declared, so a module never grows a hidden dependency that would force someone to build more than they asked for.
+**The rule between modules.** `core` depends on no other module. Every other module depends on `core` and on the modules it declares, through `path` dependencies in its packages' `dovy.toml`, never by reaching into another module's files. A test fails when a package depends on a module it has not declared, so no module grows a hidden dependency that would make you build more than you asked for.
+
+| Module | May depend on |
+|---|---|
+| `db-drivers` | `core` |
+| `db` | `db-drivers`, and the Kafka client of `packages` (only `db/replicate-stream`, so only programs that use it link librdkafka); its tests also use `stream` |
+| `ai` | `db` |
+| `hosting` | `db-drivers` (the MySQL driver, for sites' databases) |
+| `3d` | `ui` (only `3d/ui` and its examples: the `dovy3d` package depends on `core` alone) |
+
+Building or testing the `db` group needs librdkafka (`sudo apt install librdkafka-dev`, `brew install librdkafka`). The `ml-native` group needs the three libraries it binds (`brew install xgboost lightgbm onnxruntime`; on Linux, the distribution's packages or the shared libraries of the official releases in `/usr/local/lib`).
 
 ## 2. Building
 

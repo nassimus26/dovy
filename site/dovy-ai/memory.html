@@ -15,7 +15,12 @@
 <meta property="og:description" content="A training step's peak memory decides the largest batch and model that fit. Dovy-AI's compiled backward pass keeps less than a tape-based framework does, and lets the compiler trade recomputation for memory under a budget. All of what follows works today.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/memory.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -76,6 +81,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
 </ul>
@@ -99,17 +106,18 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Memory</h1>
 <p class="hero-lead">A training step's peak memory decides the largest batch and model that fit. Dovy-AI's compiled backward pass keeps less than a tape-based framework does, and lets the compiler trade recomputation for memory under a budget. All of what follows works today.</p>
 </header>
 <h2 id="what-the-backward-pass-keeps">What the backward pass keeps</h2>
-<p>The pullback the compiler writes keeps only the forward values its derivatives read, and only the shapes of the others, so the rest of the forward pass's memory is freed as soon as it ends. Adjoints start at their first contribution and are summed in place (<code>accumulate</code>), and <code>relu</code>, <code>tanh</code> and <code>sqrt</code> are gone back through in one fused pass each (<code>dy.reluBackward(x)</code> and its siblings), so far fewer temporary tensors are made.</p>
+<p>The pullback the compiler writes keeps only the forward values its derivatives read, and only the shapes of the others, so the rest of the forward pass's memory is freed as soon as it ends. Adjoints start at their first contribution and are summed in place (<code>accumulate</code>), and <code>relu</code>, <code>tanh</code> and <code>sqrt</code> are gone back through in one fused pass each (<code>dy.reluBackward(x)</code> and its siblings), so far fewer temporary tensors are made. The same holds for each iteration of a loop (a stack of layers written as <code>for</code>), and the gradient of a <code>List&lt;Tensor&gt;</code> parameter stores nothing for a tensor until its first gradient arrives.</p>
 <h2 id="gradients-you-do-not-need">Gradients you do not need</h2>
 <p><code>grad(f, wrt = (0, 1))</code>, and <code>valueAndGrad</code>, <code>vjp</code> and <code>valueAndStep</code> with <code>wrt</code>, compute the gradients of those parameters only: inputs and frozen weights cost no time and no memory in the backward pass.</p>
 <h2 id="the-optimizer-inside-the-backward-pass">The optimizer inside the backward pass</h2>
@@ -127,7 +135,8 @@ fun block(x: Tensor&lt;f32&gt;, w: Tensor&lt;f32&gt;): Tensor&lt;f32&gt; = gelu(
 fun model(x: Tensor&lt;f32&gt;, weights: List&lt;Tensor&lt;f32&gt;&gt;): f32 { ... }</code></pre></div>
 <p>With a budget, the compiler decides instead of you: it measures what each block a function calls keeps for the backward pass and how long each takes, keeps the blocks that would be the slowest to run again for each byte they hold, as many as fit the budget, and runs the rest again in the backward pass. <code>@Checkpoint</code> and <code>@MemoryBudget</code> work on blocks called in loops and branches too, such as the layers of a model applied one after the other.</p>
 <h2 id="planned">Planned</h2>
-<div class="note"><strong>Planned.</strong> One storage plan per training step with no allocation at all, and fused backward kernels on the GPU. The target of the specification (chapter 27) is a peak memory of at most 70% of the leading eager frameworks on the reference models without checkpointing, and a largest batch at least 1.4 times theirs.</div>
+<div class="note"><p><strong>Planned.</strong> One storage plan per training step with no allocation at all, and fused backward kernels on the GPU. The target of the specification (chapter 27) is a peak memory of at most 70% of the leading eager frameworks on the reference models without checkpointing, and a largest batch at least 1.4 times theirs.</p>
+</div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -150,12 +159,12 @@ fun model(x: Tensor&lt;f32&gt;, weights: List&lt;Tensor&lt;f32&gt;&gt;): f32 { .
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

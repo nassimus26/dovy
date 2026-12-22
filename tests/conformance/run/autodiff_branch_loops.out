@@ -1,0 +1,13 @@
+powers 3: 2.744 true
+powers 0: 0.343 true
+climb 0: true
+climb 1: true
+climb 2: true
+nested: true [1, 2]
+capped 0.4: 3.477 true
+odd 0.4: 0.96 true
+capped 1.3: 5.98 true
+odd 1.3: 10.14 true
+same values: true
+same values: true
+grow: true -0.432

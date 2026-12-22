@@ -263,8 +263,9 @@ fun basics() {
     print("basics: a follower refuses a proposal and names the leader: $refused")
 }
 
-fun chaos(seed: Int) {
+fun chaos(seed: Int, chunk: Int = 1048576) {
     let sim = Sim(seed)
+    sim.config = RaftConfig(snapshotChunkBytes = chunk)
     sim.compactEvery = 25
     bootstrap(sim, [1, 2, 3, 4, 5])
     settle(sim, 30)
@@ -319,7 +320,7 @@ fun chaos(seed: Int) {
             kept = false
         }
     }
-    print("chaos $seed: converged $all, nothing lost $kept, applied ${final.count > 50}, snapshots sent ${sim.snapshots > 0}")
+    print("chaos $seed${if chunk < 1048576 { " (snapshots in chunks of $chunk bytes)" } else { "" }}: converged $all, nothing lost $kept, applied ${final.count > 50}, snapshots sent ${sim.snapshots > 0}")
 }
 
 fun membership() {
@@ -508,13 +509,47 @@ fun hosts() {
     print("hosts: every group led by the lost node elected another leader: ${led == 200}")
 }
 
+// A snapshot larger than `snapshotChunkBytes` is streamed in chunks,
+// some of them lost and duplicated, and the replica rebuilds exactly the
+// leader's state.
+fun chunkedSnapshot() {
+    let sim = Sim(9)
+    sim.config = RaftConfig(snapshotChunkBytes = 16, maxInflight = 4)
+    sim.compactEvery = 10
+    bootstrap(sim, [1, 2, 3])
+    settle(sim, 30)
+    let l = sim.leader()
+    let lagging = if l == 3 { 2 } else { 3 }
+    sim.crash(lagging)
+    var i = 0
+    while i < 80 {
+        sim.propose()
+        sim.step()
+        i += 1
+    }
+    sim.restart(lagging)
+    sim.loss = 15
+    sim.duplicate = 10
+    settle(sim, 200)
+    sim.loss = 0
+    sim.duplicate = 0
+    settle(sim, 60)
+    let snap = (sim.logs.get(l) ?? MemoryLog()).snapshot()
+    let big = if snap != null { snap.data.count > 16 * 4 } else { false }
+    print("snapshots in chunks: a replica back after compaction rebuilds the leader's state: ${sim.converged() and sim.snapshots > 0 and big}")
+}
+
 fun main() {
     basics()
     for seed in [1, 2, 3, 4, 5] {
         chaos(seed)
     }
+    for seed in [6, 7] {
+        chaos(seed, chunk = 32)
+    }
     membership()
     snapshotCatchUp()
+    chunkedSnapshot()
     transfer()
     readsAndLeases()
     hosts()

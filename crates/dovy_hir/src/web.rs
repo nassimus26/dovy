@@ -409,6 +409,8 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             || t.contains("@Replicated")
             || t.contains("@Published")
             || t.contains("@Mapper")
+            || t.contains("@ScriptApi")
+            || t.contains("@PluginInterface")
     };
     if !files.iter().any(wanted) {
         return (None, errors, inherited);
@@ -430,7 +432,12 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             }
             let replicated = crate::replicated::replication_functions(p, files, &mut found);
             let mappers = crate::mapper::mapper_classes(p, files, &mut found);
-            let extra = client_classes(p) + &graphql_client_classes(p) + &repos.classes + &replicated + &mappers;
+            let extra = client_classes(p)
+                + &graphql_client_classes(p)
+                + &repos.classes
+                + &replicated
+                + &mappers
+                + &crate::scriptapi::script_generated(p);
             errors.extend(found.into_iter().map(|(r, m)| (file, r, m)));
             if extra.is_empty() {
                 return p.clone();

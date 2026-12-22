@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operations · Dovy-Cache documentation</title>
+<meta name="description" content="Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/operations.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/operations.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Operations">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Operations · Dovy-Cache documentation">
+<meta property="og:description" content="Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/operations.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Operations",
+  "description": "Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.",
+  "url": "https://dovy.cc/dovy-cache/operations.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Operations", "item": "https://dovy.cc/dovy-cache/operations.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="operations.html" aria-current="page">Operations</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
+<h1>Operations</h1>
+<p class="hero-lead">Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.</p>
+</header>
+<h2 id="metrics-for-prometheus">Metrics for Prometheus</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 6379 --metrics-port 9121 ...</code></pre></div>
+<p><code>--metrics-port</code> serves <code>/metrics</code> in Prometheus's text format. The figures are read when Prometheus scrapes them, so they cost nothing between scrapes, and a scrape is not counted as a command. Names follow the Redis exporter's, under <code>dovy_cache_</code>:</p>
+<div class="table"><table>
+<tr><th>Metric</th><th>What it is</th></tr>
+<tr><td><code>dovy_cache_up</code></td><td>1 while the node answers</td></tr>
+<tr><td>Every numeric field of <code>INFO</code></td><td><code>dovy_cache_connected_clients</code>, <code>dovy_cache_used_memory</code>, <code>dovy_cache_blocked_clients</code>...; the ones that only go up are counters ending in <code>_total</code> (<code>dovy_cache_keyspace_hits_total</code>, <code>dovy_cache_evicted_keys_total</code>, <code>dovy_cache_total_commands_processed_total</code>...)</td></tr>
+<tr><td><code>dovy_cache_commands_total{cmd}</code>, <code>dovy_cache_commands_duration_seconds_total{cmd}</code>, <code>dovy_cache_commands_failed_calls_total{cmd}</code>, <code>dovy_cache_commands_rejected_calls_total{cmd}</code></td><td><code>INFO commandstats</code>, command by command</td></tr>
+<tr><td><code>dovy_cache_errors_total{err}</code></td><td><code>INFO errorstats</code>, by the error's first word</td></tr>
+<tr><td><code>dovy_cache_db_keys{db}</code>, <code>dovy_cache_db_keys_expiring{db}</code></td><td>Keys of each database, and those with a time to live</td></tr>
+<tr><td><code>dovy_cache_cluster_state</code></td><td>1 when every slot is assigned and every group has a leader</td></tr>
+<tr><td><code>dovy_cache_cluster_nodes</code>, <code>_groups</code>, <code>_groups_led</code>, <code>_groups_without_leader</code>, <code>_slots_led</code>, <code>_slots_moving</code></td><td>The layout as this node sees it</td></tr>
+<tr><td><code>dovy_cache_cluster_group_leader{group}</code></td><td>The node leading each group (0 when none is known)</td></tr>
+<tr><td><code>dovy_cache_cluster_group_keys{group}</code></td><td>Keys of each group this node keeps a replica of</td></tr>
+</table></div>
+<p>Alerts worth having: <code>dovy_cache_cluster_state == 0</code>, <code>dovy_cache_cluster_groups_without_leader &gt; 0</code> for more than a few seconds, <code>dovy_cache_cluster_slots_moving &gt; 0</code> for long, and memory near <code>maxmemory</code>. <code>INFO</code>, <code>SLOWLOG</code>, <code>MONITOR</code>, <code>CLIENT LIST</code> and keyspace notifications work as in Redis for looking closer.</p>
+<h2 id="stopping-a-node">Stopping a node</h2>
+<p><code>SIGTERM</code> or Ctrl-C stops a node in order: it stops serving metrics, then, in a cluster, hands every group it leads (and the metadata, if it leads it) to a live replica and waits until it leads none, at most 5 seconds; then it closes its connections and its logs, syncing what is not yet on disk. Clients get <code>MOVED</code> to the new leaders at once instead of waiting out an election. <code>CacheServer.shutdown()</code> does the same from a program; <code>CacheServer.close()</code> stops at once.</p>
+<p><code>kill -9</code> or a crash loses nothing either: the other replicas hold every acknowledged write and elect new leaders within about a second.</p>
+<h2 id="upgrading-a-cluster">Upgrading a cluster</h2>
+<p>Restart the nodes one at a time, each with the new binary, the same <code>--node-id</code>, <code>--cluster</code> address and <code>--dir</code>, waiting for <code>cluster_state:ok</code> (or <code>dovy_cache_cluster_groups_without_leader == 0</code>) before the next. Give each node the other nodes' cluster addresses in <code>--seeds</code>, so a node finds the cluster again whichever node it is.</p>
+<p><code>cache/tests/rolling_restart.py</code> does this against three <code>dovy-cache</code> processes while a redis-py cluster client writes without pause: on 2026-12-17, two rounds over the three nodes kept every one of 32,290 acknowledged writes, and the client saw no error.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">python3 cache/tests/rolling_restart.py --bin ./dovy-cache --fsync everysec --rounds 2</code></pre></div>
+<p>Nodes of two releases serve side by side during such an upgrade. <code>cache/tests/rolling_restart.py --old-bin OLD --bin NEW</code> starts the cluster on one build and brings each node back on the other while a redis-py client writes, and checks between nodes that every acknowledged write reads back through the mixed cluster. From 0.2.0 to the current build, 12,509 writes kept with no client error; back from the current build to 0.2.0, 16,935 kept. What this release added to the cluster's messages (the metadata's entries for replica-only nodes, and the <code>cache.learners</code> request) is only sent once a replica-only node joins: add replica-only nodes, and use <code>--sentinel-master</code>, after every node runs this release.</p>
+<h2 id="security">Security</h2>
+<ul>
+<li><code>--requirepass</code> and <code>ACL SETUSER</code> for users and their rights; <code>ACL LOG</code> records refusals.</li>
+<li>TLS 1.3 for clients with <code>--tls-port</code>, <code>--tls-cert-file</code> and <code>--tls-key-file</code>.</li>
+<li>Bind client ports to private addresses (<code>--bind</code>); the cluster port (<code>--cluster</code>) carries the nodes' own traffic and belongs on a private network, as Redis Cluster's bus does.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="status.html"><small>Previous</small>Status</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#metrics-for-prometheus">Metrics for Prometheus</a></li>
+<li><a href="#stopping-a-node">Stopping a node</a></li>
+<li><a href="#upgrading-a-cluster">Upgrading a cluster</a></li>
+<li><a href="#security">Security</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

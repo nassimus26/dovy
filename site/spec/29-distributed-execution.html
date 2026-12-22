@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>29. Distributed execution · Dovy specification</title>
+<meta name="description" content="Running one program across many machines, with the fibers, channels, structured concurrency and supervision of chapter 11 working the same way across them, is Locked. The design below is Locked as well. It is scheduled for Phases 5 and 9 of the roadmap; the compile-time rules of 29.3 constrain ev…">
+<link rel="canonical" href="https://dovy.cc/spec/29-distributed-execution.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/29-distributed-execution.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 29. Distributed execution">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="29. Distributed execution · Dovy specification">
+<meta property="og:description" content="Running one program across many machines, with the fibers, channels, structured concurrency and supervision of chapter 11 working the same way across them, is Locked. The design below is Locked as well. It is scheduled for Phases 5 and 9 of the roadmap; the compile-time rules of 29.3 constrain ev…">
+<meta property="og:url" content="https://dovy.cc/spec/29-distributed-execution.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "29. Distributed execution",
+  "description": "Running one program across many machines, with the fibers, channels, structured concurrency and supervision of chapter 11 working the same way across them, is Locked. The design below is Locked as well. It is scheduled for Phases 5 and 9 of the roadmap; the compile-time rules of 29.3 constrain ev…",
+  "url": "https://dovy.cc/spec/29-distributed-execution.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "29. Distributed execution", "item": "https://dovy.cc/spec/29-distributed-execution.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html" aria-current="page">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>29. Distributed execution</h1>
+<p class="hero-lead">Running one program across many machines, with the fibers, channels, structured concurrency and supervision of <a href="11-concurrency.html">chapter 11</a> working the same way across them, is <strong>Locked</strong>. The design below is <strong>Locked</strong> as well. It is scheduled for Phases 5 and 9 of the <a href="roadmap.html">roadmap</a>; the compile-time rules of 29.3 constrain every feature from now on, as WebAssembly does.</p>
+</header>
+<h2 id="291-principles">29.1 Principles</h2>
+<p>Fibers already spread a program over every core of one machine. A cluster spreads it over many machines, and Dovy treats that as the next step of the same model, not as a separate framework:</p>
+<ul>
+<li><strong>One program, many nodes.</strong> A *node* is one running process of the program. Every node runs a native binary built from the same source; nodes may be on different operating systems and architectures. No code is shipped at run time and nothing is interpreted: a node asks another to run code that is already compiled into both (<a href="#298-code-identity-and-rolling-upgrades">29.8</a>).</li>
+<li><strong>Location-transparent communication, visible failure.</strong> Sending on a channel, calling a method of a remote object and starting a task are written the same way whether the other end is local or remote. What changes is what can go wrong: a machine can disappear, so every operation that crosses a machine has a failure that the types show (<a href="#296-failure">29.6</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Only data crosses machines.</strong> A value sent to another node is copied in a canonical wire format. Objects with identity, locks and references to local memory never cross; the compiler checks it (<a href="#293-what-may-cross-machines">29.3</a>).</li>
+<li><strong>Locks stay local.</strong> An object lock is held only on the node of its object, and the parking proof of 11.6 forbids holding one across a remote call, except in a method marked <code>@ParksLocked</code>. Outside such methods no deadlock through object locks ever spans machines (<a href="#295-remote-objects">29.5</a>); inside them, the runtime's wait graph, which spans the cluster, reports one.</li>
+<li><strong>Structured across machines.</strong> A remote task belongs to the scope that started it, exactly as a local one does. When the scope ends, or its node dies, the remote work is cancelled: a cluster never keeps orphaned work running (<a href="#294-remote-tasks">29.4</a>).</li>
+<li><strong>Nothing to install.</strong> The cluster runtime is part of the runtime library of <a href="23-targets-and-execution.html#231-execution-model-no-virtual-machine">23.1</a>. There is no broker, coordinator service or agent to run beside the program, and a program that never joins a cluster pays nothing for the feature.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+
+fun main() {
+    use node = cluster.join()?                         // reads [cluster] from dovy.toml
+    let workers = cluster.nodes(label = "worker")
+
+    let reports = workers.parMap { w -&gt;
+        w.run { analyse(loadShard(w.index)) }          // runs on w; Result&lt;Report, RemoteError&gt;
+    }
+    print(merge(reports.filterOk()))
+}</code></pre></div>
+</details>
+<h2 id="292-nodes-and-the-cluster">29.2 Nodes and the cluster</h2>
+<p>A program becomes a node by calling <code>cluster.join()</code>, which returns a <code>Node</code> handle for itself and closes its membership when the handle is closed. The configuration comes from the <code>[cluster]</code> table of <code>dovy.toml</code> (<a href="12-modules-and-packages.html">chapter 12</a>) and may be overridden by the environment, like any configuration (<a href="24-conveniences.html#243-configuration">24.3</a>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[cluster]
+name = "billing"
+discovery = "dns:billing-nodes.internal"     # or "static", "kubernetes", "mdns" for development
+transport = "quic"                           # "tcp", "quic"; "shm" is chosen automatically between nodes on one host
+labels = ["worker", "gpu"]
+identity = "certs/node.pem"                  # mutual TLS is required outside `dovy run --dev`</code></pre></div>
+<div class="table"><table>
+<tr><th>Operation</th><th>Gives</th></tr>
+<tr><td><code>cluster.join()</code></td><td><code>Result&lt;Node, ClusterError&gt;</code>; the node is a member until the handle is closed</td></tr>
+<tr><td><code>cluster.self</code></td><td>This node</td></tr>
+<tr><td><code>cluster.nodes(label = ...)</code></td><td>The live members, optionally filtered by label</td></tr>
+<tr><td><code>cluster.members</code></td><td>A <code>Signal&lt;Set&lt;Node&gt;&gt;</code> (<a href="28-collections-and-streams.html#288-push-based-streams-events-state-and-subscriptions">28.8</a>) that changes when a node joins, leaves or is declared lost</td></tr>
+<tr><td><code>cluster.any</code>, <code>cluster.least(load)</code>, <code>cluster.owner(key)</code></td><td>Placement choices: any live node, the least loaded, or the node that owns a key by consistent hashing</td></tr>
+</table></div>
+<p><strong>Membership</strong> uses a gossip protocol with indirect probing (SWIM): each node probes a few others, a node that misses its probes is first suspected and then declared lost, and the declaration reaches every member in a time logarithmic in the size of the cluster. A node declared lost is never readmitted under the same identity; if it was only partitioned away, it rejoins as a new node, so no member ever sees the same node die and come back.</p>
+<p><strong>Transport.</strong> Nodes on one host talk through shared memory, other nodes through QUIC or TCP with TLS 1.3 and mutual authentication by certificate. Messages to one node share one connection, with separate streams so that a large transfer does not delay small messages.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-10).</strong> The first part of the cluster runtime is in <code>std/cluster</code>.</p>
+<p>Done:</p>
+<ul>
+<li><code>cluster.join(ClusterConfig)</code> gives a <code>Cluster</code> handle. Closing it leaves the cluster.</li>
+<li>Membership by SWIM: probes, indirect probes, suspicion, refutation and announced leaves. <code>nodes(label)</code> and <code>stateOf(node)</code> read it.</li>
+<li>Named entry points: <code>handle(name) { request -&gt; ... }</code> serves one, <code>call(node, name, payload, limit)</code> calls it.</li>
+<li>Typed entry points: <code>Endpoint&lt;A, R&gt;(name)</code>, served with <code>cluster.serve</code> and called with <code>cluster.request</code>, their values in the binary format of 29.3.</li>
+<li>Errors are <code>RemoteError</code>: <code>NodeLost</code>, <code>Unreachable</code>, <code>TimedOut</code>, <code>Gone</code>, <code>Failed</code> or <code>Incompatible</code>.</li>
+<li>Calls to one node share one TCP connection.</li>
+</ul>
+<p>Not yet: TLS, QUIC, shared memory and <code>dovy.toml</code> configuration.</p>
+<p><strong>Security.</strong> A node accepts connections only from nodes whose certificate the cluster trusts. A peer can ask a node to run only the entry points compiled into its binary (<a href="#298-code-identity-and-rolling-upgrades">29.8</a>), with arguments that are checked data, never code. A compromised node can therefore misuse the program's own operations but cannot run code of its choosing elsewhere. <code>cluster.restrict</code> limits which labels may call which entry points.</p>
+</details>
+<h2 id="293-what-may-cross-machines">29.3 What may cross machines</h2>
+<p>A type is <strong>transferable</strong> if a value of it can be copied to another machine and mean the same thing there. Like shareable (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>), the property is derived by the compiler and never declared, and generic code states it as a bound: <code>fun publish&lt;T: Transfer&gt;(item: T)</code>. Every transferable type is shareable.</p>
+<div class="table"><table>
+<tr><th>Type</th><th>Transferable?</th></tr>
+<tr><td>Primitives, <code>String</code>, <code>Bytes</code>, <code>Decimal</code>, <code>Duration</code>, <code>Instant</code>, dates and times, <code>Uuid</code></td><td>Yes</td></tr>
+<tr><td>Values, enums, tuples, <code>Array&lt;T, N&gt;</code> and collections of transferable types</td><td>Yes. They are copied</td></tr>
+<tr><td><code>Remote&lt;T&gt;</code>, <code>Node</code>, a <code>Channel&lt;T&gt;</code> of a transferable <code>T</code></td><td>Yes. They are addresses, not the things they name (<a href="#295-remote-objects">29.5</a>, <a href="#297-channels-across-machines">29.7</a>)</td></tr>
+<tr><td>Tensors of transferable elements</td><td>Yes; <a href="#tensors-and-training-on-many-machines">29.10</a></td></tr>
+<tr><td>A lambda</td><td>Only if everything it captures is transferable. Its code is not sent: an identifier of code compiled into every node is (<a href="#298-code-identity-and-rolling-upgrades">29.8</a>)</td></tr>
+<tr><td>An instance of a plain <code>class</code></td><td>No. It belongs to one fiber</td></tr>
+<tr><td>An instance of a <code>shared class</code></td><td>Not by value. It is reached through <code>Remote&lt;T&gt;</code></td></tr>
+<tr><td><code>Lock</code>, <code>Mutex</code>, <code>RwLock</code>, <code>Atomic</code>, <code>Condition</code>, the concurrent collections, <code>Task</code>, <code>TaskScope</code></td><td>No. They synchronize memory of one machine</td></tr>
+<tr><td><code>weak</code> references, <code>Ptr</code>, foreign handles, files, sockets, anything that holds one</td><td>No. They name local resources</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p>What the compiler checks:</p>
+<ul>
+<li>A block run on another node (<code>run</code>, <code>spawn(on = ...)</code>, <code>parMap(on = ...)</code>, distributed pipelines) may capture only transferable values.</li>
+<li>The parameters and results of a method called through <code>Remote&lt;T&gt;</code> must be transferable.</li>
+<li>What is sent on a channel that may cross machines must be transferable. A <code>Channel&lt;T&gt;</code> with a shareable but not transferable <code>T</code> stays usable locally, and the compiler rejects only the point where it would leave the node.</li>
+</ul>
+<p>The error names the field that stops a type from crossing:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
+  --&gt; billing.dovy:12:24
+   |  w.run { price(order) }
+   |                ^^^^^ captured here
+help: send a value instead (`CustomerInfo`), or publish the object and send a `Remote&lt;Customer&gt;`</code></pre></div>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-10).</strong> The format is the <code>encoding.binary</code> package.</p>
+<ul>
+<li><code>binary.encode(x)</code> and <code>binary.decode&lt;T&gt;(bytes)</code> give the compact form, for data one build writes and reads back. The encoding is canonical, and damaged input is a <code>BinaryError</code>, never a crash.</li>
+<li><code>binary.encodeWire</code> and <code>binary.decodeWire</code> give the wire form, used by every remote call, task, channel and endpoint. Fields are tagged by id (<code>@Id(n)</code>, or one derived from the name), so a reader skips fields it does not know and gives a missing field its default.</li>
+<li>A value missing a field that has no default, or a variant the reader does not know, is refused as <code>Incompatible</code>. It never decodes to a wrong value.</li>
+<li>A field of type <code>binary.UnknownFields</code> keeps the fields an older build does not know and sends them on.</li>
+<li>A class, or a value with a class field, is refused at compile time, naming the field.</li>
+</ul>
+<p>Not yet: <code>@Id</code> on variants, the <code>Transfer</code> bound, schema fingerprints, streaming of large collections and the fixed-layout fast path.</p>
+<p><strong>The wire format</strong> is generated per type at compile time, like the encoders of <a href="24-conveniences.html#242-serialization">24.2</a>, and streams: a large collection is sent and received element by element. A <code>value</code> whose fields are all fixed-size numbers is sent as its bytes in a canonical little-endian layout, and <code>Bytes</code> and numeric buffers are sent without a copy on either side where the transport allows it. Each type has a schema fingerprint, used by the compatibility check of 29.8. <code>@Derive(Binary)</code> uses the same format, so a value can be stored and later sent unchanged.</p>
+</details>
+<h2 id="294-remote-tasks">29.4 Remote tasks</h2>
+<p>Work runs on another node in two ways, the distributed forms of a call and of <code>spawn</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let report = node.run { analyse(shard) }               // Result&lt;Report, RemoteError&gt;: parks until done
+let price = async { pricing.run { quote(cart) } }      // a local task waiting on a remote one
+
+scope.spawn(on = cluster.least(Load.Cpu)) {
+    while true { index(feed.receive() ?? break) }
+}</code></pre></div>
+<ul>
+<li><code>node.run { }</code> runs the block on <code>node</code> and returns its value as <code>Result&lt;T, RemoteError&gt;</code>. The calling fiber parks while it waits, so concurrency comes from the usual tools: <code>async</code>, <code>parMap</code>, <code>race</code>.</li>
+<li><code>scope.spawn(on = placement) { }</code> starts long-lived work on another node, owned by a local <code>TaskScope</code>, exactly as in <a href="11-concurrency.html#113-structured-concurrency">11.3</a>.</li>
+<li><strong>Structure holds across machines.</strong> A remote task belongs to the scope that started it. When the scope ends, fails or is cancelled, its remote tasks are cancelled and awaited like local ones, and the scope does not finish until each of them is *settled*, in the sense of the table below.</li>
+<li><strong>Leases.</strong> A remote task holds a lease from its parent's node, renewed by the membership protocol. If the parent's node is lost, the lease runs out and the task is cancelled on its own node. No work outlives the lease that owns it.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p><strong>The life of a remote cancellation.</strong> Across a partition the parent cannot see the child stop, so "cancelled and awaited" is a protocol with named states, not a promise:</p>
+<div class="table"><table>
+<tr><th>State</th><th>Meaning</th><th>Settled?</th></tr>
+<tr><td>requested</td><td>The parent sent the cancellation; no answer yet</td><td>No</td></tr>
+<tr><td>acknowledged</td><td>The child's node confirmed that the task stopped, with its outcome</td><td>Yes, with that outcome</td></tr>
+<tr><td>lease expired</td><td>No answer, but the lease the task ran under has run out on the parent's clock, plus the drift bound of 29.9. The child's node stops any task whose lease it cannot renew before that point, so the task is known to have stopped running</td><td>Yes, as <code>NodeLost</code>: whether its effects happened is unknown</td></tr>
+<tr><td>completion unknown</td><td>The child's node was lost before acknowledging and the lease has not yet run out</td><td>No: the scope waits for the lease</td></tr>
+</table></div>
+<ul>
+<li>A scope returns <code>NodeLost</code> for a task only in the *lease expired* state: it never reports a task as gone while that task could still be running. The wait is bounded by the lease time (<code>cluster.config.leaseTtl</code>, 10 s by default), and a scope that must answer sooner uses a deadline, which gives <code>TimedOut</code> and leaves the task in *completion unknown*, visible through <code>task.state</code>.</li>
+<li><strong>Effects outside the cluster are fenced.</strong> A task that ran under a lease carries its lease's fencing token (<code>lease.token</code>, increasing for each grant). A write to an external system that may outlive the lease passes that token, and a system that accepts it rejects any write carrying an older token than one it has seen. <code>sql</code> transactions, the <code>events</code> queues and <code>cluster.lock</code> take the token directly; for other systems, the token is a value the program passes on. A task with no fencing whose effect must not happen after cancellation is the case the lease cannot cover, and the documentation of <code>spawn(on =)</code> says so.</li>
+<li><strong>Cancellation and deadlines travel.</strong> Cancelling a remote task cancels it on its node with the semantics of <a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>. A <code>Deadline</code> in the context goes with the task, and so does every context value whose type is transferable (<a href="11-concurrency.html#119-context-values">11.9</a>): request identifiers and trace spans follow work from node to node without code.</li>
+<li><strong>Failures.</strong> A bug in a remote task, <code>fail(...)</code>, comes back as <code>RemoteError.Failed</code>, carrying the message and the remote stack trace. The caller decides: <code>?</code> passes it on as an error, and <code>.orFail()</code> turns it back into a failure of the calling fiber.</li>
+<li><code>parMap(on = placement)</code> and <code>race(on = ...)</code> are the distributed forms of the helpers of 11.2.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11).</strong> Remote tasks are in.</p>
+<ul>
+<li><code>on.run(node) { ... }</code> runs a block on another node and gives <code>Result&lt;T, RemoteError&gt;</code>. Capturing <code>self</code>, an object or a <code>var</code> is a compile error.</li>
+<li><code>on.spawn(node) { ... }</code> starts long-lived remote work owned by the current <code>TaskScope</code>. Closing the scope stops it where it runs.</li>
+<li>Leases: the caller's node renews each task's lease. A task whose lease runs out stops, so closing a scope never leaves remote work running.</li>
+<li>A <code>RemoteTask</code> reports its state: running, done, failed, requested, acknowledged, lease expired or completion unknown.</li>
+<li>Placements: <code>cluster.any(label)</code>, <code>cluster.least(load)</code>, <code>cluster.owner(key)</code> and <code>cluster.on(node)</code>. <code>scope.spawn(on = placement) { ... }</code> uses them.</li>
+<li><code>on.parMap(items, placement)</code> runs one task per item at once. <code>on.race(nodes)</code> keeps the first answer and cancels the rest.</li>
+<li>A failure comes back with its message and the stack trace from the remote node.</li>
+<li>Context travels with a task: the deadline, declared context keys, log fields and the current trace span.</li>
+<li>Fencing tokens (<code>lease.fence()</code>, <code>cluster.fenced</code>, <code>cluster.FenceGate</code>) refuse writes from a holder whose lease has passed.</li>
+</ul>
+<p>Not yet: <code>sql</code> transactions and <code>events</code> queues that check the fence themselves.</p>
+</details>
+<h2 id="295-remote-objects">29.5 Remote objects</h2>
+<p>A <code>shared class</code> instance can be published, which makes it callable from every node. This is how mutable state is shared between machines: each object lives on one node, its *home*, and other nodes send it calls. It is the actor model, written as an ordinary class.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Inventory {
+    var stock: Map&lt;Sku, Int&gt; = [:]
+
+    pub fun reserve(sku: Sku, n: Int): Bool {
+        let have = stock[sku] ?? 0
+        if have &lt; n then return false
+        stock[sku] = have - n
+        true
+    }
+}
+
+let inventory = Inventory()
+cluster.publish("inventory", inventory)                 // on the home node
+
+let remote = cluster.lookup&lt;Inventory&gt;("inventory")?    // on any node: Remote&lt;Inventory&gt;
+let ok = remote.reserve(sku, 2)?                        // Result&lt;Bool, RemoteError&gt;</code></pre></div>
+<ul>
+<li><code>Remote&lt;T&gt;</code> exposes every <code>pub</code> method and property of <code>T</code> whose parameters and result are transferable. Each returns <code>Result&lt;R, RemoteError&gt;</code>, or <code>Result&lt;R, RemoteCallError&lt;E&gt;&gt;</code> for a method that already returns <code>Result&lt;R, E&gt;</code>, which keeps the method's own error apart from what the network did (29.6).</li>
+<li><strong>A call runs as a local call on the home node</strong>, on a fiber there, holding the object's lock there for the duration of the method, as in <a href="11-concurrency.html#116-shared-class">11.6</a>. Calls from one caller fiber to one object arrive in the order they were made.</li>
+<li><strong>Locks never span nodes.</strong> A remote call parks, so a method that holds its object's lock cannot make one: the parking proof of 11.6 rejects it at compile time, with the remote call on the path it shows. The lock-order proof therefore never needs to reason about other machines. The one exception is a <code>@ParksLocked</code> method, which may call a remote object under its lock; a cycle through such calls is found at run time by the cluster's wait graph, which fails the fiber that would close it with a <code>deadlock</code> failure listing the nodes. <code>locked(a, b)</code> rejects a <code>Remote</code> argument.</li>
+<li><strong>Lifetime is local.</strong> A published object lives as long as its home keeps it, through the scope that published it or a reference held there. A <code>Remote&lt;T&gt;</code> does not keep it alive: once the object is gone or unpublished, calls return <code>RemoteError.Gone</code>. There is no distributed reference counting and no distributed cycle collection to get wrong (<a href="10-memory.html#1013-objects-and-other-machines">10.13</a>).</li>
+<li><strong>Placement.</strong> <code>cluster.publish(name, obj)</code> keeps the object where it was made. <code>cluster.host(name, on = placement) { Inventory() }</code> builds it on the chosen node, and with a <code>Supervisor</code> rebuilds it elsewhere when that node is lost.</li>
+<li><strong>Sharded objects.</strong> <code>cluster.sharded&lt;K, T&gt;(name) { key -&gt; T(key) }</code> gives one object per key, placed by consistent hashing over the members, created on first use and moved when membership changes. <code>shards[key].method(...)</code> routes to the right node. This is the virtual-actor model of Orleans with Dovy's checked types.</li>
+<li><strong>Custom placement.</strong> <code>cluster.sharded(name, placement = p)</code> takes any implementation of the <code>Placement</code> trait instead of consistent hashing: <code>cluster.RangePlacement</code> partitions an ordered key space into ranges that split when they grow, merge when they shrink and move by load.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11).</strong> Remote objects and sharded objects are in.</p>
+<ul>
+<li>Every non-generic <code>shared class</code> in a file that imports <code>cluster</code> can be published. <code>cluster.publish(node, name, obj)</code> serves it, and <code>cluster.lookup&lt;T&gt;(node, name)</code> gives a <code>Remote&lt;T&gt;</code>.</li>
+<li><code>remote.m(a, b)</code> is checked against <code>T.m</code> at compile time and gives <code>Result&lt;R, RemoteError&gt;</code>.</li>
+<li><code>cluster.sharded&lt;K, T&gt;(node, name) { key -&gt; T(key) }</code> makes one object per key on the node that rendezvous hashing picks.</li>
+<li><code>consensus.sharded&lt;K, T&gt;</code> makes objects that move. Raft keeps the table of owners, and <code>move(key, to)</code> carries the object's snapshot to its new home. A key whose owner is lost gets a fresh object elsewhere.</li>
+</ul>
+<p>Not yet: properties, <code>RemoteCallError&lt;E&gt;</code> for methods returning <code>Result</code>, <code>@ParksLocked</code>, <code>cluster.host</code> and moving a single published object.</p>
+<p><strong>Moving a shard.</strong> A move is a protocol, and the guarantee "never lost or applied twice by the move itself" holds only because of these rules:</p>
+<ul>
+<li><strong>The placement is agreed.</strong> Which node owns which key is held in a <code>Replicated</code> placement table (29.9), not computed by each node from its own view of membership. Every owner has an *ownership epoch*, which increases with each move of that key range. A node serves a call only for a range it owns at the epoch the call names; a call for an older epoch is refused with a redirect, and the caller's routing cache retries once at the new home.</li>
+<li><strong>The state travels as a snapshot.</strong> A sharded type must be transferable or implement <code>Movable</code> (<code>snapshot(): Seq&lt;Bytes, IoError&gt;</code> and <code>restore</code>); a type that is neither cannot be sharded with moves, and the compiler says so at <code>cluster.sharded</code>.</li>
+<li><strong>The steps.</strong> (1) The old home stops starting new calls for the range and lets the running ones finish; (2) it streams the snapshot to the new home; (3) the placement table commits the new owner at epoch + 1; (4) held calls are forwarded. Until step 3 commits, the old home is the owner and may resume; after it, the old home refuses every call for the range, fenced by the epoch.</li>
+<li><strong>Failures during a move.</strong> If the old home is lost before step 3, the move is abandoned and the range is rebuilt by its <code>Supervisor</code> from its last durable state, if it has one, or lost with <code>Gone</code> if it has none, exactly as without a move. If the new home is lost after step 3, the range is lost from the new home, the same case. Calls that were in flight to the old home when it was lost return <code>NodeLost</code>, as any call does: the move adds no new outcome.</li>
+</ul>
+</details>
+<h2 id="296-failure">29.6 Failure</h2>
+<p>Across machines, failure is normal and must be visible in the types. Everything in this chapter that crosses a machine returns a <code>Result</code> whose error is <code>RemoteError</code>, or <code>RemoteCallError&lt;E&gt;</code> when the remote method has an error <code>E</code> of its own:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum RemoteError : Error {
+    NodeLost(node: Node)                       // the node was declared lost during the call
+    Unreachable(node: Node)                    // no connection could be made
+    TimedOut                                   // the deadline passed
+    Gone                                       // the remote object no longer exists
+    Incompatible(entry: String)                // the nodes' builds disagree on this entry point (29.8)
+    Rejected(reason: String)                   // refused by `cluster.restrict` or by backpressure
+    Cancelled(reason: CancelReason)            // the remote side cancelled the work: lease expired, shutdown
+    Failed(message: String, trace: RemoteTrace) // a bug on the remote side: `fail`, `require`, a panic
+
+    get isTransient: Bool = match self {
+        NodeLost(_) | Unreachable(_) | TimedOut -&gt; true
+        else                                    -&gt; false
+    }
+}
+
+enum RemoteCallError&lt;E&gt; : Error {
+    App(error: E)                              // the method ran and returned its own error
+    Remote(error: RemoteError)                 // the call did not complete as a call: transport, bug or cancellation
+}</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Four kinds, never mixed.</strong> An application error is <code>App(e)</code>, and only the method itself can produce it. Transport failures are <code>NodeLost</code>, <code>Unreachable</code>, <code>TimedOut</code>, <code>Rejected</code>, <code>Gone</code> and <code>Incompatible</code>; a remote bug is <code>Failed</code>; cancellation from the other side is <code>Cancelled</code>. Cancelling the *calling* fiber is not an error at all: it is the local cancellation of <a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>, and the remote call is cancelled with it.</li>
+<li><strong><code>?</code> and conversions.</strong> <code>RemoteCallError&lt;E&gt;</code> implements <code>From&lt;RemoteError&gt;</code>, and <code>E2</code> gets an automatic conversion from <code>RemoteCallError&lt;E&gt;</code> when it implements both <code>From&lt;E&gt;</code> and <code>From&lt;RemoteError&gt;</code>, by the rule of <a href="09-errors.html#94-postfix-">9.4</a>. <code>call.app()</code> gives <code>Result&lt;Result&lt;R, E&gt;, RemoteError&gt;</code> for code that handles the network first and the method's error second.</li>
+</ul>
+<ul>
+<li><strong>What a lost reply means.</strong> If a node is lost during a call, the call returns <code>NodeLost</code>, and the caller cannot know whether the work was done. Remote calls are at most once: the runtime never retries one on its own.</li>
+<li><strong>Retrying.</strong> A method or a block that is safe to repeat says so with <code>@Idempotent</code>, and then the runtime retries it on a transient error, on another node if the placement allows it. <code>@Retry</code>, <code>@Timeout</code> and <code>@CircuitBreaker</code> of <a href="24-conveniences.html#247-caching-scheduling-and-resilience">24.7</a> apply to remote calls unchanged, since they act on <code>isTransient</code>.</li>
+<li><strong>Exactly once</strong> is not promised by the transport, which no system can do across failures. Effects that must happen once use an idempotency key, as <code>charge</code> does in 24.7, or the replicated state of 29.9.</li>
+<li><strong>Supervision.</strong> A <code>Supervisor</code> (<a href="11-concurrency.html#1112-supervision">11.12</a>) takes a placement: <code>Supervisor(on = cluster.nodes(label = "worker"), restart = Backoff(1s, max = 1min))</code>. When a supervised remote task fails or its node is lost, it is restarted according to its policy on a live node. Supervisors nest across machines as they do on one.</li>
+<li><strong>Rebalancing.</strong> A service that keeps data on the nodes reacts to the members it places data on: <code>cluster.rebalancing(on, label, grace) { change, coordinating -&gt; ... }</code> gives <code>MemberChange.Joined(node)</code> for each node with the label that comes alive, and <code>MemberChange.Lost(node)</code> for each one gone for <code>grace</code> without coming back, so a restart or a short cut moves nothing. <code>coordinating</code> is true on the live member with the smallest id, where work that must run once (moving data) runs; work every node needs (learning an address) runs on each. Until SWIM settles two nodes may both coordinate, so that work is safe to repeat. Dovy-DB moves its ranges with it, and the cache and the broker their shards and partitions.</li>
+<li><strong>Partitions.</strong> A partitioned node sees the others as lost and is seen as lost by them; each side keeps running what it owns. Anything that must not run twice during a partition uses a lease or a leader from 29.9.</li>
+</ul>
+</details>
+<h2 id="297-channels-across-machines">29.7 Channels across machines</h2>
+<p>A <code>Channel&lt;T&gt;</code> of a transferable <code>T</code> can be sent to another node, or looked up by name, and then has ends on two machines. It keeps its whole interface (<a href="11-concurrency.html#117-channels">11.7</a>), so a producer or a consumer does not change when it moves:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let orders = cluster.channel&lt;Order&gt;("orders", capacity = 1000)?    // one named channel, any node
+
+scope.spawn(on = cluster.nodes(label = "worker")) {
+    for order in orders { fulfil(order) }                          // consumers on every worker
+}
+
+for order in incoming { orders.send(order) }</code></pre></div>
+<ul>
+<li><strong>Backpressure crosses the network.</strong> Flow control is by credit: a sender gets credit for the free space in the receiving buffer, and <code>send</code> parks while it has none, exactly as on a full local channel. A slow consumer slows its producers on other machines, never a queue that grows without bound.</li>
+<li><strong>Order.</strong> Items from one sending fiber are received in the order sent. Items from several senders interleave.</li>
+<li><strong>Loss is visible at the receive.</strong> A channel with a remote end has a second receive form, <code>receiveResult(): Result&lt;T?, RemoteError&gt;</code>, and its <code>for</code> loop is <code>for order in orders? { }</code>, which ends normally on a normal close and passes <code>NodeLost</code> on as an error, as <code>?</code> does on a stream (28.6). Plain <code>receive()</code> and plain <code>for</code> stay available, and then the compiler requires the end of the loop or a null from <code>receive</code> to be followed by a check of <code>channel.closedBy</code> (<code>Normal</code>, <code>NodeLost(node)</code> or <code>Failed(error)</code>) in the same function, or reports <code>unchecked-remote-close</code>, so that a lost producer is never read as the end of the data. A <code>send</code> on a channel closed by loss returns <code>Err(NodeLost)</code> from <code>sendResult</code>, and fails as it does locally from <code>send</code>; <code>trySend</code> returns false.</li>
+<li><strong>Ownership of the ends.</strong> A channel created with <code>cluster.channel</code> is owned by the node that created it, which holds its buffer; the other nodes hold ends. When the owner is lost, the channel closes for everyone. When a node holding only ends is lost, the channel stays open for the others, and only the producers and consumers on that node are gone; <code>channel.ends</code> lists the live ones. A channel closes normally when its owner closes it, or when every sending end has closed if it was created with <code>closeWhen = AllSendersDone</code>.</li>
+<li><strong>Several producers.</strong> Each sending end has its own order and its own credit, so one slow or lost producer does not block the others; items from different producers interleave in arrival order.</li>
+<li><strong>Delivery and acknowledgement.</strong> An item received was sent once. An item in flight when a node is lost may be lost with it. <code>cluster.channel(name, delivery = Acknowledged)</code> keeps each item at the owner until the consumer's <code>ack(item)</code>, which redelivers it to another consumer if the first one's node is lost before acknowledging: at least once, so the consumer must be idempotent or deduplicate by an item key. Work that must survive the loss of the owner itself uses the durable queues of the <code>events</code> module.</li>
+<li><code>select</code> works over channels with remote ends, local ends and timers in one statement.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11).</strong> In <code>std/cluster/channel.dovy</code>: <code>cluster.channel&lt;T&gt;(on, name, capacity)</code> makes a channel whose buffer is on <code>on</code>, and <code>cluster.openChannel&lt;T&gt;(on, name)</code> gives an end of it on any node; both are a <code>ClusterChannel&lt;T&gt;</code> with <code>send</code>, <code>sendResult</code>, <code>trySend</code>, <code>receive</code>, <code>receiveResult</code>, <code>for</code> loops, <code>close</code> and <code>closedBy</code> (<code>Open</code>, <code>Normal</code>, <code>NodeLost</code>). A sending end asks the owner for credit, a batch of reserved slots, before it sends, and parks while none is free; a receiving end on another node polls the owner, which holds each poll briefly. A lost owner closes the channel for every end as <code>NodeLost</code> (<code>run/cluster_channels.dovy</code>). Not yet: one <code>Channel&lt;T&gt;</code> type for local and remote ends, sending a channel inside a message, the <code>unchecked-remote-close</code> check, <code>closeWhen</code>, <code>ends</code>, credit given back when a sending node is lost, and <code>Acknowledged</code> delivery. <code>select</code> takes ends of channels across machines with local channels and <code>after</code>: an end selected on fetches its next item ahead into a local buffer of one, through which all its receives then go, so items keep their order.</p>
+</details>
+<h2 id="298-code-identity-and-rolling-upgrades">29.8 Code identity and rolling upgrades</h2>
+<p>Dovy ships no bytecode and has no interpreter (<a href="23-targets-and-execution.html#231-execution-model-no-virtual-machine">23.1</a>), so a node can only run code it already has. What travels is an identifier:</p>
+<p>Three things are kept apart: what an entry point *is* (its identity), which *version* of its shape a build has (its schema), and whether two versions *can talk* (compatibility).</p>
+<ul>
+<li><strong>Identity.</strong> Every block that may run on another node, every method reachable through <code>Remote&lt;T&gt;</code> and every transferable type gets a stable identifier. For a named function, method or type, it is its package and its path. A lambda that may run remotely has no name of its own, so its identity would change whenever the code around it moves; such a lambda must be given one, with <code>@Remote("indexer.v1")</code> or by being a named function, before it can be used with <code>node.run</code>, <code>spawn(on =)</code> or a distributed pipeline. A lambda without one is accepted only in programs that never mix builds (<code>[cluster] mixedBuilds = false</code>, the default for <code>dovy run</code> and tests), where its identity is its position and the build's own hash.</li>
+<li><strong>Schema.</strong> Each field of a transferable type and each enum variant has a stable *field id*. By default it is derived from its name; <code>@Id(4)</code> fixes it, so that a field can be renamed without changing its id. The *fingerprint* of an entry point is a hash of its parameter and result schemas. Ids are never reused: <code>dovy cluster check</code> keeps the retired ids of each type in <code>cluster-schema.lock</code>, which is committed with the code.</li>
+<li><strong>Compatibility is directional.</strong> On the wire, a value carries field ids. A receiver fills a field missing from the message with its declared default, and a field without a default makes the change incompatible. A receiver skips a field id it does not know, and keeps it in the value's <code>unknownFields</code> when the value is sent on unchanged, so a middle node on an older build does not lose data. A new enum variant is compatible only in the direction where the receiver knows it: the check reports, for each type and each direction, old to new and new to old, whether the two builds can exchange it. A receiver that gets an unknown variant anyway returns <code>Incompatible</code> for that call, never a wrong value.</li>
+<li><strong>The cluster manifest.</strong> The compiler writes identities, schemas and fingerprints into the binary. When two nodes connect, they exchange manifests, and each call is checked against the receiver's schema for that entry point in that direction. Two builds of the same source always agree, on every target and architecture.</li>
+<li><strong>Rolling upgrades are checked before deployment.</strong> <code>dovy cluster check old new</code> compares the manifests of two builds and reports every entry point and type the two would not agree on, with the reason and the direction. What it checks is the shapes: field ids, defaults, variants and signatures. It does not check that a method still means what it meant, which no compiler can know: a change of meaning behind an unchanged signature needs a new entry point, such as <code>reserveV2</code>. The report says which changes need a two-step rollout, and in which order.</li>
+<li><strong>Different programs.</strong> Two programs may form one cluster if they share a package that defines their remote interface. Only the entry points of that package are callable between them.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11).</strong> The manifest and its checks are in.</p>
+<ul>
+<li>The manifest is text: one line per remote method, remote task and type that crosses machines.</li>
+<li><code>dovy cluster manifest</code> prints it, and <code>dovy build --cluster-manifest</code> writes it beside the output.</li>
+<li><code>dovy cluster check old new</code> compares two builds, in both directions, and exits with 1 on any break: a method gone or changed, or a type one build can no longer read from the other.</li>
+<li>Each binary carries its manifest. Before a node first calls another, it compares the two and refuses a call whose types disagree, as <code>Incompatible</code>, before anything is sent.</li>
+</ul>
+<p>Not yet: the check for typed endpoints, <code>cluster-schema.lock</code>, <code>@Remote</code> names and <code>[cluster] mixedBuilds</code>.</p>
+</details>
+<h2 id="299-agreement-leases-leaders-and-replicated-state">29.9 Agreement: leases, leaders and replicated state</h2>
+<p>The tools above make each operation fail visibly; some programs also need nodes to agree. The <code>cluster.consensus</code> module provides it, built on Raft:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Binary)
+enum Command { Credit(account: AccountId, amount: Money) }
+
+let ledger = consensus.replicated&lt;Ledger, Command&gt;(cluster, "ledger", Ledger.empty(), replicas = 5) { state, cmd -&gt;
+    match cmd {
+        Credit(account, amount) -&gt; state.credit(account, amount)
+    }
+}
+ledger.apply(Credit(id, Money(50)))?            // linearizable: applied once, by every replica, in one order
+let balance = ledger.read { it.balance(id) }?   // reads the agreed state</code></pre></div>
+<div class="table"><table>
+<tr><th>Type</th><th>Use</th></tr>
+<tr><td><code>Replicated&lt;S, C&gt;</code></td><td>A state of type <code>S</code> changed only by commands <code>C</code>, replicated on several nodes and applied in one agreed order. The update function must be deterministic, which the compiler checks: it may not reach I/O, the clock, random numbers or remote calls</td></tr>
+<tr><td><code>consensus.lease(cluster, name, ttl)</code></td><td>Held by at most one node at a time while the majority is reachable, with a fencing token to pass to external systems: <code>acquire()</code> takes or renews it, <code>keep()</code> renews it in the background, <code>token()</code> is the token while this node holds it</td></tr>
+<tr><td><code>consensus.leadership(cluster, name)</code></td><td>Every node that declares it campaigns for a leadership lease: <code>leader()</code> is the current holder, <code>leads()</code> whether this node holds it now</td></tr>
+<tr><td><code>consensus.lock(cluster, name)</code></td><td>A distributed mutual-exclusion lease, with a fencing token: <code>lock()</code> waits for it, <code>unlock()</code> gives it up. It is not an object lock and gives no compile-time proof; it is for coordinating work, not memory</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p>The replicas of a replicated state are the members rendezvous hashing ranks first for its name when it is declared, so every node that declares it the same way agrees on them; a node that is not one of them reaches them. Leases read only monotonic clocks and compare no clock across nodes: a holder counts its lease from the moment it sent the request that granted or renewed it, for <code>ttl</code> shortened by the drift bound, and another node takes it only after it has seen the same holder at the same renewal round for <code>ttl</code> lengthened by twice that bound on its own clock, naming that round so the take fails if the holder renewed meanwhile.</p>
+<p><strong>At database scale.</strong> A store that replicates each range of its data separately runs thousands of groups per node. <code>cluster.consensus.Group</code> supports that:</p>
+<ul>
+<li><strong>Many groups per node.</strong> Groups on the same pair of nodes share one heartbeat and one connection, and idle groups stop ticking until they are written to.</li>
+<li><strong>The log where the program wants it.</strong> A group takes a <code>LogStore</code> (append, sync, truncate, read a range); the default stores it in files with the durability operations of <a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>, and a database stores it in its own engine.</li>
+<li><strong>Snapshots.</strong> The state machine provides <code>snapshot()</code> and <code>restore(stream)</code>; a new or lagging replica receives a streamed snapshot, then the log after it.</li>
+<li><strong>Membership changes</strong> by joint consensus, adding and removing replicas one change at a time while the group keeps serving.</li>
+<li><strong>Leader leases.</strong> A leader that holds a lease serves linearizable reads without a round of consensus, under a stated bound on clock drift; reads from followers take a staleness bound instead.</li>
+</ul>
+<p><strong>The clock model.</strong> Leases measure time on each node's monotonic clock, never on wall-clock time, so a clock step does not end or extend a lease. What they assume is a bound on *rate drift* between nodes: <code>cluster.config.maxDrift</code>, 500 parts per million by default. A lease holder treats its lease as ending early by that fraction, and a node that grants a lease treats it as ending late by the same fraction, so two holders never overlap while the bound holds. A node checks its rate against its peers on every heartbeat, and one whose drift exceeds half the bound stops holding leases and reports <code>clock-drift</code> until it is back in range. A process paused longer than its lease (a stop-the-world pause in a foreign runtime, a suspended virtual machine) finds the lease expired on its next check before it acts, which is why every lease use goes through the token and not a cached flag.</p>
+<p><strong>Effects and versions of a replicated state.</strong> The update function of <code>Replicated&lt;S, C&gt;</code> is deterministic and has no effects. A command whose acceptance must cause an effect, such as sending an email when a payment is recorded, returns that effect as data: the update function's result may be <code>(S, List&lt;Effect&gt;)</code>, and the effects are carried out by the current leader after the command commits, each with its log index as idempotency key, so a new leader that redoes them after a failover can be deduplicated. The state and the command types are versioned like any transferable type (29.8); a replica on a new build replays the old log with the old command schema, and an update function that changes how an existing command behaves must keep the old behaviour for log entries before a stated index, <code>@Since(logIndex)</code>, or the group refuses mixed builds.</p>
+<p><code>consensus.replicated</code> is the one-group form of the same machinery.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> The consensus core is in <code>cluster.consensus</code>.</p>
+<ul>
+<li><code>Raft</code> is one replica of one group, without I/O. The caller drives it with <code>tick</code>, <code>step</code>, <code>propose</code>, <code>readIndex</code>, <code>changeMembership</code> and <code>transferLeadership</code>.</li>
+<li>Logs: <code>FileLog</code> (checksummed, survives a torn tail) and <code>SharedLog</code>, one file for every group on a node.</li>
+<li><code>RaftHost</code> runs many groups on a node, batches their messages and keeps idle groups quiet.</li>
+<li><code>consensus.replicated&lt;S, C&gt;</code> replicates a state with linearizable <code>apply</code> and <code>read</code>. <code>lease</code>, <code>lock</code> and <code>leadership</code> are built on it.</li>
+<li>Large snapshots stream in chunks.</li>
+<li>Clock drift is measured. A node that drifts gives up its leases.</li>
+<li>Follower reads: linearizable, or at once within <code>maxStaleness</code>.</li>
+<li>Replicas move with the members: a lost node is replaced, and a group short of replicas grows as nodes join.</li>
+<li>Effects are data, carried out once by the leader after commit.</li>
+<li>Behaviour versions (<code>@Since</code>) switch only once every replica has the newer build.</li>
+</ul>
+<p>Not yet: the compiler's check that the update function is deterministic.</p>
+</details>
+<h2 id="2910-data-parallel-work-on-a-cluster">29.10 Data-parallel work on a cluster</h2>
+<p><code>collection.parallel()</code> spreads a pipeline over the cores of one machine (<a href="28-collections-and-streams.html#289-parallel-pipelines">28.9</a>); <code>distributed()</code> spreads it over the cluster with the same operators:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let revenue = cluster.dataset&lt;Sale&gt;("s3://sales/2026/*.parquet")
+    .distributed()
+    .filter { it.country == "FR" }
+    .groupBy { it.product }
+    .map { (product, sales) -&gt; (product, sales.sumOf { it.amount }) }
+    .collect()?                                  // Result&lt;Map&lt;ProductId, Money&gt;, JobError&gt;</code></pre></div>
+<ul>
+<li><strong>Partitions.</strong> The input is split into partitions, each processed as a fused, vectorized loop on one node, close to its data when the source reports locality. <code>groupBy</code>, <code>join</code> and <code>sortBy</code> exchange data between nodes over the transport, streamed and with backpressure.</li>
+<li><strong>Lambdas</strong> must be transferable (29.3). Nothing is serialized but their captured values.</li>
+<li><strong>Fault tolerance by recomputation.</strong> The runtime records how each partition was computed. When a node is lost, its partitions are recomputed on others from their inputs, which is correct only if the stages have no other effect. The compiler infers that from the call graph, as it infers parking (<a href="11-concurrency.html#what-the-compiler-proves-about-object-locks">11.6</a>): a pipeline whose stages are free of effects outside their result is recomputed on loss; one with an effect, such as writing to a database, runs each partition at most once, and losing a partition fails the job with <code>JobError.Lost</code> unless the stage is marked <code>@Idempotent</code>.</li>
+<li><strong>Determinism.</strong> <code>reduce</code> and <code>fold</code> need an associative function, as on one machine, and the result is deterministic for a given partitioning.</li>
+<li><code>parMap(on = placement)</code> covers the simple case of independent tasks without a pipeline.</li>
+</ul>
+<h3 id="tensors-and-training-on-many-machines">Tensors and training on many machines</h3>
+<p>Tensors are transferable, and the <code>tensor</code> and <code>ml</code> modules of <a href="14-numerics-and-ai.html">chapter 14</a> extend to a cluster:</p>
+<ul>
+<li>A <code>Mesh</code> names devices across nodes, such as 8 GPUs on each of 4 nodes. <code>tensor.shard(mesh, axis = 0)</code> splits a tensor over it, and operations on sharded tensors run where their shards are, with the communication inserted by the compiler from the sharding of their operands.</li>
+<li>Collectives (<code>allReduce</code>, <code>allGather</code>, <code>reduceScatter</code>, <code>broadcast</code>) go over the fastest path available: the vendor's collective library between GPUs (NCCL, RCCL), RDMA between hosts where it is present, the cluster transport otherwise.</li>
+<li>Data-parallel, tensor-parallel and pipeline-parallel training are strategies of the <code>ml</code> module over a <code>Mesh</code>, with checkpoints written so that a job restarts on a different number of nodes.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Distributed collections, distributed training and sharded tensors are in.</p>
+<p>Distributed collections (<code>on.distributed(items)</code>):</p>
+<ul>
+<li>Stages: <code>map</code>, <code>filter</code>, <code>flatMap</code>, <code>groupBy</code>, <code>sortBy</code>, <code>keyBy</code> with <code>join</code>, <code>leftJoin</code>, <code>fullJoin</code>, <code>reduce</code>, <code>collect</code> and <code>count</code>.</li>
+<li>The compiler makes each stage an entry point of the build. A chain of <code>map</code>, <code>filter</code> and <code>flatMap</code> runs as one pass.</li>
+<li>Data moves node to node at each exchange. Only results come back to the caller.</li>
+<li>Phases overlap, and partitions are cut into chunks so memory stays bounded.</li>
+<li>Sources: lists, text files and Parquet files on the nodes, objects in an S3-style store, and <code>on.dataset&lt;T&gt;("s3://...")</code> patterns.</li>
+<li>A partition whose node is lost runs again elsewhere when its stages may. Otherwise the job fails with <code>JobErrorKind.Lost</code>.</li>
+</ul>
+<p>Training across machines:</p>
+<ul>
+<li><code>ml.cluster.DataParallel</code> trains one model on every node's share of the batch. It survives a lost node, takes in new nodes, and saves and resumes on any number of nodes.</li>
+<li>The workers keep a replica of the run (parameters, buffers, optimizer state) and add their gradients up between themselves: a reduce-scatter, where each worker sums one span of every share's gradients in row order, then an all-gather, after which each worker steps its replica with an optimizer rebuilt from <code>optimizer.recipe()</code>. No gradient reaches the caller; <code>trainer.pull()</code> (and <code>save</code>) brings the caller's model up to date, and a node that joins fetches the replica from one that has it. An optimizer without a recipe, or <code>allReduce = false</code>, gathers the gradients on the caller instead.</li>
+<li>Buffers come back from the workers averaged by rows: BatchNorm's running mean is the one a model on the whole batch keeps, its running variance the mean of the shares'.</li>
+<li><code>ml.cluster.SyncBatchNorm2d</code> normalizes by the statistics of the whole batch: the workers of a step exchange their partial sums node to node in the forward and the backward pass, so a step matches one model with <code>BatchNorm2d</code> on the whole batch, running statistics included. Outside such a step it is <code>BatchNorm2d</code>. Because the shares meet, a node lost in any phase makes the whole step run again on the nodes left.</li>
+<li><code>trainer.stepLoaded(batch, rows)</code> has the workers load their own rows: each job names its rows (<code>job.rows</code>), and the block passes a named loading function to <code>runJob(model, job, loss, data = load)</code>, so no row crosses machines from the caller.</li>
+<li><code>trainer.onPhase</code> is called between the phases of a step (<code>"reduce"</code>, <code>"apply"</code>), where tests of a simulated cluster lose nodes.</li>
+<li><code>ml.cluster.TensorParallel</code> splits a model between shards, Megatron-style: <code>ColumnLinear</code> gives each shard some of a layer's outputs, <code>RowLinear</code> some of its inputs, and the shards sum the partial outputs forward and the partial input gradients backward, node to node. Both start from the weights <code>Linear</code> with the same seed has, so the model trains step by step as its twin with <code>Linear</code> layers; <code>trainer.state()</code> joins the shards.</li>
+<li><code>ml.cluster.PipelineParallel</code> keeps one stage of a model on each node and sends each batch through in micro-batches, GPipe-style: activations go to the next stage's node, gradients back, and each stage steps with its gradients summed over the micro-batches, as the whole model would.</li>
+<li><code>ShardedAttention</code> splits multi-head attention by heads (query, key and value projections by rows, the output projection by columns, one sum forward and one backward) and starts from the weights of <code>MultiHeadAttention</code> with the same seed.</li>
+<li>Pipelines run the 1F1B schedule by default (<code>Schedule.OneFOneB</code>): once the pipeline is full each stage alternates a forward and a backward pass, so stage <code>i</code> of <code>n</code> keeps at most <code>n - i</code> copies of itself at once; <code>Schedule.GPipe</code> runs every micro-batch forward, then every one backward.</li>
+<li><code>replicas</code> puts data parallelism on top of either: that many groups of shards, or pipelines, each take a run of the batch's rows, and each part adds its gradients up with the same part of the other groups before stepping. <code>PipelineParallel(shards = n)</code> splits every stage between <code>n</code> shards as well, so data, pipeline and tensor parallelism run at once.</li>
+<li><code>PipelineParallel(chunks = v)</code> makes the <code>stages</code> stages virtual: each node keeps <code>v</code> model chunks (node <code>d</code> of <code>stages / v</code> holds stages <code>d</code>, <code>d + stages / v</code>, and so on) and runs them in the interleaved 1F1B order of Megatron-LM, so the pipeline fills and drains in passes of one chunk and stands idle <code>v</code> times less; it needs a number of micro-batches that is a multiple of the nodes per pipeline. <code>trainer.timeline()</code> gives the ticks a step takes and those each node is busy, each pass of a stage over a micro-batch taking one.</li>
+<li>Sequence parallelism: between a <code>RowLinear</code> and the next <code>ColumnLinear</code>, each shard computes the normalizations and activations on its rows only. <code>SequenceSplit</code> cuts the input into rows (of the batch, or of its positions), <code>ColumnLinear</code>, <code>RowLinear</code> and <code>ShardedAttention</code> made with <code>sequence = true</code> gather the rows before their products and scatter their sums after them (an all-gather and a reduce-scatter where an all-reduce was), <code>SequenceShared(layer)</code> adds up the gradients of a layer every shard keeps whole, such as <code>LayerNorm</code>, and <code>SequenceGather</code> joins the rows again.</li>
+<li><code>DataParallel(zero = 1, 2 or 3)</code> shards the run's state across the workers, as ZeRO and FSDP do: the vector of every parameter then every buffer is cut into one piece per worker (the spans of the reduce-scatter), and each worker keeps the optimizer state of its piece only, steps it with its summed span and copies the new piece to the next worker, so one lost node loses no state. Stage 2 also frees each worker's gradients once the reduce-scatter has read them; stage 3 keeps only the pieces between steps, a worker fetching every piece at the start of its share and dropping the whole model once its gradients are computed. SGD and Adam are elementwise, so a sharded run takes the steps of an unsharded one to the bit; <code>trainer.kept()</code> gives the elements each node keeps.</li>
+<li><code>save(path)</code> writes every part's parameters, optimizer state and split axes and the step count; <code>resume(path)</code> takes them back with the same number of parts, on any number of nodes and replicas, and the run goes on with the steps it would have taken.</li>
+<li>Both keep each part's parameters and optimizer state on its node, step it there with an optimizer built from a recipe (<code>ml.cluster.sgd</code>, <code>adam</code>), and copy the new state to a backup node. A node lost during a step marks the attempt failed on every node, which wakes the parts waiting on it; the step runs again with the lost node's parts on their copies' nodes.</li>
+</ul>
+<p>Sharded tensors (<code>on.mesh(nodes, perNode)</code>):</p>
+<ul>
+<li><code>mesh.shard(t, axis)</code> splits a tensor across devices. Element-wise operations, <code>matmul</code>, <code>sum</code> and <code>gather</code> run where the shards are.</li>
+<li>Element types: <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> and <code>Int</code>.</li>
+<li><code>mesh.plan()</code> records a graph of operations and picks the shardings that move the fewest elements. <code>@AutoShard</code> does it for a whole function written as plain tensor code.</li>
+<li>Tensor-parallel layers need one collective. <code>PerDevice</code> tensors offer <code>reduceScatter</code>, <code>allGather</code>, <code>allReduce</code> and <code>broadcast</code>.</li>
+<li>Pipelines: <code>mesh.pipeline</code> and <code>mesh.layered</code> keep one layer per device and train with micro-batches, Adam or SGD, checkpoints, and replicas for data parallelism.</li>
+<li>Layers can be dense, convolutions or attention. Losses: mean squared, cross-entropy, mean absolute, Huber and binary cross-entropy.</li>
+<li>Compiled derivatives go through every operation (<a href="27-performance.html#278-automatic-differentiation">27.8</a>).</li>
+</ul>
+<p>Not yet:</p>
+<ul>
+<li>GPU devices, vendor collective libraries and RDMA.</li>
+<li>Automatic sharding for tensor code outside a plan or an <code>@AutoShard</code> function.</li>
+</ul>
+</details>
+<h2 id="2911-observability-debugging-and-testing">29.11 Observability, debugging and testing</h2>
+<ul>
+<li><strong>Tracing.</strong> Every remote call, task and channel hop carries the trace context, so a request is one trace across every node it touched (<a href="24-conveniences.html#248-observability">24.8</a>).</li>
+<li><strong>Stack traces cross machines.</strong> A failure in a remote task shows its own stack followed by the logical stack of the caller on the other node, as the logical stack of <a href="20-debugging.html#203-fibers-in-the-debugger">20.3</a> does across fibers.</li>
+<li><strong>The debugger attaches to several nodes</strong> at once and shows one task tree for the cluster, with each remote task under the scope that started it. <code>dovy cluster status</code> shows the members, their load, the published objects and the remote tasks of a running cluster.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>The flight recorder</strong> of each node records the cluster's messages with the fiber events, so a recording from several nodes replays as one timeline.</li>
+<li><strong>Deterministic simulation.</strong> In tests, <code>test.cluster(nodes = 5)</code> runs a whole cluster inside the test process, with a simulated network, the virtual clock of <a href="19-testing.html#199-concurrency-in-tests">19.9</a> and one seeded random source. Faults are injected by policy: lost and reordered messages, slow links, partitions, nodes that crash and restart, and storage faults on each node's simulated disk (<a href="19-testing.html#199-concurrency-in-tests">19.9</a>). A failure prints its seed, and the same seed replays the same run exactly:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "a reservation survives the loss of the home node" {
+    let net = test.cluster(nodes = 5, faults = Faults.random(seed = 42))
+    net.run { deployInventory() }
+    net.partition(net.nodes[0])
+    net.crash(net.nodes[1])
+    assert net.run { totalReserved() } == Ok(expectedTotal)
+}</code></pre></div>
+<ul>
+<li><strong>What the simulation covers, and what it does not.</strong> Inside <code>test.cluster</code>, every node is a set of fibers on one deterministic scheduler, and everything the runtime does for them is simulated: the network, the clocks (each node's monotonic clock drifts within <code>maxDrift</code> by the seeded source, so lease bugs show up), timers, <code>test.fs</code> disks and the cluster runtime itself. The run is exactly reproducible as long as the code under test reaches the outside world only through these. A call that leaves the simulation (a real socket, a real file, a foreign library with its own threads, the wall clock through a foreign call) is a compile error inside a <code>test.cluster</code> block unless it goes through a declared stub (<code>net.stub(sql.connect) { ... }</code>), and one reached only at run time, through reflection or a plugin, fails the test with <code>left-simulation</code> and the call's stack, never a silently unrepeatable run. Real threads inside foreign code and real hardware timing are outside the model; <code>test.cluster(real = true)</code> runs the same test over real processes and loopback sockets, with fault injection but without replay.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11).</strong> The simulated cluster is in.</p>
+<ul>
+<li><code>cluster.simulate(nodes, faults)</code> runs every node in one process over a network that loses, delays and reorders messages.</li>
+<li><code>isolate</code>, <code>partition</code>, <code>heal</code>, <code>crash</code> and <code>restart</code> inject failures.</li>
+<li>Each node has a simulated disk: a crash drops unsynced data, and faults include read and write errors, a full disk and torn writes.</li>
+<li>Inside <code>deterministic(seed) { ... }</code>, a run replays exactly, and seconds of cluster time pass in milliseconds.</li>
+<li>Each node's clock drifts by its own rate, so leases and probes are tested under drift.</li>
+</ul>
+<p>Not yet: <code>test.cluster</code> as the name of the whole, and the compile-time check on calls that leave the simulation.</p>
+</details>
+<h2 id="2912-webassembly-and-other-targets">29.12 WebAssembly and other targets</h2>
+<ul>
+<li>Every native tier-1 target can be a full node. Nodes of different architectures and operating systems mix freely, since the wire format is canonical.</li>
+<li><code>wasm32-wasi</code> builds can be full nodes where the host gives them sockets.</li>
+<li><code>wasm32-web</code> builds join as <strong>client nodes</strong> over WebTransport or WebSocket through a gateway node: they can call <code>Remote</code> objects and use channels, but no task is placed on them, since a browser tab can leave at any time.</li>
+<li>The <code>freestanding</code> profile (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>) has no cluster runtime.</li>
+</ul>
+<h2 id="2913-performance-requirements">29.13 Performance requirements</h2>
+<p>Targets, not measurements. They join the benchmark gates of <a href="27-performance.html">chapter 27</a> when the cluster runtime lands:</p>
+<div class="table"><table>
+<tr><th>Measure</th><th>Target</th></tr>
+<tr><td>A remote call with small arguments, nodes in one data centre</td><td>At most 20 µs above the network round trip, at the 99th percentile</td></tr>
+<tr><td>Remote calls between nodes on one host</td><td>Under 5 µs, through shared memory</td></tr>
+<tr><td>Encoding of fixed-size values and numeric buffers</td><td>No copy beyond the transport's own</td></tr>
+<tr><td>Channel throughput between two nodes, small items</td><td>At least 80% of the link's bandwidth, with batching</td></tr>
+<tr><td>A node declared lost</td><td>Within 2 s by default, configurable</td></tr>
+<tr><td>A distributed pipeline against the leading cluster frameworks</td><td>At least 2x faster on the same hardware, and lower memory per node</td></tr>
+</table></div>
+<h2 id="2914-what-is-deliberately-not-done">29.14 What is deliberately not done</h2>
+<ul>
+<li><strong>No transparent remote objects without <code>Result</code>.</strong> Making a remote call look exactly like a local one hides the commonest failure of a distributed system; Dovy keeps the syntax and changes the type.</li>
+<li><strong>No code shipping.</strong> Sending closures as code would need a virtual machine or a run-time compiler; identifiers of compiled entry points give the same reach with the security and speed of ahead-of-time code.</li>
+<li><strong>No distributed garbage collection.</strong> Remote references do not keep objects alive, so nothing has to agree about reachability across machines.</li>
+<li><strong>No distributed object locks.</strong> Agreement goes through leases and replicated state (29.9), which are explicit and fenced.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="28-collections-and-streams.html"><small>Previous</small>28. Collections and streams</a><a class="next" href="30-user-interfaces.html"><small>Next</small>30. User interfaces: Dovy-UI</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#291-principles">29.1 Principles</a></li>
+<li><a href="#292-nodes-and-the-cluster">29.2 Nodes and the cluster</a></li>
+<li><a href="#293-what-may-cross-machines">29.3 What may cross machines</a></li>
+<li><a href="#294-remote-tasks">29.4 Remote tasks</a></li>
+<li><a href="#295-remote-objects">29.5 Remote objects</a></li>
+<li><a href="#296-failure">29.6 Failure</a></li>
+<li><a href="#297-channels-across-machines">29.7 Channels across machines</a></li>
+<li><a href="#298-code-identity-and-rolling-upgrades">29.8 Code identity and rolling upgrades</a></li>
+<li><a href="#299-agreement-leases-leaders-and-replicated-state">29.9 Agreement: leases, leaders and replicated state</a></li>
+<li><a href="#2910-data-parallel-work-on-a-cluster">29.10 Data-parallel work on a cluster</a></li>
+<li><a href="#2911-observability-debugging-and-testing">29.11 Observability, debugging and testing</a></li>
+<li><a href="#2912-webassembly-and-other-targets">29.12 WebAssembly and other targets</a></li>
+<li><a href="#2913-performance-requirements">29.13 Performance requirements</a></li>
+<li><a href="#2914-what-is-deliberately-not-done">29.14 What is deliberately not done</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

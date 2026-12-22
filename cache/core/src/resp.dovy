@@ -68,6 +68,16 @@ pub fun isError(r: Reply): Bool = match r {
     else -> false
 }
 
+// Whether `r` is an error given before the command ran (unknown command,
+// arity, authentication, permissions, routing in a cluster, memory,
+// loading): MONITOR does not show those, as Redis feeds its monitors only
+// from commands it called. Errors a command itself answers (NOSCRIPT,
+// WRONGTYPE, a syntax error in its arguments) are shown.
+pub fun refusedBeforeRunning(r: Reply): Bool = match r {
+    Error(m) -> m.startsWith("ERR unknown command") or m.startsWith("ERR unknown subcommand") or m.startsWith("ERR wrong number of arguments") or m.startsWith("NOAUTH") or m.startsWith("NOPERM") or m.startsWith("WRONGPASS") or m.startsWith("MOVED") or m.startsWith("ASK ") or m.startsWith("CROSSSLOT") or m.startsWith("CLUSTERDOWN") or m.startsWith("TRYAGAIN") or m.startsWith("OOM") or m.startsWith("READONLY") or m.startsWith("LOADING") or m.startsWith("MISCONF") or m.startsWith("EXECABORT") or m.startsWith("BUSY") or m.startsWith("NOREPLICAS")
+    else -> false
+}
+
 // Writes `r` in RESP2 (`proto` 2) or RESP3 (`proto` 3).
 pub fun encode(out: ByteBuffer, r: Reply, proto: Int) {
     match r {
@@ -279,6 +289,32 @@ pub fun parseInt(b: Bytes): Int? {
     return v.checkedMul(-1)
 }
 
+// A request's count or length, read in place: digits only, at most 18 of
+// them (no sign, so no overflow), which is all a request may hold.
+fun lengthAt(b: Bytes, from: Int, until: Int): Int? {
+    let n = until - from
+    if n <= 0 or n > 18 {
+        return if n > 18 { parseInt(b.slice(from, until)) } else { null }
+    }
+    if b[from] == 0x2D {
+        return parseInt(b.slice(from, until))
+    }
+    if b[from] == 0x30 and n > 1 {
+        return null
+    }
+    var v = 0
+    var i = from
+    while i < until {
+        let c = Int(b[i])
+        if c < 0x30 or c > 0x39 {
+            return null
+        }
+        v = v * 10 + (c - 0x30)
+        i += 1
+    }
+    return v
+}
+
 // What reading a request from a buffer gave.
 pub enum Parsed {
     // A command and its arguments, and where the next request starts.
@@ -312,12 +348,15 @@ pub fun parseRequest(buf: Bytes, at: Int): Parsed {
     if first + 1 >= buf.count {
         return Parsed.Incomplete
     }
-    let count = parseInt(buf.slice(at + 1, first)) ?? return Parsed.Malformed("Protocol error: invalid multibulk length")
+    let count = lengthAt(buf, at + 1, first) ?? return Parsed.Malformed("Protocol error: invalid multibulk length")
     if count > MAX_ARGS {
         return Parsed.Malformed("Protocol error: invalid multibulk length")
     }
     var p = first + 2
     var args: List<Bytes> = []
+    if count > 0 and count < 64 {
+        args.reserve(count)
+    }
     for _ in 0..<count {
         if p >= buf.count {
             return Parsed.Incomplete
@@ -331,7 +370,7 @@ pub fun parseRequest(buf: Bytes, at: Int): Parsed {
             }
             return Parsed.Incomplete
         }
-        let size = parseInt(buf.slice(p + 1, end)) ?? return Parsed.Malformed("Protocol error: invalid bulk length")
+        let size = lengthAt(buf, p + 1, end) ?? return Parsed.Malformed("Protocol error: invalid bulk length")
         if size < 0 or size > MAX_BULK {
             return Parsed.Malformed("Protocol error: invalid bulk length")
         }

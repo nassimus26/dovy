@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The check a script passes before any of it runs (31.1, 31.5): every
+// name it uses exists, every call has the arguments its function takes,
+// and every package it imports is one the host allows. Locals were
+// resolved while reading; this checks the names left: the script's own
+// declarations, the host's API, the prelude and the allowed packages.
+
+internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
+    var out: List<Diagnostic> = []
+    let name = prog.name
+    var imported: Map<String, String> = [:]
+    for imp in prog.imports {
+        let parts = imp.name.split(".")
+        let short = parts[parts.count - 1]
+        imported[short] = imp.name
+        if cfg.apis.containsKey(imp.name) {
+            continue
+        }
+        if SCRIPT_PACKAGES.contains(imp.name) {
+            if not cfg.allow.packages.contains(imp.name) {
+                out.add(
+                    Diagnostic(
+                        name,
+                        imp.line,
+                        "the host does not allow the package `${imp.name}`${allowedHint(cfg)}",
+                    ),
+                )
+            } else if imp.name == "fs" and cfg.allow.files.isEmpty {
+                out.add(
+                    Diagnostic(
+                        name,
+                        imp.line,
+                        "the host grants no files, so `fs` is not available",
+                    ),
+                )
+            }
+            continue
+        }
+        let why = match imp.name {
+            "os" | "os.process" | "process"     -> ": processes and the environment are never available to scripts"
+            "http"                              -> ": the host grants no network (`Allow(connect = [...])` with a `fetcher`)"
+            "net" | "net.tls" | "grpc"          -> ": scripts reach the network only through `http`, when the host grants it"
+            else                                -> ""
+        }
+        out.add(Diagnostic(name, imp.line, "the package `${imp.name}` is not available to this script$why${if why == "" { allowedHint(cfg) } else { "" }}"))
+    }
+    for u in prog.uses {
+        let at = if u.file == "" { name } else { u.file }
+        if u.member != "" {
+            let full = imported[u.name] ?? u.name
+            let api = cfg.apis[full]
+            if api != null {
+                let f = api.functions[u.member]
+                if f == null {
+                    out.add(Diagnostic(at, u.line, "`${u.name}` has no function `${u.member}`${closest(api.functions.keys, u.member)}"))
+                } else if u.args == -1 {
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
+                } else if u.args != f.types.count {
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` takes ${plural(f.types.count, "argument")}, not ${u.args}"))
+                }
+                continue
+            }
+            let members = PACKAGE_MEMBERS[full]
+            if members != null {
+                let arity = members[u.member]
+                if arity == null {
+                    out.add(Diagnostic(at, u.line, "`${u.name}` has no member `${u.member}` in scripts${closest(members.keys, u.member)}"))
+                } else if arity == -1 and u.args != -1 {
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` is a constant, not a function"))
+                } else if arity >= 0 and u.args == -1 {
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
+                } else if arity >= 0 and u.args != arity {
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` takes ${plural(arity, "argument")}, not ${u.args}"))
+                }
+            }
+            continue
+        }
+        let f = prog.funcs[u.name]
+        if f != null {
+            if u.args >= 0 {
+                let total = f.slot
+                var required = 0
+                for i in 0..<total {
+                    if f.kids[1 + i].kind == E_NONE {
+                        required += 1
+                    }
+                }
+                if u.args > total or u.args < required {
+                    let expected = if required == total { "$total" } else { "$required to $total" }
+                    out.add(Diagnostic(at, u.line, "`${u.name}` takes $expected argument${if total == 1 and required == 1 { "" } else { "s" }}, not ${u.args}"))
+                }
+            }
+            continue
+        }
+        if prog.consts.containsKey(u.name) {
+            if u.args >= 0 {
+                out.add(Diagnostic(at, u.line, "`${u.name}` is a constant, not a function"))
+            }
+            continue
+        }
+        let t = prog.types[u.name] ?? cfg.types[u.name]
+        if t != null {
+            if u.args >= 0 and t.isEnum {
+                out.add(Diagnostic(at, u.line, "`${u.name}` is an enum: build a case with `${u.name}.Case`"))
+            } else if u.args >= 0 and u.args != t.fields.count {
+                out.add(Diagnostic(at, u.line, "`${u.name}` has ${t.fields.count} fields, not ${u.args}"))
+            }
+            continue
+        }
+        let arity = BUILTIN_ARITY[u.name]
+        if arity != null {
+            if u.args == -1 {
+                out.add(Diagnostic(at, u.line, "`${u.name}` is a function: call it, or wrap it in a lambda to pass it"))
+            } else if arity >= 0 and u.args != arity {
+                out.add(Diagnostic(at, u.line, "`${u.name}` takes ${plural(arity, "argument")}, not ${u.args}"))
+            }
+            continue
+        }
+        if cfg.apis.containsKey(u.name) or SCRIPT_PACKAGES.contains(u.name) {
+            out.add(Diagnostic(at, u.line, "`${u.name}` is a package: add `import ${u.name}` at the top of the script"))
+            continue
+        }
+        out.add(Diagnostic(at, u.line, "unknown name `${u.name}`${nameHint(prog, u.name)}"))
+    }
+    return out
+}
+
+fun allowedHint(cfg: HostConfig): String {
+    var names: List<String> = cfg.apis.keys
+    names.addAll(cfg.allow.packages)
+    if names.isEmpty {
+        return ""
+    }
+    return " (it allows ${names.map { "`$it`" }.join(", ")})"
+}
+
+// The closest of a package's members to a misspelt one.
+fun closest(names: List<String>, wrong: String): String {
+    var best = ""
+    var bestDist = 3
+    for c in names {
+        let d = wrong.editDistance(c)
+        if d < bestDist {
+            bestDist = d
+            best = c
+        }
+    }
+    return if best == "" { "" } else { ": did you mean `$best`?" }
+}
+
+// A guess at what was meant, by the closest declared name.
+fun nameHint(prog: Program, wrong: String): String {
+    var best = ""
+    var bestDist = 3
+    var candidates: List<String> = prog.funcs.keys
+    candidates.addAll(prog.consts.keys)
+    candidates.addAll(prog.types.keys)
+    candidates.addAll(BUILTIN_ARITY.keys)
+    for c in candidates {
+        let d = wrong.editDistance(c)
+        if d < bestDist {
+            bestDist = d
+            best = c
+        }
+    }
+    if best != "" {
+        return ": did you mean `$best`?"
+    }
+    return ""
+}

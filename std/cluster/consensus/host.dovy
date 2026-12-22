@@ -40,13 +40,20 @@ pub class RaftHost(pub node: Int, internal config: RaftConfig = RaftConfig()) {
     pub get groupCount: Int = groups.count
 
     // Opens the replica of `group` held by this node on `store`.
+    // Given to every group opened: see `Raft.durableLimit`.
+    pub var durableLimit = false
+
     pub fun open(group: Int, store: any LogStore): Raft {
         let raft = Raft.open(node, group, store, config)
+        raft.durableLimit = durableLimit
         groups[group] = raft
         return raft
     }
 
     pub fun group(id: Int): Raft? = groups.get(id)
+
+    // The groups this host runs.
+    pub fun ids(): List<Int> = groups.keys.sorted()
 
     // Each group's leader and term as this node knows them.
     pub fun leaders(): List<GroupLeader> {

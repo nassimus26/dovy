@@ -114,7 +114,14 @@ pub fn lower(
         // so a program carries none of its string tables unless it uses
         // them.
         let prelude = def.span.file == hir.prelude_file;
-        if def.generics.is_empty() && !hir.foreign.contains(&hir::FuncId(i as u32)) && !raw_ctor && !prelude {
+        // So are the standard library's packages: a program that imports
+        // `ml` for one layer does not compile the others, nor every
+        // kernel behind them. The program's own packages and its
+        // dependencies are lowered whole: something may find their
+        // functions by name (a script's host, a test runner).
+        let library = hir.file_packages.get(def.span.file).is_some_and(|p| p.starts_with("std."));
+        let lazy = library && hir.entry != Some(hir::FuncId(i as u32));
+        if def.generics.is_empty() && !hir.foreign.contains(&hir::FuncId(i as u32)) && !raw_ctor && !prelude && !lazy {
             l.func_id(hir::FuncId(i as u32), Vec::new());
         }
     }
@@ -1100,12 +1107,33 @@ impl<'a> Lower<'a> {
         self.tys.subst(raw, &subst)
     }
 
-    /// The type of a field of a variant of the enum type `ty`.
-    fn variant_field_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
+    /// The declared type of a field of a variant of the enum type `ty`.
+    fn variant_value_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
         let (id, _) = self.tys.adt_of(ty).unwrap();
         let raw = self.hir.adt(id).variants[variant].fields[index].ty;
         let subst = self.adt_subst(ty);
         self.tys.subst(raw, &subst)
+    }
+
+    /// The type a field of a variant of the enum type `ty` is stored as:
+    /// its declared type, or `__Indirect<T>` for a field whose type holds
+    /// the enum again (chapter 2.6).
+    fn variant_field_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
+        let t = self.variant_value_ty(ty, variant, index);
+        match self.boxed_ty(ty, variant, index, t) {
+            Some(b) => b,
+            None => t,
+        }
+    }
+
+    /// The box type of a boxed field, whose declared type is `t`.
+    fn boxed_ty(&mut self, ty: Ty, variant: usize, index: usize, t: Ty) -> Option<Ty> {
+        let (id, _) = self.tys.adt_of(ty)?;
+        if !self.hir.boxed_fields.contains(&(id, variant, index)) {
+            return None;
+        }
+        let indirect = self.hir.indirect.expect("the prelude declares `__Indirect`");
+        Some(self.tys.app(indirect, vec![t]))
     }
 
     /// An enum: a tag, then the fields of the variant it holds, each
@@ -1973,7 +2001,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn may_write(&mut self, e: ExprId) -> bool {
         let body = self.body;
         match &body.expr(e).kind {
-            ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Lambda { .. } => false,
+            // A size parameter `N` is a constant of the instance.
+            ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Lambda { .. } | ExprKind::SizeParam(_) => false,
             ExprKind::Field { base, .. } => self.may_write(*base),
             ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) | ExprKind::Upcast(a) => {
                 self.may_write(*a)
@@ -2170,6 +2199,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             {
                 v
             }
+            ExprKind::Call { .. } if let Some(v) = self.known_shuffle(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:
@@ -3360,6 +3390,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![site] });
     }
 
+    /// The place of field `index` of variant `variant` of the enum at `p`,
+    /// holding a value of the field's declared type: inside its box for a
+    /// boxed field (chapter 2.6).
+    pub(super) fn variant_place(&mut self, p: Place, ty: Ty, variant: usize, index: usize) -> Option<Place> {
+        let (off, mty) = self.l.variant_field(ty, variant, index)?;
+        let fp = p.field(off, mty);
+        let vty = self.l.variant_value_ty(ty, variant, index);
+        let Some(bty) = self.l.boxed_ty(ty, variant, index, vty) else { return Some(fp) };
+        let (voff, vm) = self.l.field(bty, 0)?;
+        let t = self.temp(MTy::Ptr);
+        self.assign(t, Rvalue::Use(Operand::Copy(fp)));
+        let Base::Local(tl) = t.base else { unreachable!() };
+        Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + voff, ty: vm })
+    }
+
     fn make_variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: Vec<(usize, Val)>) -> Val {
         let mty = MTy::Agg(self.l.layout(ty));
         let t = self.temp(mty);
@@ -3368,8 +3413,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.assign(t.field(0, tag), Rvalue::Use(k));
         for (i, v) in fields {
             if let Some((off, fty)) = self.l.variant_field(ty, variant, i) {
-                let vty = self.l.variant_field_ty(ty, variant, i);
-                let v = self.take(v, vty);
+                let vty = self.l.variant_value_ty(ty, variant, i);
+                let v = match self.l.boxed_ty(ty, variant, i, vty) {
+                    Some(bty) => {
+                        let indirect = self.l.hir.indirect.unwrap();
+                        let b = self.new_object(indirect, bty, vec![v]);
+                        self.take(b, bty)
+                    }
+                    None => self.take(v, vty),
+                };
                 self.store(t.field(off, fty), v);
             }
         }
@@ -3485,8 +3537,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(place.field(0, tag)), k, site));
                 self.guard_or(eq, fail);
                 for (i, sub) in fields {
-                    let fty = self.l.variant_field_ty(ty, variant, *i);
-                    let fp = self.l.variant_field(ty, variant, *i).map(|(off, mty)| place.field(off, mty));
+                    let fty = self.l.variant_value_ty(ty, variant, *i);
+                    let fp = self.variant_place(place, ty, variant, *i);
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
@@ -4046,7 +4098,91 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Val::Op(Operand::Copy(result))
     }
 
+    /// Whether `e` holds, when that is known as this instance is lowered:
+    /// a literal, a comparison of size parameters and numbers, the
+    /// prelude's `__sameType`, and those joined by `and`, `or` and `not`.
+    /// None of them does anything but give its value.
+    fn known_bool(&mut self, e: ExprId) -> Option<bool> {
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(hir::Lit::Bool(b)) => Some(*b),
+            ExprKind::Unary(hir::UnOp::Not, a) => {
+                let a = *a;
+                self.known_bool(a).map(|b| !b)
+            }
+            ExprKind::Logic(op, a, b) => {
+                let (op, a, b) = (*op, *a, *b);
+                let (x, y) = (self.known_bool(a), self.known_bool(b));
+                match (op, x, y) {
+                    (hir::Logic::And, Some(false), _) => Some(false),
+                    (hir::Logic::And, Some(true), y) => y,
+                    (hir::Logic::Or, Some(true), _) => Some(true),
+                    (hir::Logic::Or, Some(false), y) => y,
+                    _ => None,
+                }
+            }
+            ExprKind::Binary(op, a, b) => {
+                let (op, a, b) = (*op, *a, *b);
+                let (x, y) = (self.known_int(a)?, self.known_int(b)?);
+                match op {
+                    hir::BinOp::Eq => Some(x == y),
+                    hir::BinOp::Ne => Some(x != y),
+                    hir::BinOp::Lt => Some(x < y),
+                    hir::BinOp::Le => Some(x <= y),
+                    hir::BinOp::Gt => Some(x > y),
+                    hir::BinOp::Ge => Some(x >= y),
+                    _ => None,
+                }
+            }
+            ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.len() == 2 => {
+                let def = self.l.hir.func(*func);
+                if !matches!(def.kind, FuncKind::Free) || def.name != "__sameType" {
+                    return None;
+                }
+                let (a, b) = (targs[0], targs[1]);
+                let a = self.l.tys.subst(a, &self.subst);
+                let b = self.l.tys.subst(b, &self.subst);
+                Some(a == b)
+            }
+            // A constant, which the compiler worked out: its body is its
+            // value.
+            ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.is_empty() => {
+                let body = self.l.hir.func(*func).body.as_ref()?;
+                match &body.expr(body.root?).kind {
+                    ExprKind::Lit(hir::Lit::Bool(b)) => Some(*b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The number `e` is, when it is a literal or a size parameter.
+    fn known_int(&mut self, e: ExprId) -> Option<i128> {
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(hir::Lit::Int(n)) => Some(*n),
+            ExprKind::SizeParam(p) => match self.l.tys.subst(Ty::Param(*p), &self.subst) {
+                Ty::Size(n) => Some(i128::from(n)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn if_expr(&mut self, ty: Ty, cond: ExprId, then: ExprId, els: Option<ExprId>) -> Val {
+        // A condition known for this instance: only the branch taken is
+        // lowered, so that what the other one calls is not made an
+        // instance of (a kernel for each size of a vector register, of
+        // which a type uses one).
+        if let Some(known) = self.known_bool(cond) {
+            let result = self.l.mty(ty).map(|t| self.temp(t));
+            if known {
+                self.branch_into(result, ty, |f| f.expr(then));
+            } else if let Some(e) = els {
+                self.branch_into(result, ty, |f| f.expr(e));
+            }
+            let v = self.result_of(result);
+            return self.own(v, ty);
+        }
         let c = self.expr(cond);
         let c = self.op(c, MTy::I8);
         let result = self.l.mty(ty).map(|t| self.temp(t));

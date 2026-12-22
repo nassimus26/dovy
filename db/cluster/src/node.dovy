@@ -516,6 +516,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
         on.handle("dovydb.joinpart") { r -> node.serveJoinPart(r) }
         on.handle("dovydb.stats") { r -> node.serveStats(r) }
+        on.handle("dovydb.livepull") { r -> node.serveLivePull(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter, keepRecords) }
         node.applier.every(compactEvery) { node.compactLogs(keepEntries, keepBytes) }
         node.applier.every(pruneEvery) { node.pruneRecords(keepRecords) }
@@ -535,6 +536,12 @@ pub shared class ClusterDatabase(
     fun beginTxn(isolation: Isolation): any StoreTxn = begin()
 
     override fun placeKeys(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> = replicate(start, end, factor)
+
+    // A live query over the cluster (live.dovy).
+    override fun liveRows(table: Table, select: List<Int>?, ranges: List<Range>, capacity: Int): Result<any LiveRows, DbError> {
+        let q = self.openLive(table, select, ranges, capacity)?
+        return Ok(q)
+    }
 
     // Start a transaction, run from this node over every range.
     pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.boot}-${ids.take()}")

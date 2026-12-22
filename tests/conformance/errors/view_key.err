@@ -1,0 +1,15 @@
+error: `Tally` is called by each turn of a loop without a key (30.11)
+  --> view_key.dovy:36:9
+   |
+36 |         Tally(n)
+   |         ^^^^^^^^
+   |
+help: give it one that tells the items apart, `key = item.id`, or put it in `key(item.id) { }`
+error: `Tally` is called by each turn of a loop without a key (30.11)
+  --> view_key.dovy:41:13
+   |
+41 |             Tally("x")
+   |             ^^^^^^^^^^
+   |
+help: give it one that tells the items apart, `key = item.id`, or put it in `key(item.id) { }`
+error: could not compile `view_key`: 2 errors

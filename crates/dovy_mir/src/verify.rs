@@ -390,6 +390,20 @@ impl Contract<'_> {
                         let t = self.op_ty(bi, at, o);
                         self.expect(bi, at, "the value", t, dst.ty);
                     }
+                    Rvalue::Bin(op, num, a, b, _) if dst.ty.is_vec() && op.is_comparison() => {
+                        // A lane of 0 or 1 for each lane compared.
+                        let (ta, tb) = (self.op_ty(bi, at, a), self.op_ty(bi, at, b));
+                        let MTy::Vec(_, n) = dst.ty else { unreachable!("a vector") };
+                        match crate::Lane::of(num.mty()) {
+                            Some(lane) if !matches!(num, Num::Half { .. }) => {
+                                let want = MTy::Vec(lane, n);
+                                self.expect(bi, at, "the left operand", ta, want);
+                                self.expect(bi, at, "the right operand", tb, want);
+                            }
+                            _ => self.err(bi, at, format!("{op:?} on a vector of {num:?}")),
+                        }
+                        self.expect(bi, at, "the result", dst.ty, MTy::Vec(crate::Lane::I8, n));
+                    }
                     Rvalue::Bin(op, num, a, b, _) if dst.ty.is_vec() => {
                         // Lane by lane: only operations that cannot fail.
                         let (ta, tb) = (self.op_ty(bi, at, a), self.op_ty(bi, at, b));
@@ -434,6 +448,22 @@ impl Contract<'_> {
                         if !matches!(num, Num::Float { .. }) {
                             self.err(bi, at, format!("fma on {num:?}"));
                         }
+                    }
+                    Rvalue::Select(num, c, a, b) => {
+                        let (want, cond) = match dst.ty {
+                            MTy::Vec(lane, n) => {
+                                self.expect(bi, at, "a lane", lane.mty(), num.mty());
+                                (dst.ty, MTy::Vec(crate::Lane::I8, n))
+                            }
+                            _ => (num.mty(), MTy::I8),
+                        };
+                        for (what, o, want) in
+                            [("the condition", c, cond), ("the first choice", a, want), ("the second choice", b, want)]
+                        {
+                            let t = self.op_ty(bi, at, o);
+                            self.expect(bi, at, what, t, want);
+                        }
+                        self.expect(bi, at, "the result", dst.ty, want);
                     }
                     Rvalue::Splat(o) => {
                         let t = self.op_ty(bi, at, o);
@@ -786,7 +816,7 @@ const STATE_LIMIT: usize = 200_000;
 /// explored (memory cells, symbols and facts of each), before the proof
 /// gives up: a function with large states stops long before
 /// `STATE_LIMIT`, instead of holding gigabytes of them.
-const WEIGHT_LIMIT: usize = 1_000_000;
+const WEIGHT_LIMIT: usize = 3_000_000;
 /// A count the frame owns beyond this grows with each iteration of a loop.
 const COUNT_LIMIT: i32 = 32;
 /// The frame owning more distinct references than this makes them in a loop.
@@ -1013,7 +1043,52 @@ impl<'a> Prover<'a> {
             self.info(st, s).counted = true;
         }
         self.write_view(st, r, off, ty, Av::Sym(s));
+        if origin == Origin::Param
+            && let Region::Local(l) = r
+        {
+            self.guard_param(st, s, l, off, born);
+        }
         Av::Sym(s)
+    }
+
+    /// The conditions for a word of an enum parameter to be a reference:
+    /// the tags of the variants that hold one there. In the other variants
+    /// the same bytes are plain data (an `Int` field), which a function may
+    /// store anywhere without retaining it.
+    fn guard_param(&self, st: &mut State, s: Sym, l: u32, off: u32, born: (u32, u32)) {
+        let MTy::Agg(layout) = self.func.locals[l as usize] else { return };
+        let slots: Vec<&RefSlot> = self.layout_refs(layout).iter().filter(|r| r.offset == off).collect();
+        if slots.is_empty() || slots.iter().any(|r| r.guards.is_empty()) {
+            return;
+        }
+        let mut guard: Option<Vec<(Av, Cond)>> = None;
+        let mut alts: Vec<Vec<(Av, Cond)>> = Vec::new();
+        for slot in slots {
+            let g: Vec<(Av, Cond)> = slot
+                .guards
+                .iter()
+                .map(|g| (self.read(st, Region::Local(l), g.offset, g.ty, born), g.test.into()))
+                .collect();
+            guard = Some(match guard {
+                None => g,
+                Some(prev) => match either(&prev, &g) {
+                    Some(merged) => merged,
+                    None => {
+                        if !alts.contains(&g) {
+                            alts.push(g);
+                        }
+                        prev
+                    }
+                },
+            });
+        }
+        let guard = guard.unwrap_or_default();
+        if guard.is_empty() {
+            return;
+        }
+        let i = self.info(st, s);
+        i.guard = guard;
+        i.alts = alts;
     }
 
     fn resolve(&self, st: &mut State, p: &Place, pos: &Pos, born: (u32, u32)) -> Res<(Region, u32)> {
@@ -1952,7 +2027,7 @@ impl<'a> Prover<'a> {
                 self.operand(st, a, pos, born)?;
                 plain(self, st)
             }
-            Rvalue::Fma(_, a, b, c) => {
+            Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                 self.operand(st, a, pos, born)?;
                 self.operand(st, b, pos, born)?;
                 self.operand(st, c, pos, born)?;
@@ -2181,7 +2256,7 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                     mentions(a);
                     mentions(c);
                 }
-                Stmt::Assign(_, Rvalue::Fma(_, a, b, c)) => {
+                Stmt::Assign(_, Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c)) => {
                     mentions(a);
                     mentions(b);
                     mentions(c);
@@ -2234,7 +2309,7 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                                 op(a, &mut last);
                                 op(c, &mut last);
                             }
-                            Rvalue::Fma(_, a, b, c) => {
+                            Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                                 op(a, &mut last);
                                 op(b, &mut last);
                                 op(c, &mut last);
@@ -2353,7 +2428,7 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                             use_op(a, &mut uses, &kills);
                             use_op(c, &mut uses, &kills);
                         }
-                        Rvalue::Fma(_, a, b, c) => {
+                        Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                             use_op(a, &mut uses, &kills);
                             use_op(b, &mut uses, &kills);
                             use_op(c, &mut uses, &kills);

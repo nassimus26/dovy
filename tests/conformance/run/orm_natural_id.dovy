@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Natural keys (chapter 24.6): `@NaturalId` marks a unique business key
+// besides the generated one, and the repository reads a row by it.
+
+import sql
+import sql.{Crud, Migration}
+
+@Table("countries")
+value Country(@Id(generated = true) id: Int, @NaturalId code: String, name: String)
+
+@Repository
+trait CountryRepo : Crud<Country, Int> {}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table countries (id integer primary key, code text unique, name text)")])?
+    let countries: any CountryRepo = CountryRepoImpl(db)
+    countries.insert(Country(0, "FR", "France"))?
+    countries.insert(Country(0, "JP", "Japan"))?
+    let jp = countries.getByNaturalId("JP")?
+    print(jp.name)
+    print(countries.findByNaturalId("DE")? == null)
+    let missing = countries.getByNaturalId("DE")
+    print(missing.ok() == null)
+    return Ok(())
+}

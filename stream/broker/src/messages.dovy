@@ -9968,3 +9968,163 @@ internal fun writeDescribeLogDirsResponseDescribeLogDirsPartition(w: Writer, v: 
         w.uvarint(0)
     }
 }
+
+// SaslHandshakeRequest: versions 0-1, flexible none.
+
+internal value SaslHandshakeRequest(
+    mechanism: String = "",
+)
+
+internal fun readSaslHandshakeRequest(r: Reader, v: Int): SaslHandshakeRequest {
+    let flex = false
+    var m = SaslHandshakeRequest()
+    m.mechanism = r.flexString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeSaslHandshakeRequest(w: Writer, v: Int, m: SaslHandshakeRequest) {
+    let flex = false
+    w.flexString(m.mechanism, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// SaslHandshakeResponse: versions 0-1, flexible none.
+
+internal value SaslHandshakeResponse(
+    errorCode: Int = 0,
+    mechanisms: List<String> = [],
+)
+
+internal fun readSaslHandshakeResponse(r: Reader, v: Int): SaslHandshakeResponse {
+    let flex = false
+    var m = SaslHandshakeResponse()
+    m.errorCode = r.int16()
+    let nMechanisms = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsMechanisms = List<String>()
+    for i in 0..<(if nMechanisms > r.left { 0 } else { nMechanisms }) {
+        itemsMechanisms.add(r.flexString(flex))
+    }
+    m.mechanisms = itemsMechanisms
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeSaslHandshakeResponse(w: Writer, v: Int, m: SaslHandshakeResponse) {
+    let flex = false
+    w.int16(m.errorCode)
+    w.flexCount(m.mechanisms.count, flex)
+    for item in m.mechanisms {
+        w.flexString(item, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// SaslAuthenticateRequest: versions 0-2, flexible 2+.
+
+internal value SaslAuthenticateRequest(
+    authBytes: Bytes = Bytes.empty(),
+)
+
+internal fun readSaslAuthenticateRequest(r: Reader, v: Int): SaslAuthenticateRequest {
+    let flex = v >= 2
+    var m = SaslAuthenticateRequest()
+    m.authBytes = r.flexBytes(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeSaslAuthenticateRequest(w: Writer, v: Int, m: SaslAuthenticateRequest) {
+    let flex = v >= 2
+    w.flexBytes(m.authBytes, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// SaslAuthenticateResponse: versions 0-2, flexible 2+.
+
+internal value SaslAuthenticateResponse(
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    authBytes: Bytes = Bytes.empty(),
+    sessionLifetimeMs: Int = 0,
+)
+
+internal fun readSaslAuthenticateResponse(r: Reader, v: Int): SaslAuthenticateResponse {
+    let flex = v >= 2
+    var m = SaslAuthenticateResponse()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    m.authBytes = r.flexBytes(flex)
+    if v >= 1 {
+        m.sessionLifetimeMs = r.int64()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeSaslAuthenticateResponse(w: Writer, v: Int, m: SaslAuthenticateResponse) {
+    let flex = v >= 2
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.flexBytes(m.authBytes, flex)
+    if v >= 1 {
+        w.int64(m.sessionLifetimeMs)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}

@@ -1,0 +1,9 @@
+true
+refused: Fenced the lease jobs has a newer holder (token 2); work under token 1 is refused [55F01]
+false
+true
+true
+true
+stale transaction refused: true
+rows: 4
+events: true true fenced=1

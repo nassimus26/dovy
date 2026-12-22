@@ -15,7 +15,12 @@
 <meta property="og:description" content="What there is to set, watch and plan for when Dovy-Stream runs. Each section says what works today and what is planned.">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/operations.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -97,12 +102,13 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
 <h1>Operations</h1>
 <p class="hero-lead">What there is to set, watch and plan for when Dovy-Stream runs. Each section says what works today and what is planned.</p>
 </header>
@@ -120,16 +126,73 @@
 <tr><td><code>--node-id N</code>, <code>--cluster HOST:PORT</code>, <code>--seeds HOST:PORT,...</code>, <code>--nodes K</code></td><td>A cluster node: its id, where it talks to the others, the nodes to join through, how many nodes the cluster starts with</td></tr>
 <tr><td><code>--join</code></td><td>Join a running cluster as a new node, taking replicas from the busiest nodes</td></tr>
 <tr><td><code>--reassign-after SECS</code></td><td>30</td><td>How long a node may be lost before its replicas move</td></tr>
+<tr><td><code>--tls-cert FILE</code>, <code>--tls-key FILE</code></td><td>Serve clients over TLS 1.3 with this PEM certificate chain (leaf first) and PKCS#8 PEM key (EC P-256 or P-384, RSA, Ed25519): Kafka's <code>SSL</code> listener, or <code>SASL_SSL</code> with <code>--sasl</code></td></tr>
+<tr><td><code>--sasl</code></td><td>Clients authenticate with SASL before any other request: Kafka's <code>SASL_PLAINTEXT</code>, or <code>SASL_SSL</code> with TLS</td></tr>
+<tr><td><code>--sasl-mechanisms LIST</code></td><td><code>SCRAM-SHA-256,SCRAM-SHA-512,PLAIN</code></td><td>The mechanisms offered</td></tr>
+<tr><td><code>--super-users LIST</code></td><td>Principals allowed everything whatever the ACLs, as Kafka's <code>super.users</code>: <code>User:admin,User:ops</code></td></tr>
+<tr><td><code>--acl-default allow\|deny</code></td><td><code>allow</code>, <code>deny</code> with <code>--sasl</code></td><td>What a resource no ACL names is: open to everyone or closed, as Kafka's <code>allow.everyone.if.no.acl.found</code></td></tr>
+<tr><td><code>--scram-user NAME:FILE</code></td><td>Give <code>NAME</code> SCRAM-SHA-256 and SCRAM-SHA-512 credentials for the password in <code>FILE</code> if it has none yet (repeatable): the first administrator, as <code>kafka-storage.sh format --add-scram</code> makes it</td></tr>
+<tr><td><code>--metrics HOST:PORT</code></td><td>Serve <a href="#monitoring-works-today">metrics</a> at <code>http://HOST:PORT/metrics</code></td></tr>
+<tr><td><code>--drain-timeout SECS</code></td><td>30</td><td>On <code>SIGTERM</code> or Ctrl-C, how long the node hands its leadership to the others before it stops (<a href="#rolling-upgrades-works-today">Rolling upgrades</a>)</td></tr>
 </table></div>
 <p>Topic settings are Kafka's and are changed with Kafka's tools (<code>kafka-configs.sh</code>, <code>kafka-topics.sh --alter</code>) or the <code>kafka</code> package's <code>Admin</code>: <code>AlterConfigs</code> and <code>IncrementalAlterConfigs</code> (set, delete, append, subtract) check names and values as Kafka does, and in a cluster go through the metadata group. Dynamic broker settings and group settings are kept in memory on the node that took them. *Planned:* a configuration file and the environment, through Dovy's configuration support, in that order of precedence below the command line; zones for placement.</p>
-<h2 id="security">Security</h2>
-<p><strong>ACLs (works today).</strong> <code>CreateAcls</code>, <code>DescribeAcls</code> and <code>DeleteAcls</code> keep ACLs on topics, groups, the cluster and transactional ids, literal or prefixed, as Kafka's <code>kafka-acls.sh</code> manages them, stored in Dovy-DB and replicated through the metadata group. They are enforced as Kafka's StandardAuthorizer does with <code>allow.everyone.if.no.acl.found=true</code>: a resource no ACL names is open; once ACLs name it, a request needs an ALLOW that matches and no DENY that matches, and READ, WRITE, DELETE and ALTER imply DESCRIBE. Produce, fetch, metadata, list-offsets and topic creation and deletion are checked; <code>Metadata</code>, <code>DescribeCluster</code> and <code>DescribeGroups</code> report the operations the caller is allowed. As clients connect without authentication, every request comes from <code>User:ANONYMOUS</code> at its address.</p>
-<p><strong>SCRAM credentials (works today).</strong> <code>DescribeUserScramCredentials</code> and <code>AlterUserScramCredentials</code> keep SCRAM-SHA-256 and SCRAM-SHA-512 credentials per user (4,096 to 16,384 iterations, as Kafka requires), stored and replicated like the ACLs, as <code>kafka-configs.sh --alter --add-config 'SCRAM-SHA-256=[...]'</code> sets them.</p>
-<p>*Planned:* TLS on every listener, SASL authentication with those SCRAM credentials and with OAUTHBEARER, so that ACLs name real principals.</p>
-<h2 id="monitoring-planned">Monitoring (planned)</h2>
-<p>Metrics in OpenMetrics format and traces in OpenTelemetry, through Dovy's <code>metrics</code> and <code>otel</code> packages: produce and fetch rates and latencies, bytes in and out per topic, consumer group lag, Raft leadership changes and replication lag per partition, segments tiered and their upload latency.</p>
-<h2 id="rolling-upgrades-planned">Rolling upgrades (planned)</h2>
-<p>Nodes are upgraded one at a time. Each binary carries the cluster manifest of Dovy's cluster runtime, so a node refuses calls its build disagrees on instead of misreading them; leadership moves off a node before it stops, so clients see no error.</p>
+<h2 id="security-works-today">Security (works today)</h2>
+<p><strong>TLS.</strong> With <code>--tls-cert</code> and <code>--tls-key</code> the node's client port speaks TLS 1.3 only (Dovy's own implementation, <code>net.tls</code>): clients set <code>security.protocol=SSL</code> (or <code>SASL_SSL</code>) and trust the certificate's issuer (<code>ssl.ca.location</code> for librdkafka, <code>ssl.truststore.location</code> for Java). The port is then TLS for every client: a node has one client listener, so an unencrypted client cannot connect to it. Certificates are read at start; to rotate one, replace the files and restart the nodes one at a time (<a href="#rolling-upgrades-works-today">Rolling upgrades</a>). Client certificates (mutual TLS) are not asked for yet: clients prove who they are with SASL.</p>
+<p><strong>SASL authentication.</strong> With <code>--sasl</code>, a connection may send only <code>ApiVersions</code>, <code>SaslHandshake</code> and <code>SaslAuthenticate</code> until it has authenticated; anything else closes it, as Kafka does. Mechanisms:</p>
+<div class="table"><table>
+<tr><th>Mechanism</th><th>Checked against</th><th>Notes</th></tr>
+<tr><td><code>SCRAM-SHA-256</code>, <code>SCRAM-SHA-512</code> (RFC 5802, 7677)</td><td>The user's SCRAM credentials, kept by <code>AlterUserScramCredentials</code></td><td>The password never crosses the network; the server proves it knows the credential too</td></tr>
+<tr><td><code>PLAIN</code> (RFC 4616)</td><td>The same SCRAM credentials: the password is salted and hashed as the credential was, and compared in constant time</td><td>The password crosses the network: use it over TLS only (the node warns at start when it is offered without TLS)</td></tr>
+</table></div>
+<p>Both <code>SaslHandshake</code> versions are answered: version 1 with the messages in <code>SaslAuthenticate</code> requests, as current clients do, and version 0 with bare frames, as older ones do. A refused authentication is answered with <code>SASL_AUTHENTICATION_FAILED</code> and the connection closed; refusals are counted in the metrics.</p>
+<p>The first administrator comes from the command line, since nothing can authenticate before a credential exists: <code>--scram-user admin:/etc/dovy-stream/admin.password --super-users User:admin</code> gives <code>admin</code> credentials if it has none (in a cluster, through the metadata group, so every node knows them) and makes it a super user. More users are then added with Kafka's own tool, authenticated as the administrator:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-configs.sh --bootstrap-server node1:9092 --command-config admin.properties \
+  --alter --entity-type users --entity-name alice \
+  --add-config 'SCRAM-SHA-512=[iterations=8192,password=alice-secret]'</code></pre></div>
+<p><strong>ACLs.</strong> <code>CreateAcls</code>, <code>DescribeAcls</code> and <code>DeleteAcls</code> keep ACLs on topics, groups, the cluster and transactional ids, literal or prefixed, as Kafka's <code>kafka-acls.sh</code> manages them, stored in Dovy-DB and replicated through the metadata group. They are enforced as Kafka's StandardAuthorizer does: super users may do everything; a resource no ACL names is open with <code>--acl-default allow</code> (the default without SASL, where every client is <code>User:ANONYMOUS</code>) and closed with <code>deny</code> (the default with SASL); once ACLs name it, a request needs an ALLOW that matches its principal and host and no DENY that matches; READ, WRITE, DELETE and ALTER imply DESCRIBE. Every API checks what Kafka checks:</p>
+<div class="table"><table>
+<tr><th>Requests</th><th>Needs</th></tr>
+<tr><td><code>Produce</code></td><td>WRITE on the topic, and WRITE on the transactional id for a transactional batch</td></tr>
+<tr><td><code>Fetch</code>, <code>OffsetCommit</code> (each topic), <code>TxnOffsetCommit</code> (each topic), <code>DescribeProducers</code></td><td>READ on the topic</td></tr>
+<tr><td><code>Metadata</code>, <code>ListOffsets</code>, <code>OffsetFetch</code> (each topic)</td><td>DESCRIBE on the topic (topics the caller may not describe are left out)</td></tr>
+<tr><td><code>CreateTopics</code>, topics made on first use</td><td>CREATE on the cluster or on the topic</td></tr>
+<tr><td><code>DeleteTopics</code>, <code>DeleteRecords</code></td><td>DELETE on the topic</td></tr>
+<tr><td><code>CreatePartitions</code></td><td>ALTER on the topic</td></tr>
+<tr><td><code>DescribeConfigs</code>, <code>AlterConfigs</code>, <code>IncrementalAlterConfigs</code></td><td>DESCRIBE_CONFIGS or ALTER_CONFIGS on the topic, or on the cluster for broker settings</td></tr>
+<tr><td><code>JoinGroup</code>, <code>SyncGroup</code>, <code>Heartbeat</code>, <code>LeaveGroup</code>, <code>OffsetCommit</code></td><td>READ on the group</td></tr>
+<tr><td><code>FindCoordinator</code>, <code>DescribeGroups</code>, <code>OffsetFetch</code>, <code>ListGroups</code></td><td>DESCRIBE on the group (<code>ListGroups</code> lists every group with DESCRIBE on the cluster, else those the caller may describe)</td></tr>
+<tr><td><code>DeleteGroups</code>, <code>OffsetDelete</code></td><td>DELETE on the group</td></tr>
+<tr><td><code>InitProducerId</code></td><td>WRITE on the transactional id; for an idempotent producer, IDEMPOTENT_WRITE on the cluster or WRITE on any topic (KIP-679)</td></tr>
+<tr><td><code>AddPartitionsToTxn</code>, <code>AddOffsetsToTxn</code>, <code>EndTxn</code>, <code>TxnOffsetCommit</code></td><td>WRITE on the transactional id (and WRITE on the topics, READ on the group)</td></tr>
+<tr><td><code>DescribeTransactions</code>, <code>ListTransactions</code></td><td>DESCRIBE on the transactional id</td></tr>
+<tr><td><code>DescribeCluster</code>, <code>DescribeAcls</code>, <code>DescribeUserScramCredentials</code></td><td>DESCRIBE on the cluster</td></tr>
+<tr><td><code>CreateAcls</code>, <code>DeleteAcls</code>, <code>AlterUserScramCredentials</code>, <code>ElectLeaders</code></td><td>ALTER on the cluster</td></tr>
+</table></div>
+<p><strong>Between the nodes.</strong> The cluster port (<code>--cluster</code>) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach. *Planned:* TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.</p>
+<h2 id="monitoring-works-today">Monitoring (works today)</h2>
+<p><code>--metrics HOST:PORT</code> serves the node's metrics at <code>/metrics</code> in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. <code>StreamServer.metricsText()</code> gives the same text to a program that embeds the broker.</p>
+<div class="table"><table>
+<tr><th>Metric</th><th>Type</th><th>What</th></tr>
+<tr><td><code>dovystream_request_seconds{api}</code></td><td>histogram</td><td>Time to answer each request, by API (buckets from 100 µs to 10 s): <code>rate(..._count)</code> is the request rate, <code>histogram_quantile</code> the latency percentiles</td></tr>
+<tr><td><code>dovystream_request_bytes_in_total{api}</code>, <code>dovystream_request_bytes_out_total{api}</code></td><td>counter</td><td>Bytes read and written, by API: <code>Produce</code> in is what producers send, <code>Fetch</code> out what consumers and followers read</td></tr>
+<tr><td><code>dovystream_connections</code>, <code>dovystream_connections_accepted_total</code></td><td>gauge, counter</td><td>Client connections open now, and accepted since start</td></tr>
+<tr><td><code>dovystream_sasl_authentication_failures_total</code></td><td>counter</td><td>Authentications refused: a rise is a misconfigured client or someone guessing passwords</td></tr>
+<tr><td><code>dovystream_topics</code>, <code>dovystream_partitions</code></td><td>gauge</td><td>What the cluster holds</td></tr>
+<tr><td><code>dovystream_partitions_led</code></td><td>gauge</td><td>Partitions this node leads: summed over the nodes, every partition once; uneven across nodes until leadership moves</td></tr>
+<tr><td><code>dovystream_partitions_offline</code></td><td>gauge</td><td>Partitions with no known leader: anything above 0 for more than an election (a second or two) needs attention</td></tr>
+<tr><td><code>dovystream_raft_log_bytes</code></td><td>gauge</td><td>Raft log entries the node's partitions hold until their next snapshot, against <code>raftLogBudget</code> (256 MiB)</td></tr>
+<tr><td><code>dovystream_metadata_leader</code></td><td>gauge</td><td>1 on the node that leads the metadata and coordinates groups and transactions</td></tr>
+<tr><td><code>dovystream_consumer_group_lag{group,topic,partition}</code></td><td>gauge</td><td>On the coordinator: records between a group's committed offset and the end of the partition</td></tr>
+</table></div>
+<p>Alerts worth having: <code>dovystream_partitions_offline &gt; 0</code> for a minute; the sum of <code>dovystream_metadata_leader</code> over the nodes not 1; consumer lag growing for ten minutes; the 99th percentile of <code>Produce</code> latency above what producers' <code>request.timeout.ms</code> allows; <code>up == 0</code> for a node. *Planned:* traces in OpenTelemetry through Dovy's <code>otel</code> package, and per-topic byte rates.</p>
+<h2 id="rolling-upgrades-works-today">Rolling upgrades (works today)</h2>
+<p>Upgrade, restart or move a node one at a time:</p>
+<ol>
+<li>Send the node <code>SIGTERM</code> (<code>systemctl stop</code>, <code>kubectl delete pod</code>, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or <code>--drain-timeout</code> passes, closes its connections and syncs its database. Clients see <code>NOT_LEADER_OR_FOLLOWER</code>, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second <code>SIGTERM</code> stops it at once.</li>
+<li>Replace the binary and start the node again with the same <code>--data</code>, <code>--node-id</code> and <code>--cluster</code>. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within <code>--reassign-after</code> (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere.</li>
+<li>Wait until <code>dovystream_partitions_offline</code> is 0 on every node before the next one.</li>
+</ol>
+<p>Nodes of two releases run side by side while the upgrade goes through the cluster. What they exchange is Raft's messages and the commands of the metadata and partition groups, encoded with <code>encoding.binary</code>; a release adds a new command only at the end of its enum and never changes one that exists, so an older node reads every command it knows. A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes. Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.</p>
 <h2 id="capacity">Capacity</h2>
 <p>Disk: the local retention of the partitions a node holds, times their replication factor divided by the number of nodes. Memory: the page cache does the heavy lifting, as with Kafka; the broker's own memory is bounded per connection and per fetch. Network: each acknowledged byte crosses the network once to each follower.</p>
 <aside class="licence" aria-label="Licence">
@@ -141,9 +204,9 @@
 <p>On this page</p>
 <ul>
 <li><a href="#configuration-works-today">Configuration (works today)</a></li>
-<li><a href="#security">Security</a></li>
-<li><a href="#monitoring-planned">Monitoring (planned)</a></li>
-<li><a href="#rolling-upgrades-planned">Rolling upgrades (planned)</a></li>
+<li><a href="#security-works-today">Security (works today)</a></li>
+<li><a href="#monitoring-works-today">Monitoring (works today)</a></li>
+<li><a href="#rolling-upgrades-works-today">Rolling upgrades (works today)</a></li>
 <li><a href="#capacity">Capacity</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -153,12 +216,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

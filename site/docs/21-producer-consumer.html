@@ -15,7 +15,12 @@
 <meta property="og:description" content="A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed. This is the most common shape of concurrent code: a web handler that queues e-mails for a sender, a crawler whose fetchers feed parsers, a log pipeline that batches writes. In Java it is built o…">
 <meta property="og:url" content="https://dovy.cc/docs/21-producer-consumer.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html" aria-current="page">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -555,7 +565,15 @@ save [order-9, order-10]</div></div>
 <li><strong>Measure in a release build.</strong> <code>dovy build --release app.dovy -o app</code> and time the real workload. A channel whose consumers are almost always parked has more consumers than it needs; one whose producers are almost always parked needs more consumers or faster ones.</li>
 </ul>
 <h2 id="checklist">Checklist</h2>
-<p>1. Bounded <code>Channel</code> by default; a capacity sized for bursts. 2. One owner closes each channel, after the last send, on every path. 3. Consumers loop with <code>for item in channel</code>, so they stop by themselves. 4. Results come back on their own channel, closed when the last worker stops. 5. A <code>timeout</code> around any wait that a user is waiting on. 6. Lock-free queues only where a producer must not wait, with a plan for full and empty. 7. Tests that print totals, not interleavings, or that run under <code>deterministic(seed) { }</code> (<a href="09-concurrency.html#testing-concurrent-code">testing concurrent code</a>).</p>
+<ol>
+<li>Bounded <code>Channel</code> by default; a capacity sized for bursts.</li>
+<li>One owner closes each channel, after the last send, on every path.</li>
+<li>Consumers loop with <code>for item in channel</code>, so they stop by themselves.</li>
+<li>Results come back on their own channel, closed when the last worker stops.</li>
+<li>A <code>timeout</code> around any wait that a user is waiting on.</li>
+<li>Lock-free queues only where a producer must not wait, with a plan for full and empty.</li>
+<li>Tests that print totals, not interleavings, or that run under <code>deterministic(seed) { }</code> (<a href="09-concurrency.html#testing-concurrent-code">testing concurrent code</a>).</li>
+</ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -567,7 +585,7 @@ save [order-9, order-10]</div></div>
 <li><a href="#the-concepts">The concepts</a></li>
 <li><a href="#choosing-a-queue">Choosing a queue</a></li>
 <li><a href="#javas-types-in-dovy">Java's types in Dovy</a></li>
-<li><a href="#the-channelt-api">The <code>Channel&lt;T&gt;</code> API</a></li>
+<li><a href="#the-channelt-api">The Channel&lt;T&gt; API</a></li>
 <li><a href="#backpressure-with-a-bounded-channel">Backpressure with a bounded channel</a></li>
 <li><a href="#several-producers-several-consumers">Several producers, several consumers</a></li>
 <li><a href="#a-pool-of-workers">A pool of workers</a></li>
@@ -588,12 +606,12 @@ save [order-9, order-10]</div></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

@@ -1,0 +1,2134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import fs.{stdout}
+
+// Running a checked script (chapter 31): walks the tree, one call of the
+// host at a time. Every call has its own `Interp`, which counts the steps,
+// memory, output and depth the call may use and stops it at the first
+// limit it reaches, so a script never takes the host down with it.
+
+// A variable a closure can capture: closures share it with their scope.
+internal class Cell(internal var v: ScriptValue)
+
+// A function value: a script's function or lambda, with the variables of
+// the scopes it was made in.
+pub class ScriptFunction(
+    pub name: String,
+    internal decl: Node,
+    internal envs: List<List<Cell?>>,
+    internal script: String,
+)
+
+class Frame(internal var cells: List<Cell?>, internal let envs: List<List<Cell?>>)
+
+// Why evaluation stopped early: a failure, or a `return`, `break` or
+// `continue` reached from inside an expression.
+internal value Halt(
+    internal kind: Int,
+    internal failure: ScriptFailure?,
+    internal value: ScriptValue,
+)
+
+internal const H_FAIL: Int = 0
+internal const H_RETURN: Int = 1
+internal const H_BREAK: Int = 2
+internal const H_CONTINUE: Int = 3
+
+// What reaching a limit or failing gives the host.
+pub enum LimitKind { Time, Memory, Tasks, Depth, Output }
+
+pub enum FailureKind {
+    Failure
+    Limit(kind: LimitKind)
+    Cancelled
+}
+
+// One line of a script's stack trace.
+pub value TraceLine(pub function: String, pub script: String, pub line: Int) {
+    pub fun show(): String = "  at $function ($script:$line)"
+}
+
+// A call into a script that failed: the script's bug or `fail`, a failure
+// of the host function it called, or a limit it reached.
+pub value ScriptFailure(
+    pub kind: FailureKind,
+    pub text: String,
+    pub trace: List<TraceLine> = [],
+) : Error {
+    pub get message: String = "$text${traceText()}"
+
+    pub get isLimit: Bool = match kind {
+        Limit(_) -> true
+        else     -> false
+    }
+
+    internal fun traceText(): String {
+        if trace.isEmpty {
+            return ""
+        }
+        return "\n" + trace.map { it.show() }.join("\n")
+    }
+}
+
+// Something the host opens for one run, such as a database connection,
+// which its functions reach through `HostCall.run.resources` and which
+// `RunState.closeResources` closes when the run is over.
+pub trait RunResource {
+    fun close()
+}
+
+// What one run of a script has: the host's context value, values the
+// host's functions keep for the run, what it opened for the run, and what
+// the script printed.
+pub class RunState(pub context: ScriptValue = ScriptValue.Null) {
+    pub var values: Map<String, ScriptValue> = [:]
+    pub var resources: Map<String, any RunResource> = [:]
+    internal var out: StringBuilder = StringBuilder()
+    internal var outBytes = 0
+    // Print what the script prints on the program's standard output, as
+    // it prints it; when false, it is kept in `output` for the host.
+    pub var echo: Bool = true
+
+    internal var outLimit = 8 * 1024 * 1024
+
+    pub get output: String = out.build()
+
+    // Adds `text` to what the run printed, as `print` does without its line
+    // break; an `Err` once the call's output limit is passed.
+    pub fun write(text: String): Result<Unit, String> {
+        outBytes += text.byteCount
+        if outBytes > outLimit {
+            return Err("the script printed more than its output limit ($outLimit bytes)")
+        }
+        if echo {
+            _ = stdout().write(text)
+        } else {
+            out.append(text)
+        }
+        return Ok(())
+    }
+
+    pub fun clearOutput() {
+        out.clear()
+    }
+
+    // Closes what the host opened for the run, in the order it was added.
+    pub fun closeResources() {
+        for (_, r) in resources {
+            r.close()
+        }
+        resources = [:]
+    }
+}
+
+// A call of a host function: its arguments, and the run it is part of.
+pub class HostCall(
+    pub args: List<ScriptValue>,
+    pub run: RunState,
+    pub script: String,
+    pub line: Int,
+) {
+    // The argument at `i` as a string, or an error naming it.
+    pub fun string(i: Int): Result<String, String> {
+        let s = (
+            if i < args.count { args[i].asString() } else { null }
+        ) ?? return Err("argument ${i + 1} must be a String")
+        return Ok(s)
+    }
+
+    pub fun int(i: Int): Result<Int, String> {
+        let n = (
+            if i < args.count { args[i].asInt() } else { null }
+        ) ?? return Err("argument ${i + 1} must be an Int")
+        return Ok(n)
+    }
+}
+
+internal class Interp(
+    internal let prog: Program,
+    internal let cfg: HostConfig,
+    internal let run: RunState,
+) {
+    internal var steps = 0
+    internal var deadline = 0
+    internal var allocated = 0
+    internal var depth = 0
+    internal var consts: Map<String, ScriptValue> = [:]
+    internal var computing: Set<String> = Set()
+    // The functions running and the line each is at, for traces.
+    internal var names: List<String> = []
+    internal var lines: List<Int> = []
+    internal var seed = 0
+
+    // The next of a run's random numbers, 0 or more: drawn from the clock,
+    // or the same on every run when the host withholds the clock.
+    internal fun nextRandom(): Int {
+        if seed == 0 {
+            seed = if cfg.allow.clock { (__monotonicNanos() ^ 0x5DEECE66D) | 1 } else { 42 }
+        }
+        var x = seed
+        x = x ^ (x << 13)
+        x = x ^ ((x >> 7) & 0x1FFFFFFFFFFFFFF)
+        x = x ^ (x << 17)
+        seed = x
+        return x & 0x7FFFFFFFFFFFFFFF
+    }
+
+    internal fun start() {
+        steps = 0
+        allocated = 0
+        depth = 0
+        names = []
+        lines = []
+        deadline = __monotonicNanos() + cfg.limits.time.nanos
+        run.outLimit = cfg.limits.output
+    }
+
+    // ---- Limits and failures ----
+
+    internal fun failure(kind: FailureKind, text: String): Halt {
+        var trace: List<TraceLine> = []
+        var i = names.count - 1
+        while i >= 0 and trace.count < 32 {
+            trace.add(TraceLine(names[i], prog.name, lines[i]))
+            i -= 1
+        }
+        return Halt(H_FAIL, ScriptFailure(kind, text, trace), NULL)
+    }
+
+    internal fun bug(text: String): Halt = failure(FailureKind.Failure, text)
+
+    internal fun limit(k: LimitKind, text: String): Halt = failure(FailureKind.Limit(k), text)
+
+    internal fun tick(line: Int): Result<Unit, Halt> {
+        steps += 1
+        if not lines.isEmpty {
+            lines[lines.count - 1] = line
+        }
+        if steps & 255 == 0 {
+            if __monotonicNanos() > deadline {
+                return Err(
+                    limit(
+                        LimitKind.Time,
+                        "the script ran past its time limit (${showDuration(cfg.limits.time)})",
+                    ),
+                )
+            }
+        }
+        return Ok(())
+    }
+
+    // Counts `bytes` against the call's memory budget.
+    internal fun charge(bytes: Int): Result<Unit, Halt> {
+        allocated += bytes
+        if allocated > cfg.limits.memory {
+            return Err(
+                limit(
+                    LimitKind.Memory,
+                    "the script used more than its memory limit (${cfg.limits.memory} bytes)",
+                ),
+            )
+        }
+        return Ok(())
+    }
+
+    internal fun output(text: String): Result<Unit, Halt> {
+        match run.write(text) {
+            Ok(_)  -> return Ok(())
+            Err(e) -> return Err(limit(LimitKind.Output, e))
+        }
+    }
+
+    // ---- Calls ----
+
+    // Runs the script's top level with the host's inputs in its first slots.
+    internal fun runMain(inputs: List<ScriptValue>): Result<ScriptValue, ScriptFailure> {
+        start()
+        return finish(callDecl(prog.main, inputs, [], [], []))
+    }
+
+    internal fun callNamed(
+        name: String,
+        args: List<ScriptValue>,
+    ): Result<ScriptValue, ScriptFailure> {
+        start()
+        let f = prog.funcs[name] ?? return Err(
+            ScriptFailure(FailureKind.Failure, "the script has no function `$name`"),
+        )
+        return finish(callDecl(f, args, [], [], []))
+    }
+
+    internal fun callValue0(
+        f: ScriptFunction,
+        args: List<ScriptValue>,
+    ): Result<ScriptValue, ScriptFailure> {
+        start()
+        return finish(callFunction(f, args, []))
+    }
+
+    internal fun finish(r: Result<ScriptValue, Halt>): Result<ScriptValue, ScriptFailure> =
+        match r {
+            Ok(v)  -> Ok(v)
+            Err(h) -> {
+                if h.kind == H_RETURN {
+                    Ok(h.value)
+                } else {
+                    Err(
+                        h.failure ?? ScriptFailure(
+                            FailureKind.Failure,
+                            "`break` or `continue` outside a loop",
+                        ),
+                    )
+                }
+            }
+        }
+
+    internal fun callFunction(
+        f: ScriptFunction,
+        args: List<ScriptValue>,
+        argNames: List<String>,
+    ): Result<ScriptValue, Halt> =
+        callDecl(f.decl, args, argNames, f.envs, [])
+
+    // Calls a function declaration: binds the arguments (named ones and
+    // defaults too), checks them against the declared types, runs the body.
+    internal fun callDecl(
+        decl: Node,
+        args: List<ScriptValue>,
+        argNames: List<String>,
+        envs: List<List<Cell?>>,
+        extra: List<ScriptValue>,
+    ): Result<ScriptValue, Halt> {
+        if depth >= cfg.limits.depth {
+            return Err(
+                limit(
+                    LimitKind.Depth,
+                    "the script's calls nested deeper than its limit (${cfg.limits.depth})",
+                ),
+            )
+        }
+        let nparams = decl.slot
+        let isLambda = decl.text == "lambda"
+        if isLambda and argNames.isEmpty and args.count == nparams and decl.up > 1 and decl.up <= prog.code.count {
+            // A lambda with code, given one argument per parameter.
+            var cs: List<Cell?> = List()
+            cs.reserve(decl.ival)
+            for a in args {
+                cs.add(Cell(a))
+            }
+            for _ in nparams..<decl.ival {
+                cs.add(null)
+            }
+            return callCode(prog.code[decl.up - 1], cs, envs)
+        }
+        var cells: List<Cell?> = List()
+        cells.reserve(decl.ival)
+        for _ in 0..<decl.ival {
+            cells.add(null)
+        }
+        if argNames.isEmpty and args.count == nparams and not isLambda {
+            // Positional arguments, one for each parameter: the usual call.
+            for i in 0..<nparams {
+                var value = args[i]
+                if i < decl.types.count {
+                    let t = decl.types[i]
+                    if t.name != "" {
+                        value = coerce(value, t) ?? {
+                            return Err(
+                                bug(
+                                    "`${decl.name}` takes `${decl.names[i]}: ${t.show()}`, not ${describeValue(value)}",
+                                ),
+                            )
+                        }
+                    }
+                }
+                cells[i] = Cell(value)
+            }
+            return runDecl(decl, cells, envs, isLambda)
+        }
+        var bound: List<ScriptValue?> = List()
+        for _ in 0..<nparams {
+            bound.add(null)
+        }
+        var positional = 0
+        for i in 0..<args.count {
+            let n = if i < argNames.count { argNames[i] } else { "" }
+            if n == "" {
+                if positional >= nparams {
+                    if isLambda and nparams == 1 and decl.names[0] == "it" {
+                        // `{ ... }` given two arguments ignores them past `it`.
+                        break
+                    }
+                    return Err(bug("`${decl.name}` takes ${plural(nparams, "argument")}, not ${args.count}"))
+                }
+                bound[positional] = args[i]
+                positional += 1
+            } else {
+                let at = decl.names.indexOf(n) ?? return Err(bug("`${decl.name}` has no parameter `$n`"))
+                bound[at] = args[i]
+            }
+        }
+        for i in 0..<nparams {
+            var v = bound[i]
+            if v == null and not isLambda {
+                let d = decl.kids[1 + i]
+                if d.kind == E_NONE {
+                    return Err(bug("`${decl.name}` needs the argument `${decl.names[i]}`"))
+                }
+                v = eval(d, Frame([], envs))?
+            }
+            var value = v ?? NULL
+            if not isLambda and i < decl.types.count {
+                let t = decl.types[i]
+                if t.name != "" {
+                    value = coerce(value, t) ?? {
+                        return Err(bug("`${decl.name}` takes `${decl.names[i]}: ${t.show()}`, not ${describeValue(value)}"))
+                    }
+                }
+            }
+            cells[i] = Cell(value)
+        }
+        return runDecl(decl, cells, envs, isLambda)
+    }
+
+    // Runs a function's body over its parameters' cells, and checks its result.
+    internal fun runDecl(decl: Node, cells: List<Cell?>, envs: List<List<Cell?>>, isLambda: Bool): Result<ScriptValue, Halt> {
+        depth += 1
+        names.add(decl.name)
+        lines.add(decl.line)
+        let frame = Frame(cells, envs)
+        let r = if decl.up > 0 and decl.up <= prog.code.count { runCode(prog.code[decl.up - 1], frame) } else { execBody(decl.kids[0], frame) }
+        _ = names.removeLast()
+        _ = lines.removeLast()
+        depth -= 1
+        var result = match r {
+            Ok(v)  -> if isLambda or decl.up > 0 { v } else { NULL }
+            Err(h) -> {
+                if h.kind != H_RETURN {
+                    if h.kind != H_FAIL {
+                        return Err(bug("`break` or `continue` outside a loop"))
+                    }
+                    return Err(h)
+                }
+                h.value
+            }
+        }
+        let rt = if decl.types.isEmpty { NO_TYPE } else { decl.types[decl.types.count - 1] }
+        if not isLambda and rt.name != "" and rt.name != "Unit" {
+            result = coerce(result, rt) ?? {
+                return Err(bug("`${decl.name}` returns `${rt.show()}`, not ${describeValue(result)}"))
+            }
+        }
+        return Ok(result)
+    }
+
+    // Calls a function of the script from code, its slots already filled.
+    internal fun callCode(callee: Code, cells: List<Cell?>, envs: List<List<Cell?>> = []): Result<ScriptValue, Halt> {
+        if depth >= cfg.limits.depth {
+            return Err(
+                limit(
+                    LimitKind.Depth,
+                    "the script's calls nested deeper than its limit (${cfg.limits.depth})",
+                ),
+            )
+        }
+        depth += 1
+        names.add(callee.name)
+        lines.add(callee.line)
+        let r = runCode(callee, Frame(cells, envs))
+        _ = names.removeLast()
+        _ = lines.removeLast()
+        depth -= 1
+        let result = match r {
+            Ok(v)  -> v
+            Err(h) -> {
+                if h.kind != H_RETURN {
+                    if h.kind != H_FAIL {
+                        return Err(bug("`break` or `continue` outside a loop"))
+                    }
+                    return Err(h)
+                }
+                h.value
+            }
+        }
+        let ok = match callee.rkind {
+            K_ANY -> result
+            K_INT -> match result {
+                Integer(_) -> result
+                else       -> coerce(result, callee.rtype)
+            }
+            else  -> coerce(result, callee.rtype)
+        } ?? return Err(bug("`${callee.name}` returns `${callee.rtype.show()}`, not ${describeValue(result)}"))
+        return Ok(ok)
+    }
+
+    // Runs a function's compact code (vm.dovy) over its frame: its value is
+    // what it returns.
+    internal fun runCode(code: Code, f: Frame): Result<ScriptValue, Halt> {
+        let ops = code.ops
+        var stack: List<ScriptValue> = List()
+        stack.reserve(16)
+        var regs: List<Int> = []
+        var items: List<List<ScriptValue>> = []
+        for _ in 0..<code.loops {
+            regs.addAll([0, 0, 0, 0])
+            items.add([])
+        }
+        var pc = 0
+        while true {
+            let op = ops[pc]
+            match op {
+                C_INT              -> {
+                    stack.add(ScriptValue.Integer(ops[pc + 1]))
+                    pc += 2
+                }
+                C_FLOAT            -> {
+                    stack.add(ScriptValue.Number(code.floats[ops[pc + 1]]))
+                    pc += 2
+                }
+                C_STR              -> {
+                    stack.add(ScriptValue.Str(code.strings[ops[pc + 1]]))
+                    pc += 2
+                }
+                C_NULL             -> {
+                    stack.add(NULL)
+                    pc += 1
+                }
+                C_TRUE | C_FALSE   -> {
+                    stack.add(ScriptValue.Bool(op == C_TRUE))
+                    pc += 1
+                }
+                C_LOAD | C_LOADRAW -> {
+                    let up = ops[pc + 1]
+                    let slot = ops[pc + 2]
+                    let c = (if up == 0 { f.cells[slot] } else { f.envs[up - 1][slot] }) ?? return Err(bug("a variable is read before it has a value"))
+                    stack.add(if op == C_LOAD { shareValue(c.v) } else { c.v })
+                    pc += 3
+                }
+                C_STORE            -> {
+                    let up = ops[pc + 1]
+                    let slot = ops[pc + 2]
+                    let v = stack.removeLast() ?? NULL
+                    let c = (if up == 0 { f.cells[slot] } else { f.envs[up - 1][slot] }) ?? return Err(bug("a variable is assigned before it is declared"))
+                    c.v = v
+                    pc += 3
+                }
+                C_DECL             -> {
+                    var v = stack.removeLast() ?? NULL
+                    let t = code.types[ops[pc + 2]]
+                    if t.name != "" {
+                        v = coerce(v, t) ?? return Err(bug("`${code.nodes[ops[pc + 3]].name}` is declared `${t.show()}` but was given ${describeValue(v)}"))
+                    }
+                    f.cells[ops[pc + 1]] = Cell(v)
+                    pc += 4
+                }
+                C_BIN              -> {
+                    let b = stack.removeLast() ?? NULL
+                    let a = stack.removeLast() ?? NULL
+                    // Two Ints: the usual case, without a call.
+                    let fast = match a {
+                        Integer(x) -> match b {
+                            Integer(y) -> intBinary(ops[pc + 1], x, y)
+                            else       -> null
+                        }
+                        else       -> null
+                    }
+                    stack.add(fast ?? binary(ops[pc + 1], a, b, ops[pc + 2])?)
+                    pc += 3
+                }
+                C_BINLK            -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let k = ops[pc + 3]
+                    let r = match c.v {
+                        Integer(x) -> intBinary(ops[pc + 4], x, k)
+                        else       -> null
+                    }
+                    stack.add(r ?? binary(ops[pc + 4], shareValue(c.v), ScriptValue.Integer(k), ops[pc + 5])?)
+                    pc += 6
+                }
+                C_BINLL            -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let d = cellOf(ops[pc + 3], ops[pc + 4], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let r = match c.v {
+                        Integer(x) -> match d.v {
+                            Integer(y) -> intBinary(ops[pc + 5], x, y)
+                            else       -> null
+                        }
+                        else       -> null
+                    }
+                    stack.add(r ?? binary(ops[pc + 5], shareValue(c.v), shareValue(d.v), ops[pc + 6])?)
+                    pc += 7
+                }
+                C_UPDK             -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    let k = ops[pc + 3]
+                    let r = match c.v {
+                        Integer(x) -> intBinary(ops[pc + 4], x, k)
+                        else       -> null
+                    }
+                    c.v = r ?? binary(ops[pc + 4], c.v, ScriptValue.Integer(k), ops[pc + 5])?
+                    pc += 6
+                }
+                C_UPDL             -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    let d = cellOf(ops[pc + 3], ops[pc + 4], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let r = match c.v {
+                        Integer(x) -> match d.v {
+                            Integer(y) -> intBinary(ops[pc + 5], x, y)
+                            else       -> null
+                        }
+                        else       -> null
+                    }
+                    c.v = r ?? binary(ops[pc + 5], c.v, shareValue(d.v), ops[pc + 6])?
+                    pc += 7
+                }
+                C_JNLK             -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let k = ops[pc + 3]
+                    let r = match c.v {
+                        Integer(x) -> intBinary(ops[pc + 4], x, k)
+                        else       -> null
+                    }
+                    let v = r ?? binary(ops[pc + 4], shareValue(c.v), ScriptValue.Integer(k), ops[pc + 5])?
+                    match v {
+                        Bool(b) -> {
+                            pc = if b { pc + 8 } else { ops[pc + 6] }
+                        }
+                        else    -> return Err(bug("`${WHAT[ops[pc + 7]]}` needs a Bool, not ${describeValue(v)}"))
+                    }
+                }
+                C_NOT              -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Bool(b) -> stack.add(ScriptValue.Bool(not b))
+                        else    -> return Err(bug("`not` needs a Bool, not ${describeValue(v)}"))
+                    }
+                    pc += 2
+                }
+                C_NEG              -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Integer(x) -> {
+                            let r = (0).checkedSub(x) ?? return Err(bug("integer overflow: -$x"))
+                            stack.add(ScriptValue.Integer(r))
+                        }
+                        Number(x)  -> stack.add(ScriptValue.Number(-x))
+                        else       -> return Err(bug("`-` needs a number, not ${describeValue(v)}"))
+                    }
+                    pc += 2
+                }
+                C_JUMP             -> {
+                    pc = ops[pc + 1]
+                }
+                C_JFALSE           -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Bool(b) -> {
+                            pc = if b { pc + 3 } else { ops[pc + 1] }
+                        }
+                        else    -> return Err(bug("`${WHAT[ops[pc + 2]]}` needs a Bool, not ${describeValue(v)}"))
+                    }
+                }
+                C_AND | C_OR       -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Bool(b) -> {
+                            if b == (op == C_OR) {
+                                stack.add(v)
+                                pc = ops[pc + 1]
+                            } else {
+                                pc += 2
+                            }
+                        }
+                        else    -> return Err(bug("`${if op == C_AND { "and" } else { "or" }}` needs a Bool, not ${describeValue(v)}"))
+                    }
+                }
+                C_BOOL             -> {
+                    let v = stack[stack.count - 1]
+                    match v {
+                        Bool(_) -> {
+                            pc += 2
+                        }
+                        else    -> return Err(bug("`${WHAT[ops[pc + 1]]}` needs a Bool, not ${describeValue(v)}"))
+                    }
+                }
+                C_POP              -> {
+                    _ = stack.removeLast()
+                    pc += 1
+                }
+                C_CALL             -> {
+                    let argc = ops[pc + 2]
+                    let at = ops[pc + 3]
+                    if at >= 0 {
+                        // A function of the script with all its arguments: its
+                        // slots are filled straight from the stack.
+                        let callee = prog.code[at]
+                        var cells: List<Cell?> = List()
+                        cells.reserve(callee.ncells)
+                        let base = stack.count - argc
+                        for i in 0..<argc {
+                            let v = stack[base + i]
+                            let k = callee.pkinds[i]
+                            let ok = match k {
+                                K_ANY -> v
+                                K_INT -> match v {
+                                    Integer(_) -> v
+                                    else       -> coerce(v, callee.ptypes[i])
+                                }
+                                else  -> coerce(v, callee.ptypes[i])
+                            } ?? return Err(bug("`${callee.name}` takes `${code.nodes[ops[pc + 1]].names[i]}: ${callee.ptypes[i].show()}`, not ${describeValue(v)}"))
+                            cells.add(Cell(ok))
+                        }
+                        for _ in argc..<callee.ncells {
+                            cells.add(null)
+                        }
+                        for _ in 0..<argc {
+                            _ = stack.removeLast()
+                        }
+                        stack.add(callCode(callee, cells)?)
+                        pc += 4
+                        continue
+                    }
+                    var args: List<ScriptValue> = List()
+                    args.reserve(argc)
+                    let base = stack.count - argc
+                    for i in 0..<argc {
+                        args.add(stack[base + i])
+                    }
+                    for _ in 0..<argc {
+                        _ = stack.removeLast()
+                    }
+                    stack.add(callDecl(code.nodes[ops[pc + 1]], args, [], [], [])?)
+                    pc += 4
+                }
+                C_RET              -> return Ok(stack.removeLast() ?? NULL)
+                C_TICK             -> {
+                    // `tick`, with its clock check every 256 steps.
+                    steps += 1
+                    lines[lines.count - 1] = ops[pc + 1]
+                    if steps & 255 == 0 {
+                        steps -= 1
+                        tick(ops[pc + 1])?
+                    }
+                    pc += 2
+                }
+                C_METHOD           -> {
+                    // `x.name(args)` on a local `x`, its arguments on the stack.
+                    let argc = ops[pc + 4]
+                    var args: List<ScriptValue> = List()
+                    args.reserve(argc)
+                    let base = stack.count - argc
+                    for i in 0..<argc {
+                        args.add(stack[base + i])
+                    }
+                    for _ in 0..<argc {
+                        _ = stack.removeLast()
+                    }
+                    let name = code.strings[ops[pc + 3]]
+                    let line = ops[pc + 5]
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("`${code.strings[ops[pc + 7]]}` is read before it has a value"))
+                    if ops[pc + 6] == 1 {
+                        // A method that changes the list or map in the variable.
+                        match c.v {
+                            ListOf(l) -> {
+                                var own = l
+                                if l.shared {
+                                    charge(16 * l.items.count)?
+                                    own = ScriptList(markNested(l.items))
+                                    c.v = ScriptValue.ListOf(own)
+                                }
+                                stack.add(mutateList(self, own, name, args, line)?)
+                                pc += 8
+                                continue
+                            }
+                            MapOf(m)  -> {
+                                var own = m
+                                if m.shared {
+                                    charge(48 * m.entries.count)?
+                                    own = ScriptMap()
+                                    for (k, v) in m.entries {
+                                        own.entries[k] = shareValue(v)
+                                    }
+                                    c.v = ScriptValue.MapOf(own)
+                                }
+                                stack.add(mutateMap(self, own, name, args, line)?)
+                                pc += 8
+                                continue
+                            }
+                            else      -> {}
+                        }
+                    }
+                    stack.add(applyMethod(c.v, name, args, [], line)?)
+                    pc += 8
+                }
+                C_INDEXL           -> {
+                    let i = stack.removeLast() ?? NULL
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    stack.add(shareValue(index(c.v, i, ops[pc + 3])?))
+                    pc += 4
+                }
+                C_MEMBERL          -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    stack.add(shareValue(member(c.v, code.strings[ops[pc + 3]], ops[pc + 4])?))
+                    pc += 5
+                }
+                C_ELVIS            -> {
+                    if stack[stack.count - 1].isNull {
+                        _ = stack.removeLast()
+                        pc += 2
+                    } else {
+                        pc = ops[pc + 1]
+                    }
+                }
+                C_SETIDXL          -> {
+                    let i = stack.removeLast() ?? NULL
+                    let v = stack.removeLast() ?? NULL
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    match c.v {
+                        ListOf(l) -> {
+                            var own = l
+                            if l.shared {
+                                charge(16 * l.items.count)?
+                                own = ScriptList(markNested(l.items))
+                                c.v = ScriptValue.ListOf(own)
+                            }
+                            let at = i.asInt() ?? return Err(bug("a list index must be an Int, not ${describeValue(i)}"))
+                            if at < 0 or at >= own.items.count {
+                                return Err(bug("index $at is out of range for a list of ${own.items.count}"))
+                            }
+                            own.items[at] = v
+                        }
+                        MapOf(m)  -> {
+                            var own = m
+                            if m.shared {
+                                charge(48 * m.entries.count)?
+                                own = ScriptMap()
+                                for (k, x) in m.entries {
+                                    own.entries[k] = shareValue(x)
+                                }
+                                c.v = ScriptValue.MapOf(own)
+                            }
+                            let k = keyOf(i) ?? return Err(bug("${describeValue(i)} cannot key a map"))
+                            if not own.entries.containsKey(k) {
+                                charge(48)?
+                            }
+                            own.entries[k] = v
+                        }
+                        else      -> return Err(bug("${describeValue(c.v)} has no elements to assign"))
+                    }
+                    pc += 4
+                }
+                C_UPD              -> {
+                    let y = stack.removeLast() ?? NULL
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    let r = match c.v {
+                        Integer(x) -> match y {
+                            Integer(yi) -> intBinary(ops[pc + 3], x, yi)
+                            else        -> null
+                        }
+                        else       -> null
+                    }
+                    c.v = r ?? binary(ops[pc + 3], c.v, y, ops[pc + 4])?
+                    pc += 5
+                }
+                C_EXPR | C_STMT    -> {
+                    let n = code.nodes[ops[pc + 1]]
+                    let r = if op == C_EXPR { eval(n, f) } else { exec(n, f) }
+                    match r {
+                        Ok(v)  -> {
+                            if op == C_EXPR {
+                                stack.add(v)
+                            }
+                            pc += 4
+                        }
+                        Err(h) -> {
+                            if h.kind == H_RETURN {
+                                return Ok(h.value)
+                            }
+                            if h.kind == H_BREAK and ops[pc + 2] >= 0 {
+                                pc = ops[pc + 2]
+                            } else if h.kind == H_CONTINUE and ops[pc + 3] >= 0 {
+                                pc = ops[pc + 3]
+                            } else {
+                                return Err(h)
+                            }
+                        }
+                    }
+                }
+                C_ITER             -> {
+                    // Registers of a loop: the turn, the end, the step, the kind
+                    // (0 a range, 1 items, 2 pairs from a list, 3 keys and values).
+                    let v = stack.removeLast() ?? NULL
+                    let loop = ops[pc + 1]
+                    let two = ops[pc + 2] == 2
+                    let r = loop * 4
+                    match v {
+                        Span(a, e, st) -> {
+                            if two {
+                                return Err(bug("a range gives one value per turn"))
+                            }
+                            regs[r] = a
+                            regs[r + 1] = e
+                            regs[r + 2] = st
+                            regs[r + 3] = 0
+                        }
+                        ListOf(l)      -> {
+                            items[loop] = l.items
+                            regs[r] = 0
+                            regs[r + 1] = l.items.count
+                            regs[r + 2] = 1
+                            regs[r + 3] = if two { 2 } else { 1 }
+                        }
+                        MapOf(m)       -> {
+                            var flat: List<ScriptValue> = List()
+                            flat.reserve(m.entries.count * 2)
+                            for (k, x) in m.entries {
+                                if two {
+                                    flat.add(keyValue(k))
+                                    flat.add(x)
+                                } else {
+                                    flat.add(ScriptValue.ListOf(ScriptList([keyValue(k), x])))
+                                }
+                            }
+                            items[loop] = flat
+                            regs[r] = 0
+                            regs[r + 1] = flat.count
+                            regs[r + 2] = if two { 2 } else { 1 }
+                            regs[r + 3] = if two { 3 } else { 1 }
+                        }
+                        Str(text)      -> {
+                            var cs: List<ScriptValue> = []
+                            for c in text.chars() {
+                                cs.add(ScriptValue.Str("$c"))
+                            }
+                            items[loop] = cs
+                            regs[r] = 0
+                            regs[r + 1] = cs.count
+                            regs[r + 2] = 1
+                            regs[r + 3] = 1
+                        }
+                        else           -> return Err(bug("`for` cannot go through ${describeValue(v)}"))
+                    }
+                    pc += 4
+                }
+                C_NEXT             -> {
+                    let loop = ops[pc + 1]
+                    let r = loop * 4
+                    let i = regs[r]
+                    let e = regs[r + 1]
+                    let st = regs[r + 2]
+                    if (st > 0 and i < e) or (st < 0 and i > e) {
+                        let s0 = ops[pc + 2]
+                        match regs[r + 3] {
+                            0    -> {
+                                let old = if ops[pc + 6] == 1 { f.cells[s0] } else { null }
+                                if old != null {
+                                    old.v = ScriptValue.Integer(i)
+                                } else {
+                                    f.cells[s0] = Cell(ScriptValue.Integer(i))
+                                }
+                            }
+                            1    -> {
+                                let old = if ops[pc + 6] == 1 { f.cells[s0] } else { null }
+                                if old != null {
+                                    old.v = items[loop][i]
+                                } else {
+                                    f.cells[s0] = Cell(items[loop][i])
+                                }
+                            }
+                            2    -> {
+                                let pair = items[loop][i].asList() ?? return Err(bug("`for (a, b)` needs pairs"))
+                                if pair.count != 2 {
+                                    return Err(bug("`for (a, b)` needs pairs"))
+                                }
+                                f.cells[s0] = Cell(pair[0])
+                                f.cells[ops[pc + 3]] = Cell(pair[1])
+                            }
+                            else -> {
+                                f.cells[s0] = Cell(items[loop][i])
+                                f.cells[ops[pc + 3]] = Cell(items[loop][i + 1])
+                            }
+                        }
+                        regs[r] = i.checkedAdd(st) ?? e
+                        pc += 7
+                    } else {
+                        items[loop] = []
+                        pc = ops[pc + 5]
+                    }
+                }
+                else               -> return Err(bug("bad code at $pc"))
+            }
+        }
+        return Ok(NULL)
+    }
+
+    // A block's statements; its value is the last expression statement's.
+    internal fun execBody(block: Node, f: Frame): Result<ScriptValue, Halt> {
+        var last = NULL
+        if block.kids.isEmpty {
+            tick(block.line)?
+        }
+        for st in block.kids {
+            last = exec(st, f)?
+        }
+        return Ok(last)
+    }
+
+    internal fun cellOf(up: Int, slot: Int, f: Frame): Cell? {
+        if up == 0 {
+            return f.cells[slot]
+        }
+        return f.envs[up - 1][slot]
+    }
+
+    // ---- Statements ----
+
+    internal fun exec(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        tick(n.line)?
+        match n.kind {
+            S_LET      -> {
+                var v = eval(n.kids[0], f)?
+                let t = n.types[0]
+                if t.name != "" {
+                    v = coerce(v, t) ?? return Err(bug("`${n.name}` is declared `${t.show()}` but was given ${describeValue(v)}"))
+                }
+                f.cells[n.slot] = Cell(v)
+                return Ok(NULL)
+            }
+            S_ASSIGN   -> {
+                let target = n.kids[0]
+                if n.ival == -1 {
+                    let cur = readPlace(target, f)?
+                    if cur.isNull {
+                        assign(target, eval(n.kids[1], f)?, f)?
+                    }
+                    return Ok(NULL)
+                }
+                var v = eval(n.kids[1], f)?
+                if n.ival != 0 {
+                    let cur = readPlace(target, f)?
+                    v = binary(n.ival, cur, v, n.line)?
+                }
+                assign(target, v, f)?
+                return Ok(NULL)
+            }
+            S_EXPR     -> return eval(n.kids[0], f)
+            S_WHILE    -> {
+                while true {
+                    tick(n.line)?
+                    let c = eval(n.kids[0], f)?
+                    let b = c.asBool() ?? return Err(bug("a `while` condition must be a Bool, not ${describeValue(c)}"))
+                    if not b {
+                        break
+                    }
+                    match execBody(n.kids[1], f) {
+                        Ok(_)  -> {}
+                        Err(h) -> {
+                            if h.kind == H_BREAK {
+                                break
+                            }
+                            if h.kind != H_CONTINUE {
+                                return Err(h)
+                            }
+                        }
+                    }
+                }
+                return Ok(NULL)
+            }
+            S_FOR      -> return execFor(n, f)
+            S_RETURN   -> {
+                let v = if n.kids.isEmpty { NULL } else { eval(n.kids[0], f)? }
+                return Err(Halt(H_RETURN, null, v))
+            }
+            S_BREAK    -> return Err(Halt(H_BREAK, null, NULL))
+            S_CONTINUE -> return Err(Halt(H_CONTINUE, null, NULL))
+            S_FUN      -> {
+                let cell = Cell(NULL)
+                f.cells[n.slot] = cell
+                cell.v = ScriptValue.Function(makeClosure(n.kids[0], f))
+                return Ok(NULL)
+            }
+            else       -> return eval(n, f)
+        }
+    }
+
+    internal fun makeClosure(decl: Node, f: Frame): ScriptFunction {
+        var envs: List<List<Cell?>> = [f.cells]
+        envs.addAll(f.envs)
+        return ScriptFunction(decl.name, decl, envs, prog.name)
+    }
+
+    // Runs one turn of a loop's body; false when the loop must stop.
+    internal fun loopTurn(body: Node, f: Frame): Result<Bool, Halt> {
+        match execBody(body, f) {
+            Ok(_)  -> return Ok(true)
+            Err(h) -> {
+                if h.kind == H_BREAK {
+                    return Ok(false)
+                }
+                if h.kind == H_CONTINUE {
+                    return Ok(true)
+                }
+                return Err(h)
+            }
+        }
+    }
+
+    internal fun execFor(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        let it = eval(n.kids[0], f)?
+        let body = n.kids[1]
+        let two = n.slots.count == 2
+        match it {
+            Span(s, e, st) -> {
+                if two {
+                    return Err(bug("a range gives one value per turn"))
+                }
+                var i = s
+                while (st > 0 and i < e) or (st < 0 and i > e) {
+                    tick(n.line)?
+                    f.cells[n.slots[0]] = Cell(ScriptValue.Integer(i))
+                    if not loopTurn(body, f)? {
+                        break
+                    }
+                    i += st
+                }
+            }
+            ListOf(l)      -> {
+                let items = l.items
+                for x in items {
+                    tick(n.line)?
+                    if two {
+                        let pair = x.asList() ?? return Err(bug("`for (a, b)` needs pairs"))
+                        if pair.count != 2 {
+                            return Err(bug("`for (a, b)` needs pairs"))
+                        }
+                        f.cells[n.slots[0]] = Cell(pair[0])
+                        f.cells[n.slots[1]] = Cell(pair[1])
+                    } else {
+                        f.cells[n.slots[0]] = Cell(x)
+                    }
+                    if not loopTurn(body, f)? {
+                        break
+                    }
+                }
+            }
+            MapOf(m)       -> {
+                let entries = m.entries
+                for (k, v) in entries {
+                    tick(n.line)?
+                    if two {
+                        f.cells[n.slots[0]] = Cell(keyValue(k))
+                        f.cells[n.slots[1]] = Cell(v)
+                    } else {
+                        f.cells[n.slots[0]] = Cell(ScriptValue.ListOf(ScriptList([keyValue(k), v])))
+                    }
+                    if not loopTurn(body, f)? {
+                        break
+                    }
+                }
+            }
+            Str(s)         -> {
+                for c in s.chars() {
+                    tick(n.line)?
+                    f.cells[n.slots[0]] = Cell(ScriptValue.Str("$c"))
+                    if not loopTurn(body, f)? {
+                        break
+                    }
+                }
+            }
+            else           -> return Err(bug("`for` cannot go through ${describeValue(it)}"))
+        }
+        return Ok(NULL)
+    }
+
+    // ---- Places: variables, elements and fields that can be assigned ----
+
+    // The value at a place, without marking it shared.
+    internal fun readPlace(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        match n.kind {
+            E_LOCAL  -> {
+                let c = cellOf(n.up, n.slot, f) ?? return Err(bug("`${n.name}` is read before it has a value"))
+                return Ok(c.v)
+            }
+            E_INDEX  -> {
+                let base = readPlace(n.kids[0], f)?
+                let i = eval(n.kids[1], f)?
+                return index(base, i, n.line)
+            }
+            E_MEMBER -> {
+                let base = readPlace(n.kids[0], f)?
+                return member(base, n.name, n.line)
+            }
+            else     -> return eval(n, f)
+        }
+    }
+
+    internal fun assign(n: Node, v: ScriptValue, f: Frame): Result<Unit, Halt> {
+        match n.kind {
+            E_LOCAL  -> {
+                let c = cellOf(n.up, n.slot, f) ?? return Err(bug("`${n.name}` is assigned before it is declared"))
+                c.v = v
+                return Ok(())
+            }
+            E_INDEX  -> {
+                let i = eval(n.kids[1], f)?
+                let base = readPlace(n.kids[0], f)?
+                match base {
+                    ListOf(_) -> {
+                        let l = ownList(n.kids[0], f)?
+                        let at = i.asInt() ?? return Err(bug("a list index must be an Int, not ${describeValue(i)}"))
+                        if at < 0 or at >= l.items.count {
+                            return Err(bug("index $at is out of range for a list of ${l.items.count}"))
+                        }
+                        l.items[at] = v
+                    }
+                    MapOf(_)  -> {
+                        let m = ownMap(n.kids[0], f)?
+                        let k = keyOf(i) ?? return Err(bug("${describeValue(i)} cannot key a map"))
+                        if not m.entries.containsKey(k) {
+                            charge(48)?
+                        }
+                        m.entries[k] = v
+                    }
+                    else      -> return Err(bug("${describeValue(base)} has no elements to assign"))
+                }
+                return Ok(())
+            }
+            E_MEMBER -> {
+                let base = readPlace(n.kids[0], f)?
+                match base {
+                    Record(t, fs, vs) -> {
+                        let at = fs.indexOf(n.name) ?? return Err(bug("`$t` has no field `${n.name}`"))
+                        var nv = vs
+                        nv[at] = v
+                        return assign(n.kids[0], ScriptValue.Record(t, fs, nv), f)
+                    }
+                    else              -> return Err(bug("${describeValue(base)} has no field `${n.name}` to assign"))
+                }
+            }
+            else     -> return Err(bug("this cannot be assigned"))
+        }
+    }
+
+    // The list at a place, copied first if another holder shares it, so a
+    // change shows only through this place.
+    internal fun ownList(place: Node, f: Frame): Result<ScriptList, Halt> {
+        ownBase(place, f)?
+        let cur = readPlace(place, f)?
+        match cur {
+            ListOf(l) -> {
+                if not l.shared {
+                    return Ok(l)
+                }
+                charge(16 * l.items.count)?
+                let copy = ScriptList(markNested(l.items))
+                assign(place, ScriptValue.ListOf(copy), f)?
+                return Ok(copy)
+            }
+            else      -> return Err(bug("${describeValue(cur)} is not a list"))
+        }
+    }
+
+    internal fun ownMap(place: Node, f: Frame): Result<ScriptMap, Halt> {
+        ownBase(place, f)?
+        let cur = readPlace(place, f)?
+        match cur {
+            MapOf(m) -> {
+                if not m.shared {
+                    return Ok(m)
+                }
+                charge(48 * m.entries.count)?
+                let copy = ScriptMap()
+                for (k, v) in m.entries {
+                    copy.entries[k] = shareValue(v)
+                }
+                assign(place, ScriptValue.MapOf(copy), f)?
+                return Ok(copy)
+            }
+            else     -> return Err(bug("${describeValue(cur)} is not a map"))
+        }
+    }
+
+    // Before an element of a list or map is changed in place, the list or
+    // map holding it is made this place's own, all the way up.
+    internal fun ownBase(place: Node, f: Frame): Result<Unit, Halt> {
+        if place.kind != E_INDEX and place.kind != E_MEMBER {
+            return Ok(())
+        }
+        let base = place.kids[0]
+        let cur = readPlace(base, f)?
+        match cur {
+            ListOf(_) -> {
+                _ = ownList(base, f)?
+            }
+            MapOf(_)  -> {
+                _ = ownMap(base, f)?
+            }
+            else      -> ownBase(base, f)?
+        }
+        return Ok(())
+    }
+
+    // ---- Expressions ----
+
+    internal fun eval(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        match n.kind {
+            E_INT    -> return Ok(ScriptValue.Integer(n.ival))
+            E_FLOAT  -> return Ok(ScriptValue.Number(n.fval))
+            E_STR    -> return Ok(ScriptValue.Str(n.text))
+            E_BOOL   -> return Ok(ScriptValue.Bool(n.ival == 1))
+            E_NULL   -> return Ok(NULL)
+            E_LOCAL  -> {
+                let c = cellOf(n.up, n.slot, f) ?? return Err(bug("`${n.name}` is read before it has a value"))
+                return Ok(shareValue(c.v))
+            }
+            E_GLOBAL -> return global(n)
+            E_INTERP -> {
+                let sb = StringBuilder()
+                for k in n.kids {
+                    let v = eval(k, f)?
+                    sb.append(showValue(v, false))
+                }
+                let s = sb.build()
+                charge(s.byteCount)?
+                return Ok(ScriptValue.Str(s))
+            }
+            E_LIST   -> {
+                var items: List<ScriptValue> = List()
+                for k in n.kids {
+                    items.add(eval(k, f)?)
+                }
+                charge(32 + 16 * items.count)?
+                return Ok(ScriptValue.ListOf(ScriptList(items)))
+            }
+            E_MAP    -> {
+                let m = ScriptMap()
+                var i = 0
+                while i + 1 < n.kids.count {
+                    let k = eval(n.kids[i], f)?
+                    let key = keyOf(k) ?? return Err(bug("${describeValue(k)} cannot key a map"))
+                    m.entries[key] = eval(n.kids[i + 1], f)?
+                    i += 2
+                }
+                charge(48 + 48 * m.entries.count)?
+                return Ok(ScriptValue.MapOf(m))
+            }
+            E_MEMBER -> {
+                if n.kids[0].kind == E_GLOBAL {
+                    let tc = typeCase(n.kids[0].name, n.name, [], n.line)
+                    if tc != null {
+                        return tc
+                    }
+                }
+                // Read the base where it is, without marking it shared: only
+                // the part read out is shared.
+                let base = if n.kids[0].kind == E_LOCAL or n.kids[0].kind == E_INDEX { readPlace(n.kids[0], f)? } else { eval(n.kids[0], f)? }
+                if n.ival == 1 and base.isNull {
+                    return Ok(NULL)
+                }
+                return Ok(shareValue(member(base, n.name, n.line)?))
+            }
+            E_INDEX  -> {
+                let base = if n.kids[0].kind == E_LOCAL or n.kids[0].kind == E_INDEX { readPlace(n.kids[0], f)? } else { eval(n.kids[0], f)? }
+                let i = eval(n.kids[1], f)?
+                return Ok(shareValue(index(base, i, n.line)?))
+            }
+            E_CALL   -> return evalCall(n, f)
+            E_METHOD -> return evalMethod(n, f)
+            E_BIN    -> {
+                let a = eval(n.kids[0], f)?
+                let b = eval(n.kids[1], f)?
+                return binary(n.ival, a, b, n.line)
+            }
+            E_AND    -> {
+                let a = condition(n.kids[0], f, "and")?
+                if not a {
+                    return Ok(ScriptValue.Bool(false))
+                }
+                return Ok(ScriptValue.Bool(condition(n.kids[1], f, "and")?))
+            }
+            E_OR     -> {
+                let a = condition(n.kids[0], f, "or")?
+                if a {
+                    return Ok(ScriptValue.Bool(true))
+                }
+                return Ok(ScriptValue.Bool(condition(n.kids[1], f, "or")?))
+            }
+            E_NOT    -> return Ok(ScriptValue.Bool(not condition(n.kids[0], f, "not")?))
+            E_NEG    -> {
+                let v = eval(n.kids[0], f)?
+                return match v {
+                    Integer(x) -> {
+                        let r = (0).checkedSub(x) ?? return Err(bug("integer overflow: -$x"))
+                        Ok(ScriptValue.Integer(r))
+                    }
+                    Number(x)  -> Ok(ScriptValue.Number(-x))
+                    else       -> Err(bug("`-` needs a number, not ${describeValue(v)}"))
+                }
+            }
+            E_ELVIS  -> {
+                let a = eval(n.kids[0], f)?
+                if not a.isNull {
+                    return Ok(a)
+                }
+                let b = n.kids[1]
+                if b.kind == E_BLOCK {
+                    return execBody(b, f)
+                }
+                return eval(b, f)
+            }
+            E_TRY    -> {
+                let v = eval(n.kids[0], f)?
+                match v {
+                    Variant(t, name, _, vs) -> {
+                        if t == "Result" {
+                            if name == "Ok" {
+                                return Ok(vs[0])
+                            }
+                            return Err(Halt(H_RETURN, null, v))
+                        }
+                    }
+                    Null                    -> return Err(Halt(H_RETURN, null, NULL))
+                    else                    -> {}
+                }
+                return Err(bug("`?` needs a Result, not ${describeValue(v)}"))
+            }
+            E_LAMBDA -> {
+                charge(64)?
+                return Ok(ScriptValue.Function(makeClosure(n.kids[0], f)))
+            }
+            E_IF     -> {
+                let c = condition(n.kids[0], f, "if")?
+                if c {
+                    return execBody(n.kids[1], f)
+                }
+                if n.kids.count > 2 {
+                    return execBody(n.kids[2], f)
+                }
+                return Ok(NULL)
+            }
+            E_MATCH  -> return evalMatch(n, f)
+            E_RANGE  -> {
+                let a = eval(n.kids[0], f)?
+                let lo = a.asInt() ?? return Err(bug("a range needs Ints, not ${describeValue(a)}"))
+                if n.ival == 2 {
+                    return Ok(ScriptValue.Span(lo, MAX_INT, 1))
+                }
+                let b = eval(n.kids[1], f)?
+                let hi = b.asInt() ?? return Err(bug("a range needs Ints, not ${describeValue(b)}"))
+                return Ok(ScriptValue.Span(lo, if n.ival == 1 { hi + 1 } else { hi }, 1))
+            }
+            E_IS     -> {
+                let v = eval(n.kids[0], f)?
+                return Ok(ScriptValue.Bool(isType(v, n.types[0])))
+            }
+            E_DUR    -> return Ok(durationValue(n.ival))
+            E_IN     -> {
+                let v = eval(n.kids[0], f)?
+                let c = eval(n.kids[1], f)?
+                return Ok(ScriptValue.Bool(contains(c, v, n.line)?))
+            }
+            E_BLOCK  -> return execBody(n, f)
+            E_PKG    -> return Err(bug("`${n.name}` is a package: write `${n.name}.member`"))
+            E_NONE   -> return Ok(NULL)
+            else     -> return exec(n, f)
+        }
+    }
+
+    internal fun condition(n: Node, f: Frame, what: String): Result<Bool, Halt> {
+        let v = eval(n, f)?
+        return match v {
+            Bool(b) -> Ok(b)
+            else    -> Err(bug("`$what` needs a Bool, not ${describeValue(v)}"))
+        }
+    }
+
+    // A global name: a constant, a function as a value, or a type.
+    internal fun global(n: Node): Result<ScriptValue, Halt> {
+        let name = n.name
+        let c = prog.consts[name]
+        if c != null {
+            let known = consts[name]
+            if known != null {
+                return Ok(shareValue(known))
+            }
+            if computing.contains(name) {
+                return Err(bug("the constant `$name` depends on itself"))
+            }
+            computing.add(name)
+            let v = callDecl(c, [], [], [], [])?
+            _ = computing.remove(name)
+            consts[name] = v
+            return Ok(shareValue(v))
+        }
+        let fd = prog.funcs[name]
+        if fd != null {
+            return Ok(ScriptValue.Function(ScriptFunction(name, fd, [], prog.name)))
+        }
+        return Err(bug("`$name` is not a value"))
+    }
+
+    // `Type.Case` or `Type.Case(args)` of an enum the script or host declares.
+    internal fun typeCase(type: String, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt>? {
+        let decl = prog.types[type] ?? cfg.types[type] ?? return null
+        if not decl.isEnum {
+            return null
+        }
+        for c in decl.cases {
+            if c.name == name {
+                if c.fields.count != args.count {
+                    return Err(bug("`$type.$name` takes ${c.fields.count} values, not ${args.count}"))
+                }
+                return Ok(ScriptValue.Variant(type, name, c.fields, args))
+            }
+        }
+        return Err(bug("`$type` has no case `$name`"))
+    }
+
+    internal fun evalArgs(kids: List<Node>, from: Int, f: Frame): Result<List<ScriptValue>, Halt> {
+        var out: List<ScriptValue> = List()
+        for i in from..<kids.count {
+            out.add(eval(kids[i], f)?)
+        }
+        return Ok(out)
+    }
+
+    internal fun evalCall(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        let callee = n.kids[0]
+        let args = evalArgs(n.kids, 1, f)?
+        let argNames = n.names
+        if callee.kind == E_GLOBAL {
+            let name = callee.name
+            let fd = prog.funcs[name]
+            if fd != null {
+                return callDecl(fd, args, argNames, [], [])
+            }
+            let td = prog.types[name] ?? cfg.types[name]
+            if td != null and not td.isEnum {
+                return construct(td, args, argNames)
+            }
+            return callBuiltin(self, name, args, argNames, n.line)
+        }
+        let fv = eval(callee, f)?
+        match fv {
+            Function(fn) -> return callFunction(fn, args, argNames)
+            else         -> return Err(bug("${describeValue(fv)} cannot be called"))
+        }
+    }
+
+    internal fun construct(td: TypeDecl, args: List<ScriptValue>, argNames: List<String>): Result<ScriptValue, Halt> {
+        var values: List<ScriptValue?> = []
+        for _ in td.fields {
+            values.add(null)
+        }
+        var pos = 0
+        for i in 0..<args.count {
+            let nm = if i < argNames.count { argNames[i] } else { "" }
+            if nm == "" {
+                if pos >= td.fields.count {
+                    return Err(bug("`${td.name}` has ${td.fields.count} fields, not ${args.count}"))
+                }
+                values[pos] = args[i]
+                pos += 1
+            } else {
+                let at = td.fields.indexOf(nm) ?? return Err(bug("`${td.name}` has no field `$nm`"))
+                values[at] = args[i]
+            }
+        }
+        var out: List<ScriptValue> = []
+        for i in 0..<values.count {
+            out.add(values[i] ?? return Err(bug("`${td.name}` needs its field `${td.fields[i]}`")))
+        }
+        charge(32 + 16 * out.count)?
+        return Ok(ScriptValue.Record(td.name, td.fields, out))
+    }
+
+    internal fun evalMethod(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        let recvNode = n.kids[0]
+        let name = n.name
+        // A package's function or member.
+        if recvNode.kind == E_PKG {
+            let args = evalArgs(n.kids, 1, f)?
+            if n.ival == 2 {
+                return packageMember(self, recvNode.name, name, n.line)
+            }
+            return callPackage(self, recvNode.name, name, args, n.names, n.line)
+        }
+        // `Type.Case(args)`.
+        if recvNode.kind == E_GLOBAL and prog.consts[recvNode.name] == null and prog.funcs[recvNode.name] == null {
+            let args = evalArgs(n.kids, 1, f)?
+            let tc = typeCase(recvNode.name, name, args, n.line)
+            if tc != null {
+                return tc
+            }
+            return Err(bug("`${recvNode.name}` has no member `$name`"))
+        }
+        // Methods that change a list or map work on the place they were called on.
+        if MUTATORS.contains(name) and (recvNode.kind == E_LOCAL or recvNode.kind == E_INDEX or recvNode.kind == E_MEMBER) {
+            let cur = readPlace(recvNode, f)?
+            match cur {
+                ListOf(_) -> {
+                    let args = evalArgs(n.kids, 1, f)?
+                    let l = ownList(recvNode, f)?
+                    return mutateList(self, l, name, args, n.line)
+                }
+                MapOf(_)  -> {
+                    let args = evalArgs(n.kids, 1, f)?
+                    let m = ownMap(recvNode, f)?
+                    return mutateMap(self, m, name, args, n.line)
+                }
+                else      -> {}
+            }
+        }
+        let recv = if recvNode.kind == E_LOCAL { readPlace(recvNode, f)? } else { eval(recvNode, f)? }
+        if n.ival == 1 and recv.isNull {
+            return Ok(NULL)
+        }
+        let args = evalArgs(n.kids, 1, f)?
+        return applyMethod(recv, name, args, n.names, n.line)
+    }
+
+    // A method called on a value: built-in methods, `copy` and fields
+    // holding functions.
+    internal fun applyMethod(recv: ScriptValue, name: String, args: List<ScriptValue>, argNames: List<String>, line: Int): Result<ScriptValue, Halt> {
+        match recv {
+            ListOf(l)         -> {
+                if MUTATORS.contains(name) {
+                    // On a temporary: change a copy, which no one sees.
+                    return mutateList(self, ScriptList(l.items), name, args, line)
+                }
+            }
+            Record(t, fs, vs) -> {
+                if name == "copy" {
+                    var nv = vs
+                    for i in 0..<args.count {
+                        let nm = if i < argNames.count { argNames[i] } else { "" }
+                        if nm == "" {
+                            return Err(bug("`copy` takes named fields: `copy(x = 1)`"))
+                        }
+                        let at = fs.indexOf(nm) ?? return Err(bug("`$t` has no field `$nm`"))
+                        nv[at] = args[i]
+                    }
+                    return Ok(ScriptValue.Record(t, fs, nv))
+                }
+                // A field holding a function.
+                let fv = recv.field(name)
+                if fv != null {
+                    match fv {
+                        Function(fn) -> return callFunction(fn, args, argNames)
+                        else         -> {}
+                    }
+                }
+            }
+            else              -> {}
+        }
+        // A script function called as a method: `x.double()` for `fun double(n: Int)`
+        // is not Dovy; only built-in methods are found here.
+        return callMethod(self, recv, name, args, line)
+    }
+
+    internal fun evalMatch(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        let subjectless = n.kids[0].kind == E_NONE
+        let subject = if subjectless { NULL } else { eval(n.kids[0], f)? }
+        for ai in 1..<n.kids.count {
+            let arm = n.kids[ai]
+            for pi in 0..<arm.ival {
+                let pat = arm.kids[pi]
+                if subjectless {
+                    if pat.kind == P_WILD or condition(pat.kids[0], f, "match")? {
+                        return execBody(arm.kids[arm.ival], f)
+                    }
+                } else if matches(pat, subject, f)? {
+                    return execBody(arm.kids[arm.ival], f)
+                }
+            }
+        }
+        return Err(bug("no arm of this `match` fits ${describeValue(subject)}"))
+    }
+
+    internal fun matches(pat: Node, v: ScriptValue, f: Frame): Result<Bool, Halt> {
+        match pat.kind {
+            P_WILD  -> return Ok(true)
+            P_BIND  -> {
+                f.cells[pat.slot] = Cell(v)
+                return Ok(true)
+            }
+            P_EXPR  -> {
+                let w = eval(pat.kids[0], f)?
+                return Ok(sameValue(v, w))
+            }
+            P_RANGE -> {
+                let lo = eval(pat.kids[0], f)?
+                let hi = eval(pat.kids[1], f)?
+                let a = compare(lo, v, pat.line)?
+                let b = compare(v, hi, pat.line)?
+                return Ok(a <= 0 and (if pat.ival == 1 { b <= 0 } else { b < 0 }))
+            }
+            P_IS    -> return Ok(isType(v, pat.types[0]))
+            P_CASE  -> {
+                match v {
+                    Variant(t, name, _, vs) -> {
+                        if name != pat.name or (pat.text != "" and pat.text != t) {
+                            return Ok(false)
+                        }
+                        if pat.kids.count != vs.count {
+                            if pat.kids.isEmpty {
+                                return Ok(true)
+                            }
+                            return Err(bug("`${pat.name}` has ${vs.count} values, the pattern names ${pat.kids.count}"))
+                        }
+                        for i in 0..<vs.count {
+                            if not matches(pat.kids[i], vs[i], f)? {
+                                return Ok(false)
+                            }
+                        }
+                        return Ok(true)
+                    }
+                    Record(t, _, vs)        -> {
+                        if t != pat.name {
+                            return Ok(false)
+                        }
+                        if not pat.kids.isEmpty {
+                            if pat.kids.count != vs.count {
+                                return Err(bug("`$t` has ${vs.count} fields, the pattern names ${pat.kids.count}"))
+                            }
+                            for i in 0..<vs.count {
+                                if not matches(pat.kids[i], vs[i], f)? {
+                                    return Ok(false)
+                                }
+                            }
+                        }
+                        return Ok(true)
+                    }
+                    else                    -> {
+                        // An upper-case constant compared by value.
+                        if pat.kids.isEmpty and pat.text == "" and prog.consts[pat.name] != null {
+                            let w = global(Node(E_GLOBAL, pat.line, name = pat.name))?
+                            return Ok(sameValue(v, w))
+                        }
+                        return Ok(false)
+                    }
+                }
+            }
+            else    -> return Ok(false)
+        }
+    }
+
+    // ---- Operators ----
+
+    internal fun binary(op: Int, a: ScriptValue, b: ScriptValue, line: Int): Result<ScriptValue, Halt> {
+        if op == OP_EQ {
+            return Ok(ScriptValue.Bool(sameValue(a, b)))
+        }
+        if op == OP_NE {
+            return Ok(ScriptValue.Bool(not sameValue(a, b)))
+        }
+        if op >= OP_LT {
+            let c = compare(a, b, line)?
+            return Ok(ScriptValue.Bool(match op {
+                OP_LT -> c < 0
+                OP_LE -> c <= 0
+                OP_GT -> c > 0
+                else  -> c >= 0
+            }))
+        }
+        if isRecord(a) or isRecord(b) {
+            let da = durationNanos(a)
+            if da != null {
+                return durationBinary(op, da, b)
+            }
+            let db = durationNanos(b)
+            if db != null and op == OP_MUL {
+                return durationBinary(op, db, a)
+            }
+        }
+        match a {
+            Integer(x) -> {
+                let y = match b {
+                    Integer(y) -> y
+                    Number(_)  -> return Err(bug("`${opName(op)}` mixes Int and f64: convert with `f64(n)` or `Int(x)`"))
+                    else       -> return Err(bug("`${opName(op)}` needs two numbers, not Int and ${describeValue(b)}"))
+                }
+                let r: Int? = match op {
+                    OP_ADD -> x.checkedAdd(y)
+                    OP_SUB -> x.checkedSub(y)
+                    OP_MUL -> x.checkedMul(y)
+                    OP_DIV -> {
+                        if y == 0 {
+                            return Err(bug("division by zero"))
+                        }
+                        x / y
+                    }
+                    OP_MOD -> {
+                        if y == 0 {
+                            return Err(bug("division by zero"))
+                        }
+                        x % y
+                    }
+                    else   -> {
+                        if y < 0 {
+                            return Err(bug("a negative power of an Int: write `f64(x) ** y`"))
+                        }
+                        var acc: Int? = 1
+                        for _ in 0..<y {
+                            acc = acc?.checkedMul(x)
+                            if acc == null {
+                                break
+                            }
+                        }
+                        acc
+                    }
+                }
+                return Ok(ScriptValue.Integer(r ?? return Err(bug("integer overflow: $x ${opName(op)} $y"))))
+            }
+            Number(x)  -> {
+                let y = match b {
+                    Number(y)  -> y
+                    Integer(_) -> return Err(bug("`${opName(op)}` mixes f64 and Int: convert with `f64(n)` or `Int(x)`"))
+                    else       -> return Err(bug("`${opName(op)}` needs two numbers, not f64 and ${describeValue(b)}"))
+                }
+                return Ok(ScriptValue.Number(match op {
+                    OP_ADD -> x + y
+                    OP_SUB -> x - y
+                    OP_MUL -> x * y
+                    OP_DIV -> x / y
+                    OP_MOD -> x % y
+                    else   -> x ** y
+                }))
+            }
+            Str(x)     -> {
+                if op == OP_ADD {
+                    match b {
+                        Str(y) -> {
+                            charge(x.byteCount + y.byteCount)?
+                            return Ok(ScriptValue.Str(x + y))
+                        }
+                        else   -> return Err(bug("`+` does not turn ${describeValue(b)} into a String: write \"\$x\""))
+                    }
+                }
+            }
+            ListOf(x)  -> {
+                if op == OP_ADD {
+                    match b {
+                        ListOf(y) -> {
+                            charge(16 * (x.items.count + y.items.count))?
+                            var items = x.items
+                            items.addAll(y.items)
+                            return Ok(ScriptValue.ListOf(ScriptList(markNested(items))))
+                        }
+                        else      -> {}
+                    }
+                }
+            }
+            else       -> {}
+        }
+        return Err(bug("`${opName(op)}` does not apply to ${describeValue(a)} and ${describeValue(b)}"))
+    }
+
+    // `a + b`, `a - b` on durations, `d * n` and `d / n` with an Int.
+    internal fun durationBinary(op: Int, x: Int, b: ScriptValue): Result<ScriptValue, Halt> {
+        let other = durationNanos(b)
+        let r: Int? = match op {
+            OP_ADD -> if other != null { x.checkedAdd(other) } else { null }
+            OP_SUB -> if other != null { x.checkedSub(other) } else { null }
+            OP_MUL -> match b {
+                Integer(k) -> x.checkedMul(k)
+                else       -> null
+            }
+            OP_DIV -> match b {
+                Integer(k) -> if k == 0 { return Err(bug("division by zero")) } else { x / k }
+                else       -> null
+            }
+            else   -> null
+        }
+        let v = r ?? return Err(bug("`${opName(op)}` does not apply to a Duration and ${describeValue(b)}"))
+        return Ok(durationValue(v))
+    }
+
+    internal fun compare(a: ScriptValue, b: ScriptValue, line: Int): Result<Int, Halt> {
+        if isRecord(a) and isRecord(b) {
+            let da = durationNanos(a)
+            let db = durationNanos(b)
+            if da != null and db != null {
+                return Ok(if da < db { -1 } else if da > db { 1 } else { 0 })
+            }
+        }
+        match a {
+            Integer(x) -> match b {
+                Integer(y) -> return Ok(if x < y { -1 } else if x > y { 1 } else { 0 })
+                else       -> {}
+            }
+            Number(x)  -> match b {
+                Number(y) -> return Ok(if x < y { -1 } else if x > y { 1 } else { 0 })
+                else      -> {}
+            }
+            Str(x)     -> match b {
+                Str(y) -> return Ok(if x < y { -1 } else if x > y { 1 } else { 0 })
+                else   -> {}
+            }
+            else       -> {}
+        }
+        return Err(bug("${describeValue(a)} and ${describeValue(b)} cannot be compared"))
+    }
+
+    internal fun member(base: ScriptValue, name: String, line: Int): Result<ScriptValue, Halt> {
+        match base {
+            Record(t, fs, vs)        -> {
+                for i in 0..<fs.count {
+                    if fs[i] == name {
+                        return Ok(vs[i])
+                    }
+                }
+                return Err(bug("`$t` has no field `$name`"))
+            }
+            Variant(t, cname, _, vs) -> {
+                if t == "Result" and name == "message" and cname == "Err" {
+                    return Ok(vs[0])
+                }
+                let decl = prog.types[t] ?? cfg.types[t]
+                if decl != null {
+                    for c in decl.cases {
+                        if c.name == cname {
+                            let at = c.fields.indexOf(name)
+                            if at != null {
+                                return Ok(vs[at])
+                            }
+                        }
+                    }
+                }
+            }
+            Null                     -> return Err(bug("`.$name` on null: write `?.$name`"))
+            else                     -> {}
+        }
+        return property(self, base, name, line)
+    }
+
+    internal fun index(base: ScriptValue, i: ScriptValue, line: Int): Result<ScriptValue, Halt> {
+        match base {
+            ListOf(l) -> {
+                let at = i.asInt() ?? return Err(bug("a list index must be an Int, not ${describeValue(i)}"))
+                if at < 0 or at >= l.items.count {
+                    return Err(bug("index $at is out of range for a list of ${l.items.count}"))
+                }
+                return Ok(l.items[at])
+            }
+            MapOf(m)  -> {
+                let k = keyOf(i) ?? return Ok(NULL)
+                return Ok(m.entries[k] ?? NULL)
+            }
+            Null      -> return Err(bug("indexing null: check for null first"))
+            else      -> return Err(bug("${describeValue(base)} cannot be indexed"))
+        }
+    }
+
+    internal fun contains(c: ScriptValue, v: ScriptValue, line: Int): Result<Bool, Halt> {
+        match c {
+            ListOf(l)      -> {
+                for x in l.items {
+                    if sameValue(x, v) {
+                        return Ok(true)
+                    }
+                }
+                return Ok(false)
+            }
+            MapOf(m)       -> {
+                let k = keyOf(v) ?? return Ok(false)
+                return Ok(m.entries.containsKey(k))
+            }
+            Span(s, e, st) -> {
+                let x = v.asInt() ?? return Ok(false)
+                return Ok(x >= s and x < e and (x - s) % st == 0)
+            }
+            Str(s)         -> {
+                let x = v.asString() ?? return Err(bug("`in` on a String needs a String"))
+                return Ok(s.contains(x))
+            }
+            else           -> return Err(bug("`in` does not apply to ${describeValue(c)}"))
+        }
+    }
+
+    // Calls a function value from a built-in method (`map`, `filter`...).
+    internal fun callValue(fv: ScriptValue, args: List<ScriptValue>): Result<ScriptValue, Halt> {
+        match fv {
+            Function(fn) -> return callFunction(fn, args, [])
+            else         -> return Err(bug("expected a function, not ${describeValue(fv)}"))
+        }
+    }
+
+    internal fun isType(v: ScriptValue, t: TypeRef): Bool {
+        if v.isNull {
+            return t.nullable or t.name == "Null"
+        }
+        return coerce(v, TypeRef(t.name, t.args, false)) != null
+    }
+
+    // The value as type `t`, converting an Int literal to f64; null when it
+    // is not of that type.
+    // `v` as a value of `t`, or null. Inside a script a list's elements are
+    // checked only with `deep` (at the host's boundary), so that passing a
+    // list to a function costs nothing.
+    internal fun coerce(v: ScriptValue, t: TypeRef, deep: Bool = false): ScriptValue? {
+        // The usual cases first, with one comparison.
+        match v {
+            Integer(_) -> {
+                if t.name == "Int" {
+                    return v
+                }
+            }
+            Str(_)     -> {
+                if t.name == "String" {
+                    return v
+                }
+            }
+            Bool(_)    -> {
+                if t.name == "Bool" {
+                    return v
+                }
+            }
+            Number(_)  -> {
+                if t.name == "f64" {
+                    return v
+                }
+            }
+            else       -> {}
+        }
+        if v.isNull {
+            return if t.nullable or t.name == "Unit" or t.name == "Any" or t.name == "Null" { v } else { null }
+        }
+        match t.name {
+            "" | "Any" | "any"         -> return v
+            "Int" | "i64"              -> return if v.asInt() != null { v } else { null }
+            "f64" | "Float" | "Double" -> return match v {
+                Number(_)  -> v
+                Integer(n) -> ScriptValue.Number(f64(n))
+                else       -> null
+            }
+            "String"                   -> return if v.asString() != null { v } else { null }
+            "Bool"                     -> return if v.asBool() != null { v } else { null }
+            "List"                     -> {
+                let items = v.asList() ?? return null
+                if deep and t.args.count == 1 and t.args[0].name != "Any" {
+                    for x in items {
+                        if coerce(x, t.args[0], deep) == null {
+                            return null
+                        }
+                    }
+                }
+                return v
+            }
+            "Map"                      -> return match v {
+                MapOf(_) -> v
+                else     -> null
+            }
+            "Result"                   -> return match v {
+                Variant(ty, _, _, _) -> if ty == "Result" { v } else { null }
+                else                 -> null
+            }
+            "Range"                    -> return match v {
+                Span(_, _, _) -> v
+                else          -> null
+            }
+            "fun"                      -> return match v {
+                Function(_) -> v
+                else        -> null
+            }
+            else                       -> return match v {
+                Record(ty, _, _)     -> if ty == t.name { v } else { null }
+                Variant(ty, _, _, _) -> if ty == t.name { v } else { null }
+                else                 -> null
+            }
+        }
+    }
+}
+
+// The same value, with its list or map marked shared because it now has
+// a second holder.
+internal fun shareValue(v: ScriptValue): ScriptValue {
+    match v {
+        ListOf(l)            -> {
+            l.shared = true
+        }
+        MapOf(m)             -> {
+            m.shared = true
+        }
+        Record(_, _, vs)     -> {
+            _ = markNested(vs)
+        }
+        Variant(_, _, _, vs) -> {
+            _ = markNested(vs)
+        }
+        else                 -> {}
+    }
+    return v
+}
+
+internal fun markNested(items: List<ScriptValue>): List<ScriptValue> {
+    for x in items {
+        _ = shareValue(x)
+    }
+    return items
+}
+
+internal fun opName(op: Int): String = match op {
+    OP_ADD -> "+"
+    OP_SUB -> "-"
+    OP_MUL -> "*"
+    OP_DIV -> "/"
+    OP_MOD -> "%"
+    OP_POW -> "**"
+    else   -> "?"
+}
+
+// A value as a message names it: its type, and the value when short.
+internal fun describeValue(v: ScriptValue): String = match v {
+    Null       -> "null"
+    Str(s)     -> if s.byteCount <= 20 { "the String \"$s\"" } else { "a String" }
+    Integer(n) -> "the Int $n"
+    Number(x)  -> "the f64 $x"
+    Bool(b)    -> "the Bool $b"
+    else       -> "a ${v.typeName}"
+}
+
+// `200ms`, `2s`: a duration as a script writes it.
+internal fun showDuration(d: Duration): String {
+    let ms = d.nanos / 1000000
+    if ms % 1000 == 0 {
+        return "${ms / 1000}s"
+    }
+    return "${ms}ms"
+}
+
+// `1 argument`, `2 arguments`.
+internal fun plural(n: Int, word: String): String = if n == 1 { "1 $word" } else { "$n ${word}s" }
+
+// `x op y` on two Ints when it cannot fail; null sends it to `binary`,
+// which reports overflow, division by zero and powers.
+internal fun intBinary(op: Int, x: Int, y: Int): ScriptValue? = match op {
+    OP_ADD -> {
+        let r = x.checkedAdd(y) ?? return null
+        ScriptValue.Integer(r)
+    }
+    OP_SUB -> {
+        let r = x.checkedSub(y) ?? return null
+        ScriptValue.Integer(r)
+    }
+    OP_MUL -> {
+        let r = x.checkedMul(y) ?? return null
+        ScriptValue.Integer(r)
+    }
+    OP_MOD -> if y == 0 or y == -1 { null } else { ScriptValue.Integer(x % y) }
+    OP_DIV -> if y == 0 or y == -1 { null } else { ScriptValue.Integer(x / y) }
+    OP_EQ  -> ScriptValue.Bool(x == y)
+    OP_NE  -> ScriptValue.Bool(x != y)
+    OP_LT  -> ScriptValue.Bool(x < y)
+    OP_LE  -> ScriptValue.Bool(x <= y)
+    OP_GT  -> ScriptValue.Bool(x > y)
+    OP_GE  -> ScriptValue.Bool(x >= y)
+    else   -> null
+}
+
+internal fun isRecord(v: ScriptValue): Bool = match v {
+    ScriptValue.Record(_, _, _) -> true
+    else                        -> false
+}

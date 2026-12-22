@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fluent assertions (19.3): `assertThat` with the checks of each kind of
+// value, recursive comparison and `softly`, from the prelude.
+
+class Address(pub city: String, pub zip: String)
+class Customer(pub name: String, pub address: Address, pub createdAt: Int)
+value Line(pub sku: String, pub qty: Int, pub price: f64)
+class Order(pub id: Int, pub customer: Customer, pub lines: List<Line>, pub tags: Map<String, Int>, pub note: String?)
+
+fun order(id: Int, city: String, price: f64, created: Int): Order =
+    Order(id, Customer("Ada", Address(city, "75001"), created), [Line("A-1", 2, price), Line("B-2", 1, 3.5)], ["vip": 1], null)
+
+fun take(n: Int): Int {
+    if n > 2 {
+        fail("out of stock: $n")
+    }
+    return n
+}
+
+fun main() {
+    assertThat(3).isEqualTo(3).isBetween(1, 5).isPositive()
+    assertThat("hello world").startsWith("hello").contains("o w", "ld").hasLength(11)
+    assertThat([3, 1, 2]).hasSize(3).contains(1, 2).containsExactlyInAnyOrder(1, 2, 3).hasNoDuplicates()
+    assertThat([1, 2, 3]).isSorted().containsExactly(1, 2, 3).allSatisfy { assertThat(it).isPositive() }
+    let o = order(1, "Paris", 10.0, 100)
+    assertThat(o.lines).extracting { it.sku }.containsExactly("A-1", "B-2")
+    assertThat(o.lines).filteredOn { it.qty > 1 }.hasSize(1).first().satisfies { assertThat(it.sku).isEqualTo("A-1") }
+    assertThat(o.tags).containsKey("vip").containsEntry("vip", 1)
+    let found: String? = "x"
+    assertThat(found).isNotNull().isEqualTo("x")
+    let r: Result<Int, String> = Ok(4)
+    assertThat(r).isOk().isEqualTo(4)
+    assertThat(2.0 / 3.0).isCloseTo(0.6667, within = 0.001)
+    assertThat { [1][3] }.fails().contains("index")
+    assertThat { 42 }.succeeds().isEqualTo(42)
+
+    // Field by field.
+    assertThat(order(2, "Paris", 10.0, 200)).usingRecursiveComparison().ignoringFields("id", "customer.createdAt").isEqualTo(o)
+    assertThat(order(1, "Paris", 10.0004, 100)).usingRecursiveComparison().withTolerance(0.001).isEqualTo(o)
+    let caught = catchFailure {
+        assertThat(order(1, "Lyon", 12.0, 100)).usingRecursiveComparison().isEqualTo(o)
+    }
+    match caught {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+    let only = catchFailure {
+        assertThat(order(9, "Lyon", 10.0, 1)).usingRecursiveComparison().comparingOnlyFields("lines").isEqualTo(o)
+    }
+    match only {
+        Ok(_) -> print("only lines: equal")
+        Err(f) -> print(f.message)
+    }
+
+    // Every failure at once.
+    let soft = catchFailure {
+        softly {
+            assertThat(1).isEqualTo(2)
+            assertThat("abc").startsWith("x")
+            assertThat([1]).isEmpty()
+        }
+    }
+    match soft {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+    let one = catchFailure { assertThat(5).describedAs("the count").isLessThan(3) }
+    match one {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+
+    // More of each kind.
+    assertThat(4).isIn(1, 4, 9).isEven().isNotEqualTo(5)
+    assertThat("  ").isBlank()
+    assertThat("Dovy").isEqualToIgnoringCase("DOVY").doesNotContain("x")
+    assertThat([1, 1, 2]).containsOnly(1, 2).doesNotContain(3).element(2).isEqualTo(2)
+    assertThat(["a": 1, "b": 2]).hasSize(2).doesNotContainKey("c").extractingValue("b").isEqualTo(2)
+    let missing: Int? = null
+    assertThat(missing).isNull()
+    let e: Result<Int, String> = Err("bad")
+    assertThat(e).isErr().contains("ba")
+    assertThat { take(3) }.failsWith("stock")
+    assertThat([Line("A", 1, 1.0), Line("B", 2, 2.0)]).usingRecursiveComparison().ignoringCollectionOrder().isEqualTo([Line("B", 2, 2.0), Line("A", 1, 1.0)])
+    assertThat(order(1, "Paris", 10.0, 100)).usingRecursiveComparison().ignoringFieldsOfTypes("Customer").isEqualTo(order(1, "Rome", 10.0, 5))
+    assertThat(order(1, "Paris", 10.0, 100)).usingRecursiveComparison().isNotEqualTo(order(1, "Paris", 11.0, 100))
+    let maps = catchFailure {
+        assertThat(["a": 1, "b": 2]).usingRecursiveComparison().isEqualTo(["a": 1, "c": 3])
+    }
+    match maps {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+    let lists = catchFailure { assertThat([1, 2, 3]).containsExactly(1, 3, 2) }
+    match lists {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+    let any = catchFailure { assertThat([1, 2, 3]).containsExactlyInAnyOrder(1, 2, 4) }
+    match any {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+    let all = catchFailure { assertThat([1, -2, 3]).allSatisfy { assertThat(it).isPositive() } }
+    match all {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+    print("done")
+}

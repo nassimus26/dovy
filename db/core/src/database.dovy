@@ -120,6 +120,11 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
 
     override fun oneDatabase(): Database? = self
 
+    override fun liveRows(table: Table, select: List<Int>?, ranges: List<Range>, capacity: Int): Result<any LiveRows, DbError> {
+        let q = table.live(self, select, ranges, capacity)?
+        return Ok(q)
+    }
+
     // This open of the database, apart from every other in the process.
     override fun storeKey(): String = "$directory@$openedAt"
 
@@ -624,9 +629,16 @@ pub value Mark(internal writes: Int, internal locks: Int) {
 pub trait Store {
     fun beginTxn(isolation: Isolation): any StoreTxn
 
-    // The one database this store is, for what only one database offers
-    // (live queries, reactive.dovy); null for a cluster.
+    // The one database this store is, for what only one database offers;
+    // null for a cluster.
     fun oneDatabase(): Database? = null
+
+    // A live query of `table`'s rows in all of `ranges`, with the columns
+    // of `select` (all when null) (reactive.dovy): one database's or a
+    // cluster's.
+    fun liveRows(table: Table, select: List<Int>?, ranges: List<Range>, capacity: Int): Result<any LiveRows, DbError> {
+        return Err(DbError(DbErrorKind.Schema, "live queries are not offered by this store", "0A000"))
+    }
 
     // What tells this store apart from every other the process opened,
     // so that sessions on it share what they cache (a table's row ids

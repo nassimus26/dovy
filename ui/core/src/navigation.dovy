@@ -1,0 +1,292 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Navigation and small actions (30.5): the navigation rail or sidebar
+// that switches between the places of an app, chips that filter or hold
+// an entry, and buttons that show only an icon. Each is a control with
+// its role, its label and the keys of its platform convention.
+
+internal const C_NAV_ITEM: u8 = 15
+internal const C_CHIP: u8 = 16
+internal const C_ICON_BUTTON: u8 = 17
+
+/// A place of an app in a `NavigationRail`: its name, its icon, and a
+/// count or word shown over the icon when not empty (unread messages).
+pub value NavItem(pub label: String, pub icon: Icons, pub badge: String = "") {}
+
+/// The places of an app, one under the other, bound two ways to the index
+/// in `selected`. Narrow, it shows each icon over its name (a rail);
+/// `expanded`, each icon beside its name (a sidebar). It is one Tab stop:
+/// Up and Down move the choice, Home and End go to the ends.
+@Component
+pub fun NavigationRail(
+    selected: State<Int>,
+    items: List<NavItem>,
+    label: String = "Navigation",
+    expanded: Bool = false,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let m = Modifier.role(Role.Tabs) + Modifier.label(label) + Modifier.component("NavigationRail")
+        + Modifier.padding(if expanded then 12.dp else 8.dp) + modifier
+    line(K_COLUMN, 4.dp, Align.Center, m, site, {
+        for (i, item) in items.indexed() {
+            key(i) {
+                let p = control(C_NAV_ITEM, item.label, true, Modifier.NONE, site)
+                p.choice = selected
+                p.index = i
+                p.icon = item.icon
+                p.hint = item.badge
+                p.flagged = expanded
+            }
+        }
+    })
+}
+
+/// The places of an app along the bottom, bound two ways to the index in
+/// `selected`: each icon over its name, the places sharing the width. It
+/// is one Tab stop: Left and Right (or Up and Down) move the choice.
+@Component
+pub fun NavigationBar(
+    selected: State<Int>,
+    items: List<NavItem>,
+    label: String = "Navigation",
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let pal = theme().palette
+    let m = Modifier.role(Role.Tabs) + Modifier.label(label) + Modifier.component("NavigationBar")
+        + Modifier.background(pal.surface) + Modifier.fillWidth() + Modifier.paddingEdges(top = 6.dp, bottom = 6.dp) + modifier
+    line(K_ROW, 0.dp, Align.Center, m, site, {
+        for (i, item) in items.indexed() {
+            key(i) {
+                let p = control(C_NAV_ITEM, item.label, true, Modifier.weight(1), site)
+                p.choice = selected
+                p.index = i
+                p.icon = item.icon
+                p.hint = item.badge
+                p.fixed = 1
+            }
+        }
+    })
+}
+
+/// The places of an app arranged for the room it has (30.2): a
+/// `NavigationBar` along the bottom on a compact width, a `NavigationRail`
+/// on a medium one, the rail `expanded` into a sidebar on an expanded one.
+/// `content`, the chosen place, fills the rest and keeps its state when
+/// the arrangement changes. The width is the device's (`device()`), so a
+/// resize or a rotation rearranges it.
+@Component
+pub fun NavigationSuite(
+    selected: State<Int>,
+    items: List<NavItem>,
+    label: String = "Navigation",
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let m = Modifier.fill() + Modifier.component("NavigationSuite") + modifier
+    match sizeClassOf(device().width) {
+        SizeClass.Compact -> Column(modifier = m) {
+            Box(modifier = Modifier.weight(1) + Modifier.fillWidth()) { content() }
+            NavigationBar(selected, items, label)
+        }
+        SizeClass.Medium -> Row(modifier = m) {
+            NavigationRail(selected, items, label, modifier = Modifier.fillHeight())
+            Box(modifier = Modifier.weight(1) + Modifier.fillHeight()) { content() }
+        }
+        SizeClass.Expanded -> Row(modifier = m) {
+            NavigationRail(selected, items, label, expanded = true, modifier = Modifier.fillHeight())
+            Box(modifier = Modifier.weight(1) + Modifier.fillHeight()) { content() }
+        }
+    }
+}
+
+/// A chip that filters: on or off, bound two ways to `selected`, with a
+/// check while on (or `icon` while off, when given).
+@Component
+pub fun Chip(
+    label: String,
+    selected: State<Bool>,
+    icon: Icons? = null,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let p = control(C_CHIP, label, enabled, modifier, site)
+    p.flag = selected
+    p.icon = icon
+}
+
+/// A chip that holds an entry, such as a recipient or a tag, with a
+/// button that removes it; Backspace and Delete on the button remove it too.
+@Component
+pub fun InputChip(
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    onRemove: () -> Unit,
+) {
+    let w = win()
+    let pal = theme().palette
+    let look = Modifier.background(pal.surface) + Modifier.corner(16.dp) + Modifier.paddingEdges(start = 12.dp, end = 4.dp)
+        + Modifier.height(32.dp) + Modifier.role(Role.Group) + Modifier.label(label) + Modifier.component("InputChip")
+    line(K_ROW, 2.dp, Align.Center, look + modifier, site, {
+        Text(label)
+        let p = control(C_ICON_BUTTON, "Remove $label", enabled, Modifier.NONE, site)
+        p.icon = Icons.Close
+        p.fixed = 24
+        p.onClick = onRemove
+        p.flagged = true
+    })
+}
+
+/// A button that shows only `icon`; `label` names it for assistive
+/// technology and shows as its tooltip.
+@Component
+pub fun IconButton(
+    icon: Icons,
+    label: String,
+    enabled: Bool = true,
+    size: Dp = 40.dp,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    onClick: () -> Unit,
+) {
+    let p = control(C_ICON_BUTTON, label, enabled, Modifier.tooltip(label) + modifier, site)
+    p.icon = icon
+    p.fixed = f64(size.v)
+    p.onClick = onClick
+}
+
+extend Window {
+    // The keys of a place, a chip and an icon button.
+    internal fun navKey(e: u32, p: ControlProps, k: Key): Bool {
+        if p.style == C_NAV_ITEM {
+            let n = siblingCount(e)
+            // Along a bar, Left and Right too, in the reading direction.
+            let bar = p.fixed == 1
+            let forward = if rtl then Key.Left else Key.Right
+            let back = if rtl then Key.Right else Key.Left
+            let to = if bar and k == forward then (p.index + 1) % n else if bar and k == back then (p.index + n - 1) % n else match k {
+                Key.Down -> (p.index + 1) % n
+                Key.Up   -> (p.index + n - 1) % n
+                Key.Home -> 0
+                Key.End  -> n - 1
+                Key.Enter -> p.index
+                Key.Space -> p.index
+                else     -> -1
+            }
+            if to < 0 {
+                return false
+            }
+            chooseSibling(e, to)
+            return true
+        }
+        if p.style == C_ICON_BUTTON and p.flagged and (k == Key.Backspace or k == Key.Delete) {
+            activateControl(e)
+            return true
+        }
+        if k == Key.Space or k == Key.Enter {
+            activateControl(e)
+            return true
+        }
+        return false
+    }
+
+    internal fun measureNavPart(p: ControlProps, c: Constraints): Size {
+        if p.style == C_NAV_ITEM {
+            if p.flagged {
+                let s = textSize(p.label, 14, INF, Weight.SemiBold)
+                return Size(c.clampW(max(216, 56 + s.w + 48)), c.clampH(44))
+            }
+            return Size(c.clampW(72), c.clampH(60))
+        }
+        if p.style == C_CHIP {
+            let s = textSize(p.label, 14, INF)
+            let lead: f32 = if p.icon != null or (p.flag?.peek() ?? false) then 26 else 0
+            return Size(c.clampW(s.w + 28 + lead), c.clampH(32))
+        }
+        let size = f32(p.fixed)
+        return Size(c.clampW(size), c.clampH(size))
+    }
+
+    internal fun paintNavPart(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+        let pal = palette()
+        let enabled = isEnabled(e)
+        let hot = hovered == e and enabled
+        let tint = Color(pal.accent.r, pal.accent.g, pal.accent.b, 36)
+        if p.style == C_NAV_ITEM {
+            let chosen = (p.choice?.peek() ?? -1) == p.index
+            let ink = if chosen then pal.accent else pal.muted
+            let weight = if chosen then Weight.SemiBold else Weight.Regular
+            let i = p.icon ?? Icons.Home
+            if p.flagged {
+                // Beside its name, on a band as wide as the sidebar.
+                let band = Rect(b.x, b.y, b.w, b.h)
+                if chosen {
+                    ops.add(Op.Round(band, b.h / 2, tint))
+                } else if hot {
+                    ops.add(Op.Round(band, b.h / 2, pal.surface))
+                }
+                ops.add(Op.Icon(Rect(b.x + 16, b.y + (b.h - 22) / 2, 22, 22), i, ink))
+                let textY = b.y + ((b.h - 17.5) / 2).floor()
+                ops.add(Op.Text(b.x + 52, textY, p.label, 14, weight, if chosen then pal.ink else pal.muted))
+                if not p.hint.isEmpty {
+                    let s = textSize(p.hint, 12, INF, Weight.SemiBold)
+                    let r = Rect(b.x + b.w - s.w - 30, b.y + (b.h - 20) / 2, max(20, s.w + 12), 20)
+                    ops.add(Op.Round(r, 10, pal.accent))
+                    ops.add(Op.Text(r.x + ((r.w - s.w) / 2).floor(), r.y + 2, p.hint, 12, Weight.SemiBold, pal.onAccent))
+                }
+                return
+            }
+            // The icon on a pill, its name under it.
+            let pill = Rect(b.x + (b.w - 52) / 2, b.y + 2, 52, 30)
+            if chosen {
+                ops.add(Op.Round(pill, 15, tint))
+            } else if hot {
+                ops.add(Op.Round(pill, 15, pal.surface))
+            }
+            ops.add(Op.Icon(Rect(pill.x + 15, pill.y + 4, 22, 22), i, ink))
+            if not p.hint.isEmpty {
+                let s = textSize(p.hint, 10, INF, Weight.SemiBold)
+                let r = Rect(pill.x + 30, pill.y - 1, max(16, s.w + 8), 16)
+                ops.add(Op.Round(r, 8, pal.error))
+                ops.add(Op.Text(r.x + ((r.w - s.w) / 2).floor(), r.y + 1, p.hint, 10, Weight.SemiBold, pal.onAccent))
+            }
+            let s = textSize(p.label, 12, INF, weight)
+            ops.add(Op.Text(b.x + ((b.w - s.w) / 2).floor(), pill.y + pill.h + 4, p.label, 12, weight, if chosen then pal.ink else pal.muted))
+            return
+        }
+        if p.style == C_CHIP {
+            let on = p.flag?.peek() ?? false
+            let r = b.h / 2
+            if on {
+                ops.add(Op.Round(b, r, tint))
+                ops.add(Op.RoundStroke(b, r, pal.accent, 1))
+            } else {
+                ops.add(Op.Round(b, r, if hot then pal.surface else pal.paper))
+                ops.add(Op.RoundStroke(b, r, pal.line, 1))
+            }
+            let ink = if enabled then pal.ink else pal.muted
+            var x = b.x + 14
+            let lead = if on then Icons.Check else p.icon
+            if lead != null {
+                ops.add(Op.Icon(Rect(b.x + 10, b.y + (b.h - 18) / 2, 18, 18), lead, if on then pal.accent else ink))
+                x = b.x + 34
+            }
+            ops.add(Op.Glyphs(x, b.y + ((b.h - 17.5) / 2).floor(), p.label, 14, ink))
+            return
+        }
+        // An icon button: round, lit under the pointer.
+        let r = min(b.w, b.h) / 2
+        if hot {
+            ops.add(Op.Round(b, r, pal.surface))
+        }
+        let size = (min(b.w, b.h) * 0.55).round()
+        let i = p.icon ?? Icons.Menu
+        ops.add(Op.Icon(Rect(b.x + (b.w - size) / 2, b.y + (b.h - size) / 2, size, size), i, if enabled then pal.ink else pal.muted))
+    }
+}

@@ -1,0 +1,20 @@
+allocated: true
+live: true
+freed: true
+classes add up: true
+bytes: true
+collector ran: true
+cycles freed: true
+longest pause: true
+sum: 90, received: 7
+fibers started: 11
+fibers finished: 11
+live fibers: 0
+switches: true
+read 4000: true
+written: true
+carriers: true
+cpu time: true
+started: true
+version: true
+target: true

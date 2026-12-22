@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy playground: run Dovy in your browser</title>
+<meta name="description" content="Write Dovy and run it on dovy.cc's own shared hosting, in Dovy's script sandbox.">
+<meta property="og:title" content="Dovy playground: run Dovy in your browser">
+<meta property="og:description" content="Write Dovy and run it on dovy.cc's own shared hosting, in Dovy's script sandbox.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/playground.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="Dovy playground: run Dovy in your browser">
+<meta name="twitter:description" content="Write Dovy and run it on dovy.cc's own shared hosting, in Dovy's script sandbox.">
+<link rel="canonical" href="https://dovy.cc/playground.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy playground: run Dovy in your browser",
+  "description": "Write Dovy and run it on dovy.cc's own shared hosting, in Dovy's script sandbox.",
+  "url": "https://dovy.cc/playground.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Playground", "item": "https://dovy.cc/playground.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="band play">
+    <div class="wrap">
+      <h1 class="as-h2">Playground</h1>
+      <p class="section-lead">Write Dovy and run it. The code runs on dovy.cc's own shared hosting, through <code>dovy-serve</code> and Dovy's script interpreter, in its strictest sandbox.</p>
+      <div class="play-bar">
+        <label>Example <select id="play-pick"></select></label>
+        <button id="play-run" class="btn primary" type="button">&#9654; Run</button>
+        <span class="play-note" id="play-note">Ctrl+Enter runs too</span>
+      </div>
+      <div class="code-card play-card">
+        <div class="code-head"><span></span><span></span><span></span><em>playground.dovy</em></div>
+        <textarea id="play-code" spellcheck="false" aria-label="Dovy code"></textarea>
+      </div>
+      <pre class="run-out play-out" id="play-out" aria-live="polite" hidden></pre>
+      <p class="play-fine">Each run has no files, network or environment, 300&nbsp;ms, 8&nbsp;MB and 64&nbsp;KB of output, and keeps nothing. Scripts are the part of Dovy that runs without compiling: functions, values, enums, <code>match</code>, null safety, <code>Result</code>, lists, maps and lambdas, and the packages <code>math</code>, <code>text</code>, <code>json</code> and <code>time</code>. Classes, tasks, servers and the rest need the compiler: <a href="get-started.html">install Dovy</a> and use <code>dovy run</code>. How it works: <a href="docs/26-scripting-and-hosting.html">scripting and hosting</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261218hero" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+<script>
+{
+  const EXAMPLES = [{"name": "Values and enums", "code": "// Values are copied, enums are matched to the last case.\nvalue Point(x: Int, y: Int)\n\nenum Shape {\n    Circle(radius: f64)\n    Rect(width: f64, height: f64)\n}\n\nfun area(s: Shape): f64 = match s {\n    Circle(r)  -> 3.14159 * r * r\n    Rect(w, h) -> w * h\n}\n\nlet p = Point(1, 2)\nprint(p.copy(y = 5))\nfor s in [Shape.Circle(1.0), Shape.Rect(2.0, 3.0)] {\n    print(\"${s}: ${area(s)}\")\n}\n"}, {"name": "Null safety", "code": "// Null safety: a `String?` must be handled before use.\nfun greet(name: String?): String {\n    let n = name ?? return \"Hello, stranger\"\n    return \"Hello, ${n.upper()}\"\n}\n\nprint(greet(\"ada\"))\nprint(greet(null))\nlet ages = [\"Ada\": 36, \"Alan\": 41]\nprint(ages[\"Grace\"] ?? 0)\n"}, {"name": "Errors as values", "code": "// Errors are values: `Result`, `?` and `match`, no exceptions.\nfun parsePort(text: String): Result<Int, String> {\n    let n = text.toInt() ?? return Err(\"not a number: $text\")\n    if n < 1 or n > 65535 {\n        return Err(\"out of range: $n\")\n    }\n    return Ok(n)\n}\n\nfor t in [\"8080\", \"http\", \"99999\"] {\n    match parsePort(t) {\n        Ok(p)  -> print(\"port $p\")\n        Err(e) -> print(\"error: $e\")\n    }\n}\n"}, {"name": "Lists, maps, lambdas", "code": "// Lists, maps and lambdas.\nlet words = \"the quick brown fox jumps over the lazy dog the end\".split(\" \")\nvar counts: Map<String, Int> = [:]\nfor w in words {\n    counts[w] = (counts[w] ?? 0) + 1\n}\nprint(counts)\nlet long = words.filter { it.byteCount > 3 }.map { it.upper() }\nprint(long)\nprint([5, 3, 8, 1].sorted())\n"}, {"name": "Bugs stop the run", "code": "// Bugs stop the run instead of going on with a wrong value.\nfun average(xs: List<Int>): Int = xs.fold(0) { a, b -> a + b } / xs.count\n\nprint(average([4, 8, 15, 16, 23, 42]))\nprint(average([]))\n"}, {"name": "Strings and JSON", "code": "// Strings: interpolation, multi-line text, and JSON out.\nimport json\n\nlet name = \"Dovy\"\nlet langs = [\"Dovy\", \"Kotlin\", \"Rust\"]\nprint(\"\"\"\n    Hello from $name!\n    ${langs.count} languages: ${langs.join(\", \")}\n    \"\"\")\nprint(json.encode([\"name\": name, \"site\": \"dovy.cc\"]))\n"}, {"name": "Recursion", "code": "// Recursion and a sandbox limit: try a bigger n.\nfun fib(n: Int): Int = if n < 2 then n else fib(n - 1) + fib(n - 2)\n\nfor n in 0..15 {\n    print(\"fib($n) = ${fib(n)}\")\n}\n"}];
+  const pick = document.getElementById("play-pick"), code = document.getElementById("play-code"), out = document.getElementById("play-out"), run = document.getElementById("play-run"), note = document.getElementById("play-note");
+  EXAMPLES.forEach((e, i) => pick.add(new Option(e.name, i)));
+  const load = (i) => { code.value = EXAMPLES[i].code; out.hidden = true; };
+  pick.addEventListener("change", () => load(pick.value));
+  const want = Number((location.hash.match(/^#ex=(\d+)/) || [])[1] || 0);
+  pick.value = String(Math.min(want, EXAMPLES.length - 1));
+  load(pick.value);
+  async function go() {
+    run.disabled = true; out.hidden = false; out.className = "run-out play-out"; out.textContent = "Running…";
+    try {
+      const r = await fetch("/demo/play/run", { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.value });
+      const j = await r.json();
+      out.textContent = (j.output || "") + (j.error ? (j.output ? "\n" : "") + j.error : "") || "(no output)";
+      if (!j.ok) out.classList.add("run-err");
+      note.textContent = j.ok ? "Ran in " + j.ms + " ms on dovy.cc" : "Ctrl+Enter runs too";
+    } catch (e) { out.classList.add("run-err"); out.textContent = "Could not reach the server: " + e.message; }
+    run.disabled = false;
+  }
+  run.addEventListener("click", go);
+  code.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); }
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end"); }
+  });
+}
+</script>
+</body>
+</html>

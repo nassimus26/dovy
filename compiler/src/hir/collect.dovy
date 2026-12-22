@@ -179,6 +179,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // What each acting annotation does, the functions made for the wrap
     // ones, by their number, and the compile-time registries.
     internal var applies: List<Apply> = []
+    // Each wrapping annotation written on a type, by `type:annotation`,
+    // with the methods it chooses (13.6).
+    internal var typeWraps: Map<String, Choice> = [:]
+    // The annotations `@Unwrapped` leaves out of each method.
+    internal var unwrapped: Map<Int, List<Int>> = [:]
+    // The functions made from the block of an `apply` that checks a type
+    // (13.9), and for each with the type it checks ("template:adt"), the
+    // annotation's parameters and the functions computing the arguments.
+    internal var checkTemplates: Set<Int> = []
+    internal var checkArgs: Map<String, CheckArgs> = [:]
     internal var made: Map<Int, Made> = [:]
     internal var registries: List<RegistryDecl> = []
     // For a repository trait, by its file and name, the members its
@@ -236,6 +246,15 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var builders: List<BuilderOf> = []
     // The columns declared for each `@Soa` type, as `builders`.
     internal var soas: List<BuilderOf> = []
+    // The handle type each `@View` function `F` declares, also named `F`
+    // (30.2): by package and name until the function is declared, then by
+    // the function, which holds the name in value positions.
+    internal var viewTypes: Map<String, Int> = [:]
+    // Where the `@View` function that asked for a handle type writes its
+    // name, start and end, by the handle type.
+    internal var viewAts: Map<Int, Int> = [:]
+    internal var viewEnds: Map<Int, Int> = [:]
+    internal var funcViews: Map<Int, Int> = [:]
     // The types declared `pub(read)`.
     internal var readOnly: List<Int> = []
     // The members of each type that are not public, with how far they
@@ -435,7 +454,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // Whether `name` can be declared in the package of `file`. A
     // package's own declaration hides the prelude's name inside it.
-    fun declare(file: Int, tree: Tree, name: String, at: Int): Bool {
+    internal fun declare(file: Int, tree: Tree, name: String, at: Int): Bool {
         if namesOf(file).items.containsKey(name) {
             problem(file, tree, at, "`$name` is declared twice in this package")
             return false
@@ -758,7 +777,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let generics = typeParams(file, tree, decl)
         let modifiers = tree.child(decl, Kind.MODIFIERS)
         let shared = modifiers >= 0 and tree.token(modifiers, Kind.SHARED_KW) >= 0
-        program.adts.add(AdtDef(name, kind, generics, shared and kind == AdtKind.Class))
+        let def = AdtDef(name, kind, generics, shared and kind == AdtKind.Class)
+        def.trusted = def.shared and isPrelude(file)
+        program.adts.add(def)
         members.add([:])
         if visOf(tree, decl) == Vis.PubRead {
             readOnly.add(id)
@@ -1014,6 +1035,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         for file in order() {
             let tree = files[file]
             for decl in decls(file) {
+                if tree.kinds[decl] == Kind.FUN_DECL {
+                    self.declareViewType(file, tree, decl)
+                    continue
+                }
                 let kind = match tree.kinds[decl] {
                     Kind.VALUE_DECL -> AdtKind.Value
                     Kind.CLASS_DECL -> AdtKind.Class
@@ -1030,6 +1055,61 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 self.declareNested(file, tree, decl, id)
                 self.declareSoa(file, tree, decl, id, kind)
+            }
+        }
+    }
+
+    // A `@View` function `F` declares a handle type `F` too (30.2), and
+    // so does a built-in component marked `@Component`: a
+    // class without fields, named in type positions (`byType<F>()`) while
+    // `F` in a value position stays the function. It is declared with the
+    // types, so a signature may name it before the function is declared.
+    fun declareViewType(file: Int, tree: Tree, decl: Int) {
+        var view = false
+        for a in tree.nodes(decl) {
+            if tree.kinds[a] == Kind.ANNOTATION {
+                let path = tree.child(a, Kind.PATH)
+                if path >= 0 and (tree.textOf(path) == "View" or tree.textOf(path) == "Component") {
+                    view = true
+                }
+            }
+        }
+        if not view or tree.child(decl, Kind.RECEIVER) >= 0 {
+            return
+        }
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        if not declare(file, tree, name, at) {
+            return
+        }
+        var exposed: List<ExposedMember> = []
+        let block = exposedOf(tree, decl)
+        if block != null {
+            if block.problemAt >= 0 {
+                problem(file, tree, block.problemAt, block.problem)
+            } else {
+                exposed = block.members
+            }
+        }
+        let written = parse(viewTypeText(name, exposed))
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.CLASS_DECL {
+                let id = self.pushAdt(file, written, node, AdtKind.Class, name)
+                let names = namesOf(file)
+                if not names.declared.containsKey(name) {
+                    names.declared[name] = Declared(visOf(tree, decl), file)
+                }
+                names.items[name] = Item(ADT, id)
+                // The name the code of an `expose { }` block makes the handle by.
+                names.items["__dovy_view_$name"] = Item(ADT, id)
+                viewTypes["${pkgs.pkgOf(file)} $name"] = id
+                viewAts[id] = tree.starts[at]
+                viewEnds[id] = tree.ends[at]
+                program.generated.add(written)
+                return
             }
         }
     }
@@ -1123,7 +1203,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let kind = tree.kinds[decl]
                 if isStatement(kind) {
                     statements += 1
-                } else if kind == Kind.TEST_DECL and layout.tests {
+                } else if (kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL) and layout.tests {
                     self.testDecl(file, tree, decl, nextTest)
                     nextTest += 1
                 } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
@@ -1288,7 +1368,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
             return
         }
-        if not declare(file, tree, name, at) {
+        let view = viewTypes["${pkgs.pkgOf(file)} $name"]
+        if view == null and not declare(file, tree, name, at) {
             return
         }
         let id = funSignature(file, tree, decl, name, FuncKind.Free, -1)
@@ -1297,6 +1378,19 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         self.note(file, tree, decl, ON_FUNC, id, 0, "Function")
         namesOf(file).items[name] = Item(FUNC, id)
+        if isKernelDecl(tree, decl) {
+            self.expandKernel(file, tree, decl, id)
+        }
+        self.checkBackendOnly(file, tree, decl)
+        if isOpPart(tree, decl) {
+            if annotatedWith(tree, decl, "Op") {
+                self.expandOp(file, tree, decl, id)
+            }
+            self.checkOpPart(file, tree, decl)
+        }
+        if view != null {
+            funcViews[id] = view
+        }
         // The program starts at `main` of the root package.
         // With the runner of `dovy test`, at its `__main`.
         let entry = if layout.runner >= 0 then file == layout.runner and name == "__main" else name == "main" and pkgs.names[pkgs.pkgOf(file)] == ""
@@ -4044,41 +4138,67 @@ internal fun fieldNode(tree: Tree, decl: Int, name: String): Int {
     return -1
 }
 
-// A value is stored inline, so it cannot contain itself.
+// A value is stored inline, so it cannot contain itself. An enum can: a
+// field of a variant whose type reaches the enum again, through values
+// and enums stored inline (and nullable ones), is stored in a box
+// (chapter 2.6), which breaks the cycle. So only a cycle of values, with
+// no enum on the way, is an error.
 internal fun Collector.checkValueCycles() {
     for a in syntax {
         let def = program.adts[a.id]
-        if def.kind == AdtKind.Class {
+        if def.kind != AdtKind.Enum {
+            continue
+        }
+        var v = 0
+        while v < def.variants.count {
+            var f = 0
+            while f < def.variants[v].fields.count {
+                let inner = self.inlineAdt(def.variants[v].fields[f].ty)
+                if inner >= 0 {
+                    var seen: List<Int> = [inner]
+                    if inner == a.id or self.holdsValue(inner, a.id, true, &seen) {
+                        program.boxedFields["${a.id}.$v.$f"] = true
+                    }
+                }
+                f += 1
+            }
+            v += 1
+        }
+    }
+    for a in syntax {
+        let def = program.adts[a.id]
+        if def.kind != AdtKind.Value {
             continue
         }
         var seen: List<Int> = []
-        if not self.holdsValue(a.id, a.id, &seen) {
+        if not self.holdsValue(a.id, a.id, false, &seen) {
             continue
         }
         let n = a.tree.child(a.node, Kind.NAME)
         let at = if n >= 0 then n else a.node
-        if def.kind == AdtKind.Enum {
-            problem(a.file, a.tree, at, "a recursive enum is not compiled yet")
-        } else {
-            problem(a.file, a.tree, at, "the value `${def.name}` contains itself, so it would have no size", "a value is stored inline; hold the inner one in a class, a `Box` or a collection")
-        }
+        problem(a.file, a.tree, at, "the value `${def.name}` contains itself, so it would have no size", "a value is stored inline; hold the inner one in a class, a `Box` or a collection")
         // Break the cycle so later passes terminate.
         var i = 0
         while i < def.fields.count {
             def.fields[i] = brokenField(def.fields[i])
             i += 1
         }
-        var v = 0
-        while v < def.variants.count {
-            let old = def.variants[v]
-            var fs: List<FieldDef> = []
-            for f in old.fields {
-                fs.add(brokenField(f))
-            }
-            def.variants[v] = VariantDef(old.name, fs, old.named)
-            v += 1
-        }
     }
+}
+
+// The value or enum a field of type `ty` stores inline, or -1.
+internal fun Collector.inlineAdt(ty: Type): Int {
+    // A nullable value is stored inline too.
+    var t = ty
+    while true {
+        let i = program.types.inner(t) ?? break
+        t = i
+    }
+    let id = program.types.adtOf(t)
+    if id < 0 or program.adts[id].kind == AdtKind.Class {
+        return -1
+    }
+    return id
 }
 
 // `f`, with the error type when its type is a declared type or nullable.
@@ -4089,9 +4209,13 @@ fun brokenField(f: FieldDef): FieldDef {
     return f
 }
 
-// Whether the value or enum `id` holds `target` inline.
-internal fun Collector.holdsValue(id: Int, target: Int, seen: inout List<Int>): Bool {
+// Whether the value or enum `id` holds `target` inline; `throughEnums`
+// lets the walk go into enums' variants.
+internal fun Collector.holdsValue(id: Int, target: Int, throughEnums: Bool, seen: inout List<Int>): Bool {
     let def = program.adts[id]
+    if def.kind == AdtKind.Enum and not throughEnums and id != target {
+        return false
+    }
     var fields: List<FieldDef> = def.fields
     for v in def.variants {
         for f in v.fields {
@@ -4099,17 +4223,8 @@ internal fun Collector.holdsValue(id: Int, target: Int, seen: inout List<Int>): 
         }
     }
     for f in fields {
-        // A nullable value is stored inline too.
-        var ty = f.ty
-        while true {
-            let i = program.types.inner(ty) ?? break
-            ty = i
-        }
-        if ty.kind != TypeKind.Adt {
-            continue
-        }
-        let inner = ty.id
-        if program.adts[inner].kind == AdtKind.Class {
+        let inner = self.inlineAdt(f.ty)
+        if inner < 0 {
             continue
         }
         if inner == target {
@@ -4117,7 +4232,7 @@ internal fun Collector.holdsValue(id: Int, target: Int, seen: inout List<Int>): 
         }
         if not seen.contains(inner) {
             seen.add(inner)
-            if self.holdsValue(inner, target, &seen) {
+            if self.holdsValue(inner, target, throughEnums, &seen) {
                 return true
             }
         }
@@ -4175,7 +4290,8 @@ internal fun Collector.shareable(ty: Type, provider: Int, seen: List<Type>): Boo
     var now = seen
     now.add(ty)
     let id = program.types.adtOf(ty)
-    if id == provider {
+    // A C function pointer is the address of code: safe to share (15.3).
+    if id == provider or id == preludeAdt("CFunction") {
         return true
     }
     let def = program.adts[id]

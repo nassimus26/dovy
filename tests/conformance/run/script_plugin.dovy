@@ -1,0 +1,52 @@
+// A script implementing a `@PluginInterface` trait (31.4): the compiler
+// writes `ExporterFromScript`, and `ScriptHost.compileAs<any Exporter>`
+// checks the script's functions against the trait's methods.
+import script.{ScriptHost, Engine}
+
+pub value Doc(pub title: String, pub lines: List<String>)
+
+@PluginInterface(version = 1)
+pub trait Exporter {
+    fun extension(): String
+    fun export(doc: Doc): String
+    fun log(text: String)
+    fun banner(): String = "-- exported --"
+}
+
+fun run(e: any Exporter) {
+    print(e.banner())
+    print(e.extension())
+    print(e.export(Doc("Notes", ["one", "two"])))
+    e.log("done")
+}
+
+fun main() {
+    let markdown = """
+        fun extension(): String = "md"
+        fun export(doc: Doc): String {
+            var out = "# \${doc.title}"
+            for l in doc.lines {
+                out = out + "\\n- " + l
+            }
+            return out
+        }
+        fun log(text: String) {
+            print("log: \${text}")
+        }
+        """
+    let api = script.ScriptApi("docs", version = 1).record(
+        "Doc",
+        ["title: String", "lines: List<String>"],
+    )
+    for engine in [Engine.Compact, Engine.Full] {
+        let host = ScriptHost(api = api, engine = engine)
+        match host.compileAs<any Exporter>("markdown.dovy", markdown) {
+            Ok(e)  -> run(e)
+            Err(e) -> print(e.message)
+        }
+        match host.compileAs<any Exporter>("half.dovy", "fun extension(): Int = 1") {
+            Ok(_)  -> print("accepted?!")
+            Err(e) -> print(e.message)
+        }
+    }
+}

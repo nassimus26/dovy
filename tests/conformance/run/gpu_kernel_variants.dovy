@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernel variants (27.7): `@Kernel(variantOf = ...)` gives another
+// kernel's code for one backend, and from one capability on; the base
+// kernel's launcher picks the most specific variant for the device, and
+// the base kernel on any other. A planned device runs nothing, and its
+// refusal names the kernel the launcher chose. A `@BackendOnly`
+// function is called only from code of its backend.
+
+import gpu.{Device, Backend, Capability, GpuSlice, Thread}
+
+@Kernel
+fun scale(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = k * xs[i]
+    }
+}
+
+// What only CUDA runs: called from CUDA variants and from other
+// CUDA-only functions.
+@BackendOnly(on = "Cuda")
+fun fused(k: f32, x: f32): f32 = k * x
+
+@BackendOnly(on = "Cuda")
+fun scaled(k: f32, x: f32): f32 = fused(k, x)
+
+// Each variant takes the parameters of `scale`.
+@Kernel(variantOf = "scale", on = "Cuda")
+fun scaleCuda(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = scaled(k, xs[i])
+    }
+}
+
+@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")
+fun scaleHopper(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    scale(thread, k, xs)
+}
+
+@Kernel(variantOf = "scale", on = "Metal")
+fun scaleMetal(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    scale(thread, k, xs)
+}
+
+@Kernel(variantOf = "scale", on = "Cpu")
+fun scaleCpu(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = k * xs[i] + 1.0
+    }
+}
+
+fun main(): Result<Unit> {
+    let cpu = Device.cpu()
+    let xs: List<f32> = [1.0, 2.0, 3.0]
+    let b = cpu.upload(xs)?
+    launchScale(2.0, b.slice, on = cpu, threads = 3)?
+    print(b.download()?)
+    for dev in [Device.planned(Backend.Cuda, Capability(9, 0)), Device.planned(Backend.Cuda, Capability(8, 6)), Device.planned(Backend.Metal), Device.planned(Backend.Rocm)] {
+        match launchScale(2.0, b.slice, on = dev, threads = 3) {
+            Ok(_) -> print("ran")
+            Err(e) -> print("${dev.name} ${dev.cuda?.computeCapability?.name ?? "-"}: ${e.message}")
+        }
+    }
+    return Ok(())
+}

@@ -1,0 +1,36 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# ghcr.io/nassimus26/dovy:alpine (and :X.Y.Z-alpine), published by
+# release.yml: the static `dovy` built on musl (build-musl.sh) on Alpine,
+# with the C toolchain it links with. Programs it builds are static, so a
+# second stage can be `scratch`:
+#
+#   FROM ghcr.io/nassimus26/dovy:alpine AS build
+#   COPY . /work
+#   RUN dovy build --release -o /app
+#   FROM scratch
+#   COPY --from=build /app /app
+#   ENTRYPOINT ["/app"]
+#
+# The build context holds dovy-linux-x64-musl.tar.gz and
+# dovy-linux-arm64-musl.tar.gz from the release.
+FROM alpine:3.21
+ARG TARGETARCH
+ARG VERSION
+LABEL org.opencontainers.image.source="https://github.com/nassimus26/dovy" \
+      org.opencontainers.image.description="Compiler, build tool and language server for the Dovy language, on Alpine" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.url="https://dovy.cc" \
+      org.opencontainers.image.version="${VERSION}"
+RUN apk add --no-cache build-base clang ca-certificates git
+COPY dovy-linux-*-musl.tar.gz /tmp/
+RUN case "$TARGETARCH" in amd64) t=x64 ;; arm64) t=arm64 ;; *) echo "no dovy for $TARGETARCH" >&2; exit 1 ;; esac \
+ && tar -xzf "/tmp/dovy-linux-$t-musl.tar.gz" -C /tmp \
+ && install -m 755 "/tmp/dovy-linux-$t-musl/dovy" /usr/local/bin/dovy \
+ && mkdir -p /usr/share/doc/dovy && cp /tmp/dovy-linux-$t-musl/LICENSE-* /tmp/dovy-linux-$t-musl/NOTICE /usr/share/doc/dovy/ \
+ && rm -rf /tmp/dovy-linux-* \
+ && dovy --version
+WORKDIR /work
+ENTRYPOINT ["dovy"]
+CMD ["--help"]

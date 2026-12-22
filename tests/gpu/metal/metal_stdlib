@@ -1,0 +1,32 @@
+// A stand-in for Metal's standard library, enough to check the syntax and
+// the types of the Metal source `dovy` writes for `@Kernel` functions with
+// a C++ compiler (crates/dovy_cli/tests/gpu.rs). `device` and `constant`
+// become address spaces of their own, so mixing them with `thread`
+// pointers is an error, as in Metal; attributes in [[...]] are ignored.
+#pragma once
+#include <cmath>
+#include <cstring>
+#define kernel
+#define device __attribute__((address_space(1)))
+#define constant __attribute__((address_space(2))) const
+#define thread
+#define threadgroup
+typedef unsigned char uchar;
+typedef unsigned short ushort;
+typedef unsigned int uint;
+typedef unsigned long ulong;
+struct uint3 { uint x, y, z; };
+namespace metal {
+inline long mulhi(long a, long b) { return (long)(((__int128)a * b) >> 64); }
+inline ulong mulhi(ulong a, ulong b) { return (ulong)(((unsigned __int128)a * b) >> 64); }
+using std::fma; using std::sqrt; using std::trunc; using std::floor; using std::ceil; using std::round;
+using std::fabs; using std::copysign; using std::isinf; using std::isnan;
+namespace precise {
+using std::exp; using std::exp2; using std::log; using std::log2; using std::log10; using std::sin; using std::cos;
+using std::tan; using std::asin; using std::acos; using std::atan; using std::sinh; using std::cosh; using std::tanh;
+using std::asinh; using std::acosh; using std::atanh; using std::pow; using std::atan2;
+}
+enum class mem_flags { mem_none, mem_device, mem_threadgroup };
+inline void threadgroup_barrier(mem_flags) {}
+template <typename T, typename U> T as_type(U u) { T t; std::memcpy(&t, &u, sizeof t); return t; }
+}

@@ -7,5 +7,7 @@
 [package]
 name = "mysql"
 version = "0.1.0"
+description = "MySQL and MariaDB driver for std/sql"
+keywords = ["database", "mysql", "mariadb", "sql", "driver"]
 license = "MIT OR Apache-2.0"
 

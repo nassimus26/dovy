@@ -232,6 +232,8 @@ at x = 1
 
 Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
 
+An enum may hold itself: `enum Expr { Num(value: Int), Add(left: Expr, right: Expr) }` is a tree, and `match` walks it as any enum (`Add(Num(a), b) -> ...`). The compiler stores such a field behind a pointer, so the enum keeps a fixed size; a `value` cannot hold itself, since it is stored in place.
+
 Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`. A subclass's fields and `init` read the fields it inherits by name, once the parent part has run (a `private` field of the parent stays hidden):
 
 ```dovy
@@ -747,7 +749,24 @@ Customer: id name
 6765
 ```
 
+Besides `T.fields`, a generic function can list `T.methods`, `T.constructor`, `T.traits` and `T.supertype`, set a field with `x.set(field, value)` and call a method it found with `x.call(method, args...)`, each checked at the call as if written by hand.
+
 Annotations such as `@Data`, `@Builder` and your own `annotation` declarations attach information that compile-time code reads.
+
+Your own annotations can act, with the same power as the standard library's `@Timed`, `@Repository` or `@Builder`: an annotation's `apply` runs in the compiler on the declaration it is written on, checks it, visits its fields, methods and function bodies, wraps functions, implements traits, and generates new methods, nested types or resource files beside it. Nothing is registered: users import the annotation like any declaration. (`apply` with checks on functions and types, registries and wrapping works today: `apply(target: TypeDecl)` reads the type through reflection and reports with `target.error(...)` or `field.warning(...)` at the declaration, and `target.addMethod(quote { ... })` generates a method; visitors, generated nested types, `finish` over every use, `assertCompileError` and `dovy expand` are planned: [spec 13.9](../spec/13-annotations-and-comptime.md#139-writing-your-own-annotations).)
+
+```kotlin
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        comptime for f in target.fields {
+            if f.annotation<Id>() != null && f.type.isNullable { f.error("an @Id field cannot be nullable") }
+        }
+        target.addStaticMethod(quote { pub fun tableName(): String = $table })
+    }
+}
+```
+
+A wrapping annotation written on a class wraps each of its `pub` methods, the way an aspect does, but visible on the class: `@Timed(only = ["find*"]) class OrderService(...)`. `except` leaves methods out, `@Unwrapped(Timed)` opts one method out, and `dovy explain wrappers file.dovy` lists every wrapper around every function ([spec 13.6](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)).
 
 ## Memory
 

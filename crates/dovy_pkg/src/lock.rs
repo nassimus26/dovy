@@ -48,6 +48,9 @@ pub struct Foreign {
     /// The registry's baseline commit, for vcpkg.
     pub baseline: Option<String>,
     pub sha256: Option<String>,
+    /// For a Go module (chapter 15.11): the `h1:` hash of its `go.mod`, as
+    /// Go's `go.sum` holds it; `sha256` holds the module's own `h1:` hash.
+    pub gomod: Option<String>,
     /// For Conan: every package of its graph, with its recipe revision
     /// (`zlib/1.3.1#b8bc...`), as Conan's own lock file lists them.
     pub requires: Vec<String>,
@@ -108,7 +111,15 @@ pub fn write_all(packages: &[Locked], foreign: &[Foreign]) -> String {
         field("checksum", &p.checksum);
     }
     let mut sorted = foreign.to_vec();
-    sorted.sort_by(|a, b| (&a.kind, &a.name, &a.source, &a.member).cmp(&(&b.kind, &b.name, &b.source, &b.member)));
+    sorted.sort_by(|a, b| {
+        (&a.kind, &a.name, &a.source, &a.member, a.version.as_deref().unwrap_or("")).cmp(&(
+            &b.kind,
+            &b.name,
+            &b.source,
+            &b.member,
+            b.version.as_deref().unwrap_or(""),
+        ))
+    });
     for f in &sorted {
         out.push_str("\n[[foreign]]\n");
         let mut field = |k: &str, v: &Option<String>| {
@@ -126,6 +137,7 @@ pub fn write_all(packages: &[Locked], foreign: &[Foreign]) -> String {
         field("commit", &f.commit);
         field("baseline", &f.baseline);
         field("sha256", &f.sha256);
+        field("gomod", &f.gomod);
         if !f.requires.is_empty() {
             let list: Vec<String> = f.requires.iter().map(|r| format!("\n    {},", quote(r))).collect();
             let _ = writeln!(out, "requires = [{}\n]", list.concat());
@@ -169,6 +181,7 @@ pub fn parse_foreign(text: &str) -> Result<Vec<Foreign>, String> {
             commit: s("commit"),
             baseline: s("baseline"),
             sha256: s("sha256"),
+            gomod: s("gomod"),
             requires: f
                 .get("requires")
                 .and_then(|r| r.as_array())

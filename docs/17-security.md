@@ -275,6 +275,7 @@ Dovy's TLS offers the same hybrid (X25519 with ML-KEM-768) first by default, so 
 | RSA encryption | `crypto.rsaEncrypt`, `rsaDecrypt` with OAEP |
 | Random bytes and comparisons | `crypto.random(n)` from the system's secure source, `crypto.equal(a, b)` in constant time |
 | Certificates and key stores | `crypto.x509` (parse, verify chains, describe), `crypto.keystore` (PKCS #12, PKCS #8, PEM) |
+| Passwords | `crypto.pbkdf2` with a random salt for new hashes; `crypto.bcrypt` (`bcrypt.verify`, `bcrypt.hash`) for the `$2y$` hashes of user tables moved from PHP, Python or Ruby |
 | Old protocols | `crypto.legacy` (MD5, SHA-1), only to talk to old systems |
 
 Errors are values: a malformed key, a ciphertext that does not authenticate or an invalid public key give a `CryptoError` with a `kind` and a message, never a crash or a silent wrong answer.

@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drops from other applications (30.1): the shells turn the platform's
+// drag and drop (XDND on X11, `WM_DROPFILES` on Windows) into
+// `InputEvent.DragOver`, `DragLeave` and `Drop`; an element takes a drop
+// with `Modifier.onDrop`.
+
+/// What a drag from another application carried: the paths of files, or
+/// text.
+pub value Dropped(pub files: List<String> = [], pub text: String = "") {}
+
+extend Window {
+    // The element at (x, y) or around it that takes drops, or 0.
+    internal fun dropTargetAt(x: f32, y: f32): u32 {
+        if dropCallbacks.isEmpty or x < 0 or y < 0 {
+            return 0
+        }
+        var c = self.hitAt(root, x, y)
+        while c != 0 {
+            if dropCallbacks.containsKey(c) and isEnabled(c) and reachable(c) {
+                return c
+            }
+            c = arena.parent[Int(c)]
+        }
+        return 0
+    }
+
+    // A drag is over (x, y): the element that would take it is outlined.
+    internal fun dragOver(x: f32, y: f32) {
+        let over = self.dropTargetAt(x, y)
+        if over != dropOver {
+            dropOver = over
+            repaints += 1
+        }
+    }
+
+    // Gives what was dropped at (x, y) to the element that takes it.
+    internal fun drop(x: f32, y: f32, d: Dropped) {
+        let at = self.dropTargetAt(x, y)
+        if dropOver != 0 {
+            dropOver = 0
+            repaints += 1
+        }
+        if at != 0 {
+            let f = dropCallbacks[at] ?? return
+            f(d)
+        }
+    }
+
+    // The outline of the element a drag is over.
+    internal fun paintDropTarget(ops: inout List<Op>) {
+        if dropOver == 0 or arena.kind[Int(dropOver)] == 0 {
+            return
+        }
+        let b = boundsOf(dropOver)
+        let m = modsOf(dropOver)
+        let r: f32 = if m == null then 4 else max(m.corner, f32(4))
+        ops.add(Op.RoundStroke(Rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2), r, palette().accent, 2))
+    }
+}

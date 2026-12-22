@@ -1,0 +1,941 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One site: a folder of pages and files, its `site.toml`, the pages it
+// has checked, and how a request is answered.
+//
+// A request for `/a/b` runs `a/b.dovy` when it exists, serves the file
+// `a/b` when it exists, and for a folder runs `index.dovy` or serves
+// `index.html`. Source files, `site.toml`, names starting with `.` and the
+// folders `data/` and `private/` are never served.
+
+import fs
+import json
+import json.{JsonValue}
+import time
+import time.{Instant}
+import toml
+import crypto
+import os
+import script
+import script.{ScriptHost, Script, ScriptValue, ScriptError, Diagnostic, Allow, Limits, FileGrant, RunState, FailureKind, LimitKind}
+
+// What `site.toml` sets, with the server's defaults.
+pub value SiteConfig(
+    pub name: String = "",
+    // Show a failing page's error and trace to the visitor (only while
+    // developing a site).
+    pub debug: Bool = false,
+    pub time: Duration = 2s,
+    pub memory: Int = 64 * 1024 * 1024,
+    pub output: Int = 16 * 1024 * 1024,
+    pub depth: Int = 200,
+    pub packages: List<String> = ["math", "text", "json", "time", "fs"],
+    // Folders pages may write in (relative to the site); read too.
+    pub writable: List<String> = ["data"],
+    // Folders pages may only read.
+    pub readable: List<String> = [],
+    // Pages of this site running at once; past it, 503.
+    pub concurrency: Int = 16,
+    // Bodies past this size are refused with 413.
+    pub maxBody: Int = 8 * 1024 * 1024,
+    // How long a session lasts after its last change.
+    pub sessionTtl: Duration = 24h,
+    // The server's log files for every site (`--access-log`, `--error-log`:
+    // `PATH` or `FORMAT:PATH`, `{site}` replaced by the site's folder name).
+    pub serverAccess: List<String> = [],
+    pub serverErrors: List<String> = [],
+    // The site's logs, from both the server's and its own `[log]`.
+    pub log: LogConfig = LogConfig(),
+    // `[playground]`: an address running visitors' scripts (off by default).
+    pub playground: PlaygroundConfig = PlaygroundConfig(),
+    // `[mail]`: how pages send mail (`page.mail`); none by default.
+    pub mail: MailSettings? = null,
+    // `[database]`: the MySQL or MariaDB database pages query (`page.query`).
+    pub database: DatabaseSettings? = null,
+)
+
+// Files a server runs or reads, never sent as they are.
+const SOURCE_EXTENSIONS: List<String> = [".dovy", ".dhtml", ".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".phps", ".inc", ".ini", ".env", ".htpasswd", ".sql", ".bak", ".swp"]
+
+internal fun sourceFile(path: String): Bool {
+    let lower = path.lower()
+    return SOURCE_EXTENSIONS.any({ lower.endsWith(it) }) or lower.endsWith("~")
+}
+
+// The value of `key` in a TOML table, or null.
+fun member(t: JsonValue?, key: String): JsonValue? = t?.get(key)
+
+fun intOf(v: JsonValue?): Int? = match v {
+    JsonValue.Integer(n) -> n
+    else                 -> null
+}
+
+fun strOf(v: JsonValue?): String? = match v {
+    JsonValue.Str(s) -> s
+    else             -> null
+}
+
+fun strsOf(v: JsonValue?): List<String>? = match v {
+    JsonValue.Array(items) -> items.map { strOf(it) ?? "" }.filter { not it.isEmpty }
+    else                   -> null
+}
+
+// `"64mb"`, `"512kb"`, `65536`: a size in bytes.
+pub fun sizeOf(v: JsonValue?): Int? {
+    let n = intOf(v)
+    if n != null {
+        return n
+    }
+    let s = (strOf(v) ?? return null).trim().lower()
+    for (suffix, mult) in [("gb", 1024 * 1024 * 1024), ("mb", 1024 * 1024), ("kb", 1024), ("b", 1)] {
+        if s.endsWith(suffix) {
+            let num = s.dropLast(suffix.byteCount).trim().toInt(10) ?? return null
+            return num.checkedMul(mult)
+        }
+    }
+    return s.toInt(10)
+}
+
+// `"2s"`, `"500ms"`, `"1h"`, or a number of seconds.
+pub fun durationOf(v: JsonValue?): Duration? {
+    let n = intOf(v)
+    if n != null {
+        return Duration(n * 1000000000)
+    }
+    let s = (strOf(v) ?? return null).trim().lower()
+    for (suffix, mult) in [("ms", 1000000), ("min", 60000000000), ("s", 1000000000), ("h", 3600000000000)] {
+        if s.endsWith(suffix) {
+            let num = s.dropLast(suffix.byteCount).trim().toInt(10) ?? return null
+            return Duration(num * mult)
+        }
+    }
+    return null
+}
+
+// Reads `site.toml`; the defaults when there is none. `max` caps what a
+// site may ask for (the server's own limits).
+pub fun loadConfig(dir: String, max: SiteConfig): Result<SiteConfig, String> {
+    let path = fs.join(dir, "site.toml")
+    if not fs.exists(path) {
+        return Ok(max.copy(debug = false, log = logsOf(dir, max, null)?))
+    }
+    let text = fs.readText(path).ok() ?? return Err("cannot read $path")
+    let doc = match toml.parse(text) {
+        Ok(d)  -> d
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let site = member(doc, "site")
+    let limits = member(doc, "limits")
+    let allow = member(doc, "allow")
+    var c = max
+    c = c.copy(name = strOf(member(site, "name")) ?? "", debug = member(site, "debug") == JsonValue.Bool(true))
+    let t = durationOf(member(limits, "time"))
+    if t != null {
+        c = c.copy(time = min(t, max.time))
+    }
+    let m = sizeOf(member(limits, "memory"))
+    if m != null {
+        c = c.copy(memory = min(m, max.memory))
+    }
+    let o = sizeOf(member(limits, "output"))
+    if o != null {
+        c = c.copy(output = min(o, max.output))
+    }
+    let k = intOf(member(limits, "concurrency"))
+    if k != null {
+        c = c.copy(concurrency = clamp(k, 1, max.concurrency))
+    }
+    let b = sizeOf(member(limits, "body"))
+    if b != null {
+        c = c.copy(maxBody = min(b, max.maxBody))
+    }
+    let p = strsOf(member(allow, "packages"))
+    if p != null {
+        c = c.copy(packages = p.filter { max.packages.contains(it) })
+    }
+    let w = strsOf(member(allow, "write"))
+    if w != null {
+        c = c.copy(writable = w)
+    }
+    let r = strsOf(member(allow, "read"))
+    if r != null {
+        c = c.copy(readable = r)
+    }
+    c = c.copy(playground = playgroundOf(member(doc, "playground"))?)
+    c = c.copy(mail = mailOf(member(doc, "mail"))?)
+    c = c.copy(database = databaseOf(member(doc, "database"))?)
+    return Ok(c.copy(log = logsOf(dir, max, member(doc, "log"))?))
+}
+
+// `[database]`: where the site's database is. The password may stay out
+// of the file, in an environment variable the host sets.
+fun databaseOf(t: JsonValue?): Result<DatabaseSettings?, String> {
+    if t == null {
+        return Ok(null)
+    }
+    let url = strOf(member(t, "url")) ?? return Err("site.toml: [database] needs a `url`, such as \"mysql://user@host:3306/name\"")
+    if not (url.startsWith("mysql://") or url.startsWith("mariadb://")) {
+        return Err("site.toml: [database] url starts with mysql:// or mariadb://, not `$url`")
+    }
+    var password = strOf(member(t, "password")) ?? ""
+    let env = strOf(member(t, "password_env"))
+    if env != null {
+        password = os.env(env) ?? return Err("site.toml: [database] password_env names `$env`, which is not set")
+    }
+    return Ok(DatabaseSettings(url, password = password))
+}
+
+// `[mail]`: the SMTP server pages send through, and the sender.
+fun mailOf(t: JsonValue?): Result<MailSettings?, String> {
+    if t == null {
+        return Ok(null)
+    }
+    let host = strOf(member(t, "host")) ?? return Err("site.toml: [mail] needs a `host`, the SMTP server")
+    let from = strOf(member(t, "from")) ?? return Err("site.toml: [mail] needs `from`, the address mails are sent from")
+    let security = strOf(member(t, "security")) ?? "starttls"
+    if not ["starttls", "tls", "none"].contains(security) {
+        return Err("site.toml: [mail] security is `starttls`, `tls` or `none`, not `$security`")
+    }
+    let per = intOf(member(t, "per_request")) ?? 5
+    if per < 1 or per > 50 {
+        return Err("site.toml: [mail] per_request is between 1 and 50")
+    }
+    return Ok(MailSettings(
+        host,
+        port = intOf(member(t, "port")) ?? (if security == "tls" { 465 } else { 587 }),
+        security = security,
+        username = strOf(member(t, "username")) ?? "",
+        password = strOf(member(t, "password")) ?? "",
+        from = from,
+        perRequest = per,
+    ))
+}
+
+// `[playground]`: its address and limits, each at most the defaults'
+// ceilings (1 s, 32 MB, 1 MB of output, depth 200, 64 KB of source).
+fun playgroundOf(t: JsonValue?): Result<PlaygroundConfig, String> {
+    if t == null {
+        return Ok(PlaygroundConfig())
+    }
+    let raw = strOf(member(t, "path")) ?? return Err("site.toml: [playground] needs a `path`, such as \"play/run\"")
+    let path = cleanPath(raw) ?? return Err("site.toml: [playground] path `$raw` is not a path inside the site")
+    if path.isEmpty or hidden(path) or path.endsWith(".dovy") or path.endsWith(".dhtml") {
+        return Err("site.toml: [playground] path `$raw` cannot be the site's root, a hidden path or a page")
+    }
+    var p = PlaygroundConfig(path = path)
+    let time = durationOf(member(t, "time"))
+    if time != null {
+        p = p.copy(time = min(time, Duration(1000000000)))
+    }
+    let mem = sizeOf(member(t, "memory"))
+    if mem != null {
+        p = p.copy(memory = min(mem, 32 * 1024 * 1024))
+    }
+    let out = sizeOf(member(t, "output"))
+    if out != null {
+        p = p.copy(output = min(out, 1024 * 1024))
+    }
+    let depth = intOf(member(t, "depth"))
+    if depth != null {
+        p = p.copy(depth = clamp(depth, 8, 200))
+    }
+    let src = sizeOf(member(t, "source"))
+    if src != null {
+        p = p.copy(source = min(src, 64 * 1024))
+    }
+    let visitor = intOf(member(t, "runs_per_minute"))
+    if visitor != null {
+        p = p.copy(perVisitor = clamp(visitor, 1, 600))
+    }
+    let site = intOf(member(t, "site_runs_per_minute"))
+    if site != null {
+        p = p.copy(perSite = clamp(site, 1, 10000))
+    }
+    return Ok(p)
+}
+
+fun withHeader(headers: List<(String, String)>, name: String, value: String): List<(String, String)> {
+    var out = headers
+    out.add((name, value))
+    return out
+}
+
+// One path or a list of them.
+fun pathsOf(v: JsonValue?): List<String> {
+    let one = strOf(v)
+    if one != null {
+        return if one.isEmpty { [] } else { [one] }
+    }
+    return strsOf(v) ?? []
+}
+
+// The site's logs: the server's files, then those the site's `[log]` names
+// (inside the site's folder only: a site never writes a log elsewhere).
+fun logsOf(dir: String, max: SiteConfig, t: JsonValue?): Result<LogConfig, String> {
+    let name = siteFolderName(dir)
+    var access = targetsOf(max.serverAccess, name, "combined", ACCESS_FORMATS)?
+    var errors = targetsOf(max.serverErrors, name, "text", ERROR_FORMATS)?
+    var cfg = max.log
+    if t != null {
+        let format = strOf(member(t, "format")) ?? "combined"
+        if not ACCESS_FORMATS.contains(format) {
+            return Err("site.toml: [log] format must be one of ${ACCESS_FORMATS.join(", ")}, not `$format`")
+        }
+        let errorFormat = strOf(member(t, "error_format")) ?? "text"
+        if not ERROR_FORMATS.contains(errorFormat) {
+            return Err("site.toml: [log] error_format must be one of ${ERROR_FORMATS.join(", ")}, not `$errorFormat`")
+        }
+        for p in pathsOf(member(t, "access")) {
+            access.add(LogTarget(insideSite(dir, p)?, format))
+        }
+        for p in pathsOf(member(t, "error")) {
+            errors.add(LogTarget(insideSite(dir, p)?, errorFormat))
+        }
+        let level = strOf(member(t, "level")) ?? cfg.level
+        if level != "info" and level != "error" {
+            return Err("site.toml: [log] level must be `info` or `error`, not `$level`")
+        }
+        cfg = cfg.copy(level = level)
+        let size = sizeOf(member(t, "max_size"))
+        if size != null {
+            cfg = cfg.copy(maxSize = size)
+        }
+        let keep = intOf(member(t, "keep"))
+        if keep != null {
+            cfg = cfg.copy(keep = clamp(keep, 0, 100))
+        }
+    }
+    return Ok(cfg.copy(access = access, errors = errors))
+}
+
+// A log file the site names, as a path inside its folder.
+fun insideSite(dir: String, p: String): Result<String, String> {
+    let rel = cleanPath(p) ?? return Err("site.toml: the log `$p` must be a path inside the site's folder")
+    if p.startsWith("/") or p.contains(":") or rel.isEmpty {
+        return Err("site.toml: the log `$p` must be a path inside the site's folder")
+    }
+    return Ok(fs.join(dir, rel))
+}
+
+// The last part of a folder's path: the `{site}` of log paths.
+pub fun siteFolderName(dir: String): String {
+    var d = dir
+    while d.endsWith("/") and d.byteCount > 1 {
+        d = d.dropLast(1)
+    }
+    let at = d.lastIndexOf("/") ?? return d
+    return d.__slice(at.byte + 1, d.byteCount)
+}
+
+// What a site has done: pages checked and kept, pages running now,
+// requests for pages answered and how many of them failed.
+pub value SiteStats(pub pages: Int, pub running: Int, pub served: Int, pub failed: Int)
+
+// A page as checked, with the file's state when it was read.
+// A checked page, with the stamp and size of its file and of each file it imports.
+value Kept(stamp: Int, size: Int, script: Script, deps: List<(String, Int, Int)> = [], template: TemplateScript? = null)
+
+// The pages a site has checked, and how many of its pages are running.
+shared class PageCache() {
+    var pages: Map<String, Kept> = [:]
+    var running = 0
+    var served = 0
+    var failed = 0
+
+    pub fun get(path: String): Kept? = pages[path]
+
+    pub fun put(path: String, k: Kept) {
+        if pages.count >= 4096 and not pages.containsKey(path) {
+            pages.clear()
+        }
+        pages[path] = k
+    }
+
+    // Takes a place among the pages running; false when the site is full.
+    pub fun enter(most: Int): Bool {
+        if running >= most {
+            return false
+        }
+        running += 1
+        return true
+    }
+
+    pub fun leave(ok: Bool) {
+        running -= 1
+        served += 1
+        if not ok {
+            failed += 1
+        }
+    }
+
+    pub fun stats(): SiteStats = SiteStats(pages.count, running, served, failed)
+}
+
+pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHost, internal cache: PageCache = PageCache(), internal rotations: Rotations = Rotations()) {
+    pub static fun open(dir: String, max: SiteConfig): Result<Site, String> {
+        if not fs.isDirectory(dir) {
+            return Err("`$dir` is not a folder")
+        }
+        let config = loadConfig(dir, max)?
+        var grants: List<FileGrant> = []
+        for w in config.writable {
+            grants.add(FileGrant(w, write = true))
+        }
+        for r in config.readable {
+            grants.add(FileGrant(r, write = false))
+        }
+        let host = ScriptHost(
+            api = pageApi(),
+            apis = [dbApi()],
+            allow = Allow(packages = config.packages, files = grants),
+            limits = Limits(time = config.time, memory = config.memory, output = config.output, depth = config.depth),
+            root = dir,
+            cache = false,
+        )
+        return Ok(Site(dir, config, host))
+    }
+
+    // The page at `path` (relative to the site), checked: from the cache
+    // when its file has not changed since, checked again when it has.
+    pub fun page(path: String): Result<Script, ScriptError> {
+        let full = fs.join(dir, path)
+        let stamp = fs.modified(full).ok() ?? 0
+        let size = fs.size(full).ok() ?? 0
+        let kept = cache.get(path)
+        if kept != null and kept.stamp == stamp and kept.size == size and kept.deps.all({ (f, st, sz) -> (fs.modified(fs.join(dir, f)).ok() ?? -1) == st and (fs.size(fs.join(dir, f)).ok() ?? -1) == sz }) {
+            return Ok(kept.script)
+        }
+        let src = match fs.readText(full) {
+            Ok(s)  -> s
+            Err(e) -> return Err(ScriptError(path, []))
+        }
+        var template: TemplateScript? = null
+        var code = src
+        if path.endsWith(".dhtml") {
+            let site = dir
+            let t = keptTemplate(dir, path) ?? match templateToDovy(src, path, { p -> if throughLink(p) { null } else { fs.readText(fs.join(site, p)).ok() } }) {
+                Ok(made) -> {
+                    keepTemplate(dir, path, made)
+                    made
+                }
+                Err(d) -> return Err(ScriptError(path, [d]))
+            }
+            template = t
+            code = t.code
+        }
+        let s = match host.compile(path, code) {
+            Ok(s)  -> s
+            Err(e) -> {
+                let t = template ?? return Err(e)
+                return Err(ScriptError(path, e.problems.map { d -> templateDiagnostic(t, path, d) }))
+            }
+        }
+        var files = s.files
+        files.addAll(template?.includes ?? [])
+        let deps = files.map { f -> (f, fs.modified(fs.join(dir, f)).ok() ?? -1, fs.size(fs.join(dir, f)).ok() ?? -1) }
+        cache.put(path, Kept(stamp, size, s, deps, template))
+        return Ok(s)
+    }
+
+    // A failure's text with the lines of a template page as the template's.
+    internal fun failureText(path: String, text: String): String {
+        let t = cache.get(path)?.template ?? return text
+        return t.mapLines(text, path)
+    }
+
+    // Checks every page of the site, as `dovy-serve --check` does: the
+    // problems of each page that does not pass.
+    pub fun checkAll(): List<ScriptError> {
+        var out: List<ScriptError> = []
+        for p in pagesUnder(dir, "") {
+            match page(p) {
+                Ok(_)  -> {}
+                Err(e) -> out.add(e)
+            }
+        }
+        return out
+    }
+
+    pub fun stats(): SiteStats = cache.stats()
+
+    // Answers one request.
+    // Answers a request, and writes it to the site's access logs.
+    pub fun handle(r: PageRequest): PageResponse {
+        let t0 = __monotonicNanos()
+        let resp = answer(r)
+        let log = config.log
+        if not log.access.isEmpty {
+            let at = Instant.now()
+            let e = AccessEntry(
+                siteFolderName(dir),
+                r.remote,
+                r.method,
+                r.path,
+                r.query,
+                resp.status,
+                resp.body.count,
+                r.header("referer") ?? "",
+                r.header("user-agent") ?? "",
+                r.host,
+                (__monotonicNanos() - t0) / 1000000,
+            )
+            writeLog(log.access, log.access.map { accessLine(e, it.format, at) }, log, rotations)
+        }
+        return resp
+    }
+
+    // Writes to the site's error logs (standard error when it has none).
+    pub fun logError(level: String, path: String, message: String) {
+        if level == "info" and config.log.level == "error" {
+            return
+        }
+        let at = Instant.now()
+        let name = if config.name.isEmpty { siteFolderName(dir) } else { config.name }
+        let log = config.log
+        if log.errors.isEmpty {
+            printError(errorLine(name, level, path, message, "text", at))
+            return
+        }
+        writeLog(log.errors, log.errors.map { errorLine(name, level, path, message, it.format, at) }, log, rotations)
+    }
+
+    internal fun answer(r: PageRequest): PageResponse {
+        if r.body.count > config.maxBody {
+            return PageResponse.text(413, "Request body too large\n")
+        }
+        let path = cleanPath(r.path) ?? return PageResponse.text(400, "Bad path\n")
+        if hidden(path) {
+            return notFound()
+        }
+        if config.playground.enabled and path == config.playground.path {
+            return playground(r)
+        }
+        // A page: `x.dovy` or the template `x.dhtml`, asked for as `x`,
+        // `x.dovy` or `x.dhtml`, or a folder's `index.dovy` or `index.dhtml`.
+        let candidates = if path == "" {
+            ["index.dovy", "index.dhtml"]
+        } else if path.endsWith(".dovy") or path.endsWith(".dhtml") {
+            [path]
+        } else if path.endsWith(".php") {
+            // A site moved from PHP keeps its addresses: `x.php` runs
+            // `x.dovy` or `x.dhtml`.
+            [path.dropLast(4) + ".dovy", path.dropLast(4) + ".dhtml"]
+        } else if path.endsWith(".html") and not fs.exists(fs.join(dir, path)) {
+            // `x.html` that is no file: the template `x.dhtml`, so
+            // `/index.html` finds `index.dhtml`.
+            [path.dropLast(5) + ".dhtml"]
+        } else {
+            ["$path.dovy", "$path.dhtml", "$path/index.dovy", "$path/index.dhtml"]
+        }
+        for c in candidates {
+            // `_header.dhtml` and the like are parts other templates
+            // include, not pages.
+            if partial(c) {
+                continue
+            }
+            if fs.exists(fs.join(dir, c)) and not fs.isDirectory(fs.join(dir, c)) and not throughLink(c) {
+                if (c.endsWith("/index.dovy") or c.endsWith("/index.dhtml")) and not r.path.endsWith("/") {
+                    return PageResponse(301, [("Location", "${r.path}/${if r.query.isEmpty { "" } else { "?${r.query}" }}")])
+                }
+                return runPage(c, r)
+            }
+        }
+        // Source files are never sent: a page's code, and PHP's, which
+        // may hold passwords.
+        if sourceFile(path) {
+            return notFound()
+        }
+        return staticFile(path, r)
+    }
+
+    // Runs the script a visitor posted, with nothing granted (see
+    // playground.dovy), and answers with JSON.
+    internal fun playground(r: PageRequest): PageResponse {
+        let json = "application/json; charset=utf-8"
+        if r.method != "POST" {
+            return PageResponse(405, [("Allow", "POST"), ("Content-Type", "text/plain; charset=utf-8")], "Send the script with POST\n".bytes())
+        }
+        let p = config.playground
+        let headers = [("Content-Type", json), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")]
+        if r.body.count > p.source {
+            return PageResponse(413, headers, playResultJson(PlayResult(false, "", "The script is longer than ${p.source / 1024} KB.", 0, true)).bytes())
+        }
+        let source = r.body.decodeUtf8() ?? return PageResponse(400, headers, playResultJson(PlayResult(false, "", "The script is not UTF-8 text.", 0)).bytes())
+        if not admit(dir, r.remote, p) {
+            return PageResponse(429, withHeader(headers, "Retry-After", "60"), playResultJson(PlayResult(false, "", "Too many runs: wait a minute and try again.", 0, true)).bytes())
+        }
+        if not cache.enter(config.concurrency) {
+            return PageResponse(503, withHeader(headers, "Retry-After", "1"), playResultJson(PlayResult(false, "", "The server is busy, try again.", 0, true)).bytes())
+        }
+        let result = runPlayground(source, p)
+        cache.leave(true)
+        return PageResponse(200, headers, playResultJson(result).bytes())
+    }
+
+    internal fun notFound(): PageResponse {
+        if fs.exists(fs.join(dir, "404.html")) {
+            let body = fs.readBytes(fs.join(dir, "404.html")).ok() ?? Bytes.empty()
+            return PageResponse(404, [("Content-Type", "text/html; charset=utf-8")], body)
+        }
+        return PageResponse.text(404, "Not found\n")
+    }
+
+    // A link anywhere on the way could lead out of the site.
+    internal fun throughLink(path: String): Bool {
+        var at = dir
+        for part in path.split("/") {
+            at = fs.join(at, part)
+            if fs.isLink(at) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun staticFile(path: String, r: PageRequest): PageResponse {
+        var file = if path == "" { "index.html" } else { path }
+        var full = fs.join(dir, file)
+        if fs.isDirectory(full) {
+            if not r.path.endsWith("/") {
+                return PageResponse(301, [("Location", "${r.path}/")])
+            }
+            file = if path == "" { "index.html" } else { "$path/index.html" }
+            full = fs.join(dir, file)
+        }
+        if not fs.exists(full) or fs.isDirectory(full) or throughLink(file) {
+            return notFound()
+        }
+        if r.method != "GET" and r.method != "HEAD" {
+            return PageResponse(405, [("Allow", "GET, HEAD"), ("Content-Type", "text/plain; charset=utf-8")], "Method not allowed\n".bytes())
+        }
+        let stamp = fs.modified(full).ok() ?? 0
+        let size = fs.size(full).ok() ?? 0
+        let etag = "\"${stamp}-${size}\""
+        var headers = [("Content-Type", mimeType(file)), ("ETag", etag), ("Cache-Control", "public, max-age=300"), ("X-Content-Type-Options", "nosniff")]
+        if r.header("If-None-Match") == etag {
+            return PageResponse(304, headers)
+        }
+        let body = fs.readBytes(full).ok() ?? return PageResponse.text(500, "Cannot read the file\n")
+        return PageResponse(200, headers, if r.method == "HEAD" { Bytes.empty() } else { body })
+    }
+
+    internal fun runPage(path: String, r: PageRequest): PageResponse {
+        let script = match page(path) {
+            Ok(s)  -> s
+            Err(e) -> {
+                logError("error", path, "not loaded: ${e.message}")
+                return errorPage(500, "This page has errors.", if config.debug { e.message } else { "" })
+            }
+        }
+        if not cache.enter(config.concurrency) {
+            return PageResponse(503, [("Retry-After", "1"), ("Content-Type", "text/plain; charset=utf-8")], "The site is busy, try again\n".bytes())
+        }
+        // Files sent with a form wait in a folder of their own until the
+        // page saves them; the rest is removed when the request ends.
+        var uploads: List<Upload> = []
+        var fields: List<(String, String)>? = null
+        var uploadDir = ""
+        let boundary = multipartBoundary(r.header("Content-Type") ?? "")
+        if boundary != null {
+            let mp = parseMultipart(r.body, boundary) ?? return PageResponse.text(400, "Malformed multipart body\n")
+            fields = mp.fields
+            if not mp.files.isEmpty {
+                uploadDir = fs.join(fs.join(dir, ".uploads"), crypto.random(12).hex())
+                _ = fs.createDir(uploadDir, parents = true)
+                var n = 0
+                for f in mp.files {
+                    let tmp = fs.join(uploadDir, "$n")
+                    n += 1
+                    if fs.writeBytes(tmp, f.data).ok() == null {
+                        continue
+                    }
+                    uploads.add(Upload(f.field, f.name, f.type, f.data.count, tmp))
+                }
+            }
+        }
+        let run = RunState(requestValue(r, uploads, fields, PageSite(dir, config.writable, config.mail)))
+        run.echo = false
+        let session = loadSession(r)
+        if session != null {
+            run.values[SESSION] = session.1
+        }
+        let db = config.database
+        if db != null {
+            run.resources[DB_RESOURCE] = PageDatabase(db)
+        }
+        let result = script.run([], run)
+        run.closeResources()
+        cache.leave(result is Ok)
+        if uploadDir != "" {
+            _ = fs.removeAll(uploadDir)
+        }
+        for line in run.values[LOG]?.asList() ?? [] {
+            logError("info", path, line.asString() ?? "")
+        }
+        match result {
+            Ok(_)  -> {}
+            Err(f) -> {
+                let message = failureText(path, f.message)
+                logError("error", path, message)
+                let status = match f.kind {
+                    FailureKind.Limit(k) -> if k == LimitKind.Time { 504 } else { 500 }
+                    else                 -> 500
+                }
+                return errorPage(status, "This page stopped with an error.", if config.debug { message } else { "" })
+            }
+        }
+        let status = run.values[STATUS]?.asInt() ?? 200
+        var headers: List<(String, String)> = []
+        var hasType = false
+        for h in run.values[HEADERS]?.asList() ?? [] {
+            let pair = h.asList() ?? continue
+            let k = pair[0].asString() ?? ""
+            if k.lower() == "content-type" {
+                hasType = true
+            }
+            headers.add((k, pair[1].asString() ?? ""))
+        }
+        if not hasType {
+            headers.add(("Content-Type", "text/html; charset=utf-8"))
+        }
+        headers.add(("X-Content-Type-Options", "nosniff"))
+        if run.values[SESSION_CHANGED]?.asBool() ?? false {
+            let renew = run.values[SESSION_NEW_ID]?.asBool() ?? false
+            let cookie = saveSession(r, session?.0, run.values[SESSION]?.asMap() ?? [:], renew)
+            if cookie != null {
+                headers.add(("Set-Cookie", cookie))
+            }
+        }
+        let body = if r.method == "HEAD" { Bytes.empty() } else { run.output.bytes() }
+        return PageResponse(status, headers, body)
+    }
+
+    internal fun errorPage(status: Int, text: String, detail: String): PageResponse {
+        let extra = if detail.isEmpty { "" } else { "<pre>${script.escapeHtml(detail)}</pre>" }
+        let html = "<!doctype html><meta charset=utf-8><title>Error</title><h1>$status</h1><p>$text</p>$extra\n"
+        return PageResponse(status, [("Content-Type", "text/html; charset=utf-8")], html.bytes())
+    }
+
+    // ---- Sessions: a random id in a cookie, the values in a file ----
+
+    internal fun sessionDir(): String = fs.join(dir, ".sessions")
+
+    internal fun loadSession(r: PageRequest): (String, ScriptValue)? {
+        let id = sessionId(r) ?? return null
+        let file = fs.join(sessionDir(), "$id.json")
+        let stamp = fs.modified(file).ok() ?? return null
+        let age = time.Instant.now().nanos - stamp
+        if age > config.sessionTtl.nanos {
+            _ = fs.remove(file)
+            return null
+        }
+        let text = fs.readText(file).ok() ?? return null
+        let j = json.parse(text).ok() ?? return null
+        return (id, script.fromJson(j))
+    }
+
+    internal fun saveSession(r: PageRequest, old: String?, values: Map<String, ScriptValue>, renew: Bool = false): String? {
+        _ = fs.createDir(sessionDir(), parents = true)
+        let secure = if r.https { "; Secure" } else { "" }
+        if renew and old != null {
+            _ = fs.remove(fs.join(sessionDir(), "$old.json"))
+        }
+        let existing = if renew { null } else { old }
+        let id = existing ?? crypto.random(16).hex()
+        let file = fs.join(sessionDir(), "$id.json")
+        if values.isEmpty {
+            _ = fs.remove(file)
+            return "DOVYSESSID=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax$secure"
+        }
+        let sb = StringBuilder()
+        sb.append("{")
+        var firstOne = true
+        for (k, v) in values {
+            if not firstOne {
+                sb.append(",")
+            }
+            firstOne = false
+            sb.append(quote(k))
+            sb.append(":")
+            sb.append(valueJson(v))
+        }
+        sb.append("}")
+        let tmp = "$file.tmp"
+        if fs.writeText(tmp, sb.build()).ok() == null or fs.rename(tmp, file).ok() == null {
+            return null
+        }
+        if existing != null {
+            return null
+        }
+        return "DOVYSESSID=$id; Path=/; HttpOnly; SameSite=Lax$secure"
+    }
+
+    internal fun sessionId(r: PageRequest): String? {
+        for (k, v) in parseCookies(r.header("Cookie") ?? "") {
+            if k == "DOVYSESSID" and isSessionId(v) {
+                return v
+            }
+        }
+        return null
+    }
+}
+
+// A template that pages include and that is no page itself: its name
+// starts with `_`.
+pub fun partial(path: String): Bool = path.endsWith(".dhtml") and path.split("/").last?.startsWith("_") == true
+
+// A problem of a template page's script, at the template's file and line.
+fun templateDiagnostic(t: TemplateScript, path: String, d: Diagnostic): Diagnostic {
+    if d.script != path or d.line < 1 or d.line > t.lines.count {
+        return d
+    }
+    let (file, line) = t.lines[d.line - 1]
+    return Diagnostic(file, line, t.mapLines(d.message, path))
+}
+
+// The pages of a site, by path relative to it.
+internal fun pagesUnder(dir: String, prefix: String): List<String> {
+    var out: List<String> = []
+    let names = fs.list(if prefix == "" { dir } else { fs.join(dir, prefix) }).ok() ?? return out
+    for n in names.sorted() {
+        let rel = if prefix == "" { n } else { "$prefix/$n" }
+        if hidden(rel) {
+            continue
+        }
+        let full = fs.join(dir, rel)
+        if fs.isLink(full) {
+            continue
+        }
+        if fs.isDirectory(full) {
+            out.addAll(pagesUnder(dir, rel))
+        } else if n.endsWith(".dovy") or (n.endsWith(".dhtml") and not partial(n)) {
+            out.add(rel)
+        }
+    }
+    return out
+}
+
+// `/a/./b/` as `a/b`, decoded; null when it climbs out of the site or
+// holds a byte no path may.
+pub fun cleanPath(raw: String): String? {
+    let decoded = script.urlDecode(raw.replace("+", "%2B"))
+    if decoded.contains("\u{0}") or decoded.contains("\\") {
+        return null
+    }
+    var parts: List<String> = []
+    for p in decoded.split("/") {
+        if p == "" or p == "." {
+            continue
+        }
+        if p == ".." {
+            return null
+        }
+        parts.add(p)
+    }
+    return parts.join("/")
+}
+
+// What is never served: names starting with `.`, the site's settings, and
+// the folders for its data, private files and logs, and `cgi-bin/`, where
+// the server itself may sit on CGI hosting.
+pub fun hidden(path: String): Bool {
+    if path == "site.toml" {
+        return true
+    }
+    let parts = path.split("/")
+    if not parts.isEmpty and (parts[0] == "data" or parts[0] == "private" or parts[0] == "cgi-bin" or parts[0] == "logs") {
+        return true
+    }
+    for p in parts {
+        if p.startsWith(".") {
+            return true
+        }
+    }
+    return false
+}
+
+pub fun mimeType(path: String): String {
+    let dot = path.lastIndexOf(".") ?? return "application/octet-stream"
+    let ext = path.__slice(dot.byte + 1, path.byteCount).lower()
+    return match ext {
+        "html" | "htm" -> "text/html; charset=utf-8"
+        "css"          -> "text/css; charset=utf-8"
+        "js" | "mjs"   -> "text/javascript; charset=utf-8"
+        "json"         -> "application/json"
+        "txt" | "md"   -> "text/plain; charset=utf-8"
+        "xml"          -> "application/xml"
+        "svg"          -> "image/svg+xml"
+        "png"          -> "image/png"
+        "jpg" | "jpeg" -> "image/jpeg"
+        "gif"          -> "image/gif"
+        "webp"         -> "image/webp"
+        "avif"         -> "image/avif"
+        "ico"          -> "image/x-icon"
+        "woff"         -> "font/woff"
+        "woff2"        -> "font/woff2"
+        "ttf"          -> "font/ttf"
+        "pdf"          -> "application/pdf"
+        "mp4"          -> "video/mp4"
+        "webm"         -> "video/webm"
+        "mp3"          -> "audio/mpeg"
+        "wasm"         -> "application/wasm"
+        "zip"          -> "application/zip"
+        else           -> "application/octet-stream"
+    }
+}
+
+// A line of the server's log, on standard error, with the time.
+pub fun logLine(text: String) {
+    printError("[${time.Instant.now()}] $text")
+}
+
+// `text` as a JSON string.
+// A session value as JSON: text, numbers, booleans, null, lists and maps
+// of them; anything else as its text.
+pub fun valueJson(v: ScriptValue): String = match v {
+    ScriptValue.Null       -> "null"
+    ScriptValue.Bool(b)    -> if b { "true" } else { "false" }
+    ScriptValue.Integer(n) -> "$n"
+    ScriptValue.Number(x)  -> if x.isFinite { "$x" } else { "null" }
+    ScriptValue.Str(t)     -> quote(t)
+    ScriptValue.ListOf(_)  -> "[${(v.asList() ?? []).map { valueJson(it) }.join(",")}]"
+    ScriptValue.MapOf(_)   -> {
+        var parts: List<String> = []
+        for (k, x) in v.asMap() ?? [:] {
+            parts.add("${quote(k)}:${valueJson(x)}")
+        }
+        "{${parts.join(",")}}"
+    }
+    else                   -> quote(v.show())
+}
+
+pub fun quote(text: String): String {
+    let sb = StringBuilder()
+    sb.append("\"")
+    for c in text.chars() {
+        let code = Int(c)
+        match {
+            c == '"'  -> sb.append("\\\"")
+            c == '\\' -> sb.append("\\\\")
+            code < 32 -> sb.append("\\u${"0000${code.toString(16)}".takeLast(4)}")
+            else      -> sb.appendChar(c)
+        }
+    }
+    sb.append("\"")
+    return sb.build()
+}
+
+// 32 lower-case hexadecimal digits, as `saveSession` makes them.
+fun isSessionId(v: String): Bool {
+    if v.byteCount != 32 {
+        return false
+    }
+    for b in v.bytes() {
+        let c = Int(b)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) {
+            return false
+        }
+    }
+    return true
+}

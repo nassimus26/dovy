@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster.DataParallel` (29.10) with buffers: a model with BatchNorm
+// trained on the nodes of a simulated cluster. The workers' running
+// statistics come back averaged by rows, so the running mean is the one a
+// model on the whole batch keeps. The workers adding their gradients up
+// between themselves (all-reduce, SGD with momentum rebuilt on each node
+// from the optimizer's recipe, a rate changed between steps) take the
+// same steps as the caller gathering them.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml
+import ml.{Layer, Loss, Sequential, Linear, ReLU, Conv2d, BatchNorm2d, Flatten, SGD, mse, WorkerResult}
+import ml.cluster.{DataParallel, Job, runJob}
+
+fun makeNet(): any Layer = Sequential([Conv2d(1, 2, 3, seed = 1), BatchNorm2d(2), ReLU(), Flatten(), Linear(32, 1, seed = 2)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+// The tensors of `model`'s parameters and buffers, in order.
+fun stateOf(model: any Layer): List<Tensor<f32>> = ml.stateTensorsOf(model).map { it.1 }
+
+// The BatchNorm's running mean in `model`.
+fun runningMean(model: any Layer): Tensor<f32> {
+    for (name, t) in ml.stateTensorsOf(model) {
+        if name.endsWith("running_mean") {
+            return t
+        }
+    }
+    fail("no running mean")
+}
+
+fun agree(a: any Layer, b: any Layer, within: f32): Bool {
+    let xs = stateOf(a)
+    let ys = stateOf(b)
+    var ok = xs.count == ys.count
+    for i in 0..<xs.count {
+        ok = ok and gap(xs[i], ys[i]) < within
+    }
+    return ok
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    waitFor(sim, 3)
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([10, 1, 6, 6], seed = 3)
+    let y = x.sum(3).sum(2).map({ v -> v * f32(0.1) })
+
+    let net = makeNet()
+    let opt = SGD(net.parameters(), rate = f32(0.05), momentum = f32(0.9))
+    let reduced = DataParallel(main, net, opt)
+    let other = makeNet()
+    let otherOpt = SGD(other.parameters(), rate = f32(0.05), momentum = f32(0.9))
+    let gathered = DataParallel(main, other, otherOpt, allReduce = false)
+    print("workers add the gradients up: ${reduced.reducing}, ${gathered.reducing}")
+
+    // One step: the running mean is the whole batch's.
+    let alone = makeNet()
+    let before = runningMean(net)
+    let a = reduced.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step")
+    let b = gathered.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step")
+    _ = alone.forward(x)
+    reduced.pull().ok() ?? fail("pull")
+    let mean = runningMean(net)
+    print("running mean moved: ${gap(mean, before) > f32(0.0001)}")
+    print("running mean as one model on the batch: ${gap(mean, runningMean(alone)) < f32(0.0001)}")
+    print("gathered on the caller too: ${gap(runningMean(other), runningMean(alone)) < f32(0.0001)}")
+
+    var same = a - b < f32(0.0001) and b - a < f32(0.0001)
+    var first = a
+    var last = a
+    for step in 1..<8 {
+        if step == 4 {
+            opt.rate = f32(0.02)
+            otherOpt.rate = f32(0.02)
+        }
+        let l = reduced.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step ${step}")
+        let m = gathered.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step ${step}")
+        same = same and l - m < f32(0.0001) and m - l < f32(0.0001)
+        last = l
+    }
+    print("same losses either way: ${same}")
+    print("learns: ${last < first}")
+    print("gradients and buffers sent to the caller: ${reduced.lastGathered}, ${gathered.lastGathered}")
+    reduced.pull().ok() ?? fail("pull")
+    print("same parameters and buffers: ${agree(net, other, f32(0.0001))}")
+    net.train(false)
+    other.train(false)
+    print("same evaluation: ${gap(net.forward(x), other.forward(x)) < f32(0.0001)}")
+    reduced.release()
+    print("nodes keeping the run after release: ${reduced.holders.count}")
+    sim.close()
+}

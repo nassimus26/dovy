@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Live reload of changed functions (30.8): `dovy run --watch` builds the
+// functions a change touched into a patch, a shared library, and names it
+// in the file `DOVY_UI_HOT` gives. The window loads it, writes over the
+// entry of each old function a jump to its new code, so every call, from
+// a call site, a closure or a method table, runs the new code, and runs
+// every component again with its state as it is. It answers in the file
+// beside, `<name>.ui-hot-done`: `<n> ok`, or `<n> ` and why it could not;
+// the watch then restarts the program, its state saved as before.
+//
+// Linux on x86-64: a function starts on 16 bytes, so the jump, 14 bytes
+// (`jmp [rip+0]` and the address), fits before the next one. The code is
+// written while other threads may run: a thread inside the first bytes of
+// a replaced function at that moment is not covered.
+
+import fs
+import os
+import time.{Instant}
+
+@Foreign("dlopen")
+internal unsafe fun hotOpen(path: c.Str, mode: c.Int): Ptr<Unit>?
+
+@Foreign("dlsym")
+internal unsafe fun hotSymbol(lib: Ptr<Unit>?, name: c.Str): Ptr<u8>?
+
+@Foreign("dlerror")
+internal unsafe fun hotError(): c.Str?
+
+@Foreign("mprotect")
+internal unsafe fun hotProtect(at: Ptr<u8>, len: u64, prot: c.Int): c.Int
+
+extend Window {
+    // `Window.takePatches`.
+    internal fun loadNewPatch(): Bool {
+        if not hotLooked {
+            hotLooked = true
+            hotPath = os.env("DOVY_UI_HOT")
+        }
+        let path = hotPath ?? return false
+        let now = Instant.now()
+        if now - hotLookedAt < 200ms {
+            return false
+        }
+        hotLookedAt = now
+        let text = fs.readText(path).ok() ?? return false
+        let lines = text.split("\n")
+        let head = lines[0].split("\t")
+        let n = head[0].toInt() ?? return false
+        if n <= hotLoaded or head.count < 2 {
+            return false
+        }
+        hotLoaded = n
+        var pairs: List<(String, String)> = []
+        for line in lines.drop(1) {
+            let p = line.split("\t")
+            if p.count == 2 {
+                pairs.add((p[0], p[1]))
+            }
+        }
+        let done = path.replace(".ui-hot", ".ui-hot-done")
+        match loadPatch(head[1], n, pairs) {
+            Ok(_) -> {
+                hotPatched += pairs.count
+                for (i, s) in scopes.indexed() {
+                    if s != null and s.alive {
+                        markDirty(u32(i))
+                    }
+                }
+                let _ = fs.writeText(done, "$n ok\n")
+                return true
+            }
+            Err(why) -> {
+                printError("live reload: $why")
+                let _ = fs.writeText(done, "$n $why\n")
+                return false
+            }
+        }
+    }
+}
+
+// Loads the library at `lib`, patch `n`, then makes each first function of
+// `pairs` jump to the second, found in it.
+internal fun loadPatch(lib: String, n: Int, pairs: List<(String, String)>): Result<Unit, String> {
+    // `RTLD_NOW | RTLD_GLOBAL`: every name bound at once, so a patch
+    // missing one fails to load instead of failing later; its names seen
+    // by the later patches.
+    let handle = unsafe { hotOpen(lib.toC(), 2 | 256) }
+    if handle == null {
+        let why = unsafe { hotError() }
+        let said = if why == null then "unknown" else unsafe { String.fromC(why) }
+        return Err("cannot load the patch: $said")
+    }
+    // Every address first, so a missing one changes nothing.
+    var jumps: List<(Ptr<u8>, Ptr<u8>)> = []
+    for (old, new) in pairs {
+        let from = unsafe { hotSymbol(null, old.toC()) } ?? return Err("`$old` is not in the program")
+        let to = unsafe { hotSymbol(handle, new.toC()) } ?? return Err("`$new` is not in the patch")
+        jumps.add((from, to))
+    }
+    for (from, to) in jumps {
+        writeJump(from, to)?
+    }
+    addTraceTable(handle, n)
+    return Ok(())
+}
+
+// Puts patch `n`'s trace table in the first empty slot of the program's
+// list (`dovy_trace_tables`, which a hot build leaves room in), so the
+// stack trace of a failure names the patched functions and their lines.
+internal fun addTraceTable(handle: Ptr<Unit>?, n: Int) {
+    unsafe {
+        let table = hotSymbol(handle, "dovy_trace_table\$hot$n".toC()) ?? return
+        let list = hotSymbol(null, "dovy_trace_tables".toC()) ?? return
+        var i = 0
+        while i < 1024 {
+            let slot = list.offset(i * 8).cast<Ptr<u8>?>()
+            if slot.read() == null {
+                // The slot after it stays empty: it ends the list.
+                if list.offset((i + 1) * 8).cast<Ptr<u8>?>().read() != null {
+                    return
+                }
+                slot.write(table)
+                return
+            }
+            i += 1
+        }
+    }
+}
+
+// Writes over the entry at `from` a jump to `to`: `jmp [rip+0]`, then the
+// address, 14 bytes.
+internal fun writeJump(from: Ptr<u8>, to: Ptr<u8>): Result<Unit, String> {
+    let page = 4096
+    let start = unsafe { from.offset(-(from.address % page)) }
+    let span = u64(((from.address % page) + 14 + page - 1) / page * page)
+    // Read, write and run while it is written; read and run after.
+    if unsafe { hotProtect(start, span, 7) } != 0 {
+        return Err("the program's code cannot be written (mprotect)")
+    }
+    let jump: List<u8> = [u8(0xFF), u8(0x25), u8(0), u8(0), u8(0), u8(0)]
+    unsafe {
+        for (i, b) in jump.indexed() {
+            from.offset(i).write(b)
+        }
+        var a = to.address
+        for i in 0..<8 {
+            from.offset(6 + i).write(u8(a & 0xFF))
+            a = a >> 8
+        }
+        let _ = hotProtect(start, span, 5)
+    }
+    return Ok(())
+}

@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PLY read and written: round trips in every format, trimesh's layout,
+// polygons, float colours and skipped elements.
+
+// The cube with a colour per vertex, as a model generator exports one.
+fun coloured(): Mesh {
+    let c = cube(2)
+    return c.copy(colors = c.positions.map { p -> Rgba.of((p.x + 1) / 2, (p.y + 1) / 2, (p.z + 1) / 2) })
+}
+
+fun sameMesh(a: Mesh, b: Mesh) {
+    assert a.vertexCount == b.vertexCount, "${a.vertexCount} vertices, then ${b.vertexCount}"
+    assert a.faces == b.faces
+    for i in 0..<a.vertexCount {
+        assert a.positions[i].near(b.positions[i], 1e-6), "${a.positions[i]} became ${b.positions[i]}"
+    }
+    assert a.colors == b.colors
+    assert a.normals.count == b.normals.count
+    assert a.uvs.count == b.uvs.count
+}
+
+test "a binary little-endian PLY round trip keeps vertices, faces, colours, normals and uvs" {
+    let m = coloured()
+    let back = decodePly(encodePly(m))?
+    sameMesh(m, back)
+}
+
+test "ASCII and big-endian PLY round trips" {
+    let m = coloured()
+    sameMesh(m, decodePly(encodePly(m, PlyFormat.Ascii))?)
+    sameMesh(m, decodePly(encodePly(m, PlyFormat.BinaryBigEndian))?)
+}
+
+test "the writer uses trimesh's layout" {
+    let m = Mesh(positions = [Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0)], faces = [Face(0, 1, 2)]).withColor(Rgba(255, 0, 0))
+    let bytes = encodePly(m)
+    // 3 vertices of 12 + 4 bytes, one face of 1 + 12 bytes after the header.
+    let text = bytes.slice(0, bytes.count - 3 * 16 - 13).decodeUtf8() ?? ""
+    assert text.contains("format binary_little_endian 1.0\n")
+    assert text.contains("element vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n")
+    assert text.endsWith("end_header\n")
+}
+
+test "ASCII files with quads, float colours, other elements and comments" {
+    let text = """
+        ply
+        format ascii 1.0
+        comment a quad and a triangle
+        element vertex 5
+        property double x
+        property double y
+        property double z
+        property float red
+        property float green
+        property float blue
+        element face 2
+        property list uchar uint vertex_index
+        element edge 1
+        property int vertex1
+        property int vertex2
+        end_header
+        0 0 0 1 0 0
+        1 0 0 0 1 0
+        1 1 0 0 0 1
+        0 1 0 1 1 1
+        2 2 2 0.5 0.5 0.5
+        4 0 1 2 3
+        3 1 4 2
+        0 1
+        """
+    let m = decodePly((text + "\n").bytes())?
+    assert m.vertexCount == 5
+    assert m.faces == [Face(0, 1, 2), Face(0, 2, 3), Face(1, 4, 2)]
+    assert m.colors[0] == Rgba(255, 0, 0)
+    assert m.colors[4] == Rgba(128, 128, 128)
+    assert m.positions[4] == Vec3(2, 2, 2)
+}
+
+test "bad files are refused with a reason" {
+    assert decodePly("obj".bytes()).ok() == null
+    let missing = decodePly("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n".bytes())
+    assert missing.ok() == null
+    let short = decodePly("ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nend_header\n1\n".bytes())
+    assert "${short}".contains("ends inside")
+    let outside = decodePly("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0\n3 0 1 2\n".bytes())
+    assert "${outside}".contains("outside")
+}

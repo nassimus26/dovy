@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `migrate` package on the in-memory driver (24.6): the history
+// table, checksums, gaps, rollback, repeatable and code migrations,
+// contexts and preconditions, baseline, repair, validation, and the
+// startup modes.
+
+import fs
+import sql
+import sql.{Database, SqlValue, DbError}
+import migrate
+import migrate.{Migrator, Mode, Tables, State, schema}
+
+@Table("notes")
+value Note(@Id(generated = true) id: Int, title: String, pinned: Bool, score: f64? = null)
+
+fun failed<T>(r: Result<T, DbError>): Bool = match r {
+    Ok(_) -> false
+    Err(_) -> true
+}
+
+fun write(dir: String, name: String, text: String) {
+    _ = fs.writeText(fs.join(dir, name), text)
+}
+
+fun show(lines: List<migrate.Line>) {
+    for l in lines {
+        print("  ${l.state} ${l.name}")
+    }
+}
+
+fun backfill(db: Database): Result<Unit> {
+    db.execute("insert into todos (id, title) values (1, 'from code')")?
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let dir = fs.join("/tmp", "dovy-migrate-${__wallNanos()}")
+    _ = fs.createDir(dir, parents = true)
+    write(dir, "0001_create_todos.sql", "create table todos (id integer primary key, title text not null);\n-- down\ndrop table todos;\n")
+    write(dir, "0002_add_due.sql", "-- the due date\nalter table todos add column due text;\n-- down\nalter table todos drop column due;\n")
+    let db = sql.memory()
+    let m = Migrator(db, dir = dir, code = ["0003_backfill.dovy": backfill])
+    print("status before:")
+    show(m.status()?)
+    write(dir, "0003_backfill.dovy", "fun up(db: Database): Result<Unit> = Ok(())\n")
+    let r = m.migrate()?
+    print("applied: ${r.applied}")
+    print("history:")
+    for h in m.history()? {
+        print("  ${h.version} ${h.description} ${h.kind} ${h.checksum?.byteCount ?? 0} ${h.success}")
+    }
+    print("again: ${(m.migrate()?).applied}")
+    print("validate: ${m.validate()}")
+
+    // An applied migration edited: refused, then repaired.
+    write(dir, "0002_add_due.sql", "-- the due date, reviewed\nalter table todos add column due text;\n-- down\nalter table todos drop column due;\n")
+    print("edited: ${m.migrate()}")
+    print("repair: ${m.repair()?}")
+    print("after repair: ${(m.migrate()?).applied}")
+
+    // A gap: an older version arriving late.
+    write(dir, "0001b_late.sql", "create table late (id integer);")
+    write(dir, "0001.5_late.sql", "create table late (id integer);")
+    _ = fs.remove(fs.join(dir, "0001b_late.sql"))
+    print("gap:")
+    show((m.status()?).filter { it.name.contains("late") })
+    print("refused: ${failed(m.migrate())}")
+    let lenient = Migrator(db, dir = dir, outOfOrder = true, code = ["0003_backfill.dovy": backfill])
+    print("out of order: ${(lenient.migrate()?).applied}")
+
+    // Repeatable: applied after the versioned ones, again when changed.
+    write(dir, "R_seed.sql", "insert into late (id) values (1);")
+    print("repeatable: ${(lenient.migrate()?).applied}")
+    print("unchanged: ${(lenient.migrate()?).applied}")
+    write(dir, "R_seed.sql", "insert into late (id) values (2);")
+    print("changed: ${(lenient.migrate()?).applied}")
+    print("late rows: ${(db.query("select id from late order by id")?).rows}")
+
+    // Contexts and preconditions.
+    write(dir, "0004_test_data.sql", "-- context: test\ninsert into todos (id, title) values (9, 'test only');")
+    write(dir, "0005_guarded.sql", "-- precondition: select count(*) from todos where id = 42\n-- on-fail: mark-ran\ndelete from todos where id = 42;")
+    print("contexts:")
+    show((lenient.status()?).filter { it.name.startsWith("0004") or it.name.startsWith("0005") })
+    print("applied: ${(lenient.migrate()?).applied}")
+    let testing = Migrator(db, dir = dir, outOfOrder = true, contexts = ["test"], code = ["0003_backfill.dovy": backfill])
+    print("with test: ${(testing.migrate()?).applied}")
+
+    // Undo the newest two that have a down section.
+    _ = fs.remove(fs.join(dir, "0004_test_data.sql"))
+    _ = fs.remove(fs.join(dir, "0005_guarded.sql"))
+    _ = testing.repair()?
+    print("undo 0003: ${testing.undo(1)}")
+    _ = fs.remove(fs.join(dir, "0003_backfill.dovy"))
+    _ = testing.repair()?
+    print("undo: ${testing.undo(1)?}")
+    print("columns: ${(db.query("select * from todos limit 0")?).columns}")
+    print("pending again:")
+    show((testing.status()?).filter { it.state == State.Pending })
+
+    // Validation finds a column the migrations build and the database lacks.
+    db.execute("create table other (id integer)")?
+    print("validate: ${failed(testing.validate())}")
+    match testing.validate() {
+        Err(e) -> print(e.detail)
+        Ok(_) -> {}
+    }
+
+    // Baseline: an existing database taken as migrated up to 0002.
+    let old = sql.memory()
+    old.execute("create table todos (id integer primary key, title text not null, due text)")?
+    let b = Migrator(old, dir = dir, outOfOrder = true)
+    b.baseline("0002")?
+    print("baseline:")
+    show(b.status()?)
+    print("baseline again: ${failed(b.baseline("0002"))}")
+
+    // Startup modes.
+    let t = sql.memory()
+    use s = t.schema(Mode.CreateDrop, tables = Tables().add<Note>())?
+    print("created: ${s.tables}")
+    t.execute("insert into notes (id, title, pinned) values (1, 'a', true)")?
+    s.close()
+    print("dropped: ${failed(t.query("select * from notes"))}")
+    let fresh = sql.memory()
+    print("validate empty: ${failed(fresh.schema(Mode.Validate, migrations = dir))}")
+    print("modes: ${migrate.defaultMode("dev")} ${migrate.defaultMode("test")} ${migrate.defaultMode("prod")} ${migrate.modeNamed("create-drop")}")
+    _ = fs.removeAll(dir)
+    return Ok(())
+}

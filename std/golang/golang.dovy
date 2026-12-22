@@ -1,0 +1,426 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Go (chapter 15.11): what the bindings `import go` generates have in
+// common. A Go package is called through one C archive that the Go
+// toolchain builds for the whole program (`-buildmode=c-archive`), so one
+// Go runtime runs beside Dovy's. Values cross by the table of 15.11:
+// numbers, `Bool`, `Char`, `String`, `Bytes`, lists and maps of those are
+// copied; every other Go value is held by a handle, a `GoValue` (or the
+// class its binding generates for its type), which keeps the Go value
+// alive until the last Dovy reference to it goes away. A Go error is a
+// `GoError`; a Go panic fails the calling fiber with its message and
+// Go's stack.
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+@Foreign
+unsafe fun dovygo_release(h: Int)
+@Foreign
+unsafe fun dovygo_show(h: Int, ret: Ptr<i64>): i32
+@Foreign
+unsafe fun dovygo_type(h: Int, ret: Ptr<i64>): i32
+@Foreign
+unsafe fun dovygo_same(a: Int, b: Int): i32
+@Foreign
+unsafe fun dovygo_box_string(p: c.Str, n: Int): Int
+@Foreign
+unsafe fun dovygo_box_int(v: Int): Int
+@Foreign
+unsafe fun dovygo_box_float(v: f64): Int
+@Foreign
+unsafe fun dovygo_box_bool(v: Bool): Int
+@Foreign
+unsafe fun dovygo_box_bytes(p: Ptr<u8>?, n: Int): Int
+@Foreign
+unsafe fun dovygo_unbox(h: Int, want: i32, ret: Ptr<i64>): i32
+@Foreign
+unsafe fun dovygo_set_dispatch(f: @Convention(C) (Int, Int, Ptr<i64>, Ptr<i64>) -> i32)
+@Foreign
+unsafe fun dovygo_dead(ret: Ptr<i64>, cap: Int): Int
+@Foreign
+unsafe fun dovygo_dup(h: Int): Int
+@Foreign
+unsafe fun dovy_rt_external(delta: Int)
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+/// An error a Go function returned as its last result: the text of its
+/// `Error()`, its Go type (`*fs.PathError`), and the error itself, to
+/// pass to Go functions such as `errors.Is`.
+pub value GoError(pub text: String, pub type: String, pub value: GoValue?) : Error {
+    pub get message: String = text
+    pub fun show(): String = text
+}
+
+/// A Go value held by a handle (`runtime/cgo.Handle`): Go keeps it alive
+/// while Dovy holds it. The handle is released when the last reference
+/// goes away, or by `close()`. A binding's class for a Go type extends it,
+/// and any `GoValue` can be passed where Go expects an interface; Go
+/// checks its type then, and a wrong one fails the call.
+///
+/// It is a `shared class` without `var` fields, so it takes no lock: Go
+/// values cross fibers, channels and `async` blocks as Go values cross
+/// goroutines, and Go's rules for the type apply (a type Go documents as
+/// unsafe for concurrent use must not be used from two fibers at once).
+pub open shared class GoValue(pub handle: Int) : Closeable {
+    /// Releases the handle; releasing it again does nothing.
+    pub fun close() {
+        let h = handle
+        unsafe { dovygo_release(h) }
+    }
+
+    /// The Go value as `fmt.Sprint` prints it: its `String()` when it has one.
+    pub open fun show(): String = showOf(handle)
+
+    /// Its Go type, as `fmt.Sprintf("%T")` names it: `*strings.Builder`.
+    pub get goType: String = unsafe {
+        let s = slots(5)
+        let st = dovygo_type(handle, s)
+        check(st, s)
+        let t = takeString(s, 0)
+        freeSlots(s)
+        t
+    }
+
+    /// Whether both handles hold the same Go value (`==` in Go, for a
+    /// comparable type).
+    pub fun same(other: GoValue): Bool = unsafe { dovygo_same(handle, other.handle) == 1 }
+
+    /// The value, if it is a Go string.
+    pub fun asString(): String? = unsafe {
+        let s = slots(5)
+        let st = dovygo_unbox(handle, 0, s)
+        check(st, s)
+        let out: String? = if st == 1 { takeString(s, 0) } else { null }
+        freeSlots(s)
+        out
+    }
+
+    /// The value, if it is a Go integer that fits an `Int`.
+    pub fun asInt(): Int? = unsafe {
+        let s = slots(5)
+        let st = dovygo_unbox(handle, 1, s)
+        check(st, s)
+        let out: Int? = if st == 1 { s.read() } else { null }
+        freeSlots(s)
+        out
+    }
+
+    /// The value, if it is a Go floating-point number.
+    pub fun asFloat(): f64? = unsafe {
+        let s = slots(5)
+        let st = dovygo_unbox(handle, 2, s)
+        check(st, s)
+        let out: f64? = if st == 1 { s.cast<f64>().read() } else { null }
+        freeSlots(s)
+        out
+    }
+
+    /// The value, if it is a Go `bool`.
+    pub fun asBool(): Bool? = unsafe {
+        let s = slots(5)
+        let st = dovygo_unbox(handle, 3, s)
+        check(st, s)
+        let out: Bool? = if st == 1 { s.read() != 0 } else { null }
+        freeSlots(s)
+        out
+    }
+
+    /// The value, if it is a Go `[]byte`.
+    pub fun asBytes(): Bytes? = unsafe {
+        let s = slots(5)
+        let st = dovygo_unbox(handle, 4, s)
+        check(st, s)
+        let out: Bytes? = if st == 1 { takeBytes(s, 0) } else { null }
+        freeSlots(s)
+        out
+    }
+}
+
+/// An error to return to Go from a Dovy function Go calls (a Go `func`
+/// whose last result is `error`): Go sees `errors.New(text)`. A
+/// `GoError` that came from Go gives Go back its own error value.
+pub fun error(text: String): GoError = GoError(text, "", null)
+
+/// A Go `string`, to pass where Go takes an `any` or an interface.
+pub fun string(s: String): GoValue = unsafe { GoValue(dovygo_box_string(s.toC(), s.byteCount)) }
+
+/// A Go `int`.
+pub fun int(v: Int): GoValue = unsafe { GoValue(dovygo_box_int(v)) }
+
+/// A Go `float64`.
+pub fun float(v: f64): GoValue = unsafe { GoValue(dovygo_box_float(v)) }
+
+/// A Go `bool`.
+pub fun bool(v: Bool): GoValue = unsafe { GoValue(dovygo_box_bool(v)) }
+
+/// A Go `[]byte`, a copy of `b`.
+pub fun bytes(b: Bytes): GoValue = unsafe {
+    let p = bytesIn(b)
+    let h = dovygo_box_bytes(p, b.count)
+    freeBytes(p)
+    GoValue(h)
+}
+
+// ------------------------------------------------ used by the bindings
+
+// The handle of `v`, or 0 for null: Go's nil.
+pub fun handleOf(v: GoValue?): Int = if v == null { 0 } else { v.handle }
+
+// `fmt.Sprint` of the value behind `h`.
+pub fun showOf(h: Int): String = unsafe {
+    let s = slots(5)
+    let st = dovygo_show(h, s)
+    check(st, s)
+    let t = takeString(s, 0)
+    freeSlots(s)
+    t
+}
+
+// `count` zeroed 8-byte slots of C memory: a call's results, or a list
+// passed to Go.
+pub unsafe fun slots(count: Int): Ptr<i64> {
+    unsafe {
+        let n = if count < 1 { 1 } else { count }
+        let p = malloc(u64(n * 8)) ?? fail("out of memory for a call to Go")
+        let s = p.cast<i64>()
+        for i in 0..<n {
+            s.offset(i).write(0)
+        }
+        return s
+    }
+}
+
+pub unsafe fun freeSlots(s: Ptr<i64>?) {
+    unsafe {
+        if s != null {
+            free(s.cast<u8>())
+        }
+    }
+}
+
+// After a call: a Go panic (status 2) fails the calling fiber with the
+// panic's text and Go's stack.
+pub unsafe fun check(status: i32, s: Ptr<i64>) {
+    unsafe {
+        if status == 2 {
+            let text = takeString(s, 0)
+            let stack = takeString(s, 2)
+            freeSlots(s)
+            fail("Go panic: $text\n\n$stack")
+        }
+    }
+}
+
+// The error of a call that returned status 1.
+pub unsafe fun takeError(s: Ptr<i64>): GoError {
+    unsafe {
+        let text = takeString(s, 0)
+        let type = takeString(s, 2)
+        let h = s.offset(4).read()
+        freeSlots(s)
+        return GoError(text, type, if h == 0 { null } else { GoValue(h) })
+    }
+}
+
+// The Go string at slot `i` (its C copy) and `i + 1` (its length), freed.
+pub unsafe fun takeString(s: Ptr<i64>, i: Int): String {
+    unsafe {
+        let p = s.offset(i).cast<Ptr<u8>?>().read()
+        if p == null {
+            return ""
+        }
+        let n = s.offset(i + 1).read()
+        var out = String.fromC(p)
+        if out.byteCount != n {
+            // The text holds a zero byte: copy all of it.
+            out = copyBytes(p, n).decodeUtf8() ?? out
+        }
+        free(p)
+        return out
+    }
+}
+
+// The Go `[]byte` at slot `i` and `i + 1`, freed.
+pub unsafe fun takeBytes(s: Ptr<i64>, i: Int): Bytes {
+    unsafe {
+        let p = s.offset(i).cast<Ptr<u8>?>().read()
+        if p == null {
+            return Bytes.empty()
+        }
+        let out = copyBytes(p, s.offset(i + 1).read())
+        free(p)
+        return out
+    }
+}
+
+unsafe fun copyBytes(p: Ptr<u8>, n: Int): Bytes {
+    unsafe {
+        var bytes: List<u8> = []
+        for j in 0..<n {
+            bytes.add(p.offset(j).read())
+        }
+        return Bytes.of(bytes)
+    }
+}
+
+// A C copy of `b` for a call; `freeBytes` after it.
+pub unsafe fun bytesIn(b: Bytes): Ptr<u8>? {
+    unsafe {
+        let n = b.count
+        let p = malloc(u64(n + 1)) ?? fail("out of memory for a call to Go")
+        var j = 0
+        for x in b {
+            p.offset(j).write(x)
+            j += 1
+        }
+        return p
+    }
+}
+
+pub unsafe fun freeBytes(p: Ptr<u8>?): Unit = unsafe { free(p) }
+
+// A Go rune read back: Go checked it is a Unicode scalar value.
+pub fun charOf(code: i32): Char = Char(Int(code))
+
+// ------------------------------------------------ Dovy functions Go calls
+
+// A Dovy function given to Go as a Go `func`, or the end of a channel a
+// goroutine moves values through, is kept here under a number while Go
+// holds it. Go calls it through `dispatch` with that number, an operation
+// (0 call, send or receive; 2 close), its arguments in 8-byte slots and
+// slots for its results; it gives 0 (done), 1 (an `Err`, or a closed
+// channel) or 2 (a failure, whose message is in the result slots: Go
+// panics with it). When Go's collector frees the Go `func`, or a channel's
+// goroutine ends, Go lists the number as dead, and the next registration
+// forgets it. The end of a channel is a source outside Dovy that may make
+// a fiber ready, which the runtime counts until the goroutine ends (op 2),
+// so that a fiber waiting on such a channel is not taken for a deadlock.
+shared class Callbacks {
+    var next: Int = 1
+    var fns: Map<Int, shared (Int, Ptr<i64>, Ptr<i64>) -> i32> = [:]
+    var outside: Map<Int, Bool> = [:]
+
+    pub fun add(f: shared (Int, Ptr<i64>, Ptr<i64>) -> i32, external: Bool): Int {
+        let id = next
+        next += 1
+        fns[id] = f
+        if external {
+            outside[id] = true
+            unsafe { dovy_rt_external(1) }
+        }
+        return id
+    }
+
+    pub fun find(id: Int): (shared (Int, Ptr<i64>, Ptr<i64>) -> i32)? = fns[id]
+
+    pub fun forget(id: Int) {
+        fns.remove(id)
+        if outside[id] ?? false {
+            outside.remove(id)
+            unsafe { dovy_rt_external(-1) }
+        }
+    }
+
+    pub get live: Int = fns.count
+}
+
+lazy let callbacks: Callbacks = install()
+
+fun install(): Callbacks {
+    unsafe { dovygo_set_dispatch(dispatch) }
+    return Callbacks()
+}
+
+fun dispatch(id: Int, op: Int, args: Ptr<i64>, ret: Ptr<i64>): i32 {
+    let f = callbacks.find(id) ?? return 3
+    match catchFailure({ f(op, args, ret) }) {
+        Ok(status) -> {
+            if op == 2 {
+                // The goroutine of a channel has ended.
+                callbacks.forget(id)
+            }
+            return status
+        }
+        Err(e) -> {
+            unsafe { putString(ret, 0, e.message) }
+            return 2
+        }
+    }
+}
+
+// Keep `f` for Go, which calls it by the number this gives; `channel` for
+// the end of a channel, which a goroutine calls until it ends.
+pub fun register(f: shared (Int, Ptr<i64>, Ptr<i64>) -> i32, channel: Bool = false): Int {
+    let table = callbacks
+    unsafe {
+        let dead = slots(64)
+        var n = dovygo_dead(dead, 64)
+        while n > 0 {
+            for i in 0..<n {
+                table.forget(dead.offset(i).read())
+            }
+            n = if n == 64 { dovygo_dead(dead, 64) } else { 0 }
+        }
+        freeSlots(dead)
+    }
+    return table.add(f, channel)
+}
+
+// Forget a function Go never got (its call failed).
+pub fun release(id: Int) {
+    callbacks.forget(id)
+}
+
+/// How many Dovy functions and channel ends Go holds now.
+pub fun liveCallbacks(): Int = callbacks.live
+
+// A C copy of `v` at slot `i`, its length at `i + 1`: Go takes and frees it.
+pub unsafe fun putString(s: Ptr<i64>, i: Int, v: String) {
+    unsafe {
+        let n = v.byteCount
+        let p = malloc(u64(n + 1)) ?? fail("out of memory for a call from Go")
+        if n > 0 {
+            _ = memcpy(p, v.toC().bytes(), u64(n))
+        }
+        p.offset(n).write(0)
+        s.offset(i).cast<Ptr<u8>?>().write(p)
+        s.offset(i + 1).write(n)
+    }
+}
+
+// A C copy of `b` at slot `i`, its length at `i + 1`: Go takes and frees it.
+pub unsafe fun putBytes(s: Ptr<i64>, i: Int, b: Bytes) {
+    unsafe {
+        s.offset(i).cast<Ptr<u8>?>().write(bytesIn(b))
+        s.offset(i + 1).write(b.count)
+    }
+}
+
+// A new handle to the Go value of `v` (0 for null): Go takes it.
+pub fun handleFor(v: GoValue?): Int = if v == null { 0 } else { unsafe { dovygo_dup(v.handle) } }
+
+// An `Err` returned to Go: its own error value when it came from Go,
+// else its text.
+pub unsafe fun putError(s: Ptr<i64>, e: GoError) {
+    unsafe {
+        s.write(handleFor(e.value))
+        putString(s, 1, e.text)
+    }
+}
+
+// The bytes Go wrote into the C copy `p` of an `inout Bytes`, `n` of them,
+// freed.
+pub unsafe fun bytesBack(p: Ptr<u8>?, n: Int): Bytes {
+    unsafe {
+        if p == null {
+            return Bytes.empty()
+        }
+        let out = copyBytes(p, n)
+        free(p)
+        return out
+    }
+}

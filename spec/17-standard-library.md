@@ -28,18 +28,21 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `sql`, `data` | The vendor-neutral database APIs: `sql.Database` and the `sql.Driver` trait, queries, transactions, row mapping, migrations, the database in memory; `data`'s repository traits shared by every kind of store (24.6). The drivers of other vendors' databases are not in the standard library: see below |
 | `sync` | `Channel`, `Lock`, `Mutex`, `RwLock`, `Condition`, `Semaphore`, `Atomic`, `Once`, `Latch`, `Barrier`, `Promise`, `Counter`, `AtomicArray`, the thread-safe collections (`ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`), `Thread`, `TaskScope`, `Supervisor` |
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](29-distributed-execution.md) |
-| `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11) |
+| `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11); `crypto.records.RecordCipher` seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
-| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
+| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
+| `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
+| `runtime` | `runtime.stats()`: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
+| `perf` | What a block costs, for tests and benchmarks: `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |
-| `validation` | Constraints and `ValidationErrors`; [chapter 24](24-conveniences.md#241-validation) |
+| `validation` | Constraints, `Constraint<T>` for your own, `Check<T>` for rules that need a database or a service, groups and `ValidationErrors` with codes and translated messages; [chapter 24](24-conveniences.md#241-validation) |
 | `config` | Typed configuration from files, environment and arguments; [chapter 24](24-conveniences.md#243-configuration) |
 | `web` | `@Controller` classes served through `http.Router`, typed HTTP clients; [chapter 24](24-conveniences.md#245-http-endpoints-and-clients) |
 | `inject` | `@Component`, `@Provides`, `wire`; [chapter 24](24-conveniences.md#244-dependency-injection) |
@@ -50,6 +53,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `mail` | SMTP sending, MIME messages |
 | `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
 | `parquet` | Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
+| `avro` | Apache Avro: the schema of any type by reflection (`avro.schemaOf<T>`), its values written and read directly (`avro.encode`, `avro.decode<T>`), schemas read from JSON, data of any shape as `AvroValue`, a reader's schema resolved against the writer's (`avro.decodeAs<T>`: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding; messages framed with a schema id for Kafka (`avro.serialize`, `avro.deserialize<T>`) through `avro.registry.SchemaRegistry`, a client of the Confluent Schema Registry API. Not yet: logical types (read as the types under them), object container files |
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
 | `template` | Compiled, type-checked text and HTML templates |
@@ -71,7 +75,15 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 
 Dovy's own database, Dovy-DB, is a module of its own (`db/`) for the same reason.
 
-**Status (`net`):** TCP, UDP, Unix sockets and name resolution are written in Dovy under `std/net/` over non-blocking system sockets. `TcpStream.connect` (a name's addresses tried in turn, IPv4 first), `connectUnix`, `TcpListener.bind` and `bindUnix` with `accept`, `UdpSocket` with `sendTo` and `receive` (`receive(within = 200ms)` waits at most that long and gives `TimedOut`, the socket staying open), `net.resolve`, local and peer addresses, no-delay and keep-alive, `shutdownWrite`, and `NetError` with portable kinds and `isTransient`. Data is `Bytes` or text; `reader()` gives a `StreamReader` that reads lines for one fiber. Sockets are `shared class`es without mutable fields, so one fiber can read while another writes, and closing a socket wakes the fibers waiting on it. A call that would block parks only its fiber: one poller thread waits on kqueue (macOS, FreeBSD) or epoll (Linux, Android), edge-triggered, or on Windows on `WSAPoll` over the sockets fibers wait on, woken by a loopback datagram when a fiber starts waiting, and readies the waiting fibers; resolution runs on the I/O threads. `timeout` and a scope's cancellation stop a fiber waiting on a socket. Tested by `run/net_sockets.dovy` in dev, release and mixed builds, and with the TLS, HTTP and QUIC programs on Windows x64 and arm64 (`windows-sockets.yml`); the reference interpreter skips it. Not yet: I/O completion ports on Windows, `io_uring`, reading into a caller's buffer without a copy (17.10) and `Seq` of chunks (28.6).
+**Status (`net`).** TCP, UDP, Unix sockets and name resolution are written in Dovy under `std/net/`.
+
+- `TcpStream.connect`, `connectUnix`, `TcpListener.bind`, `bindUnix`, `UdpSocket`, `net.resolve`, no-delay, keep-alive and `shutdownWrite`.
+- `NetError` has portable kinds and `isTransient`.
+- One fiber can read while another writes. Closing a socket wakes the fibers waiting on it.
+- A blocking call parks only its fiber. One poller thread waits on kqueue (macOS, FreeBSD), epoll (Linux, Android) or `WSAPoll` (Windows).
+- `timeout` and cancellation stop a fiber waiting on a socket.
+
+Not yet: I/O completion ports on Windows, `io_uring`, reading into a caller's buffer without a copy (17.10) and `Seq` of chunks (28.6).
 
 ## 17.3 Collections
 
@@ -116,7 +128,15 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 `byteCount`, `charCount()`, `graphemeCount()`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `graphemes`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `indexOfAny`, `find`, `replace`, `take`, `drop`, `padStart`, `padEnd`, `repeat`, `reversed`, `normalized`, `equalsIgnoringCase`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`. Lengths always name their unit, and slicing takes the `StrIndex` positions that searching returns ([2.3](02-types.md#23-strings)).
 
-`s.byteAt(i)` reads one byte of the UTF-8 encoding without copying the string. `a.editDistance(b)` is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn `a` into `b`. When both strings are ASCII it uses the bit-parallel algorithm of Myers and Hyyrö, which computes 64 cells of the table in a few word operations: one word when the shorter string has at most 64 bytes, a word per 64 bytes of it above that, each passing its bottom cell's change to the next (`run/edit_distance_blocks.dovy`; 780 pairs of 1000-byte strings take 23 times fewer cycles than with the table); otherwise the two-row Wagner-Fischer algorithm. It is what "did you mean" suggestions and fuzzy search call (`run/min_max_edit_distance.dovy`). Searching reads sixteen bytes at a time: `indexOf`, `contains` and `split` compare a needle's first and last bytes with sixteen positions at once in the target's vectors (SSE2 on x86-64, NEON on Arm), and compare a position whole only where both match, so a text is read about once whatever the needle; `s.indexOfAny(chars)` is where any of the characters first is, each searched that way, and `Bytes.indexOf(byte)` and `Bytes.indexOfAny(set)` compare sixteen bytes at once with `Simd<u8, 16>` (`run/string_search.dovy`). On 2 MB of text a needle of several bytes is found 4 to 6 times faster than a byte at a time, a single byte 2 times, and `Bytes.indexOf` 7.7 times faster than its loop.
+`s.byteAt(i)` reads one byte of the UTF-8 encoding without copying the string.
+
+`s.chars()` is a cursor over the characters: `toList()`, `indexed()` (each with its position counted in characters), `take(n)` (a list of the next `n`) and `drop(n)` (the cursor past them).
+
+A `Char` answers the Unicode properties of its code point from the tables of the Unicode version the toolchain carries (`unicodeVersion()`): `isLetter` (General_Category `L`), `isNumeric` (`N`, so `'٣'` and `'½'` too), `isAlphanumeric`, `isUpperCase` (`Lu`), `isLowerCase` (`Ll`), `isWhitespace`, `generalCategory` (the two-letter abbreviation, `"Lu"`, `"Nd"`, `"Cn"` for an unassigned code point) and `combiningClass` (the Canonical_Combining_Class). `isDigit` is ASCII `0` to `9` only (`run/char_unicode.dovy`).
+
+`a.editDistance(b)` is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn `a` into `b`. It is what "did you mean" suggestions and fuzzy search call. ASCII strings use the bit-parallel algorithm of Myers and Hyyrö, 64 cells of the table per word operation. Other strings use the two-row Wagner-Fischer algorithm.
+
+Searching reads sixteen bytes at a time (SSE2 on x86-64, NEON on Arm). This holds for `indexOf`, `contains`, `split`, `s.indexOfAny(chars)`, `Bytes.indexOf(byte)` and `Bytes.indexOfAny(set)`. A text is read about once whatever the needle.
 
 `upper` and `lower` follow the Unicode case mappings, special cases included. Text that is ASCII takes a short way: it is returned as it is when it already has that case, and is mapped eight bytes at a time otherwise, with the same result as the tables give.
 
@@ -126,11 +146,13 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 `Regex` literals are checked at compile time: `Regex(r"\d{4}-\d{2}")` with an invalid pattern is a build error.
 
-- **Syntax and time.** Patterns use the RE2 syntax: literals, `.`, classes `[a-z]`, `[^...]` and `[[:alpha:]]`, `\d`, `\w`, `\s` and their negations (ASCII, as in RE2), `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most 1000) and their lazy forms with `?`, groups `(...)`, `(?:...)`, `(?<name>...)` and `(?P<name>...)`, `|`, the anchors `^`, `$`, `\A`, `\z`, `\b` and `\B`, the flags `(?i)`, `(?m)` and `(?s)`, alone or as `(?i:...)`, and the escapes `\t`, `\n`, `\x41` and `\u{1F600}`. There are no back-references or look-around, so matching takes time linear in the text for every pattern: no input can make a match run away. A search (`find`, `findAll`, `replace`, `split`) does not try every place in turn. A scout reads the text a byte at a time through an automaton built as it goes, one state per set of places the pattern can be at, and stops where a match may end; it takes an assertion as holding and any character past ASCII as fitting whatever can take one, so it can only err by stopping too soon. What matched and where each group is gets decided from the last place where the scout had nothing under way. When the scout soon finds a place after it with nothing under way again, no match can cross that place, and the stretch between the two is searched by steps: from each of its places in turn the pattern is followed one way at a time, the preferred way first, and a place in the pattern is tried once for a place in the text. A longer stretch goes to the matcher that moves every way forward together, a character at a time. Both find the same match. A pattern whose automaton passes 512 states is searched by the matcher alone, as is one that can match the empty text.
+- **Syntax and time.** Patterns use the RE2 syntax: literals, `.`, classes `[a-z]`, `[^...]` and `[[:alpha:]]`, `\d`, `\w`, `\s` and their negations (ASCII, as in RE2), `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most 1000) and their lazy forms with `?`, groups `(...)`, `(?:...)`, `(?<name>...)` and `(?P<name>...)`, `|`, the anchors `^`, `$`, `\A`, `\z`, `\b` and `\B`, the flags `(?i)`, `(?m)` and `(?s)`, alone or as `(?i:...)`, and the escapes `\t`, `\n`, `\x41` and `\u{1F600}`, and the Unicode classes `\p{L}`, `\pL`, `\p{Lu}`, `\p{N}`... (a General_Category, a group of them by its first letter, `LC` for cased letters, `Any`) with their negations `\P{L}` and `\p{^L}`, inside or outside a bracket class. Look-ahead `(?=...)` and `(?!...)` and look-behind `(?<=...)` and `(?<!...)` test the text at a position without taking it; a look-behind must have one width (`(?<=ab|cd)` is allowed, `(?<=a+)` and `(?<=ab|c)` are errors), and the groups inside a look-around do not capture. There are no back-references. A pattern without look-around takes time linear in the text, so no input can make a match run away; each look-around runs at most once at each position of the text, so a look-ahead that reads to the end can make the time grow with the square of the text.
+- **How a search runs.** A fast automaton built on the fly finds where a match may end, then a step-by-step matcher decides what matched and where each group is. Patterns that grow past 512 automaton states, or that can match the empty text, use the step-by-step matcher alone. Both give the same match.
 - **Matching.** A match is the leftmost one, and among those the one the pattern prefers: alternatives in order, greedy repetitions as long as they can be. `regex.matches(text)` asks for the whole text; `find`, `findAll`, `containsMatchIn`, `replace` (with `$1`, `${name}` and `$$` in the replacement) and `split` search. A `RegexMatch` gives its `start` and `end` as `StrIndex`, its `value`, and each group by number or name, null for a group that took no part. On `String`, `s.matches(regex)` and `s.find(regex)` (a `StrIndex`) read the same.
 - **Patterns made at run time.** `Regex.parse(text)` is a `Result<Regex, RegexError>`. `Regex(text)` with text that is not a literal is checked the first time it is used, and a pattern that is not valid fails there.
+- **Sharing.** A `Regex` is a `shared class` with no `var` field: its pattern is compiled once, when it is made, and each search keeps its own working state, so one `Regex` serves every fiber at once without a lock. A pattern used across a program is a `lazy let WORD = Regex(r"\w+")`, compiled at its first use; it cannot be a `const`, which holds data and no class instance.
 
-**Status:** implemented in Dovy in the prelude, a parser, a compiler to instructions and a Pike VM, in every build and the reference interpreter (`run/regex.dovy`, `run/regex_runtime_pattern.dovy`). A literal pattern is checked by running the prelude's own parser at compile time (`errors/regex_literal.dovy`). Match positions agree with a backtracking engine on every pattern of the test set; a group inside a repetition whose body can match nothing may report the last non-empty iteration where a backtracking engine reports an empty one. Not yet: Unicode classes (`\p{L}`), and a literal prefix scan and a DFA for speed.
+**Status:** implemented in Dovy in the prelude, a parser, a compiler to instructions and a Pike VM, in every build and the reference interpreter (`run/regex.dovy`, `run/regex_runtime_pattern.dovy`, look-around and sharing in `run/regex_lookaround.dovy`). A literal pattern is checked by running the prelude's own parser at compile time (`errors/regex_literal.dovy`). Match positions agree with a backtracking engine on every pattern of the test set; a group inside a repetition whose body can match nothing may report the last non-empty iteration where a backtracking engine reports an empty one. Unicode classes are read from the General_Category table (`run/char_unicode.dovy`). Not yet: a literal prefix scan and a DFA for speed.
 
 ## 17.5 A web service
 
@@ -172,7 +194,30 @@ fun main(): Result<Unit> {
 - Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
 - `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
 
-*Status (`http`): HTTP/1.1 is written in Dovy over the `net` sockets. `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET` routes, 404 and 405 with `Allow`; its handlers are `shared (Request) -> Response`, so routes are shared by every fiber that serves. `Server(host, port, workers).bind()` gives a `Listening` whose `serve(router, connections)` accepts on one fiber and serves each connection on one of `workers` fibers, with keep-alive, `Content-Length` and chunked bodies, a body limit and 400, 413 and 505 for bad requests. `Listening.close()` stops accepting and closes each kept-alive connection waiting for its next request, so `serve` returns `Ok` once the requests being answered are done, even while clients keep their connections (`run/server_close_idle.dovy`). The client, `http.send`, `get`, `post` and `postText`, opens a connection per request and reads lengths, chunks or the rest of the stream. `Request` has `header`, `param`, `queryParam`, `bodyText` and `json<T>()`, which decodes and validates the body; `Response` has `text`, `html`, `json(value)` encoded by the value's derived `Json`, `jsonText`, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`; `Url.parse`, `percentEncode` and `percentDecode`. `Server(tls = TlsServerConfig(chain, key))` serves HTTPS, and the client speaks `https` URLs, checking the server as its `tls` config says. `Router.websocket(pattern, handler)` upgrades a `GET` to a WebSocket (RFC 6455) and `WebSocket.connect(url)` opens one to a `ws` or `wss` URL: text and binary messages, fragments, ping and pong, and the closing handshake, with masking checked in both directions; `crypto.legacy.sha1` exists for its accept key. HTTP/2 (RFC 9113) is written in Dovy too, with HPACK (RFC 7541): the server speaks it over TLS when the client picks `h2`, which it offers by default, and in the clear to a client that opens with the connection preface; the client speaks it over TLS when the server picks it (`http2 = false` keeps HTTP/1.1). Frames, header blocks split into CONTINUATION frames, flow control in both directions, SETTINGS, PING, RST_STREAM and GOAWAY are handled; curl talks to the server over both, and the client fetches from public servers. Each stream's handler runs on a fiber of its own, and its response is sent as it finishes, so a slow request does not hold back the others on its connection. `http.Client` keeps a connection per origin, HTTP/1.1 with keep-alive or HTTP/2, and replaces a kept connection the server closed; `client.sendAll(requests)` sends requests to one origin together, on streams of one HTTP/2 connection. `Router.events(pattern, handler)` streams server-sent events (`EventSink.send`, `comment`, `retry`) over HTTP/1.1 or on an HTTP/2 stream, and `EventSource.open(url)` reads them, plain or chunked, keeping the last id. `Router.stream(method, pattern, handler)` serves a request whose body and response are streamed: over HTTP/2 the handler runs on a fiber of its own once the headers are in, reads the body as it arrives with `Exchange.receive()` (the stream's window given back only as it reads) and sends its response in pieces with `send` and `finish(trailers)`, and `isCancelled` tells it the client reset the stream; over HTTP/1.1 it gets the body whole and its response is gathered. `Client.stream(method, url)` gives a `ClientStream` (`send`, `finish`, `receive`, `receive(within)`, `response()`, `trailers()`) on one of its HTTP/2 connections (`run/http_streams.dovy`). `Router.use(m)` wraps every request in middleware `m`, a `shared (Request, next) -> Response` that may answer itself or call `next`; the last added is outermost. `send(..., timeout = 5s)` and `get(..., timeout = ...)` bound the whole exchange, from connecting to the last byte, and give `TimedOut` once it passes. Tested by `run/http_server.dovy`, `run/https.dovy`, `run/websocket.dovy`, `run/http2.dovy`, `run/server_events.dovy`, `run/http_middleware.dovy`, `run/http_timeout.dovy` and `run/http_client_pool.dovy` in every build. HTTP/3 (RFC 9114) runs over QUIC version 1 (RFC 9000 and 9001), both written in Dovy: package `net.quic` protects packets with the keys `tls.QuicHandshake` derives (a TLS 1.3 handshake without records, its bytes carried in CRYPTO frames), acknowledges and resends after a probe timeout with at most 32 packets in flight, and gives bidirectional and unidirectional streams with flow control; `QuicConnection.connect` is a client and `QuicServer` serves many connections on one socket. `http.serveHttp3(router, tls)` answers each request stream through the same `Router`, and `Http3Connection` sends requests on streams of one connection; QPACK uses its static table only, announcing a dynamic table of capacity 0. Tested by `run/quic_keys.dovy` (RFC 9001's vectors), `run/quic.dovy` (200 KB each way) and `run/http3.dovy`, and by hand with a fifth of the datagrams dropped. Not yet for QUIC: congestion control beyond the fixed window, migration, 0-RTT, Retry, ECN and the server's anti-amplification limit. Not yet: permessage-deflate and subprotocols for WebSocket, priorities, the HPACK dynamic table on the encoding side, WebSocket and server-sent events, handlers returning `Result`, connection pools in the client, and `sql`.*
+**Status (`http`).** HTTP/1.1, HTTP/2 and HTTP/3 are written in Dovy.
+
+Server:
+
+- `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
+- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish.
+- `Router.use(m)` adds middleware. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies.
+- `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC.
+
+Client:
+
+- `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`.
+- `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection.
+- `WebSocket.connect`, `EventSource.open` and `Client.stream`.
+- Proxies, read from the environment as curl and Go read them: `HTTPS_PROXY` for `https` URLs, `HTTP_PROXY` for `http` ones (ignored in a CGI program, where a request's `Proxy:` header lands), `ALL_PROXY` for both, each also in lower case, and `NO_PROXY` (host names covering their subdomains, `.domain`, `host:port`, addresses, IPv4 ranges such as `10.0.0.0/8`, `*`). `localhost` and loopback addresses always go direct. A plain `http` request goes to the proxy with its whole URL; `https`, WebSockets and HTTP/2 with prior knowledge go through a `CONNECT` tunnel, so TLS runs end to end. `user:password@` in the proxy's URL sends basic credentials. `Client(proxy = Proxy(https = "http://proxy:3128"))`, `Proxy.none()`, and the `proxy` parameter of `WebSocket.connect` and `EventSource.open` choose otherwise; `proxy.forUrl(url)` tells which proxy a URL would use. Tested by `run/http_proxy.dovy` against a proxy written in the test. Not yet: `https://` and SOCKS proxies.
+
+`Request` has `header`, `param`, `queryParam`, `bodyText` and `json<T>()`. `Response` has `text`, `html`, `json(value)`, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`.
+
+Not yet:
+
+- For QUIC: congestion control beyond a fixed window, migration, 0-RTT, Retry, ECN and the anti-amplification limit.
+- QPACK's dynamic table and the HPACK dynamic table when encoding.
+- WebSocket compression and subprotocols, and HTTP/2 priorities.
+- Handlers returning `Result`.
 
 The same service written with declarative routes, dependency injection, configuration and checked queries is in [chapter 24](24-conveniences.md#245-http-endpoints-and-clients).
 
@@ -197,7 +242,16 @@ The same service written with declarative routes, dependency injection, configur
 
 **The implementation is Dovy's own**, written in Dovy, not a binding to a platform library. Only the current time and the monotonic clock come from the operating system. This gives the same results on every target, WebAssembly included, with no dependency on what the machine has installed. The IANA time-zone database is embedded in the binary by default, compressed and including only the zones a program can reach when they are known at compile time. `[time] tzdata = "system"` in `dovy.toml` uses the operating system's copy instead. The embedded copy is updated with each release of the `dovy` tool.
 
-**Status:** `Duration` is in the prelude, for `250ms` and `sleep`, with its operators (`+`, `-`, unary `-`, `* Int` on either side, `/ Int`, ordering), its parts and ISO 8601 text both ways (`iso()`, `Duration.parse`, which also takes days of 24 hours and signed parts). The `time` package is written in Dovy under `std/time/` and compiled into `dovy`; a program that imports it gets it with no dependency to declare. It has `Instant`, `Date`, `Time`, `DateTime` and `Period` with ISO 8601 text; `TimeZone`, from the IANA database 2026f embedded as Dovy data (597 names, generated by `tools/tzdata/gen.py` from the compiled zone files and checked against them at every transition), from a fixed offset (`"+05:30"`) or from the system (`TimeZone.system()`, from `TZ` or `/etc/localtime`), with offsets, abbreviations, daylight saving and the next transition at any instant, the POSIX rule of each zone covering the years past its last listed change; `ZonedDateTime`, with `atZone` and `inZone`, `ambiguous = Earlier | Later | Fail` for gaps and overlaps, exact `± Duration` and calendar `plus(Period)`, and ISO text with the zone in brackets; `format(pattern, locale)` and `parse(text, pattern, locale)` on all four types, in the pattern letters of CLDR, with month and day names from the `i18n` package's `Locale` (English, French, German, Spanish, Italian, Portuguese and Dutch so far). Literal zone names and literal patterns are checked at compile time, against the type for patterns, with the nearest zone name suggested. Tested by `run/time_calendar.dovy`, `run/time_zones.dovy`, `run/time_format.dovy` and `errors/time_literals.dovy` in every build and the reference interpreter, and against Python's `zoneinfo` on 18,000 random instants and local times. Not yet: leaving out the zones a program cannot reach, `[time] tzdata = "system"`, the system zone on Windows, the rest of CLDR's locales, and the `Clock` in context, which waits for context values (11.9; [25.10](25-semantics.md#2510-conformance-suite) lists it).
+**Status (`time`).** `Duration` is in the prelude, and the `time` package is written in Dovy under `std/time/`.
+
+- `Duration` has its operators, its parts and ISO 8601 text both ways.
+- `Instant`, `Date`, `Time`, `DateTime` and `Period`, with ISO 8601 text.
+- `TimeZone` from the embedded IANA database (2026f), a fixed offset or the system. Daylight saving and transitions are exact.
+- `ZonedDateTime` with `atZone`, `inZone` and a choice for gaps and overlaps.
+- `format(pattern, locale)` and `parse(text, pattern, locale)` with CLDR pattern letters, in English, French, German, Spanish, Italian, Portuguese and Dutch.
+- Zone names and patterns written as literals are checked at compile time.
+
+Not yet: dropping the zones a program cannot reach, `[time] tzdata = "system"`, the system zone on Windows, the rest of CLDR's locales and the `Clock` in context.
 
 ## 17.7 Logging and observability
 
@@ -264,11 +318,21 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 - **On WebAssembly**, the same library is compiled into the module and draws entropy from the host, so the same algorithms are available in the browser and at the edge.
 - **FIPS mode.** `[crypto] fips = true` in `dovy.toml` restricts the module to validated algorithms and the validated build of the library.
 
-*Status (`crypto`): the package calls AWS-LC 0.47, linked statically into programs that import `crypto` or `net.tls` and into no other. It has `digest` with SHA-256, SHA-384, SHA-512, SHA3-256 and SHA3-512, `hmac`, `hkdfExtract` and `hkdfExpand`, `random`, constant-time `equal`, `AeadKey` for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 with generated nonces by default (`seal`, `open`) and caller-chosen ones (`sealWith`), `X25519Key` and `P256Key` for agreement, `MlKemKey` and `encapsulate` for ML-KEM-768 and ML-KEM-1024, `SigningKey` for Ed25519 (generated or from a seed), ML-DSA-65 (`generateMlDsa65`, kept as PKCS #8 with `toDer` and `fromDer`), ECDSA and RSA (PKCS #8 DER) with `sign` and `publicKeyInfo`, `rsaEncrypt` and `rsaDecrypt` with RSA-OAEP over SHA-256 (or SHA-1, `RsaOaep.Sha1`, for protocols that require it), and `verify` for ECDSA, RSA-PSS, RSA PKCS #1 v1.5, Ed25519 and ML-DSA-65 against a SubjectPublicKeyInfo, which refuses a key of another algorithm. Secrets are `@Hidden`. Tested by `run/crypto.dovy` against the published vectors of FIPS 180-4, FIPS 202, RFC 4231, RFC 5869 and RFC 8439.
+*Status (`crypto`): the package calls AWS-LC 0.47, linked statically into programs that import `crypto` or `net.tls` and into no other. It has `digest` with SHA-256, SHA-384, SHA-512, SHA3-256 and SHA3-512, `hmac`, `hkdfExtract` and `hkdfExpand`, `random`, constant-time `equal`, `AeadKey` for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 with generated nonces by default (`seal`, `open`) and caller-chosen ones (`sealWith`), `X25519Key` and `P256Key` for agreement, `MlKemKey` and `encapsulate` for ML-KEM-768 and ML-KEM-1024, `SigningKey` for Ed25519 (generated or from a seed), ML-DSA-65 (`generateMlDsa65`, kept as PKCS #8 with `toDer` and `fromDer`), ECDSA and RSA (PKCS #8 DER) with `sign` and `publicKeyInfo`, `rsaEncrypt` and `rsaDecrypt` with RSA-OAEP over SHA-256 (or SHA-1, `RsaOaep.Sha1`, for protocols that require it), and `verify` for ECDSA, RSA-PSS, RSA PKCS #1 v1.5, Ed25519 and ML-DSA-65 against a SubjectPublicKeyInfo, which refuses a key of another algorithm. Secrets are `@Hidden`. Tested by `run/crypto.dovy` against the published vectors of FIPS 180-4, FIPS 202, RFC 4231, RFC 5869 and RFC 8439. `crypto.bcrypt` is written in Dovy: `bcrypt.verify(password, hash)` checks the `$2y$`, `$2b$` and `$2a$` hashes of PHP's `password_hash`, Python's and Ruby's bcrypt and OpenBSD (refusing `$2x$`, in constant time), and `bcrypt.hash(password, cost = 10)` makes `$2y$` hashes with a random salt (cost 10 takes about 65 ms in a release build); tested by `run/crypto_bcrypt.dovy` against hashes made by Python's bcrypt.
 
-*Status (`net.tls`): TLS 1.3 (RFC 8446) is written in Dovy over the `net` sockets: the record layer, the handshake for clients and servers, the key schedule, key updates, ALPN, server names, close_notify and alerts, with the hybrid X25519MLKEM768, X25519 and P-256 exchanges (`TlsGroup`, offered and accepted in that order, the client sending shares for the hybrid and X25519 and answering a HelloRetryRequest for P-256, the server taking a share it was sent before asking for a better group) and the AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 suites. `TlsStream.connect(host, port)` and `TlsStream.over(tcp, name)` check the server's chain with `x509.verify` against a `TrustStore` (the system's PEM bundle by default, or given roots), keeping the `VerifiedChain`, and its name against the leaf's DNS and IP alternative names, with `*` for one label; `TlsStream.accept(tcp, TlsServerConfig(chain, key))` serves with an ECDSA, RSA-PSS or Ed25519 key. X.509 certificates are read from DER and PEM in Dovy, their signatures checked by `crypto`. The client also speaks TLS 1.2 to servers that have nothing newer (`TlsConfig.versions`, both by default): ECDHE over X25519 or P-256 signed with ECDSA, RSA-PSS or RSA PKCS#1, the AES-GCM and ChaCha20-Poly1305 suites only, the extended master secret required, and a 1.2 answer from a server that marks its random as able to speak 1.3 refused as a downgrade; tested against OpenSSL's `s_server` with each suite (`crates/dovy_cli/tests/tls12.rs`). The client completes handshakes with public servers. Tested by `run/tls.dovy` (a Dovy server and client, refusals for an untrusted root and a wrong name, each group with and without a HelloRetryRequest), and against OpenSSL 4.1 and PostgreSQL 17 (whose default accepts P-256 only). Not yet: a TLS 1.2 server, session resumption and 0-RTT, client certificates, OCSP and revocation, and name constraints and key usage checks.*
+**Status (`net.tls`).** TLS 1.3 is written in Dovy over the `net` sockets.
 
-Not yet in `crypto`: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt and bcrypt, X.509 parsing, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
+- Client and server, with key updates, ALPN, server names and alerts.
+- Key exchange: hybrid X25519MLKEM768 (post-quantum), X25519 and P-256.
+- Suites: AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.
+- `TlsStream.connect(host, port)` checks the server's chain with `x509.verify` against the system's roots or given ones, and checks its name.
+- `TlsStream.accept(tcp, TlsServerConfig(chain, key))` serves with an ECDSA, RSA-PSS or Ed25519 key.
+- The client also speaks TLS 1.2 to older servers, and refuses downgrades.
+- Tested against OpenSSL, PostgreSQL and public servers.
+
+Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.
+
+Not yet in `crypto`: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt, X.509 parsing, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
 
 ## 17.9 Stability
 
@@ -293,7 +357,17 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](11-concurre
 
 **Views of bytes.** A `value` whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout ([29.3](29-distributed-execution.md#293-what-may-cross-machines)). For exactly those types, `bytes.view<T>(at = offset)` reads a `T` in place and `bytes.viewList<T>(at = offset, count = n)` gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and `bytes.write(at = offset, value)` writes one back into a mutable buffer. No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.
 
-**Status (bytes):** `Bytes` and `ByteBuffer` are in the prelude: `Bytes` from a list, hexadecimal text (`fromHex`, `hex`), base64 (`fromBase64`, `base64()`, and `base64(url = true)` for the alphabet of URLs without padding) or a string (`s.bytes()`), with indexing, `slice`, `take`, `drop`, `+`, `indexOf`, `indexOfAny`, `startsWith`, `decodeUtf8`, `hex`, and integers read at an offset in either byte order (`readU16(at, bigEndian = true)` and the 8-, 32- and 64-bit forms), with `readI64s(at, count)` reading many little-endian 64-bit integers at once into a `List<Int>` (one copy by the runtime, `run/bytes_read_i64s.dovy`); `ByteBuffer` appends bytes, text and integers and writes integers in place, and `toBytes()` shares its bytes until either side changes. The `fs` package reads and writes whole files as bytes (`fs.readBytes`, `fs.writeBytes`) and `File` reads and writes them at the cursor or at an offset (`readBytes`, `writeBytes`, `readBytesAt`, `writeBytesAt`); the `net` package's sockets read and write `Bytes`. `File.open(path, direct = true)` and `File.update(path, direct = true)` bypass the page cache (`O_DIRECT` on Linux and FreeBSD, `F_NOCACHE` on macOS), with offsets and counts checked against `fs.DIRECT_ALIGNMENT` (4096) and the transfer done through an aligned buffer of the runtime, so any `Bytes` serves; `file.allocate(offset, length)` reserves space (`posix_fallocate`, `F_PREALLOCATE` on macOS) and grows the file to the end of it; `sync` uses `F_FULLFSYNC` on macOS. The `memory` package has `Budget(limit, name, parent)` with nested children, `reserve` giving a `Lease` that returns its bytes on `close()`, at the end of `use` or when its last reference goes away, `resize`, `buffer(size)` for a zeroed buffer paid for by the budget, and its use, peak and refusals; `Bytes.zeros(n)` makes a buffer. Tested by `run/bytes.dovy` and `run/memory_budget.dovy` in every build and the reference interpreter. `file.readInto(buffer, offset = at)` appends to the caller's `ByteBuffer`, from `at` or from the cursor without one, and returns the count read, so one buffer serves a loop of reads; `memory.stats()` gives the bytes of the allocator's chunks and of the pages given to each size class, counted per page and never per block, so allocating costs nothing more (the reference interpreter has no pool and reports none) (`run/systems_core.dovy`). `fs.walk` is as described below, a lazy iterator of `WalkEntry` whose links are told apart with `lstat`, loops found by device and file number, on macOS, Linux on x86-64 and AArch64 (`run/fs_walk.dovy`); it holds the sorted names of each directory on the current path, so its memory is the depth times the widest directory. `fs.modified(path)` gives when a file (or what a link leads to) last changed, in nanoseconds since 1970, from `stat` or the last write time on Windows (`run/fs_modified.dovy`). `bytes.view<T>(at)` reads a value in place and `bytes.viewList<T>(at, count)` gives a `ViewList` that shares the bytes and reads each element when asked; `buffer.write(at, value)` writes one into a `ByteBuffer`. The canonical layout puts each field, in order, at the next multiple of its alignment (a number's size, a value's largest field's) and rounds the whole up to its alignment, as C does, little-endian; fields are integers of every width, `f32`, `f64`, `Bool` and such values, others rejected at compile time with the field named; offsets are checked against the alignment and the length once, when the view is made (`run/bytes_views.dovy`). `Bytes.allocate(size, hugePages = true)` asks Linux for transparent huge pages under the whole 2 MiB pages of the buffer before it is touched, and is an ordinary buffer elsewhere. `budget.stats()` gives a `BudgetStats` tree (limit, use, peak and refusals, with the children still alive), and `memory.stats().budgets` the trees of the budgets without a parent that have reserved or have children; budgets are listed weakly, so listing keeps none alive; `memory.stats().fiber` gives the calling fiber's share, the bytes the allocator took while it ran (pages for small blocks and whole large blocks, counted where the allocator leaves its fast path, so the paths that allocate and free stay as they were) and its stack (`run/memory_budget.dovy`). Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, which need them at allocation and a privilege, and `Bytes.aligned`, which direct I/O does not need since its transfers go through an aligned buffer of the runtime; slices copy ([25.10](25-semantics.md#2510-conformance-suite)).
+**Status (bytes and memory).**
+
+- `Bytes` and `ByteBuffer` are in the prelude: hex, base64, slices, search, and integers read and written at an offset in either byte order.
+- `fs` reads and writes whole files as bytes. `File` reads and writes at the cursor or at an offset, and `readInto` reuses one buffer for a loop of reads.
+- `File.open(path, direct = true)` bypasses the page cache. `file.allocate` reserves space.
+- `bytes.view<T>(at)` and `viewList<T>` read values in place with C's layout. `buffer.write(at, value)` writes one.
+- `Bytes.allocate(size, hugePages = true)` asks Linux for huge pages.
+- The `memory` package has nested `Budget`s, `Lease`s that give their bytes back, and stats per budget, per fiber and per size class.
+- `fs.walk` and `fs.modified` are in.
+
+Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, and slices that do not copy.
 
 **Deleting.** `fs.remove(path)` deletes a file or a symbolic link, `fs.removeDir(path)` an empty directory, and `fs.removeAll(path)` whatever is at `path`: a file, or a directory with everything in it, however deep. `removeAll` never follows a symbolic link: a link, given or found inside, is deleted itself and what it leads to stays. Nothing at `path` is not an error, so a cleanup may run twice; when something cannot be deleted the error says so, and what was deleted before it stays deleted.
 
@@ -463,7 +537,16 @@ fun caa(domain: String): Result<List<String>> {
 - Typed records for `A`, `AAAA`, `CNAME`, `NS`, `SOA`, `PTR`, `MX`, `TXT`, `SRV`, `CAA`, `TLSA`, `HTTPS`, `SVCB`, `DNSKEY`, `DS` and `RRSIG`; any other type comes back as `Raw(type, bytes)`. An `HTTPS` record gives its parameters by name, the Encrypted Client Hello configuration included.
 - `Resolver(servers, transport = Udp)` also speaks TCP, DNS over TLS and DNS over HTTPS. An `Answer` carries the records, their time to live, and `authenticated`: true only when the resolver validated DNSSEC itself (`dnssec = true`), never on the word of an upstream server over a plain transport.
 
-*Status (17.11): what exists is the part TLS needed. `tls.x509` reads certificates in Dovy with an internal DER reader (`Certificate.parse` checks structure only, and gives the subject, issuer, validity, public key, names and the CA flag), and the TLS client hands the chain it receives to `x509.verify`. `encoding.der` is public: a strict reader with byte offsets in its errors (a `lenient` mode accepts BER's non-minimal lengths and integers) and a writer that sorts `SET OF`; `crypto.algorithms` names hashes, signatures, curves, ciphers, key derivations, post-quantum algorithms and TLS suites, groups and schemes with their status, quantum safety and strength, keeping unknown identifiers; `BigInt` converts to and from big-endian bytes. `crypto.x509` reads certificates (DER or PEM) into the members above, with names attribute by attribute, typed public keys, every extension and typed readers for alternative names, basic constraints, key usage, extended key usage and key identifiers, and `x509.verify(chain, roots, at, host)` is the only way to a `VerifiedChain`, checking validity, signatures, CA flags, path lengths, key usage and unknown critical extensions. The TLS client trusts a server only through `x509.verify` (its roots, the system's or a `TrustStore`'s, read again by `crypto.x509`), and keeps the result as `stream.verifiedChain` and `session.verifiedChain`; `tls.x509` still reads the roots' PEM. Not yet: requests, revocation lists and OCSP response parsing, `PublicKeyInfo.toVerifyKey()`; in `crypto.keystore` (which inspects and opens PKCS#12, plain and encrypted PKCS#8, PKCS#7 bundles and PEM bundles, with `crypto.pbkdf2` and CBC ciphers in `crypto.legacy` added to the runtime) the obsolete opening as a `crypto.legacy` call with its lint, rather than `keystore.openLegacy`, and RC2; in `TlsSession` (which gives the version, suite, group and scheme as registry values, the chain as descriptions, ALPN and the server name, through `stream.session` and `tls.observe`, whose `ObservedTlsStream` has no way to send data) resumption and Encrypted Client Hello (the client asks for an OCSP staple and certificate timestamps, and the session keeps what the server attached to its leaf, as bytes; `tls.observe(..., offer = TlsOffer(versions, suites, groups))` narrows the offer and refuses a version or suite the library does not implement before connecting). `net.dns` queries typed records over UDP, falling back to TCP on truncation, or encrypted with `Resolver.overTls` (RFC 7858) and `Resolver.overHttps` (RFC 8484, ID 0, `application/dns-message`), checked by the resolver's `tls` config, with HTTPS parameters by name and unknown types kept raw (`run/net_dns_encrypted.dovy`). `queryValidated` validates DNSSEC itself from the root's anchors (or anchors given) down, through DS and DNSKEY sets, with RSA/SHA-256 and SHA-512, ECDSA P-256 and P-384, and Ed25519, wildcards and the signatures' validity periods, asking with the CD bit so a bogus answer reaches it; `authenticated` is true only then, a signature that does not validate is a `Bogus` error, an empty answer is authenticated when signed NSEC or NSEC3 records prove the name has no records of the type or does not exist (with the closest encloser and the wildcard; `nsec3Hash`, `base32Hex` and `compareNames` are public), and an answer without signatures is accepted only when a signed parent proves, by NSEC or NSEC3 (with opt-out), that a delegation on the way has no DS record: it comes back unauthenticated with `insecure` true, and is `Bogus` otherwise (`run/net_dnssec.dovy`; the upstream AD bit stays in `upstreamAuthenticated`). The rest is scheduled in Phase 3, step 4. The package `keystore-java` (`packages/keystore-java`) inspects and opens JKS, JCEKS and BKS (versions 1 and 2) with `inspect`, `open`, which refuses them as `Legacy`, and `openLegacy`, which checks the store's integrity with the password before decrypting its private keys; `crypto.legacy` gained `md5` and `hmacSha1` for it, and `Format` the three formats. Secret keys are listed and not opened, and stores are not written.*
+**Status (17.11).** What exists is what TLS and DNS needed.
+
+- `encoding.der` reads and writes DER, with byte offsets in its errors.
+- `crypto.x509` reads certificates (DER or PEM) with every extension. `x509.verify(chain, roots, at, host)` is the only way to a `VerifiedChain`.
+- `crypto.algorithms` names hashes, signatures, curves, ciphers and TLS suites with their status and strength.
+- `crypto.keystore` opens PKCS#12, PKCS#8, PKCS#7 and PEM bundles. The package `keystore-java` opens JKS, JCEKS and BKS.
+- `TlsSession` and `tls.observe` report what a connection negotiated.
+- `net.dns` queries typed records over UDP, TCP, TLS or HTTPS. `queryValidated` validates DNSSEC itself from the root down.
+
+Not yet: certificate requests, revocation lists and OCSP, writing key stores, TLS resumption and Encrypted Client Hello. The rest is scheduled in Phase 3, step 4.
 
 ## 17.12 Running programs
 
@@ -659,7 +742,13 @@ fun main(): Result<Unit, ConfigError> {
 
 `os.target()` names the target the program was built for as LLVM and Rust spell it (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`), when it runs; `Target.os()` and `Target.arch()` give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. `os.cpuCount()` is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by `run/os_target.dovy`.
 
-*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows, and by `run/os_run_redirect.dovy` (each output to a file, to the caller's stream or collected, a file that cannot be made, and a file read by another fiber while the program runs). `os.start` is implemented the same way (the runtime's table of started programs, one spawn shared with `os.run`) and tested by `run/os_start.dovy` in every build and the interpreter, and on Windows under Wine: two fibers reading both outputs while a third waits, input written and ended, lines, files and nothing in place of the pipes, the environment, a limited wait, a kill from another fiber, a program closed while a fiber reads it, one let go, every use after `close()`, what cannot start, and on Unix a filter answering turn by turn, 300 KB each way at once, bytes that are not text, a signal, and a write to a program that has ended. Groups (`group = true`) are tested there too, on a shell that starts a program holding the pipe: killed while a fiber reads, and ended by the deadline of `os.run`; the interpreter makes the group on Unix and ends only the program itself on Windows. Not yet: `os.run` giving bytes rather than text; resource limits; pipes waited for through the poller instead of an I/O thread each; a pseudo-terminal.*
+**Status (17.12).** Running programs works on Linux, macOS, FreeBSD and Windows, and in the reference interpreter.
+
+- `os.run` gives the status and both outputs, with arguments, environment, working directory, a deadline and redirections.
+- `os.start` gives a running program: several fibers can read its outputs, write its input, wait with a limit or kill it.
+- `group = true` ends a program together with what it started.
+
+Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the poller instead of a thread each, and a pseudo-terminal.
 
 ## 17.13 Archives
 
@@ -712,6 +801,96 @@ The entries before the refused one stay on disk: unpack into a directory of its 
 The whole archive is in memory, twice with its unpacked files while they are written: `archive` is for packages, toolchains and bundles, not for backups of many gigabytes.
 
 *Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
+
+
+### Zip archives
+
+`compress.zip` reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.
+
+```kotlin dovy preview
+import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import fs
+
+fun load(): Result<Unit> {
+    let zip = ZipReader.open("dataset.zip")?
+    for e in zip.entries {
+        if e.name.endsWith(".csv") {
+            let rows = zip.read(e)?          // decompressed, size and CRC-32 checked
+            print("${e.name}: ${rows.count} bytes")
+        }
+    }
+    let small = unzip(fs.readBytes("labels.zip")?)?  // Map<String, Bytes>
+    unpackZip(fs.readBytes("model.zip")?, "model")?
+    fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
+    return Ok(())
+}
+```
+
+| Function | What it does |
+|---|---|
+| `ZipReader.of(bytes)`, `ZipReader.open(path)` | The archive's `entries`, read from its central directory |
+| `reader.read(entry)`, `reader.readFile(name)`, `reader.find(name)` | An entry's contents, decompressed and checked against its size and CRC-32 |
+| `unzip(bytes)` | Every file of a small archive, by name |
+| `unpackZip(bytes, dest, strip = 0)` | The entries written under `dest` with the rules of `archive.unpack`: nothing outside `dest`, no link leading out, permission bits kept |
+| `writeZip(files, modified)` | An archive of names and contents; each file deflated, or stored when that is not smaller |
+
+A `ZipEntry` has its `name`, `size`, `compressedSize`, `method`, `crc32`, `modified` (seconds since 1970), Unix `mode`, and `isDirectory`, `isLink` and `encrypted`.
+
+**What is read.** Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a `CompressError` naming them.
+
+*Status: implemented in Dovy (`std/compress/zip/zip.dovy`). Tested by `run/zip_archives.dovy` (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*
+
+## 17.14 Images, sound and video
+
+Three packages read what models are trained on, written in Dovy with no system library: `image` and `audio` decode and encode the files themselves, and `video` drives the `ffmpeg` and `ffprobe` programs.
+
+```kotlin dovy preview
+import image
+import image.{resize, Filter}
+import audio
+import audio.{resample, melSpectrogram}
+import video.{Ffmpeg}
+
+fun prepare(): Result<Unit> {
+    let photo = image.read("cat.jpg")?.converted(3)
+    let small = resize(photo, 224, 224, Filter.Area)
+    let pixels = small.toTensor(channelsFirst = true)   // [3, 224, 224], 0 to 1
+    image.writePng("small.png", small)?
+
+    let sound = resample(audio.read("speech.flac")?.mono(), 16000)
+    let mel = melSpectrogram(sound.samples, 16000)     // [128, frames]
+    audio.writeWav("speech.wav", sound, bits = 16)?
+
+    let ff = Ffmpeg()
+    print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
+    let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
+    ff.write("small.mp4", frames, fps = 2.5)?
+    return Ok(())
+}
+```
+
+**`image`.** An `Image` is a value: `width`, `height`, `channels` (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA) and its bytes row by row, channels interleaved. `image.decode(bytes)` and `image.read(path)` tell PNG from JPEG by their first bytes.
+
+- PNG: every color type and bit depth (1 to 16, palettes, `tRNS` transparency as an alpha channel, 16-bit samples kept as their high byte), interlaced (Adam7) or not, read; `encodePng` writes 8-bit gray, gray and alpha, RGB or RGBA, choosing each row's filter.
+- JPEG: baseline and extended Huffman files, gray, YCbCr at every sampling (4:4:4, 4:2:2, 4:2:0) and Adobe RGB, with restart markers; chroma is upsampled as libjpeg does, and pixels come within two steps of libjpeg's. Progressive, arithmetic-coded, lossless and CMYK files are refused with an `ImageError` naming what they are.
+- `at`, `put`, `converted(channels)` (gray by BT.601 weights), `cropped`, `flippedHorizontally`, `Image.blank`; `toTensor(channelsFirst)` gives `f32` from 0 to 1 and `Image.fromTensor` takes them back.
+- `resize(image, width, height, filter)`: `Nearest`, `Bilinear` (the default; centers aligned as OpenCV and PIL do) or `Area` (the mean of the pixels covered, for shrinking).
+
+**`audio`.** An `Audio` is a value: `rate`, `channels` and its `samples` as `f32` from -1 to 1, channels interleaved; `frames`, `seconds`, `channel(c)`, `mono()`, `toTensor()` (`[channels, frames]`), `Audio.fromTensor` and `Audio.ofChannels`.
+
+- WAV: 8, 16, 24 and 32-bit integers and 32 and 64-bit floats read (also in the extensible header); `writeWav(path, audio, bits, float)` writes 16, 24 or 32-bit integers or 32-bit floats.
+- FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); `writeFlac(path, audio, bits)` writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly.
+- `resample(audio, rate)` and `resampled(signal, from, to)`: band-limited sinc interpolation with a Hann window (torchaudio's default kernel, `width` zero crossings, `rolloff`).
+- `stft(signal, nFft, hop, window)` gives a `Spectrum` (`real` and `imag` as `[bins, frames]` tensors, `magnitude(power)`), centered with reflected padding as torch and librosa do; `istft` inverts it. `hannWindow`, `melFilters(bins, rate, mels, low, high)` (HTK mel scale, `[bins, mels]`) and `melSpectrogram(signal, rate, nFft = 400, hop, mels = 128, power = 2)`.
+
+**`video`.** `Ffmpeg(program = "ffmpeg", probe = "ffprobe")` runs the programs it names, which the machine must have; each method gives a `VideoError` with the program's own message when one fails or is missing.
+
+- `info(path)`: a `VideoInfo` of the first video stream (`width`, `height`, `fps`, `frames` when known, `seconds`, `codec`, `hasAudio`).
+- `eachFrame(path, every, fps, start, limit, size, gray) { index, image -> more }` decodes frames one at a time as `Image`s through a pipe, without holding the video in memory; the lambda returns `false` to stop. `frames(...)` collects them, `frameAt(path, seconds)` gives one.
+- `audio(path, rate, channels)`: the sound track as an `Audio`.
+- `write(path, frames, fps)`: `Image`s of one size encoded in the format the extension names (H.264 in YUV 4:2:0 for `.mp4`).
+
+*Status (17.14): implemented in Dovy under `std/image/`, `std/audio/` and `std/video/`. Tested by `run/image_codecs.dovy` (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), `run/audio_codecs.dovy` (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and `run/video_ffmpeg.dovy` (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, `ffmpeg` as a library rather than a program.*
 
 ---
 

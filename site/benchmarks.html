@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy benchmarks: the same programs in Dovy, C, Rust, Go, Java, Python and five more</title>
+<meta name="description" content="Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.">
+<meta property="og:title" content="Dovy benchmarks: the same programs in Dovy, C, Rust, Go, Java, Python and five more">
+<meta property="og:description" content="Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/benchmarks.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="Dovy benchmarks: the same programs in Dovy, C, Rust, Go, Java, Python and five more">
+<meta name="twitter:description" content="Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.">
+<link rel="canonical" href="https://dovy.cc/benchmarks.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy benchmarks: the same programs in Dovy, C, Rust, Go, Java, Python and five more",
+  "description": "Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.",
+  "url": "https://dovy.cc/benchmarks.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy benchmarks", "item": "https://dovy.cc/benchmarks.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html" aria-current="page">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section id="benchmarks" class="band">
+    <div class="wrap">
+      <h1 class="as-h2">Measured: the same programs in eleven languages</h1>
+      <p class="section-lead">Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python, each on its latest release: eight whole programs (an interpreter, a ray tracer, a JSON parser, half a million tasks on a channel...) and twenty-two kernels. Every one must print the same results as Dovy, and losses are shown as they are.</p>
+
+      <div class="viz-root" id="viz">
+        <div class="controls" role="group" aria-label="Chart options">
+          <div class="seg" role="radiogroup" aria-label="Measure">
+            <button type="button" data-metric="seconds" aria-pressed="true">Time</button>
+            <button type="button" data-metric="mib" aria-pressed="false">Peak memory</button>
+            <button type="button" data-metric="build" aria-pressed="false">Build time</button>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Programs">
+            <button type="button" data-group="all" aria-pressed="true">All programs</button>
+            <button type="button" data-group="apps" aria-pressed="false">App-shaped</button>
+            <button type="button" data-group="kernels" aria-pressed="false">Kernels</button>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="View">
+            <button type="button" data-view="overall" aria-pressed="true">Overall</button>
+            <button type="button" data-view="bench" aria-pressed="false">Per program</button>
+            <button type="button" data-view="table" aria-pressed="false">Table</button>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Machine" id="machines" hidden></div>
+          <div class="chips" id="chips" aria-label="Languages shown per program"></div>
+        </div>
+        <div class="chart-card">
+          <h3 id="chart-title">Time relative to Dovy</h3>
+          <p class="chart-sub" id="chart-sub"></p>
+          <div id="chart" class="chart"></div>
+          <div id="tip" class="tip" role="status" hidden></div>
+        </div>
+        <p class="meta" id="meta">Loading the latest results…</p>
+        <div class="versions" id="versions"></div>
+      </div>
+      <p class="fine">Programs, build commands and raw reports are in <a href="https://github.com/nassimus26/dovy/tree/main/bench">bench/</a> on GitHub; every run is generated by <code>bench/compare.py</code> and published unedited.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="home-examples.js?v=20261218fib" defer></script>
+<script src="common.js?v=20261218ex" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="search.js?v=20261220a" defer></script>
+<script src="share.js?v=1" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+</body>
+</html>

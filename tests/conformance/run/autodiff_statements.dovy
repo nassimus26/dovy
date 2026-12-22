@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `if` statements in @Differentiable functions (27.8): branches that
+// declare `let`s and assign `var`s, `else if` chains, an `if` with no
+// `else`, branches of an `if` expression declaring `let`s, and `break`
+// and `continue` after other statements of a loop's body, in `for` and
+// `while` loops, over scalars and tensors. Reverse mode (`grad`) and
+// forward mode (`jvp`) agree with each other and with central
+// differences.
+
+import math.diff.{grad, jvp}
+import tensor.{Tensor, matrix}
+
+@Differentiable
+fun piecewise(x: f64): f64 {
+    var y = x
+    var z = x * 2.0
+    for i in 0..<5 {
+        y = y * 1.5
+        if y > 4.0 {
+            let t = y * z
+            y = t - 1.0
+            z = z * 0.5
+        } else if y > 2.0 {
+            z = z + y
+        } else {
+            y = y + x
+        }
+    }
+    if z > 1.0 {
+        y = y * z
+    }
+    let w = if y > 3.0 {
+        let q = y * y
+        q + z
+    } else {
+        y
+    }
+    return w + y
+}
+
+@Differentiable
+fun damped(w: Tensor<f64>, s: f64): f64 {
+    var h = w
+    var acc = 0.0
+    for i in 0..<4 {
+        if acc > 1.0 {
+            h = (h * s).tanh()
+        } else {
+            h = h + w * s
+            acc = acc + h.sum().item()
+        }
+    }
+    return (h * w).sum().item() + acc
+}
+
+// `break` and `continue` after other statements of a `for` loop.
+@Differentiable
+fun jumps(x: f64): f64 {
+    var y = x
+    for i in 0..<8 {
+        y = y * 1.3
+        if y > 5.0 {
+            break
+        }
+        if i % 3 == 1 {
+            continue
+        }
+        y = y + x * 0.5
+    }
+    return y
+}
+
+// The same in a `while` loop over a tensor.
+@Differentiable
+fun settle(w: Tensor<f64>, s: f64): f64 {
+    var h = w
+    var total = 0.0
+    var n = 0.0
+    while n < 10.0 {
+        h = (h * s).tanh() + w
+        n = n + 1.0
+        if n > 2.0 and total > 2.0 {
+            break
+        }
+        total = total + h.sum().item()
+        if n < 2.0 {
+            continue
+        }
+        h = h * 1.1
+    }
+    return total + (h * h).sum().item()
+}
+
+fun near(a: f64, b: f64, tolerance: f64): Bool = (a - b).abs() <= tolerance * (1.0 + b.abs())
+
+fun main() {
+    let e = 1e-6
+    for x in [0.3, 1.0, 1.7] {
+        let n = (piecewise(x + e) - piecewise(x - e)) / (2.0 * e)
+        let (_, t) = jvp(piecewise)(x, 1.0)
+        print("piecewise at ${x}: grad ${near(grad(piecewise)(x), n, 1e-6)}, jvp ${near(t, grad(piecewise)(x), 1e-9)}")
+        let m = (jumps(x + e) - jumps(x - e)) / (2.0 * e)
+        let (_, tj) = jvp(jumps)(x, 1.0)
+        print("jumps at ${x}: grad ${near(grad(jumps)(x), m, 1e-6)}, jvp ${near(tj, grad(jumps)(x), 1e-9)}")
+    }
+    print(piecewise(1.0))
+    print(jumps(1.0))
+    let w = matrix([[0.5, -0.2], [0.3, 0.25]])
+    let bump = matrix([[0.0, e], [0.0, 0.0]])
+    let (gw, gs) = grad(damped)(w, 0.8)
+    print("damped: w ${near(gw.toList()[1], (damped(w + bump, 0.8) - damped(w - bump, 0.8)) / (2.0 * e), 1e-5)}, s ${near(gs, (damped(w, 0.8 + e) - damped(w, 0.8 - e)) / (2.0 * e), 1e-5)}")
+    let (_, td) = jvp(damped)(w, 0.8, bump / e, 0.0)
+    print("damped jvp ${near(td, gw.toList()[1], 1e-9)}")
+    let (sw, ss) = grad(settle)(w, 0.8)
+    print("settle: w ${near(sw.toList()[1], (settle(w + bump, 0.8) - settle(w - bump, 0.8)) / (2.0 * e), 1e-5)}, s ${near(ss, (settle(w, 0.8 + e) - settle(w, 0.8 - e)) / (2.0 * e), 1e-5)}")
+    let (_, tk) = jvp(settle)(w, 0.8, bump / e, 0.0)
+    print("settle jvp ${near(tk, sw.toList()[1], 1e-9)}")
+}

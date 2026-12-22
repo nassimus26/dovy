@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy</title>
+<meta name="description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
+<meta property="og:title" content="Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy">
+<meta property="og:description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/dovy-stream.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<link rel="canonical" href="https://dovy.cc/dovy-stream.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy",
+  "description": "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.",
+  "url": "https://dovy.cc/dovy-stream.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Ecosystem", "item": "https://dovy.cc/ecosystem.html"}, {"@type": "ListItem", "position": 3, "name": "Dovy-Stream", "item": "https://dovy.cc/dovy-stream.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="dovy-db.html" class="p-db p-name">DB</a>
+      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
+      <a href="dovy-stream.html" aria-current="page" class="p-stream p-name">Stream</a>
+      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
+      <a href="dovy-ui.html" class="p-ui p-name">UI</a>
+      <a href="docs/index.html">Documentation</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="product p-stream" id="stream">
+    <div class="wrap">
+      <div class="product-head">
+        <div>
+          <span class="kicker">5.3 · Message broker</span>
+          <h1 class="as-h2"><span class="p-grad">Dovy-Stream</span></h1>
+          <p class="tagline">Kafka's protocol, without the operations burden.</p>
+          <p class="pitch">An event-streaming broker that Kafka producers and consumers connect to unchanged. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
+        </div>
+        <dl class="facts">
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
+          <div><dt>Competes with</dt><dd>Apache Kafka, Redpanda</dd></div>
+          <div><dt>Speaks</dt><dd>The Kafka wire protocol</dd></div>
+        </dl>
+      </div>
+      <ul class="caps">
+        <li class="done"><strong>Kafka-compatible</strong><span>Produce, fetch, metadata and admin in their flexible versions, consumer groups with rebalancing and committed offsets, ACLs and SCRAM: librdkafka's and franz-go's own test suites pass against three nodes, and Kafka's Java client and tools connect unchanged.</span></li>
+        <li class="done"><strong>Consensus built in</strong><span>Partitions replicated by Raft on Dovy's cluster runtime, metadata replicated on every node, a lost leader replaced at once: one binary, nothing else to run.</span></li>
+        <li class="done"><strong>Exactly once</strong><span>Idempotent and transactional producers, transactional reads, offsets committed inside transactions: franz-go's exactly-once chains pass at their full load.</span></li>
+        <li class="done"><strong>Automatic reassignment</strong><span>Partitions and replicas move by themselves when a node joins or is lost.</span></li>
+        <li class="done"><strong>Tiered storage</strong><span>Retention by time and size, log compaction, and older segments moved to a directory or an S3 bucket.</span></li>
+        <li class="wip"><strong>Tested like the database</strong><span>Replayable simulations of cuts, crashes and new nodes; Kafka clients' suites with a node killed partway. Throughput is what is left.</span></li>
+      </ul>
+      <div class="bench-callout">
+        <div class="big">vs Kafka</div>
+        <p><strong>librdkafka's and franz-go's own test suites pass against it.</strong> It runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), exports Prometheus metrics and stops in order for rolling upgrades.</p>
+      </div>
+      <div class="product-links">
+        <a class="btn" href="dovy-stream/index.html">Documentation</a>
+        <a class="btn" href="dovy-stream/overview.html">Overview</a>
+        <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="band product-guides">
+    <div class="wrap">
+      <h2>The Dovy-Stream documentation</h2>
+      <p class="section-lead">The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage. Every guide, in reading order; the <a href="dovy-stream/index.html">documentation's home</a> has them all on one page.</p>
+      <h3>Start here</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/overview.html"><strong>Overview</strong><span>Dovy-Stream is an event-streaming broker written in Dovy.</span></a>
+        <a class="card" href="dovy-stream/getting-started.html"><strong>Getting started</strong><span>This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.</span></a>
+      </div>
+      <h3>Concepts</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/topics-and-partitions.html"><strong>Topics and partitions</strong><span>A topic is a named stream of records.</span></a>
+        <a class="card" href="dovy-stream/consumer-groups.html"><strong>Consumer groups</strong><span>Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.</span></a>
+        <a class="card" href="dovy-stream/delivery-guarantees.html"><strong>Delivery guarantees</strong><span>What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.</span></a>
+      </div>
+      <h3>Guides</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/clusters.html"><strong>Clusters</strong><span>A Dovy-Stream cluster is a set of identical nodes running one binary.</span></a>
+        <a class="card" href="dovy-stream/retention-and-tiered-storage.html"><strong>Retention and tiered storage</strong><span>A log grows forever unless something removes old records.</span></a>
+        <a class="card" href="dovy-stream/operations.html"><strong>Operations</strong><span>What there is to set, watch and plan for when Dovy-Stream runs.</span></a>
+      </div>
+      <h3>Reference</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/compatibility.html"><strong>Compatibility</strong><span>The Kafka protocol APIs the broker answers.</span></a>
+        <a class="card" href="dovy-stream/api-reference.html"><strong>API reference</strong><span>The kafka package, which works today.</span></a>
+        <a class="card" href="dovy-stream/status.html"><strong>Status</strong><span>Dovy-Stream, step 5.3 of the roadmap, is done (checked on 2026-12-18).</span></a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="index.html">Home</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261218hero" defer></script>
+</body>
+</html>

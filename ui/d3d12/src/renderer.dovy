@@ -1,0 +1,550 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Direct3D 12 back end of the GPU renderers' shared front end (30.3,
+// `ui/core/src/gpuframe.dovy`): the front end turns the display list into
+// instances, shapes' lines, batches, pictures and a glyph atlas; this
+// file copies them to the GPU and draws them with one pipeline
+// (`shaders/ui.hlsl`, the Vulkan shaders in HLSL), whose pixel shader
+// finds each pixel's coverage by the reference rasterizer's rules, kept in
+// 1/255 and blended source-over with the colour. One submission is in
+// flight: a frame is recorded once the GPU is done with the one before.
+
+import os
+import ui.{Op, Window, Image, GlyphAtlas, GpuFrame, GpuShift, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
+
+internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
+internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
+internal const INSTANCE_FLOATS: Int = GPU_INSTANCE_FLOATS
+// The shapes' lines, 4096 to a row of a float texture.
+internal const LINES_ROW: Int = 4096
+// Where Direct3D places a texture's rows in a buffer.
+internal const PLACEMENT_ALIGNMENT: Int = 512
+
+/// What draws display lists into targets on one GPU: the Direct3D 12 back
+/// end of the shared front end (`ui.GpuFrame`, `ui.GpuBackend`).
+pub class Renderer(pub gpu: Gpu) : GpuBackend {
+    internal var root: Com? = null
+    internal var pipeline: Com? = null
+    // The shader-visible heap of the lines', the atlas's and the
+    // pictures' views, in that order (t0, t1, t2).
+    internal var heap: Com? = null
+    internal var heapCpu: u64 = 0
+    internal var heapGpu: u64 = 0
+    internal var step: Int = 0
+    internal var atlasImage: GpuImage? = null
+    internal var picturesImage: GpuImage? = null
+    internal var linesImage: GpuImage? = null
+    // The buffers the CPU writes for a frame, one set per frame in
+    // flight: the set of the frame being recorded is `up`.
+    internal let uploads: List<Uploads> = [Uploads(), Uploads()]
+    // The pictures the pictures' texture holds, where, and their digests.
+    internal var held: List<HeldPicture> = []
+    // The swapchain the frame being drawn goes to.
+    internal var chain: Swapchain? = null
+    // The target the last frame was drawn into: it keeps that frame, so
+    // the next one draws only what changed.
+    internal var lastTarget: Target? = null
+    /// The frame being drawn, kept between frames with its glyph atlas.
+    pub let frame: GpuFrame = GpuFrame()
+    internal var current: Target? = null
+    // Where scrolled pixels go through on their way to their new place in
+    // the target: a copy inside one texture must not overlap itself.
+    internal var scratch: GpuImage? = null
+
+    /// The glyphs drawn so far, as the GPU holds them.
+    pub get atlas: GlyphAtlas = frame.atlas
+
+    /// The renderer of `gpu`: its root signature, shaders and pipeline.
+    pub static fun open(gpu: Gpu): Result<Renderer, D3dError> {
+        let r = Renderer(gpu)
+        r.build()?
+        // Scrolling moves the pixels of the frame the target keeps
+        // (DOVY_UI_GPU_LAYERS=0: drawn again instead).
+        r.frame.canShift = (os.env("DOVY_UI_GPU_LAYERS") ?? "1") != "0"
+        return Ok(r)
+    }
+
+    internal fun build(): Result<Unit, D3dError> {
+        let d = gpu.dev
+        let out = Raw(8)
+        // b0: the frame's size, two constants for the vertex shader; t0-t2
+        // a table for the pixel shader.
+        let range = Raw(20).u32At(0, 0).u32At(4, 3).u32At(8, 0).u32At(12, 0).u32At(16, 0)
+        let params = Raw(64)
+            .u32At(0, 1).u32At(8, 0).u32At(12, 0).u32At(16, 2).u32At(24, 1)
+            .u32At(32, 0).u32At(40, 1).ptrAt(48, range.at).u32At(56, 5)
+        let desc = Raw(40).u32At(0, 2).ptrAt(8, params.at).u32At(32, 1)
+        let blob = Raw(8)
+        let errors = Raw(8)
+        let ser = gpu.serializeRoot ?? return Err(D3dError("no D3D12SerializeRootSignature", -1))
+        check("D3D12SerializeRootSignature", unsafe { ser(desc.at, 1, blob.at, errors.at) })?
+        let b = blob.readPtr(0) ?? return Err(D3dError("no root signature", -1))
+        let ri = iidRootSignature()
+        check("CreateRootSignature", unsafe {
+            unsafe {
+        let m = method(d, DEVICE_CREATE_ROOT_SIGNATURE).cast<FnHrUPU64PP>().read()
+        m(d, 0, blobAt(b), blobSize(b), ri.at, out.at)
+    }
+        })?
+        release(b)
+        let rs = out.readPtr(0) ?? return Err(D3dError("no root signature", -1))
+        root = rs
+        let source = embedBytes("../shaders/ui.hlsl")
+        let vs = gpu.shader(source, "vs", "vs_5_0")?
+        let ps = gpu.shader(source, "ps", "ps_5_0")?
+        // One instance a quad, four float4s.
+        let names = [cText("BOX"), cText("COLOR"), cText("RECT"), cText("PARAMS")]
+        let elements = Raw(128)
+        for i in 0..<4 {
+            elements.ptrAt(i * 32, names[i].at).u32At(i * 32 + 12, FORMAT_R32G32B32A32_FLOAT)
+                .u32At(i * 32 + 20, u32(i * 16)).u32At(i * 32 + 24, 1).u32At(i * 32 + 28, 1)
+        }
+        let pso = Raw(656)
+            .ptrAt(0, rs)
+            .ptrAt(8, unsafe {
+        let m = method(vs, BLOB_GET_BUFFER_POINTER).cast<FnPtrOf>().read()
+        m(vs)
+    }).u64At(16, unsafe {
+        let m = method(vs, BLOB_GET_BUFFER_SIZE).cast<FnU64>().read()
+        m(vs)
+    })
+            .ptrAt(24, unsafe {
+        let m = method(ps, BLOB_GET_BUFFER_POINTER).cast<FnPtrOf>().read()
+        m(ps)
+    }).u64At(32, unsafe {
+        let m = method(ps, BLOB_GET_BUFFER_SIZE).cast<FnU64>().read()
+        m(ps)
+    })
+            // Source-over with straight colour: rgb by alpha, alpha added.
+            .u32At(128, 1).u32At(136, 5).u32At(140, 6).u32At(144, 1).u32At(148, 2).u32At(152, 6).u32At(156, 1).u32At(160, 4)
+        unsafe {
+            pso.at.offset(164).write(u8(0xF))
+        }
+        pso.u32At(448, 0xFFFFFFFF)
+            // Solid, no culling, depth clip on.
+            .u32At(452, 3).u32At(456, 1).u32At(476, 1)
+            // No depth or stencil test; the stencil ops valid all the same.
+            .u32At(504, 8)
+            .u32At(516, 1).u32At(520, 1).u32At(524, 1).u32At(528, 8)
+            .u32At(532, 1).u32At(536, 1).u32At(540, 1).u32At(544, 8)
+            .ptrAt(552, elements.at).u32At(560, 4)
+            .u32At(572, 3).u32At(576, 1).u32At(580, FORMAT_R8G8B8A8_UNORM).u32At(616, 1)
+        let pi = iidPipelineState()
+        check("CreateGraphicsPipelineState", unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_GRAPHICS_PIPELINE_STATE).cast<FnHrPPP>().read()
+        m(d, pso.at, pi.at, out.at)
+    } })?
+        pipeline = out.readPtr(0)
+        release(vs)
+        release(ps)
+        // The views' heap.
+        let hd = Raw(16).u32At(0, HEAP_TYPE_CBV_SRV_UAV).u32At(4, 3).u32At(8, HEAP_FLAG_SHADER_VISIBLE)
+        let hi = iidDescriptorHeap()
+        check("CreateDescriptorHeap", unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_DESCRIPTOR_HEAP).cast<FnHrPPP>().read()
+        m(d, hd.at, hi.at, out.at)
+    } })?
+        let h = out.readPtr(0) ?? return Err(D3dError("no descriptor heap", -1))
+        heap = h
+        heapCpu = heapStart(h, HEAP_GET_CPU_START)
+        heapGpu = heapStart(h, HEAP_GET_GPU_START)
+        step = Int(unsafe {
+        let m = method(d, DEVICE_GET_DESCRIPTOR_HANDLE_INCREMENT_SIZE).cast<FnU32U>().read()
+        m(d, HEAP_TYPE_CBV_SRV_UAV)
+    })
+        let a = gpu.image(ATLAS_SIDE, ATLAS_SIDE, FORMAT_R8_UNORM)?
+        let p = gpu.image(PICTURES_SIDE, PICTURES_SIDE, FORMAT_R8G8B8A8_UNORM)?
+        atlasImage = a
+        picturesImage = p
+        self.view(a, 1)
+        self.view(p, 2)
+        self.linesFor(1)?
+        // The textures start where the pixel shader reads them.
+        gpu.begin()?
+        gpu.transition(a, STATE_PIXEL_SHADER_RESOURCE)
+        gpu.transition(p, STATE_PIXEL_SHADER_RESOURCE)
+        gpu.finish()?
+        for raw in [range, params, desc, blob, errors, ri, elements, pso, pi, hd, hi, out] {
+            raw.release()
+        }
+        for n in names {
+            n.release()
+        }
+        return Ok(())
+    }
+
+    // Writes the view of `img` at `slot` of the heap.
+    internal fun view(img: GpuImage, slot: Int) {
+        let d = gpu.dev
+        let desc = Raw(40).u32At(0, img.format).u32At(4, 4).u32At(8, DEFAULT_SHADER_4_COMPONENT_MAPPING).u32At(20, 1)
+        unsafe {
+            unsafe {
+        let m = method(d, DEVICE_CREATE_SHADER_RESOURCE_VIEW).cast<FnVPPU64>().read()
+        m(d, img.resource, desc.at, heapCpu + u64(slot * step))
+    }
+        }
+        desc.release()
+    }
+
+    // A lines texture with room for `rows` rows, made again (and its view
+    // written) when the one there is smaller. Called when the GPU is idle.
+    internal fun linesFor(rows: Int): Result<GpuImage, D3dError> {
+        let had = linesImage
+        if had != null and had.height >= rows {
+            return Ok(had)
+        }
+        release(had?.resource)
+        let made = gpu.image(LINES_ROW, max(rows * 2, 16), FORMAT_R32G32B32A32_FLOAT)?
+        linesImage = made
+        self.view(made, 0)
+        return Ok(made)
+    }
+
+    /// Draws `ops` on white into `t`, `scale` pixels per dp.
+    /// With the `window` that made `ops`, only what changed since the last
+    /// frame drawn into `t` is drawn again.
+    pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1, window: Window? = null): Result<Unit, D3dError> = self.show(t, null, ops, scale, window)
+
+    /// Draws `ops` into `t` and presents it through `to`; with `to` null,
+    /// only draws. A frame where nothing changed is neither submitted nor
+    /// presented.
+    pub fun show(t: Target, to: Swapchain?, ops: List<Op>, scale: f32 = 1, window: Window? = null): Result<Unit, D3dError> {
+        let last = lastTarget
+        if last == null or not (last === t) {
+            frame.invalidate()
+        }
+        lastTarget = t
+        current = t
+        chain = to
+        let done = drawFrame(self, frame, ops, t.width, t.height, f64(scale), window)
+        current = null
+        chain = null
+        return match done {
+            Ok(_) -> Ok(())
+            Err(e) -> {
+                if gpu.recording {
+                    let _ = gpu.submit()
+                }
+                Err(D3dError(e.message, -1))
+            }
+        }
+    }
+
+    // The back end (`ui.GpuBackend`), on the target `draw` gave.
+
+    fun beginFrame(frame: GpuFrame): Result<Unit, GpuError> {
+        let t = current ?? return Err(GpuError("no target to draw into"))
+        let img = t.color ?? return Err(GpuError("the target has no texture"))
+        if t.width != frame.width or t.height != frame.height {
+            return Err(GpuError("the target is ${t.width} by ${t.height}, not ${frame.width} by ${frame.height}"))
+        }
+        gpuStep(gpu.begin())?
+        if frame.damage != null {
+            let sh = frame.shift
+            if sh != null {
+                gpuStep(self.moveLayer(img, sh))?
+            }
+            return Ok(())
+        }
+        // White, as the reference rasterizer starts.
+        t.recordClear(1, 1, 1, 1)
+        return Ok(())
+    }
+
+    // Moves the pixels of `sh.from` in `img` by `sh.dx`, `sh.dy`, through
+    // the scratch texture.
+    internal fun moveLayer(img: GpuImage, sh: GpuShift): Result<Unit, D3dError> {
+        let had = scratch
+        if had == null or had.width != img.width or had.height != img.height {
+            release(had?.resource)
+            scratch = gpu.image(img.width, img.height, FORMAT_R8G8B8A8_UNORM)?
+        }
+        let s = scratch ?? return Err(D3dError("no scratch texture", -1))
+        let f = sh.from
+        let w = f.x1 - f.x0
+        let h = f.y1 - f.y0
+        gpu.transition(img, STATE_COPY_SOURCE)
+        gpu.transition(s, STATE_COPY_DEST)
+        gpu.copyBox(img, f.x0, f.y0, w, h, s, f.x0, f.y0)
+        gpu.transition(s, STATE_COPY_SOURCE)
+        gpu.transition(img, STATE_COPY_DEST)
+        gpu.copyBox(s, f.x0, f.y0, w, h, img, f.x0 + sh.dx, f.y0 + sh.dy)
+        return Ok(())
+    }
+
+    fun upload(frame: GpuFrame): Result<Unit, GpuError> {
+        gpuStep(self.uploadBuffers(frame))?
+        return gpuStep(self.uploadTextures(frame))
+    }
+
+    fun drawBatches(frame: GpuFrame): Result<Unit, GpuError> {
+        let t = current ?? return Err(GpuError("no target to draw into"))
+        let img = t.color ?? return Err(GpuError("the target has no texture"))
+        let l = gpu.cmd
+        gpu.transition(img, STATE_RENDER_TARGET)
+        let heaps = Raw(8).ptrAt(0, heap)
+        let size = Raw(8).f32At(0, f32(t.width)).f32At(4, f32(t.height))
+        let viewport = Raw(24).f32At(8, f32(t.width)).f32At(12, f32(t.height)).f32At(20, 1)
+        let rtv = Raw(8).u64At(0, t.rtv)
+        let scissor = Raw(16)
+        unsafe {
+            unsafe {
+        let m = method(l, LIST_SET_GRAPHICS_ROOT_SIGNATURE).cast<FnVP>().read()
+        m(l, root)
+    }
+            unsafe {
+        let m = method(l, LIST_SET_PIPELINE_STATE).cast<FnVP>().read()
+        m(l, pipeline)
+    }
+            unsafe {
+        let m = method(l, LIST_SET_DESCRIPTOR_HEAPS).cast<FnVUP>().read()
+        m(l, 1, heaps.at)
+    }
+            unsafe {
+        let m = method(l, LIST_SET_GRAPHICS_ROOT_32BIT_CONSTANTS).cast<FnVUUPU>().read()
+        m(l, 0, 2, size.at, 0)
+    }
+            unsafe {
+        let m = method(l, LIST_SET_GRAPHICS_ROOT_DESCRIPTOR_TABLE).cast<FnVUU64>().read()
+        m(l, 1, heapGpu)
+    }
+            unsafe {
+        let m = method(l, LIST_RS_SET_VIEWPORTS).cast<FnVUP>().read()
+        m(l, 1, viewport.at)
+    }
+            unsafe {
+        let m = method(l, LIST_IA_SET_PRIMITIVE_TOPOLOGY).cast<FnVU>().read()
+        m(l, 4)
+    }
+            unsafe {
+        let m = method(l, LIST_OM_SET_RENDER_TARGETS).cast<FnVUPIP>().read()
+        m(l, 1, rtv.at, 0, null)
+    }
+        }
+        let vb = up.vertices
+        if vb != null {
+            let v = Raw(16).u64At(0, vb.address).u32At(8, u32(vb.size)).u32At(12, u32(INSTANCE_FLOATS * 4))
+            unsafe {
+                unsafe {
+        let m = method(l, LIST_IA_SET_VERTEX_BUFFERS).cast<FnVUUP>().read()
+        m(l, 0, 1, v.at)
+    }
+            }
+            v.release()
+        }
+        for b in frame.batches {
+            let c = b.clip
+            if b.count > 0 and not c.isEmpty {
+                scissor.i32At(0, c.x0).i32At(4, c.y0).i32At(8, c.x1).i32At(12, c.y1)
+                unsafe {
+                    unsafe {
+        let m = method(l, LIST_RS_SET_SCISSOR_RECTS).cast<FnVUP>().read()
+        m(l, 1, scissor.at)
+    }
+                    unsafe {
+        let m = method(l, LIST_DRAW_INSTANCED).cast<FnVUUUU>().read()
+        m(l, 6, u32(b.count), 0, u32(b.first))
+    }
+                }
+            }
+        }
+        for raw in [heaps, size, viewport, rtv, scissor] {
+            raw.release()
+        }
+        return Ok(())
+    }
+
+    fun present(): Result<Unit, GpuError> {
+        let t = current ?? return Err(GpuError("no target"))
+        let c = chain
+        if c == null {
+            return gpuStep(gpu.submit())
+        }
+        gpuStep(c.recordCopy(t))?
+        gpuStep(gpu.submit())?
+        return gpuStep(c.present())
+    }
+
+    // The upload buffers of the frame being recorded.
+    internal get up: Uploads = uploads[gpu.slot]
+
+    // A buffer of at least `bytes` in `had`'s place: `had` when it is big
+    // enough, else a new one twice that (`had` is the recording slot's,
+    // which the GPU is done with).
+    internal fun grown(had: GpuBuffer?, bytes: Int): Result<GpuBuffer, D3dError> {
+        if had != null and had.size >= bytes {
+            return Ok(had)
+        }
+        release(had?.resource)
+        return gpu.buffer(max(bytes * 2, 65536))
+    }
+
+    // The instances into the vertex buffer, the lines into their texture.
+    internal fun uploadBuffers(f: GpuFrame): Result<Unit, D3dError> {
+        let verts = f.instances
+        let lines = f.lines
+        let vb = self.grown(up.vertices, verts.count * 4)?
+        up.vertices = vb
+        gpu.bytesUp += verts.count * 4 + lines.count * 4
+        copyInto(vb.mapped, 0, verts, 4)
+        let n = lines.count / 4
+        if n == 0 {
+            return Ok(())
+        }
+        let rows = (n + LINES_ROW - 1) / LINES_ROW
+        let li = self.linesFor(rows)?
+        let st = self.grown(up.linesStaging, rows * LINES_ROW * 16)?
+        up.linesStaging = st
+        copyInto(st.mapped, 0, lines, 4)
+        gpu.transition(li, STATE_COPY_DEST)
+        gpu.copyToImage(st, 0, LINES_ROW * 16, li, 0, 0, LINES_ROW, rows)
+        gpu.transition(li, STATE_PIXEL_SHADER_RESOURCE)
+        return Ok(())
+    }
+
+    // Copies what changed of the glyph atlas, and the frame's pictures, to
+    // their textures.
+    internal fun uploadTextures(f: GpuFrame): Result<Unit, D3dError> {
+        let a = atlasImage ?? return Err(D3dError("no atlas", -1))
+        if f.atlasChanged {
+            f.atlasUploaded()
+            let st = self.grown(up.atlasStaging, ATLAS_SIDE * ATLAS_SIDE)?
+            up.atlasStaging = st
+            let px = f.atlas.pixels
+            gpu.bytesUp += px.count
+            copyInto(st.mapped, 0, px, 1)
+            gpu.transition(a, STATE_COPY_DEST)
+            gpu.copyToImage(st, 0, ATLAS_SIDE, a, 0, 0, ATLAS_SIDE, ATLAS_SIDE)
+            gpu.transition(a, STATE_PIXEL_SHADER_RESOURCE)
+        }
+        if f.pictures.isEmpty {
+            return Ok(())
+        }
+        let p = picturesImage ?? return Err(D3dError("no pictures texture", -1))
+        // What the pictures to copy take in the staging buffer, rows
+        // 256-byte aligned, each picture 512-byte aligned.
+        var need = 0
+        for k in 0..<f.pictures.count {
+            let img = f.pictures[k]
+            if not self.holds(f.pictureAt[k], img) {
+                need = align(need, PLACEMENT_ALIGNMENT) + align(img.width * 4, TEXTURE_PITCH_ALIGNMENT) * img.height
+            }
+        }
+        if need == 0 {
+            return Ok(())
+        }
+        let st = self.grown(up.picturesStaging, need + PLACEMENT_ALIGNMENT)?
+        up.picturesStaging = st
+        gpu.transition(p, STATE_COPY_DEST)
+        var offset = 0
+        for k in 0..<f.pictures.count {
+            let img = f.pictures[k]
+            let at = f.pictureAt[k]
+            // The texture keeps its pictures from frame to frame: one
+            // already there, unchanged, is not copied again.
+            if self.holds(at, img) {
+                continue
+            }
+            self.hold(at, img)
+            offset = align(offset, PLACEMENT_ALIGNMENT)
+            let px = img.rgba()
+            gpu.bytesUp += px.count
+            let row = img.width * 4
+            let pitch = align(row, TEXTURE_PITCH_ALIGNMENT)
+            if pitch == row {
+                copyInto(st.mapped, offset, px, 1)
+            } else {
+                for y in 0..<img.height {
+                    copyInto(st.mapped, offset + y * pitch, px.slice(y * row, (y + 1) * row), 1)
+                }
+            }
+            gpu.copyToImage(st, offset, pitch, p, at % 4096, at / 4096, img.width, img.height)
+            offset += pitch * img.height
+        }
+        gpu.transition(p, STATE_PIXEL_SHADER_RESOURCE)
+        return Ok(())
+    }
+
+    // Whether the pictures' texture holds `img`, as it is, at `at`.
+    internal fun holds(at: Int, img: Image): Bool {
+        for h in held {
+            if h.at == at and h.image === img {
+                return h.digest == img.fingerprint()
+            }
+        }
+        return false
+    }
+
+    // Notes that `img` is copied to `at`: what it covers no longer holds
+    // the pictures there before.
+    internal fun hold(at: Int, img: Image) {
+        let x = at % 4096
+        let y = at / 4096
+        held = held.filter { h ->
+            let hx = h.at % 4096
+            let hy = h.at / 4096
+            hx >= x + img.width or hx + h.width <= x or hy >= y + img.height or hy + h.height <= y
+        }
+        held.add(HeldPicture(at, img, img.fingerprint(), img.width, img.height))
+    }
+
+    /// Lets go of the pipeline, its textures and buffers.
+    pub fun close() {
+        gpu.idle()
+        for o in [scratch?.resource, atlasImage?.resource, picturesImage?.resource, linesImage?.resource] {
+            release(o)
+        }
+        for u in uploads {
+            for b in [u.vertices, u.linesStaging, u.atlasStaging, u.picturesStaging] {
+                release(b?.resource)
+            }
+            u.vertices = null
+            u.linesStaging = null
+            u.atlasStaging = null
+            u.picturesStaging = null
+        }
+        release(heap)
+        release(pipeline)
+        release(root)
+        scratch = null
+        atlasImage = null
+        picturesImage = null
+        linesImage = null
+        heap = null
+        pipeline = null
+        root = null
+    }
+}
+
+internal fun align(n: Int, to: Int): Int = (n + to - 1) / to * to
+
+// A Direct3D step's result as the front end's.
+fun gpuStep(r: Result<Unit, D3dError>): Result<Unit, GpuError> = match r {
+    Ok(_) -> Ok(())
+    Err(e) -> Err(GpuError(e.show()))
+}
+
+// A picture in the pictures' texture: at `at` (y * 4096 + x), with the
+// digest of its pixels when copied.
+internal class HeldPicture(internal at: Int, internal image: Image, internal digest: Int, internal width: Int, internal height: Int) {}
+
+// Copies `values`, `size` bytes each, to `to` + `offset` bytes, at once.
+internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: Int) {
+    if values.isEmpty {
+        return
+    }
+    unsafe {
+        let from = __bufferHold(values)
+        memcpy(to.offset(offset), from, u64(values.count * size))
+        __bufferRelease(from)
+    }
+}
+
+// The buffers the CPU writes for one frame in flight.
+internal class Uploads() {
+    internal var vertices: GpuBuffer? = null
+    internal var linesStaging: GpuBuffer? = null
+    internal var atlasStaging: GpuBuffer? = null
+    internal var picturesStaging: GpuBuffer? = null
+}

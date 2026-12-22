@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Bindings to C, C++, Python and Rust are a **Locked** requirement. The designs below are **Locked** as well.
+Bindings to C, C++, Python, Rust and Go are a **Locked** requirement. The designs below are **Locked** as well.
 
 ## 15.1 Overview
 
@@ -13,6 +13,7 @@ Using a library of another language takes one command and one import, the same w
 | C | `dovy add --c sqlite3` | `import c "sqlite3.h"` | Read the header and generate bindings at compile time | 1 |
 | Python | `dovy add --python pandas` | `import py "pandas"` | Embedded CPython, in both directions; typed from first-party bindings, the package's own types, typeshed or generated stubs | 2; one-step flow in 9 |
 | Rust | `dovy add --rust serde_json` | `import rust "serde_json"` | Cargo builds the crate; its public API is read from rustdoc and a bridge is generated for exactly the items used | 9 |
+| Go | `dovy add --go github.com/google/uuid` | `import go "github.com/google/uuid"` | Go builds one cgo archive of the packages used; their API is read from the compiler's export data and typed bindings are generated | 9 |
 | Java | `dovy add --java org.apache.pdfbox:pdfbox:3.0.3` | `import java "org.apache.pdfbox.pdmodel"` | An embedded JVM through JNI | 8 |
 | C++ | `dovy add --c fmt` | `import cpp "fmt/core.h"` | A binding generator for a practical subset | 11, in 1.0 ([Q9](decisions.md#q9)) |
 | JavaScript | `dovy add --js chart.js` | `import js "chart.js"` | Through the WebAssembly targets | 9, with `wasm32-web` |
@@ -91,7 +92,7 @@ unsafe fun strlen(s: c.Str): c.Size
 
 - `@Foreign` declares a C function without a body. The symbol is the function's name unless the annotation gives one. A C function is `unsafe` to call. Its parameters and result are what crosses the C boundary by value ([25.8](25-semantics.md#258-layout-at-the-c-boundary)): numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, and `Ptr<T>?` and `c.Str?`, which are null pointers when null. Anything else is a compile error at the declaration.
 - **`c.Str`.** `s.toC()` copies the text with a zero byte at its end. The copy lives until the end of the `unsafe` block that made it, however the block ends, so a C function may read it during any call in that block and must not keep it. `String.fromC(p)` copies a C string, from a `c.Str` or a `Ptr<c.Char>` or `Ptr<u8>`, into a new `String`; the C memory stays C's.
-- **`Ptr<T>`** has `read()`, `write(value)`, `offset(count)` (in elements of `T`), `cast<U>()` and `address`. Reading and writing need `unsafe`, and `T` must have a C layout. A `Ptr` is never constructed in Dovy: C gives it, and `null` is its nullable form. `c.Str` gives its bytes as `bytes()`.
+- **`Ptr<T>`** has `read()`, `write(value)`, `offset(count)` (in elements of `T`), `cast<U>()` and `address`. Reading and writing need `unsafe`, and `T` must have a C layout. Generic code names that with the prelude's marker trait `CLayout`, which every type of C layout has and no other: `fun first<T: CLayout>(p: Ptr<T>): T = unsafe { p.read() }`. A `Ptr` is never constructed in Dovy: C gives it, and `null` is its nullable form. `c.Str` gives its bytes as `bytes()`.
 - The `c.` types are `Char`, `SChar`, `UChar`, `Short`, `UShort`, `Int`, `UInt`, `Long`, `ULong`, `LongLong`, `ULongLong`, `Size`, `SSize`, `IntPtr`, `UIntPtr`, `PtrDiff`, `Float`, `Double`, `Bool` and `Str`. `c.Long` is 32 bits on Windows and 64 elsewhere.
 - Status: `@Foreign`, `c.` types, `c.Str`, `Ptr<T>`, the carrier's stack (15.8), `import c`, system libraries in `[c-dependencies]`, C callbacks, calls through C function pointers and `@Export` are implemented. C calling Dovy on a thread Dovy did not start and C libraries (`[lib] type = "c"`: an archive and a shared library on macOS and Linux, a `.lib`, a DLL and its import library on Windows, and the same for other targets, built with LLVM's tools) are implemented, and so are structs by value with `@Layout(C)`, checked against the C compiler on x86-64 and Arm, and C enums as `@Layout(C)` enums, both from `import c` and in a C library's header. Variadic C functions such as `printf` are implemented, checked against the C library on x86-64 and Arm Linux and against the convention's disassembly for Apple's Arm and Windows. Libraries that `dovy` builds itself from Git, source archives, vcpkg and Conan are implemented (12.11), for the host and for other targets, and on Windows with MSVC.
 
@@ -295,7 +296,7 @@ fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
 - **Threads.** A type that is not `Send` stays on the fiber that made it: it cannot be captured by another fiber or stored in a `shared` object (a compile error), and the fiber stays on its carrier while it holds one. Crates built on Tokio get a Tokio runtime of their own, started on its own threads at the first call that needs it; their futures are awaited from fibers like any other.
 - **Panics.** A panic is caught at the bridge and becomes a failure of the calling fiber (9.6), with the panic's message and Rust's backtrace in the trace; it never unwinds through Dovy frames. A crate built with `panic = "abort"` ends the process, as it would in Rust.
 - **The C ABI by hand still works.** A crate that already exports an `extern "C"` API, or a Dovy program that prefers to write one, uses `@Foreign` as for C (15.2), and Rust code can call Dovy through `@Export` and `[lib] type = "c"`.
-- Status: not implemented yet (Phase 7).
+- Status: in progress (Phase 7). Both compilers build programs for Linux and the BSDs that use `[rust-dependencies]` and `[rust] version`, `dovy add --rust` and `dovy remove --rust`, with Cargo's resolution kept in `dovy.lock`. `import rust` binds a crate's or module's plain functions over numbers to 64 bits, `isize` and `usize`, `bool`, `char`, `&str`, `&String`, `String`, `()`, `Option` and `Result` (as `Result<T, RustError>`, not yet generic). Panics fail the calling fiber. The other items of the table, the toolchain in `dovy`'s cache (a release other than the installed one comes from rustup for now), bridging only what is used, LTO, `dovy bind rust` and the other targets are not done yet ([decision of 2026-12-20](decisions.md)).
 
 ## 15.5 Java
 
@@ -355,13 +356,14 @@ List<String> words = Textkit.tokenize("one import away");
 Span wider = Textkit.widen(new Span(4, 9), 2);     // an Err throws TextkitException
 ```
 
-- **What is built.** `dovy build` builds the C library of 15.2 (the `@Export` functions behind the C ABI, with its header) for each target in `[lib.java] targets` (by default the six desktop and server targets: Linux, macOS and Windows on x86-64 and Arm), and a jar, `target/java/<artifact>-<version>.jar`, with a `pom.xml`. The jar holds the generated Java classes and each target's native library under `META-INF/native/<os>-<arch>/`, which the classes extract once into a cache directory and load on first use, so the jar is the only thing a Java project adds. `dovy publish --maven` deploys the jar and its pom to a Maven repository (Maven Central, or the one `[lib.java] repository` names), signed as Maven Central requires.
-- **The Java side calls through the Foreign Function and Memory API** (`java.lang.foreign`, final since Java 22): the generated classes hold one `MethodHandle` per exported function, made by `Linker.nativeLinker()` from the library's symbols, with the struct layouts of 25.8 as `MemoryLayout`s, as `jextract` would write them, but wrapped in a typed API so that Java code never sees a `MemorySegment`. `[lib.java] release` below 22 (down to 8) generates the same Java API over JNI instead: `dovy` writes the JNI glue in C and compiles it into the native library with clang, so the jar works on older JVMs and on Android, where the same glue is packaged as an AAR with a `.so` per Android ABI, the form the Android library target of 23.2 takes. The choice changes no line of Dovy or of the Java code that calls it.
+- **What is built.** `dovy build` builds the C library of 15.2 (the `@Export` functions behind the C ABI, with its header) for each target in `[lib.java] targets` (by default the machine's own; a release jar lists the six desktop and server targets: Linux, macOS and Windows on x86-64 and Arm), and a jar, `target/dev/java/<artifact>-<version>.jar` (`target/release/java/` for a release build), with its `pom.xml` beside it and inside it. The jar holds the generated Java classes and each target's native library under `META-INF/native/<os>-<arch>/`, which the classes extract once into a cache directory and load on first use, so the jar is the only thing a Java project adds. `dovy publish --maven` deploys the jar and its pom to a Maven repository (Maven Central, or the one `[lib.java] repository` names), signed as Maven Central requires.
+- **The Java side calls through the Foreign Function and Memory API** (`java.lang.foreign`, final since Java 22): the generated classes hold one `MethodHandle` per exported function, made by `Linker.nativeLinker()` from the library's symbols, with the struct layouts of 25.8 as `MemoryLayout`s, as `jextract` would write them, but wrapped in a typed API so that Java code never sees a `MemorySegment`. `[lib.java] release` below 22 (down to 17, where records start) generates the same Java API over JNI instead: `dovy` writes the JNI glue in C and compiles it into `lib<name>_jni` beside the native library with the target's C compiler, so the jar works on older JVMs and on Android, where the same glue is packaged as an AAR with a `.so` per Android ABI, the form the Android library target of 23.2 takes. The choice changes no line of Dovy or of the Java code that calls it.
 - **Types.** `Int` and the fixed-size integers are `long`, `int`, `short` and `byte`, unsigned ones as the next wider signed type where they fit; `f64`, `f32` and `Bool` are `double`, `float` and `boolean`; `String` is `java.lang.String`, copied once as UTF-8 each way; `T?` is a nullable reference (`@Nullable`, boxed for primitives); `List<T>` is a `java.util.List<T>`, and a list of numbers is also accepted and returned as a primitive array (`long[]`, `double[]`) copied in one block; `Bytes` is `byte[]` and, for a call that only reads, a `java.nio.ByteBuffer` read in place; `Map<String, V>` is a `java.util.Map`; an exported `value` is a Java record with the same fields; an exported enum without payloads is a Java `enum`; a `Result<T, E>` returns `T` and throws `<Artifact>Exception`, a checked exception carrying the error's text and, for an exported error enum, its variant; a failure of the Dovy function throws `<Artifact>Failure`, an unchecked exception with the failure's message and Dovy's stack. Other exported classes are Java objects holding the Dovy reference, released by `close()` (`AutoCloseable`) or, failing that, by a `Cleaner` when the Java object is collected.
 - **Threads.** Any Java thread, virtual threads included, may call in. The call runs on a fiber of Dovy's runtime, which starts at the first call on threads of its own, as for any C caller (15.2), so a Dovy function that parks never blocks a carrier of the JVM; the Java thread waits for the result. Calls from many Java threads run in parallel.
 - **Callbacks.** An exported function may take a function type (`(String) -> Bool`); Java passes a lambda of the matching generated functional interface, called back through an upcall stub (FFM) or a cached JNI reference, on the calling fiber's carrier.
 - **Both ways in one process.** A Dovy program that embeds a JVM with `import java` and a Java program that loads a Dovy library use the same runtime rules: one Dovy runtime per process, one JVM per process.
-- Status: not implemented yet (Phase 7). What it builds on is implemented: `@Export`, the C library kind with its generated header, C calling Dovy from threads Dovy did not start, and structs by value at the C boundary (15.2).
+- **How a call crosses.** Each exported function gets a generated C wrapper, `dovy_java_<library>_<n>`, that takes one buffer holding the arguments and gives one buffer holding the result, both in the little-endian format of the `javalib` package of the standard library: numbers and `Bool` by their size, `f64` and `f32` by their bits, `String` and `Bytes` as an `i32` length then their bytes, `T?` as a flag byte then the value, `List<T>` and `Map<K, V>` as a count then the items, an exported value as its fields in order; the answer starts with its length and a status (the result, the `Err`'s text, or the failure's message and stack). So every exported type crosses with one copy each way, and the Java side needs no per-type native code: the generated classes write the arguments into a `MemorySegment`, call the wrapper through one `MethodHandle` and read the answer (`run/javalib_wire.dovy`). A parameter that has a default value is required on the Java side.
+- Status: partly implemented. `[lib] type = "java"` with `[lib.java] group`, `artifact` and `release` (17 or newer; the group defaults to the artifact, the artifact to the package's name, the version to the package's, else `0.1.0`) builds, in both compilers, the C library of 15.2 and the jar for the host target, with the generated class of the functions, a record for each exported value, `<Artifact>Exception` for a `Result`'s `Err` and `<Artifact>Failure` for a failure, and the native library under `META-INF/native/<target>/`, extracted on first use into a cache directory named by its checksum (the system property `dovy.library.<artifact>` names a library file instead, and `dovy.cache` the cache directory). Below release 22, and for an Android target whatever the release, the classes call through JNI: one native, `<Artifact>Native.callNative(index, args, size)`, in the generated C glue `lib<name>_jni`, which links to the library, finds it beside itself (`$ORIGIN`, `@loader_path`) and makes every JNI call on the Java thread, since a Dovy function runs on one of Dovy's fibers; the jar carries both libraries, and on Android they load with `System.loadLibrary` from the app's own `lib/<abi>/` (`tests/java.rs` runs the program on JDK 21 through JNI). An exported `shared class` (a `shared` one, since Java calls from any thread) is a Java class of the same name that implements `AutoCloseable` and holds a handle: its constructor (from its header), its `pub` methods and its `pub static` functions cross, and objects of it cross in and out of every function; the glue keeps each object Java holds in a table of handles (a `shared class` per exported class), `close()` forgets it, a `java.lang.ref.Cleaner` forgets one Java no longer reaches, and a closed object throws `IllegalStateException` (methods named `close`, `handle`, `read` or `write` are refused). A function whose parameters or result are lists of `Int`, `i64`, `i32`, `i16`, `f64` or `f32` has an array form too: the same name with those parameters as `long[]`, `int[]`, `short[]`, `double[]` or `float[]`, and `<name>Array` when the result is one, copied in one block over the same wire. Numbers, `Bool`, `Char` (an `int` code point), `String`, `Bytes`, `List`, `Map`, nullable types, exported values, exported enums without payloads and `Result` cross; calls come from any Java thread, virtual threads included (`tests/java.rs`, `tests/selfhost_java.rs`). `dovy publish --maven` (both compilers) builds the release jar (`--no-build` takes it as built), makes `-sources.jar` and `-javadoc.jar` beside it, writes `.md5` and `.sha1` for each file and, with `--sign`, a detached `.asc` by `gpg` (`DOVY_MAVEN_GPG_KEY` names the key), and deploys them in Maven's layout with the artifact's `maven-metadata.xml` (its versions merged, `lastUpdated` from `SOURCE_DATE_EPOCH` when set) to `--repository`, else `[lib.java] repository`, else `~/.m2/repository`: a directory, or an HTTP repository written with PUT (Nexus, Artifactory, GitHub Packages, Reposilite), authenticated by `DOVY_MAVEN_TOKEN` (Bearer) or `DOVY_MAVEN_USERNAME` and `DOVY_MAVEN_PASSWORD` (Basic); snapshot versions are refused. Kotlin calls the generated classes as they are (`editors/gradle-android`'s tests: a Kotlin program over the JNI glue, `use { }` on an exported class). `[lib.java] targets = ["linux-x64", "linux-arm64", ...]` puts each listed target's native library (and JNI glue) in the jar beside the machine's own: the build cross-builds each other target with itself (`--target`, only the C library and its glue; dovyc takes that target's runtime from `<runtime>/<target>`), so each needs what `dovy targets` calls ready (tested with linux-arm64, its library run under qemu); a JNI glue for another system needs that system's `jni_md.h`, so macOS and Windows glue is built on those systems. A Java library that lists an Android target (`android-arm64`, `android-x64`) also gets `target/<profile>/java/<artifact>-<version>.aar`: the same classes, through JNI on every runtime, in `classes.jar`; each Android target's library and glue under `jni/arm64-v8a/` or `jni/x86_64/`; an `AndroidManifest.xml` (minimum SDK 26) and a `proguard.txt` that keeps the classes JNI binds to by name. The desktop targets stay in the jar. Every Java library also gets its Kotlin interface, `java/kotlin/<package>/<Class>.kt` beside the jar: the library's functions as Kotlin functions with Kotlin's types (`String?` where Java has only a reference, `LongArray` for the array forms) and, for a function that may fail, `kotlin.Result` holding the `<Class>Exception`; add it to the Kotlin sources that use the jar or the AAR. A parameter of a function type, `test: (String) -> Bool`, is a callback: Java passes an object of the generated functional interface `<Function><Param>` (`KeepTest`, or `<Class><Method><Param>` for a method), so a lambda; Kotlin's interface takes a Kotlin function. Its parameters and result are the types above; it is called on a thread of Dovy's while the call that passed it runs, and what it throws fails that call and is thrown again to its caller as it was. A callback is valid only during that call: called after it returns, it fails. A function type is refused as a result, a field, or a callback's own parameter. The Dovy side calls Java through one C function the classes install when they load: an upcall stub of the Foreign Function and Memory API, or the JNI glue's, which attaches Dovy's thread to the JVM as a daemon. A function that takes `Bytes` also takes a `java.nio.ByteBuffer` there, its remaining bytes: a direct buffer (read-only or not) crosses as its address and length and is read in place, once, into the `Bytes`, with no copy on the Java side, and a heap buffer is copied as a `byte[]` is; the buffer's position does not move. Not yet: a callback that calls its library again while it runs, and Maven Central's own upload API (its portal takes a bundle, not PUTs).
 
 ## 15.6 C++
 
@@ -385,6 +387,7 @@ The `wasm32-wasi` target runs Dovy on server-side WebAssembly runtimes. The `was
 |---|---|
 | C, C++ | Nothing inside the call; it requires `unsafe` |
 | Rust | Memory safety, through the generated bridge |
+| Go | Memory safety, through the generated bridge: Go values stay in Go behind handles, and a Go panic is caught at the boundary |
 | Python, Java | Memory safety; types are checked at run time unless stubs or signatures are known |
 
 Objects handed to foreign code must be shareable or pinned for the duration of the call, so the data-race guarantee holds as long as the foreign code keeps its side of the contract.
@@ -434,6 +437,127 @@ python = { package = "scikit-learn", versions = ">=1.4,<2", module = "sklearn", 
 - **Gaps.** When the program uses a name the native library does not cover, the compiler says which, with the warning `native-gap`, and that name alone goes to the foreign library: `dovy` installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9). A program with no gap ships no interpreter for it. `native = "only"` on the dependency turns gaps into errors; `native = false` uses the foreign library everywhere, and `[package] prefer-native = false` does so for every dependency.
 - **Seeing it.** `dovy tree --native` lists each foreign dependency, its native replacement, the names the program uses from it, and which of them still go to the foreign library. `dovy build --size-report` ([23.7](23-targets-and-execution.md#237-startup-and-footprint-targets)) counts what each foreign runtime still adds.
 - Status: not implemented yet (Phase 7). The native libraries themselves are built in their own phases: the drivers in Phase 3; `tensor`, `ml` and `learn` with Dovy-AI and the database with Dovy-DB, both products of the Ecosystem, Phase 5.
+
+## 15.11 Go
+
+```kotlin dovy
+import go "strings"
+import go "strconv"
+import go "github.com/google/uuid"
+
+print(strings.ToUpper("héllo"))                 // HÉLLO
+match strconv.Atoi("x42") {
+    Ok(n) -> print(n)
+    Err(e) -> print("${e.message} (${e.type})")  // strconv.Atoi: parsing "x42": invalid syntax (*strconv.NumError)
+}
+let id = uuid.NewString()
+```
+
+### Adding a module
+
+```
+$ dovy add --go github.com/google/uuid
+Added go github.com/google/uuid v1.6.0
+  use  import go "github.com/google/uuid"
+```
+
+- Go's standard library needs no dependency: `import go "net/url"` works in any project. Any other package must belong to a module of `[go-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)); the error for one that does not names the `dovy add --go` command that adds it.
+- `dovy add --go <package>[@version]` asks Go which module holds the package and writes `"<module>" = "<version>"`, the newest release when no version is given. `dovy add --go --path go/mathx` adds a local module, read from its `go.mod`, as `{ path = "go/mathx" }`. `dovy remove --go <module>` takes it out.
+- `import go "path"` names the package by its last element, without a `go-` prefix, a `-go` suffix, a dot and what follows it, and a major version element (`gopkg.in/yaml.v3` is `yaml`, `github.com/go-chi/chi/v5` is `chi`); `as` gives another name.
+
+### The toolchain
+
+- `dovy` uses the installed `go` (1.21 or newer), found from `DOVY_GO`, the `PATH`, or the usual install places (`/usr/local/go`, `~/go`, `~/sdk`, Homebrew). `[go] version = "1.23.4"` pins a release, which Go's own toolchain management downloads (`GOTOOLCHAIN`); otherwise `GOTOOLCHAIN=local`. A module that needs a newer Go fails with Go's message and a hint to pin one.
+- Go code needs cgo, so a C compiler: the one `dovy` links with. For another target ([23.4](23-targets-and-execution.md#234-cross-compilation)) `GOOS` and `GOARCH` come from the target and `CC` is `clang --target=<triple>`; tested from a Linux x86-64 host for `linux-arm64` (run under qemu, callbacks from goroutines, channels and panics included) and `windows-x64-gnu` (built and linked with MinGW). The musl targets refuse `import go`: Go's C archive starts from an initializer that reads `argc` and `argv`, which musl does not pass to initializers, so the program would fail before `main`. macOS targets need Apple's SDK for cgo as for Dovy's own cross builds, so they build only where the SDK is ([23.4](23-targets-and-execution.md#234-cross-compilation)).
+- Windows with the MSVC tools cannot link Go's code, and says so; the `windows-gnu` targets can. Go builds cgo code only with a MinGW-compatible GCC or clang, so its C archive holds objects and references (`libgcc`, the MinGW runtime, its stack probes and TLS model) that `link.exe` does not resolve. The way through is a DLL: `go build -buildmode=c-shared` with MinGW, an import library for it, and the DLL shipped beside the program. It is not done because it cannot be built or tested without Windows and the MSVC tools, and it would make such programs no longer one file.
+- `--offline` builds with `GOPROXY=off`: Go uses only its module cache, and a module not in it fails the build with Go's message.
+- Checksums of every module are `[[foreign]]` entries of kind `go` in `dovy.lock` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)), Go's `h1:` hashes of the module and of its `go.mod`, written by the first build and given back to Go by every later one, so a module that changed on its server fails the build. An older `dovy-go.sum` is read once and moved into `dovy.lock`.
+- `dovy vendor` copies the packages of the program's Go modules into `vendor/go` (`go mod vendor`, after a build of the project that writes the bridge); later builds give Go that copy with `-mod=vendor`, and use neither its module cache nor the network. Local modules of `[go-dependencies]` are read where they are, and a project of only those needs no vendoring. Deleting `vendor/go` goes back to the module cache.
+
+### How it is built
+
+All the Go packages a program imports, from the project and its dependencies, are compiled into **one** cgo archive, `libdovygo.a`, linked into the executable: a program has one Go runtime, one garbage collector and one scheduler, whatever number of packages it uses. Its bridge module is generated under `target/<profile>/go/`, with one `//export` function per bound function, method, field and variable. `dovy` reads each package's API from the export data of the Go compiler (`go list -export`), with the doc comments of its sources, so the bindings are exactly what Go compiled. A stamp of the Go version, the target, the modules and the files of local modules lets later builds skip Go entirely when nothing changed.
+
+### Types across the boundary
+
+| Go | Dovy |
+|---|---|
+| `bool`, `int8` ... `int64`, `uint8` ... `uint64`, `float32`, `float64`, `uintptr` | The same widths: `Bool`, `i8` ... `Int`, `u8` ... `u64`, `f32`, `f64`; `int` is `Int`, `uint` is `u64` |
+| `rune` | `Char` |
+| `string` | `String`, copied each way; a Go string that is not valid UTF-8 has its bad bytes replaced |
+| `[]byte` | `Bytes`, copied; a parameter Go may write into is `inout Bytes`, so that what Go writes reaches the caller's bytes |
+| `[]T`, `map[K]V` of the types above | `List<T>`, `Map<K, V>`, copied |
+| A named type over a basic type (`time.Weekday`) | `pub type Weekday = Int`, with its methods as functions `Weekday_String(d)` |
+| A `func` whose parameters and results are numbers, `Bool`, `Char`, `String`, `Bytes`, handles, or slices and maps of those, the last result maybe an `error`, the last parameter maybe variadic | A Dovy function `shared (A, B) -> R` (`List<T>` for `...T`), with `Result<R, golang.GoError>` for the `error`; nullable as a parameter (`null` is `nil`) |
+| A channel of numbers, `Bool`, `Char`, `String`, `Bytes`, handles or `struct{}` whose direction is known | `Channel<T>` (`Channel<Unit>` for `struct{}`), its values moved by a goroutine |
+| A struct, pointer, interface, channel used both ways, or other value | A handle class: `uuid.UUID`, `strings.Builder`, `golang.GoValue` for types of unbound packages |
+| `error` as the last result | `Result<T, golang.GoError>`, whose `message` is `Error()`, `type` the Go type (`*fs.PathError`), and `value` the error itself, for `errors.Is` and `errors.As` |
+| Several results | A tuple |
+| `context.Context` as the first parameter | Left out; the call gets `context.Background()` |
+| `...T` | `List<T>` |
+
+- A handle holds the Go value in a `cgo.Handle`, so Go's collector keeps it alive while Dovy holds it, and frees it when the handle is closed or dropped. A pointer, interface, map, channel or func may be `nil`, so its type is nullable. Handle classes are `shared` classes without `var` fields, so they take no lock and cross fibers, channels and `async` blocks as Go values cross goroutines; Go's rules for the type apply (a type Go documents as unsafe for concurrent use is not used from two fibers at once). Handles of a named type are classes of the binding: methods are methods, exported struct fields are getters `Name()` and setters `setName(v)`, and `X.zero()` makes a zero value. `show()` and string templates print what `fmt.Print` prints, and `same(other)` compares two Go values with `==`.
+- Package variables are functions that read them (`io.EOF()`); constants are Dovy constants.
+- The bridge reads the Go source of each function it binds, and follows the functions it calls, in its own package and others, to learn what it does with a `[]byte` or a bidirectional channel. Names are matched as written and anything it cannot follow (a method called through an interface, a function value, a field that stores the slice, assembly outside `internal/bytealg`) counts as every use, so the answer errs only on the safe side; an `io.Writer`'s `Write` and `WriteAt` read their slice, as `io` requires.
+- A `[]byte` parameter that Go may write into is `inout Bytes`, written `&buf` at the call; one Go only reads (`bytes.NewReader`, `bytes.Equal`, `hex.EncodeToString`) is a plain `Bytes`. Go works on a copy, and what it holds when the call returns, written or not, is copied back, even when the call returns an error (`Read` gives `n` bytes and `io.EOF`). Go cannot change the length: `append` inside Go does not grow the caller's bytes, and a copy Go keeps after the call (`bytes.NewReader`) no longer reaches them. A variadic `...byte`, a struct field and a list element stay copies.
+
+```kotlin dovy
+import go "bytes"
+
+let data = "hello".bytes()
+let reader = bytes.NewReader(data) ?? fail("nil")
+var buf = Bytes.zeros(3)
+print(reader.Read(&buf))   // Ok(3)
+print(buf.decodeUtf8())    // hel
+```
+
+- A Dovy function given for a Go `func` parameter is a Go func value that calls it: `strings.Map({ c -> if c == 'a' { 'A' } else { c } }, "banana")` gives `"bAnAnA"`. Its type is `shared`, since Go may call it from any goroutine, so it captures only shareable values ([11.5](11-concurrency.md#115-what-may-cross-fibers)). A call on the thread of the Go call runs as the calling fiber, one from another goroutine on a fiber of Dovy's pool ([15.8](#158-foreign-calls-and-fibers)). Its `Err(e)` is the Go `error` it returns: `e.value` when the `GoError` came from Go (so `filepath.SkipDir` works), else `errors.New(e.text)`; `golang.error("text")` makes one. A failure in it becomes a Go panic, `Dovy failure: <message>`, which unwinds the Go code and, when it reached the Dovy call on the same goroutine, fails the calling fiber like any Go panic. The Dovy function stays alive while Go holds the func value, and is forgotten after Go's collector frees it (`golang.liveCallbacks()` counts them). `null` passes Go's `nil`, so func parameters are nullable: `(shared (Int) -> Int)?`, a trailing lambda included. A Go func that a function returns is a Dovy `shared` function that calls it, holding its handle until the last copy goes; calling a nil one fails. A func type's lists and maps are copied each way like other lists and maps, and its variadic parameter is a list: Go's `f("n", 1, 2)` reaches the Dovy function as `("n", [1, 2])`, and a variadic Go func Dovy holds is called with a list. A func type with a func parameter or result is not bound yet.
+- A directional channel is a Dovy `Channel<T>`: a goroutine moves each value between the Go channel and the Dovy one. For `<-chan T` results (Go sends) and `chan<- T` parameters (Go sends on what Dovy gave), the Dovy channel receives what Go sends and is closed when Go closes its channel. For `<-chan T` parameters (Go receives) and `chan<- T` results, Go's channel gets what is sent on the Dovy channel and is closed once the Dovy channel is closed and drained. A Go channel made for a Dovy channel has its `capacity`; that goroutine holds at most one value in flight. While such a goroutine runs, a fiber waiting on its channel is not taken for a deadlock. A bidirectional `chan T` is a `Channel<T>` when Go's source only sends on it (or, for a result, on the local it returns) or only receives from it; one used both ways, or in a way the bridge cannot follow, stays a handle. Elements may be handles too (`Channel<Point>` for `chan *Point`): they are never null, since `receive()` gives null for a closed channel, so a Go nil arrives as a value whose use fails.
+
+```kotlin dovy
+import go "example.com/feed"                     // func Words() <-chan string
+
+for w in feed.Words() {                          // ends when Go closes the channel
+    print(w)
+}
+```
+- A generic function or type is bound for the instances `[go] instantiate` of the root manifest names: `path.Name[T1, T2]`, maybe followed by `as DovyName`. Type arguments are Go types written as Go writes them: predeclared ones, the package's own, those of a package it imports or of one imported with `import go` (by its name: `time.Duration`), and slices, arrays, maps, pointers, channels and instances of those. One that Go would infer from another through its constraint's core type (`S ~[]E` given `[]int`) may be left out. The default Dovy name is the Go name and a word per type argument written (`Max_ints`, `Pair_string_int`); an instantiated type is a class with its methods and fields, used wherever the instance appears in the package's other bindings. An entry that names a package not imported, a function that is not generic or arguments that do not satisfy the constraints fails the build with the reason.
+
+```toml
+[go]
+instantiate = [
+    "slices.Max[[]int]",                         # slices.Max_ints(xs: List<Int>): Int
+    "slices.Index[[]string] as IndexOf",         # slices.IndexOf(s: List<String>, v: String): Int
+    "example.com/gn.Pair[string, int]",          # class gn.Pair_string_int
+]
+```
+
+- The rest that has no Dovy form is left out, and the binding's last lines list each with why.
+- The `golang` package boxes Dovy values for Go parameters of type `any` (`golang.string("x")`, `golang.int(3)`) and reads them back (`v.asString()`, `v.asInt()`, `v.goType()`).
+
+### Panics, fibers and threads
+
+- A Go **panic** never crosses into Dovy: every bridge function recovers it, and the calling fiber fails with `Go panic: <value>` and Go's stack, which `catchFailure` catches like any failure (9.6). A nil dereference in Go is such a panic too: Dovy's fault handler passes faults that are not stack overflows to Go's.
+- A Go call is a foreign call ([15.8](#158-foreign-calls-and-fibers)): it runs on the carrier's C stack, pins the fiber for its duration, and a long one gets a replacement carrier, so fibers calling Go run in parallel. Goroutines the Go code starts run on Go's own threads and outlive the call.
+- The main fiber runs on the main thread's own stack and stays there: while it is inside a Go call, a fiber it would make ready waits for that carrier. A Go call that waits on a Dovy channel fed by another fiber is made from the consumer's side (`print(feed.Sum(nums))` in `main`, the sends in an `async`), or from an `async` that `main` then awaits after its own sends.
+
+### Go calling Dovy
+
+A C library ([15.2](#152-c), `[lib] type = "c"`) also writes a Go package when its manifest names a Go module path:
+
+```toml
+[lib]
+type = "c"
+go = "example.com/mathlib"
+```
+
+`dovy build` then writes `<out>/go/<name>/`: `go.mod`, the library `lib<name>.a`, its header, and `<name>.go`, whose cgo wrappers give each `@Export` function a Go name in CamelCase without the library prefix (`mathlib_add` is `mathlib.Add`), converting strings and freeing what Dovy returned. A Go program requires the module with a `replace` to that folder and calls Dovy from any goroutine; each call runs on a fiber of Dovy's pool ([15.8](#158-foreign-calls-and-fibers)). Such a library may not itself import Go, since a process holds one Go runtime.
+
+### Status
+
+- Implemented, in both compilers: `import go`, `[go-dependencies]` with versions and paths, `[go] version`, `dovy add --go`, `dovy remove --go`, checksums in `dovy.lock`, `dovy vendor`, `[go] instantiate` for generic functions and types, the types, handles, errors and panics above, Dovy functions as Go funcs and nil funcs, Go funcs returned as Dovy functions, channels as `Channel<T>` (bidirectional ones by what Go's source does with them, handles as elements), `[]byte` parameters as `inout Bytes` only where Go's source may write them, shareable handle classes, `--offline`, the stamp that skips Go, Go packages of C libraries, func types with lists, maps and variadic parameters, cross builds through clang (`linux-arm64` and `windows-x64-gnu` tested from Linux by `cross.rs` `go_programs_build_for_other_targets`); tested on Linux with Go 1.24 (`selfhost_go`).
+- Not yet: generic functions and types used without `[go] instantiate` (Dovy generics are compiled per type, but Go's are bound before the Dovy program is checked); func types taking or returning funcs; musl targets; Windows with the MSVC tools (through a Go DLL, above).
+
 
 ---
 

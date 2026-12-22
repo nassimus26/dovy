@@ -1214,6 +1214,7 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     var skipping = false
     var failed = false
     let conn = CatalogSession(dbname)
+    conn.authenticated = not access.users.isEmpty
     var made: (any ReplicationService)? = null
     // The service of this connection, made on first use.
     fun replicationService(): (any ReplicationService)? {

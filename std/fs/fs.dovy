@@ -16,6 +16,9 @@ pub enum IoErrorKind {
 // A failed file operation: its kind, the path, and the system's error
 // number (0 when the failure is not the system's).
 pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String {
         let what = match kind {
             IoErrorKind.NotFound          -> "no such file or directory"

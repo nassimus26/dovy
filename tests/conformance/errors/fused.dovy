@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a `@Fused` function refuses (chapter 27.6): a result that is not a
+// float tensor, other parameter types, operations that are not element by
+// element, and statements other than `let`s.
+import tensor.{Tensor}
+
+@Fused
+fun counts(x: Tensor<f32>): Int = x.count
+
+@Fused
+fun indexed(x: Tensor<f32>, n: Int): Tensor<f32> = x
+
+@Fused
+fun summed(x: Tensor<f32>): Tensor<f32> = x - x.sum()
+
+@Fused
+fun looped(x: Tensor<f64>): Tensor<f64> {
+    var y = x
+    return y
+}
+
+fun main() {}

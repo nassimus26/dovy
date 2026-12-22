@@ -146,9 +146,9 @@ impl Writer<'_> {
         if from == to || format!("{from}?") == to {
             return Some(expr.to_string());
         }
-        if let Some(m) = self.methods.iter().find(|m| {
-            m.params.len() == 1 && m.params[0].1 == from && m.ret == to && !m.params[0].2
-        }) {
+        if let Some(m) =
+            self.methods.iter().find(|m| m.params.len() == 1 && m.params[0].1 == from && m.ret == to && !m.params[0].2)
+        {
             return Some(format!("{}({expr})", m.name));
         }
         let inner = |t: &str, c: &str| t.strip_prefix(c).and_then(|t| t.strip_suffix('>')).map(str::to_string);
@@ -167,9 +167,8 @@ impl Writer<'_> {
             let mut arms = String::new();
             for (v, fields) in &vs {
                 if *fields || ws.iter().all(|(w, wf)| w != v || *wf) {
-                    self.problems.push(format!(
-                        "`{from}.{v}` has no variant without fields of the same name in `{to}`"
-                    ));
+                    self.problems
+                        .push(format!("`{from}.{v}` has no variant without fields of the same name in `{to}`"));
                     return Some(expr.to_string());
                 }
                 arms.push_str(&format!("            {from}.{v} -> {to}.{v}\n"));
@@ -206,9 +205,8 @@ fn path_type(files: &[Parse], start: &str, path: &[&str]) -> Result<String, Stri
     let mut ty = start.to_string();
     for (i, seg) in path.iter().enumerate() {
         let base = ty.trim_end_matches('?').to_string();
-        let fields = fields_of(files, &base).ok_or_else(|| {
-            format!("`{}` is a `{ty}`, whose fields a mapper cannot read", path[..i].join("."))
-        })?;
+        let fields = fields_of(files, &base)
+            .ok_or_else(|| format!("`{}` is a `{ty}`, whose fields a mapper cannot read", path[..i].join(".")))?;
         let f = fields.iter().find(|f| f.name == *seg).ok_or_else(|| {
             let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
             match crate::repo::closest_field_name(seg, &names) {
@@ -235,7 +233,10 @@ fn body(w: &mut Writer, mapper: &str, m: &Method, strict: bool) -> Result<String
     if let Some(t) = target_param
         && t.1 != target
     {
-        return Err(format!("`{fname}`: its `@Target` parameter `{}` is a `{}`, and it returns a `{target}`", t.0, t.1));
+        return Err(format!(
+            "`{fname}`: its `@Target` parameter `{}` is a `{}`, and it returns a `{target}`",
+            t.0, t.1
+        ));
     }
     let mut source_fields = Vec::new();
     for s in &sources {
@@ -391,12 +392,7 @@ pub(crate) fn mapper_classes(parse: &Parse, files: &[Parse], errors: &mut Vec<(T
         let mut w = Writer { files, methods: &methods, helpers: Vec::new(), problems: Vec::new() };
         let mut written = Vec::new();
         for m in methods.iter().filter(|m| !m.body) {
-            let sig = format!(
-                "    pub fun {}({}): {}",
-                m.name,
-                params_of_method(&decl, &m.name).join(", "),
-                m.ret
-            );
+            let sig = format!("    pub fun {}({}): {}", m.name, params_of_method(&decl, &m.name).join(", "), m.ret);
             match body(&mut w, &name, m, strict) {
                 Ok(b) => written.push(format!("{sig} {{\n        {b}\n    }}\n")),
                 Err(message) => {
@@ -407,7 +403,7 @@ pub(crate) fn mapper_classes(parse: &Parse, files: &[Parse], errors: &mut Vec<(T
         }
         written.extend(w.helpers);
         out.push_str(&format!(
-            "\n// Generated for `@Mapper` on `{name}` (chapter 24.11).\npub class {name}Impl() : {name} {{\n{}}}\n",
+            "\n// Generated for `@Mapper` on `{name}` (chapter 24.11), a component of `wire` (24.4).\n@Component\npub class {name}Impl() : {name} {{\n{}}}\n",
             written.join("\n")
         ));
     }

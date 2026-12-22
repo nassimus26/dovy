@@ -1,0 +1,238 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Editing text (30.9, 30.11): the caret, the selection and the input
+// method's composition, set together with the text.
+
+@View
+fun EditorForm(name: State<String>, notes: State<String>, sent: State<Int>) {
+    Column(gap = 8.dp, modifier = Modifier.padding(16.dp)) {
+        TextField(name, label = "Name", onSubmit = { sent.value += 1 })
+        TextArea(notes, label = "Notes", rows = 3, modifier = Modifier.width(240.dp))
+    }
+}
+
+value Edited(screen: Screen, name: State<String>, notes: State<String>, sent: State<Int>)
+
+fun editor(text: String = "", notes: String = ""): Edited {
+    var name: State<String>? = null
+    var body: State<String>? = null
+    var count: State<Int>? = null
+    let screen = render(width = 320, height = 240) {
+        let n = state(text)
+        let b = state(notes)
+        let c = state(0)
+        name = n
+        body = b
+        count = c
+        EditorForm(n, b, c)
+    }
+    return Edited(screen, name ?? fail("no state"), body ?? fail("no state"), count ?? fail("no state"))
+}
+
+test "a field reached by the keyboard has its text selected, and typing replaces it" {
+    let Edited(screen, name, _, _) = editor("Ada")
+    screen.find(byLabel("Name")).focus()
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(0, 3))
+    screen.dispatch(InputEvent.TextInput("Grace"))
+    assert(name.value == "Grace")
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(5, 5))
+}
+
+test "the space bar types a space in a field, as shells send it as a key" {
+    let Edited(screen, name, _, _) = editor("Ada")
+    screen.find(byLabel("Name")).focus()
+    screen.press(Key.End)
+    screen.press(Key.Space)
+    screen.dispatch(InputEvent.TextInput("L"))
+    assert(name.value == "Ada L")
+}
+
+test "the arrows move the caret, Shift selects, and Backspace and Delete remove" {
+    let Edited(screen, name, _, _) = editor("Lovelace")
+    screen.find(byLabel("Name")).focus()
+    screen.press(Key.End)
+    screen.press(Key.Left)
+    screen.press(Key.Left)
+    screen.dispatch(InputEvent.TextInput("X"))
+    assert(name.value == "LovelaXce")
+    screen.press(Key.Backspace)
+    screen.press(Key.Delete)
+    assert(name.value == "Lovelae")
+    screen.press(Key.Home)
+    screen.pressKeys(Shift + Key.Right)
+    screen.pressKeys(Shift + Key.Right)
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(0, 2))
+    screen.press(Key.Delete)
+    assert(name.value == "velae")
+}
+
+test "words: Mod or Alt with the arrows and Backspace" {
+    let Edited(screen, name, _, _) = editor("one two three")
+    screen.find(byLabel("Name")).focus()
+    screen.press(Key.End)
+    screen.pressKeys(Mod + Key.Left)
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(8, 8))
+    screen.pressKeys(Mod + Key.Backspace)
+    assert(name.value == "one three")
+    screen.pressKeys(KeyMods(alt = true) + Key.Right)
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(9, 9))
+}
+
+test "undo and redo, typing undone as one step" {
+    let Edited(screen, name, _, _) = editor("")
+    screen.find(byLabel("Name")).focus()
+    for c in ["a", "d", "a"] {
+        screen.dispatch(InputEvent.TextInput(c))
+    }
+    screen.press(Key.Backspace)
+    assert(name.value == "ad")
+    screen.pressKeys(Mod + Key.Z)
+    assert(name.value == "ada")
+    screen.pressKeys(Mod + Key.Z)
+    assert(name.value == "")
+    screen.pressKeys(ModShift + Key.Z)
+    assert(name.value == "ada")
+}
+
+test "writing the state puts the caret at the end of the new text" {
+    let Edited(screen, name, _, _) = editor("Ada")
+    screen.find(byLabel("Name")).focus()
+    name.value = "Ada Lovelace"
+    screen.idle()
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(12, 12))
+}
+
+test "the input method composes at the caret, and committing inserts it" {
+    let Edited(screen, name, _, _) = editor("ab")
+    screen.find(byLabel("Name")).focus()
+    screen.press(Key.End)
+    screen.press(Key.Left)
+    screen.dispatch(InputEvent.Compose("ni"))
+    assert(name.value == "ab")
+    // While composing, keys belong to the input method.
+    screen.press(Key.Backspace)
+    assert(name.value == "ab")
+    screen.dispatch(InputEvent.Compose(""))
+    screen.dispatch(InputEvent.TextInput("你"))
+    assert(name.value == "a你b")
+}
+
+test "Enter submits a one-line field and starts a line in a text area" {
+    let Edited(screen, _, notes, sent) = editor("Ada")
+    screen.find(byLabel("Name")).focus()
+    screen.press(Key.Enter)
+    assert(sent.value == 1)
+    screen.find(byLabel("Notes")).focus()
+    screen.dispatch(InputEvent.TextInput("first"))
+    screen.press(Key.Enter)
+    screen.dispatch(InputEvent.TextInput("second"))
+    assert(notes.value == "first\nsecond")
+    screen.press(Key.Up)
+    assert(screen.find(byLabel("Notes")).first()?.selection == TextRange(5, 5))
+    screen.press(Key.Down)
+    screen.press(Key.Home)
+    assert(screen.find(byLabel("Notes")).first()?.selection == TextRange(6, 6))
+}
+
+test "a click places the caret and a drag selects" {
+    let Edited(screen, _, _, _) = editor("Hello world")
+    let b = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    let x = b.x + 12 + textWidth("Hello", 14)
+    screen.dispatch(InputEvent.PointerDown(x, b.y + 20))
+    screen.dispatch(InputEvent.PointerUp(x, b.y + 20))
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(5, 5))
+    screen.dispatch(InputEvent.PointerDown(b.x + 13, b.y + 20))
+    screen.dispatch(InputEvent.PointerMove(x, b.y + 20))
+    screen.dispatch(InputEvent.PointerUp(x, b.y + 20))
+    assert(screen.find(byLabel("Name")).first()?.selection == TextRange(0, 5))
+}
+
+test "a secure field copies nothing and shows dots" {
+    let screen = render {
+        let pin = state("1234")
+        SecureField(pin, label = "Pin")
+    }
+    screen.window.clipboard.write("before")
+    screen.find(byLabel("Pin")).focus()
+    screen.pressKeys(Mod + Key.C)
+    assert(screen.window.clipboard.read() == "before")
+    assert(screen.find(byLabel("Pin")).first()?.text == null)
+}
+
+test "a field with a selection and a text area of several lines, as drawn" {
+    let Edited(screen, _, _, _) = editor("Selected text", "A text area wraps its long lines at its width.\nAnd keeps new lines.")
+    screen.find(byLabel("Name")).focus()
+    screen.find(byLabel("Name")).first()?.selectText(0, 8)
+    expect(screen).toMatchGolden("editing.png")
+}
+
+test "in Hebrew the caret runs right to left, and in a mixed line each run in its own direction" {
+    withScripts()
+    let w = textWidth("שלום", 14)
+    let he = caretStops("שלום", 14)
+    assert(he.count == 5)
+    assert((he[0] - w).abs() < 0.01 and he[4].abs() < 0.01)
+    for i in 0..<4 {
+        assert(he[i + 1] < he[i])
+    }
+    // "abc " left to right, then the Hebrew word from its right end.
+    let mixed = caretStops("abc שלום", 14)
+    let latin = textWidth("abc ", 14)
+    assert((mixed[4] - textWidth("abc שלום", 14)).abs() < 0.01)
+    assert((mixed[8] - latin).abs() < 0.01)
+    assert(mixed[1] < mixed[2] and mixed[5] < mixed[4])
+}
+
+test "a vowel mark takes no caret stop of its own, and a ligature shares its width between its letters" {
+    withScripts()
+    let marked = caretStops("بَب", 14)
+    assert((marked[1] - marked[2]).abs() < 0.01)
+    let lig = caretStops("لا", 14)
+    let w = textWidth("لا", 14)
+    assert((lig[1] - w / 2).abs() < 0.01)
+}
+
+test "a selection across both directions covers the characters chosen, in two spans" {
+    withScripts()
+    // "c" and the first two Hebrew letters: the c at the left, the
+    // letters at the line's right end, the rest of the Hebrew between.
+    let spans = selectionSpans("abc שלום", 2, 6, 14)
+    assert(spans.count == 2)
+    let edges = charEdges("abc שלום", 14)
+    assert((spans[0].0 - edges[2].0).abs() < 0.01)
+    assert((spans[1].1 - textWidth("abc שלום", 14)).abs() < 0.01)
+    assert(selectionSpans("שלום", 0, 4, 14).count == 1)
+}
+
+test "the arrows move the caret across Hebrew as it is drawn, and a click finds the letter under it" {
+    withScripts()
+    let Edited(screen, name, _, _) = editor("שלום")
+    let field = screen.find(byLabel("Name"))
+    field.focus()
+    screen.press(Key.End)
+    // The end of a Hebrew word is at its left: Left stays, Right goes
+    // back one letter.
+    screen.press(Key.Left)
+    assert(field.first()?.selection == TextRange(4, 4))
+    screen.press(Key.Right)
+    assert(field.first()?.selection == TextRange(3, 3))
+    screen.press(Key.Right)
+    screen.press(Key.Right)
+    screen.press(Key.Right)
+    assert(field.first()?.selection == TextRange(0, 0))
+    screen.press(Key.Left)
+    assert(field.first()?.selection == TextRange(1, 1))
+    // Shift with the arrow selects on screen too.
+    screen.pressKeys(KeyMods(shift = true) + Key.Left)
+    assert(field.first()?.selection == TextRange(1, 2))
+    screen.dispatch(InputEvent.TextInput("א"))
+    assert(name.value == "שאום")
+    // A click at the right end of the box puts the caret before the
+    // first letter.
+    let b = field.first()?.bounds ?? fail("no field")
+    let x = b.x + 12 + textWidth("שאום", 14) - 1
+    screen.dispatch(InputEvent.PointerDown(x, b.y + 20))
+    screen.dispatch(InputEvent.PointerUp(x, b.y + 20))
+    assert(field.first()?.selection == TextRange(0, 0))
+}

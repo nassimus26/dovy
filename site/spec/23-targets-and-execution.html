@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>23. Targets and execution model · Dovy specification</title>
+<meta name="description" content="Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements. The designs below are Locked as well.">
+<link rel="canonical" href="https://dovy.cc/spec/23-targets-and-execution.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/23-targets-and-execution.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 23. Targets and execution model">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="23. Targets and execution model · Dovy specification">
+<meta property="og:description" content="Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements. The designs below are Locked as well.">
+<meta property="og:url" content="https://dovy.cc/spec/23-targets-and-execution.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "23. Targets and execution model",
+  "description": "Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements. The designs below are Locked as well.",
+  "url": "https://dovy.cc/spec/23-targets-and-execution.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "23. Targets and execution model", "item": "https://dovy.cc/spec/23-targets-and-execution.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html" aria-current="page">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>23. Targets and execution model</h1>
+<p class="hero-lead">Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are <strong>Locked</strong> requirements. The designs below are <strong>Locked</strong> as well.</p>
+</header>
+<h2 id="231-execution-model-no-virtual-machine">23.1 Execution model: no virtual machine</h2>
+<p>Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(Locked)*</p>
+<div class="table"><table>
+<tr><th></th><th>Virtual-machine languages</th><th>Dovy</th></tr>
+<tr><td>What ships</td><td>Bytecode plus a virtual machine</td><td>One executable of machine code</td></tr>
+<tr><td>Start</td><td>Load, verify, interpret, then JIT</td><td>Run at once</td></tr>
+<tr><td>Peak speed reached</td><td>After warm-up</td><td>From the first instruction</td></tr>
+<tr><td>Memory overhead</td><td>Virtual machine, metadata, JIT code cache, heap headroom</td><td>A runtime library of a few hundred kilobytes</td></tr>
+<tr><td>Garbage collection</td><td>Tracing collector with pauses</td><td>Reference counting, no collector pauses</td></tr>
+<tr><td>Needs installed on the machine</td><td>A virtual machine of the right version</td><td>Nothing</td></tr>
+</table></div>
+<ul>
+<li><strong>There is no bytecode and no interpreter in a shipped program</strong>, except the optional foreign runtimes listed below. The compiler's internal representations (HIR, MIR) never leave the build.</li>
+<li><strong>There is a runtime library, not a virtual machine.</strong> It is linked into the executable and provides the allocator, reference counting, the cycle collector, the fiber scheduler and I/O. It does not load, verify or compile code. Go and Swift work the same way.</li>
+<li><strong>There is no just-in-time compiler in a shipped program.</strong> Optimization happens at build time.</li>
+</ul>
+<h3 id="what-a-virtual-machine-would-give-and-how-dovy-answers">What a virtual machine would give, and how Dovy answers</h3>
+<div class="table"><table>
+<tr><th>Virtual-machine capability</th><th>Dovy's answer</th></tr>
+<tr><td>The JIT optimizes using what the program actually does</td><td>Profile-guided optimization: <code>dovy build --release --pgo profile.data</code> feeds a recorded run back into the compiler, including recordings taken in production by the always-on flight recorder (<a href="20-debugging.html#209-profiling">20.9</a>). Whole-program optimization replaces speculative inlining</td></tr>
+<tr><td>One artefact runs on every platform</td><td>Cross-compilation to every target from any machine (23.4), and WebAssembly as the portable format (23.5)</td></tr>
+<tr><td>Loading classes at run time, plugins</td><td>Lazily loaded dynamic libraries, versioned plugin interfaces, or WebAssembly components run in a sandbox (23.9)</td></tr>
+<tr><td>Running one program over many machines (Erlang distribution, Java RMI)</td><td>Every node runs a native binary of the same program; nodes send each other data and identifiers of compiled entry points, never code (<a href="29-distributed-execution.html">chapter 29</a>)</td></tr>
+<tr><td>Runtime reflection</td><td>Compile-time reflection, and opt-in <code>@Derive(Reflect)</code> tables generated at build time (<a href="13-annotations-and-comptime.html#135-reflection">13.5</a>)</td></tr>
+<tr><td>Hot code replacement</td><td>In dev builds, through <code>dovy run --watch</code></td></tr>
+<tr><td>Heap dumps, thread dumps, live management, always-on profiling</td><td>The diagnostics endpoint, fiber dumps, the flight recorder and the profilers of <a href="20-debugging.html#209-profiling">chapter 20</a>, attachable to a live process</td></tr>
+</table></div>
+<p>What is given up: a long-running program cannot re-optimize itself when its workload changes, and code cannot be compiled to machine code and run inside a deployed program (Dovy source loaded at run time is interpreted instead, <a href="31-scripting.html">chapter 31</a>). For services, command-line tools and numeric code, the trade is strongly in favour of ahead-of-time compilation, and it is the source of the startup and memory figures the migration demo depends on.</p>
+<h3 id="where-compilation-at-run-time-does-appear">Where compilation at run time does appear</h3>
+<p>Six places, none of them in a normal shipped program:</p>
+<ol>
+<li><strong>Developer tools.</strong> <code>dovy repl</code> and hot reload use Cranelift as a JIT. They are part of the <code>dovy</code> tool, not of your binary.</li>
+<li><strong>The compiler itself</strong> interprets compile-time code (<a href="13-annotations-and-comptime.html">chapter 13</a>).</li>
+<li><strong>The optional Java and Python bridges.</strong> A project that imports a Java library starts a JVM inside its process (<a href="15-interop.html#155-java">chapter 15</a>), and one that imports a Python package embeds CPython (<a href="15-interop.html">chapter 15</a>). The migration report lists every use, and a project without <code>import java</code> or <code>import py</code> contains neither.</li>
+<li><strong>Hosted WebAssembly.</strong> A program that uses the <code>wasm</code> module to run components (<a href="#hosting-webassembly-from-dovy">23.5</a>) loads and runs code supplied at run time, sandboxed.</li>
+<li><strong>Scripts.</strong> A program that imports <code>script</code> loads Dovy source at run time and runs it in an interpreter, sandboxed (<a href="31-scripting.html">chapter 31</a>). It generates no machine code.</li>
+<li><strong>GPU kernels.</strong> Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time (<a href="27-performance.html#276-tensors">27.6</a>). CPU code never is.</li>
+</ol>
+<h2 id="232-native-targets">23.2 Native targets</h2>
+<p>Native builds for every major operating system, and the WebAssembly build, are required. *(Locked)* No release ships unless all of tier 1 builds and passes the full test suite.</p>
+<div class="table"><table>
+<tr><th>Tier</th><th>Meaning</th><th>Targets</th></tr>
+<tr><td>1</td><td>Required. Built and tested on every change</td><td><code>macos-arm64</code>, <code>macos-x64</code>, <code>linux-x64</code>, <code>linux-arm64</code>, <code>windows-x64</code>, <code>windows-arm64</code>, <code>wasm32-wasi</code>, <code>wasm32-web</code></td></tr>
+<tr><td>2</td><td>Built on every change, tested before each release</td><td><code>linux-x64-musl</code>, <code>linux-arm64-musl</code>, <code>windows-x64-gnu</code> (MinGW: Windows programs built from any host without Microsoft's SDK)</td></tr>
+<tr><td>3</td><td>Builds; maintained by the community</td><td><code>linux-riscv64</code>, <code>freebsd-x64</code>, <code>ios-arm64</code>, <code>android-arm64</code></td></tr>
+</table></div>
+<ul>
+<li><strong>Linux</strong> binaries are fully static with musl, or link glibc dynamically for compatibility with native libraries. A static binary runs in an empty container image.</li>
+<li><strong>macOS and Windows</strong> binaries link only the system libraries.</li>
+<li><strong>iOS and Android</strong> are library targets: Dovy code is built as a native library with a generated Swift or Kotlin interface, so application logic can be shared with a mobile app.</li>
+<li><strong>Embedded</strong> targets build programs for microcontrollers with no operating system (<a href="#238-embedded-and-freestanding-programs">23.8</a>): <code>thumbv6m-none</code> (Cortex-M0/M0+), <code>thumbv7em-none</code> (Cortex-M4/M7, with or without an FPU), <code>thumbv8m-none</code> (Cortex-M33), <code>riscv32imc-none</code> and <code>riscv32imac-none</code> (ESP32-C3/C6, GD32V and other RISC-V parts). They enter tier 3 in Phase 7, and <code>thumbv7em-none</code> and <code>riscv32imac-none</code> move to tier 2 once their test boards run in continuous integration. Embedded Linux boards use the ordinary <code>linux-arm64-musl</code>, <code>linux-armv7-musl</code> and <code>linux-riscv64</code> targets.</li>
+<li><strong>Object formats</strong>: Mach-O, ELF and PE/COFF, with DWARF or PDB debug information; ELF, raw binary and Intel HEX images for embedded targets.</li>
+</ul>
+<h2 id="233-kinds-of-output">23.3 Kinds of output</h2>
+<div class="table"><table>
+<tr><th>Output</th><th>Command</th><th>Use</th></tr>
+<tr><td>Executable</td><td><code>dovy build</code></td><td>Applications, services, tools</td></tr>
+<tr><td>Static or dynamic library with a C header</td><td><code>[lib] type = "c"</code></td><td>Calling Dovy from C, C++, Rust, Swift, Go</td></tr>
+<tr><td>Dovy dynamic library</td><td><code>[lib] type = "dynamic"</code></td><td>Sharing code between Dovy programs built together; loading parts of a program on demand (23.9)</td></tr>
+<tr><td>Plugin</td><td><code>[lib] type = "plugin"</code></td><td>Extensions loaded at run time, built separately, possibly by others (23.9)</td></tr>
+<tr><td>Python extension module</td><td><code>[lib] type = "python"</code></td><td>Speeding up part of a Python program</td></tr>
+<tr><td>Java library: a jar, a Kotlin interface, and an Android AAR when <code>[lib.java] targets</code> lists Android</td><td><code>[lib] type = "java"</code></td><td>Calling Dovy from Java, Kotlin and Android apps (15.5)</td></tr>
+<tr><td>WebAssembly module or component</td><td><code>--target wasm32-wasi</code>, <code>--target wasm32-web</code></td><td>Browsers, edge platforms, plugins</td></tr>
+<tr><td>Container image</td><td><code>dovy build --image</code></td><td>A minimal image holding the static binary</td></tr>
+</table></div>
+<h2 id="234-cross-compilation">23.4 Cross-compilation</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release --target linux-arm64
+dovy build --release --target windows-x64
+dovy build --release --target wasm32-web
+dovy build --release --target all            # every target listed in dovy.toml</code></pre></div>
+<ul>
+<li>Any host builds for any target. The <code>dovy</code> tool bundles a linker and the prebuilt runtime for each target, so no separate toolchain or SDK has to be installed for the common cases.</li>
+<li>A target that links C or C++ libraries needs them built for it. <code>dovy</code> builds vcpkg, Conan and source dependencies for each target, and reports before compiling any foreign dependency that cannot exist on a target (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>).</li>
+<li>Target-specific code uses <code>@When(os = ..., arch = ...)</code> (<a href="12-modules-and-packages.html#127-features-and-conditional-compilation">chapter 12</a>).</li>
+<li><code>--cpu</code> selects the instruction-set baseline. <code>--cpu native</code> uses everything the build machine has. Functions marked <code>@MultiVersion</code> are compiled for several instruction sets and chosen at startup, so one binary uses AVX-512 or SVE where present.</li>
+</ul>
+<ul>
+<li>Compile-time code reads the baseline with <code>Target.cpuHas(name)</code>: whether optimized code may use the feature <code>name</code> (<code>"fma"</code>, <code>"avx2"</code>, <code>"avx512f"</code>, <code>"neon"</code>, <code>"sve"</code>, and the others clang names with a macro), from <code>--cpu</code> or the target's baseline without it. Dev builds, whose code is not optimized, have none. A kernel picks its vector width and its use of fused multiply-adds with it, in a <code>const</code>, and the path not taken is not compiled: the matrix products of <code>tensor</code> use 16-lane vectors with AVX-512 and fused multiply-adds with FMA.</li>
+</ul>
+<p>Builds are reproducible: the same sources (including embedded files and declared environment inputs), lock file, compiler version, target, CPU baseline and build options produce the same bytes.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (cross-compilation).</strong> <code>--target</code> builds programs, C libraries written in Dovy and the C libraries a project depends on (12.11) for the native targets.</p>
+<ul>
+<li>The tool carries the runtime of every target it was built with. A release carries every native target.</li>
+<li>A cross build links with LLVM's <code>lld</code> through <code>clang</code>. <code>import c</code> reads the target's headers.</li>
+<li>Toolchains live in <code>~/.dovy/toolchains/</code>. The system's cross packages are used where a target has none, and musl programs are linked statically.</li>
+<li><code>dovy targets</code> lists each target and what it still needs. Output goes to <code>target/&lt;target&gt;/</code>.</li>
+<li><code>dovy test --target</code> runs tests through qemu or wine (<a href="19-testing.html#1912-running-tests">19.12</a>).</li>
+<li><code>--cpu</code> sets the baseline of release code: <code>native</code>, a level such as <code>x86-64-v3</code>, or a processor's name.</li>
+<li>Tested from Linux: <code>linux-arm64</code> under qemu, static <code>linux-x64-musl</code> and <code>windows-x64-gnu</code>, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan.</li>
+<li>Android (<code>android-arm64</code>, <code>android-x64</code>): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through <code>DOVY_ANDROID_NDK</code>, <code>ANDROID_NDK_HOME</code>, <code>ANDROID_NDK_ROOT</code> or the SDK's <code>ndk</code> folder, and <code>os == "android"</code> selects code in <code>@When</code>. The Dovy-UI shell for Android (<code>ui/shell-android</code>) and the Gradle plugin of 18.5 build on them. Releases of <code>dovy</code> carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.</li>
+</ul>
+<p>Not yet: fetching pinned LLVM tools and sysroots, <code>windows-x64</code> (MSVC) from other hosts, <code>macos-*</code> from other hosts (Apple's licence), <code>@MultiVersion</code>, <code>--target all</code> and <code>@When</code>.</p>
+</details>
+<h2 id="235-webassembly">23.5 WebAssembly</h2>
+<p>WebAssembly is a first-class target, not a port. *(Locked)* No language feature may depend on something WebAssembly cannot express; this is checked from Phase 1, before the target itself is built.</p>
+<h3 id="two-targets">Two targets</h3>
+<div class="table"><table>
+<tr><th>Target</th><th>Runs in</th><th>System access</th></tr>
+<tr><td><code>wasm32-wasi</code></td><td>Server-side runtimes, edge platforms, plugin hosts</td><td>Files, sockets, clocks and HTTP through WASI</td></tr>
+<tr><td><code>wasm32-web</code></td><td>Browsers</td><td>The DOM, <code>fetch</code>, WebSocket, storage and workers through JavaScript</td></tr>
+</table></div>
+<h3 id="how-dovy-maps-to-webassembly">How Dovy maps to WebAssembly</h3>
+<div class="table"><table>
+<tr><th>Aspect</th><th>Design</th></tr>
+<tr><td>Code generation</td><td>LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization</td></tr>
+<tr><td>Memory</td><td>Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used</td></tr>
+<tr><td>Integers</td><td><code>Int</code> remains 64-bit. Pointers and <code>c.Size</code> are 32-bit</td></tr>
+<tr><td>Fibers</td><td>Where the engine provides stack switching, the runtime uses it. Elsewhere the compiler transforms the functions that can park into state machines; it finds them by whole-program analysis, so the other functions pay nothing (<a href="decisions.html#q22">Q22</a>)</td></tr>
+<tr><td>Parallelism</td><td>One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers</td></tr>
+<tr><td>Blocking calls</td><td><code>fetch</code>, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no <code>await</code> on promises</td></tr>
+<tr><td>Failures</td><td>Unwind with the exception-handling extension where available, otherwise by explicit return paths</td></tr>
+<tr><td>Size</td><td>The runtime is linked selectively: a program that starts no fibers carries no scheduler. Unused code and unused standard-library modules are removed</td></tr>
+<tr><td>Debugging</td><td>DWARF inside the module, plus source maps, so browser developer tools and server-side runtimes show Dovy source</td></tr>
+</table></div>
+<h3 id="in-the-browser">In the browser</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import web.{document, fetch}
+
+@Export
+pub fun showUser(id: Int): Result&lt;Unit&gt; {
+    let user = fetch("/api/users/$id")?.json&lt;User&gt;()?
+    document.query("#name")?.text = user.name
+    Ok(Unit)
+}</code></pre></div>
+<ul>
+<li><code>dovy build --target wasm32-web</code> produces the <code>.wasm</code> file, a JavaScript loader and TypeScript declarations for every <code>@Export</code>.</li>
+<li>The <code>web</code> package provides typed bindings to browser APIs, generated from their interface definitions.</li>
+<li><code>import js "./chart.js" as chart</code> imports a JavaScript module; its values are <code>dyn</code> unless TypeScript declarations are present.</li>
+<li>Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.</li>
+</ul>
+<p>This lets a team write validation, models and business rules once and run them on the server natively and in the browser.</p>
+<h3 id="on-the-server-and-at-the-edge">On the server and at the edge</h3>
+<ul>
+<li><code>wasm32-wasi</code> output is a WebAssembly component. Its <code>pub</code> API is described in the standard interface language, so it can be called from any language that runs components.</li>
+<li><code>import wit "wasi:http/proxy"</code> imports an interface, which is how a Dovy component plugs into an edge platform's request handler.</li>
+<li>The standard library's <code>http</code>, <code>fs</code>, <code>net</code>, <code>time</code> and <code>log</code> modules work unchanged on WASI where the host grants the capability.</li>
+</ul>
+<h3 id="hosting-webassembly-from-dovy">Hosting WebAssembly from Dovy</h3>
+<p>The <code>wasm</code> module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts (<a href="31-scripting.html">chapter 31</a>), which run under the same kind of grants.</p>
+<h3 id="what-is-not-available-on-webassembly">What is not available on WebAssembly</h3>
+<div class="table"><table>
+<tr><th>Feature</th><th>Status</th></tr>
+<tr><td><code>Thread</code>, core affinity, priorities</td><td>Not available</td></tr>
+<tr><td>C libraries</td><td>Only those compiled to WebAssembly and linked statically</td></tr>
+<tr><td>Python and Java bridges</td><td>Not available</td></tr>
+<tr><td>Raw sockets in the browser</td><td>Not available; use <code>fetch</code> and WebSocket</td></tr>
+<tr><td>File system in the browser</td><td>Only through the browser's storage APIs</td></tr>
+<tr><td><code>unsafe</code> pointer arithmetic</td><td>Works, inside the module's own memory</td></tr>
+</table></div>
+<p>Code that uses these is marked with <code>@When</code>, and the compiler reports a use that the selected target cannot support.</p>
+<h2 id="236-build-modes-per-target">23.6 Build modes per target</h2>
+<div class="table"><table>
+<tr><th>Target</th><th>Dev build</th><th>Release build</th></tr>
+<tr><td>Native, tiers 1 and 2</td><td>Cranelift</td><td>LLVM</td></tr>
+<tr><td>Native, tier 3</td><td>LLVM without optimization</td><td>LLVM</td></tr>
+<tr><td>WebAssembly</td><td>LLVM without optimization</td><td>LLVM, then a size and speed pass over the module</td></tr>
+<tr><td>Embedded and <code>freestanding</code></td><td>LLVM without optimization</td><td>LLVM</td></tr>
+<tr><td>Tensor graphs and <code>@Kernel</code> code, every target</td><td>MLIR, fewer passes</td><td>MLIR, then LLVM for CPU code; PTX, AMDGPU code, SPIR-V, MSL or WGSL for GPUs</td></tr>
+</table></div>
+<p>One binary mixes their output: the program from Cranelift or LLVM, and its fused loops and kernels from MLIR. A dev build can also compile its dependencies and its hot functions with LLVM (<a href="21-implementation.html#mixed-builds">21.8</a>). Why each backend is used where it is, and the interface they share, are in <a href="21-implementation.html#218-three-backends-one-behaviour">21.8</a>.</p>
+<p>Release options: whole-program optimization (on by default), <code>--pgo</code> and <code>--pgo auto</code> (<a href="27-performance.html#273-the-release-backend">27.3</a>), <code>--layout-opt</code>, <code>--opt size</code> for the smallest output, <code>--strip</code> to remove symbols, and <code>debug = true</code> to keep debug information in a separate file.</p>
+<h2 id="237-startup-and-footprint-targets">23.7 Startup and footprint targets</h2>
+<p>Targets, not measurements:</p>
+<div class="table"><table>
+<tr><th>Program</th><th>Size</th><th>Start</th><th>Memory at rest</th></tr>
+<tr><td>Hello world, native</td><td>Under 500 KB</td><td>Under 1 ms</td><td>Under 1 MB</td></tr>
+<tr><td>HTTP service, native</td><td>A few MB</td><td>Under 10 ms</td><td>Under 20 MB</td></tr>
+<tr><td>Hello world, WebAssembly</td><td>Under 100 KB</td><td></td></tr>
+</table></div>
+<h3 id="a-program-ships-only-what-it-uses">A program ships only what it uses</h3>
+<p>A binary contains the code its program can reach, and nothing else. This holds for the runtime as much as for the program and its packages:</p>
+<ul>
+<li><strong>The runtime is a set of components, linked only when used.</strong> The scheduler and its worker threads, the I/O event loop, timers, the cycle collector, the lock machinery of <code>shared class</code>, the failure and unwinding support, the C stack for foreign calls, and the debugger hooks are separate parts. The compiler records which ones the program reaches, and the linker takes only those: a program that never starts a fiber has no scheduler and starts no thread; one that holds no class that can form a cycle has no cycle collector; one that never touches the network has no event loop.</li>
+<li><strong>Data tables are code too.</strong> The Unicode tables, the time-zone database and the certificate store are linked per table, only when a function that reads them is reachable; <code>--tz host</code> and <code>--certs host</code> read them from the system instead.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Generic code is specialized only for the types used</strong>, and whole-program optimization removes every function nothing calls, across packages, before code generation (<a href="27-performance.html#273-the-release-backend">27.3</a>).</li>
+<li><strong>Reflection costs nothing unless a type asks for it.</strong> Compile-time reflection is expanded by the compiler (<a href="13-annotations-and-comptime.html#135-reflection">13.5</a>), so it keeps no type tables. Runtime reflection keeps a <code>TypeInfo</code> only for the types marked <code>@Derive(Reflect)</code>, and only the annotations declared <code>@Runtime</code>; a program with no such type carries no reflection table at all, and <code>--size-report</code> lists the tables of one that has them.</li>
+<li><code>dovy build --size-report</code> lists what the binary contains, by package, by runtime component and by function, with what made each one reachable, so a team can see why a byte is there and remove it. A release gate can fail a build that grows past a budget: <code>size-budget = "600 KB"</code> in <code>[profile.release]</code>.</li>
+</ul>
+<p>The footprint targets above are checked by the benchmark suite on every merge from Phase 3 on.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (size).</strong> <code>--size-report</code> and <code>size-budget</code> are in.</p>
+<ul>
+<li>The report reads the linked binary, so it counts what ships. It names each part: the program, each package, the standard library, each runtime component, the C library and start-up code.</li>
+<li>For each runtime component it says which Dovy function first calls into it.</li>
+<li>A release build over <code>size-budget</code> fails and names the report.</li>
+<li>The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.</li>
+<li>Hello world is 166 KB on disk on Linux x86-64, with 5.3 KB of code, under the 500 KB target.</li>
+</ul>
+</details>
+<h2 id="238-embedded-and-freestanding-programs">23.8 Embedded and freestanding programs</h2>
+<p>Dovy builds firmware for microcontrollers as well as programs for operating systems. The core language (values, enums, traits, generics, <code>match</code>, <code>Result</code>, compile-time evaluation) depends on nothing in the runtime, so it runs where there is no operating system; the parts that need one are replaced by small embedded versions, or left out.</p>
+<p><strong>Profiles.</strong> <code>[profile] runtime</code> chooses what a program runs on:</p>
+<div class="table"><table>
+<tr><th>Profile</th><th>For</th><th>What it has</th></tr>
+<tr><td><code>hosted</code> (default)</td><td>Programs on an operating system</td><td>Everything in this specification</td></tr>
+<tr><td><code>embedded</code></td><td>Microcontrollers, with a heap</td><td>Fibers on a single-core cooperative executor, interrupts as wakers, timers from a hardware timer, reference counting without atomics on single-core parts, the cycle collector if the program needs it, failures that end in a handler the program gives</td></tr>
+<tr><td><code>freestanding</code></td><td>Bootloaders, kernels, the smallest parts</td><td>No fibers, no heap unless the program gives an allocator, no cycle collector; failures call <code>@PanicHandler</code></td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<p>A package states what it needs, <code>runtime = ["hosted"]</code> or <code>["embedded", "hosted"]</code>, and the compiler refuses to link it into a program whose profile it does not support, naming the function that needs the missing part. Most of the standard library (collections, text, numbers, <code>Result</code>, formatting, date arithmetic, the data formats) works in every profile.</p>
+<p><strong>Memory.</strong> An embedded program chooses its allocator: a fixed arena (<code>@Heap(size = 32.KiB)</code>), a pool of fixed-size blocks, or one the program writes. <code>@NoAlloc</code> on a function is checked at compile time: the function and everything it calls allocate nothing, which interrupt handlers and hard real-time loops need. Values are stored inline as everywhere else, so most embedded code allocates only at startup.</p>
+<p><strong>Hardware.</strong></p>
+<ul>
+<li><code>@Interrupt(TIMER0)</code> marks a handler, placed in the vector table by the compiler. A handler is <code>@NoAlloc</code> and does not park; it wakes fibers through an <code>InterruptSignal</code>.</li>
+<li><code>Volatile&lt;T&gt;</code> reads and writes memory-mapped registers; <code>@Layout(C)</code> values with <code>@At(0x4000_0000)</code> place a register block at its address. Bit fields of registers are typed values, not masks.</li>
+<li><code>dovy bind svd chip.svd</code> generates a typed register package from the vendor's SVD file, as <code>import c</code> does for C headers (<a href="15-interop.html">15.2</a>); vendor C HALs and RTOS libraries are called through the C interop of chapter 15 unchanged.</li>
+<li><code>critical { }</code> runs a block with interrupts masked, the embedded form of a lock, and the lock proofs of <a href="11-concurrency.html">11.6</a> count it.</li>
+</ul>
+<p><strong>Build, flash, debug.</strong> <code>dovy build --target thumbv7em-none --chip stm32f411</code> links with the chip's memory map, <code>dovy run</code> flashes the board through a probe (CMSIS-DAP, ST-Link, J-Link, ESP USB-JTAG) and streams its log, and <code>dovy test --target ...</code> runs tests on the board or in an emulator (QEMU, Renode). The debugger of <a href="18-tooling.html">chapter 18</a> steps through firmware over the same probe, with fibers shown as threads.</p>
+<p><strong>Size.</strong> Everything in <a href="#a-program-ships-only-what-it-uses">23.7</a> applies, with <code>--opt size</code> the default for embedded release builds. Target: a blinking-LED program under 4 KB of flash and 1 KB of RAM on Cortex-M0+; an embedded program with the executor, a timer and a serial log under 16 KB.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<ul>
+<li>Status: not yet implemented. The runtime components of 23.7 are built with the release builds of Phase 3 step 1; the <code>embedded</code> and <code>freestanding</code> profiles, the embedded targets, flashing and on-board tests are a Phase 7 item of the <a href="roadmap.html">roadmap</a>. Until then, the design constraint holds: nothing in the core language may depend on the runtime.</li>
+</ul>
+</details>
+<h2 id="239-libraries-dynamic-linking-and-plugins">23.9 Libraries, dynamic linking and plugins</h2>
+<p>A program is one static executable by default (F4). This costs less memory than it may seem: the operating system maps an executable into memory and loads each page only when it is first used, so code a run never reaches never occupies memory. Whole-program optimization also removes code nothing calls. Dynamic libraries are for the cases where that is not enough: sharing one copy of a library between many processes, shipping parts of an application separately, loading rarely used features on demand, and extensions written by others.</p>
+<h3 id="three-kinds-of-library">Three kinds of library</h3>
+<div class="table"><table>
+<tr><th>Kind</th><th>Interface</th><th>Compatible with</th><th>Use</th></tr>
+<tr><td>Dovy dynamic library, <code>type = "dynamic"</code></td><td>The full Dovy API of the package: generics, traits, classes, everything <code>pub</code></td><td>Programs built by the same compiler version from the same lock file</td><td>Splitting one application, sharing a library between programs deployed together, faster dev builds</td></tr>
+<tr><td>Plugin, <code>type = "plugin"</code></td><td>One or more plugin interfaces (below), restricted to boundary types</td><td>Any host that declares the same interface version, whatever compiler built either side</td><td>Extensions, third-party add-ons, features shipped and updated separately</td></tr>
+<tr><td>C library, <code>type = "c"</code></td><td>Functions marked <code>@Export</code>, with C types</td><td>Any language through the C ABI (<a href="25-semantics.html#258-layout-at-the-c-boundary">chapter 25</a>)</td><td>Calling Dovy from other languages</td></tr>
+</table></div>
+<p>A Dovy dynamic library has no stable ABI across compiler versions (F7): the loader checks a fingerprint of the compiler version and the lock file and refuses a mismatch with a clear error, rather than crashing. Generic functions used across the boundary are specialized in the library for the types the library itself uses, and in the caller for the rest.</p>
+<h3 id="loading-on-demand">Loading on demand</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+pdf = { git = "github.com/acme/pdf", version = "1.0", link = "dynamic", load = "lazy" }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import pdf
+
+fun exportReport(r: Report): Result&lt;Bytes&gt; = pdf.render(r)     // the library is loaded here, on the first call</code></pre></div>
+<ul>
+<li>With <code>load = "lazy"</code>, the compiler routes calls into the library through stubs that load it on first use. The source code does not change; switching between static, dynamic and lazy linking is a line in <code>dovy.toml</code>.</li>
+<li>Loading happens once, safely from any fiber. If the library is missing or its fingerprint does not match, that is not an error of the function called, whose type does not change: the call is a <strong>bug failure</strong> (<code>fail</code>) with a <code>LoadError</code> that names the file and the reason, like a missing symbol, and it unwinds as any failure does (<a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>). A program that expects a library to be absent asks first: <code>pdf.preload()</code> returns <code>Result&lt;Unit, LoadError&gt;</code>, and <code>pdf.isLoaded()</code> says whether it is in. A lazily loaded dependency whose absence is a normal case is better made a plugin.</li>
+<li>A lazily loaded library is never unloaded: its code may still be referenced by closures and method tables.</li>
+<li><code>dovy build</code> places dynamic libraries next to the executable in <code>lib/</code>, and the executable finds them there by default, on every operating system.</li>
+</ul>
+<h3 id="plugins">Plugins</h3>
+<p>A plugin interface is a trait marked <code>@PluginInterface</code> with a version. The compiler generates a stable boundary for it, independent of the compiler version on either side.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// In the host application's package `exporters`
+@PluginInterface(version = 1)
+pub trait Exporter {
+    get name: String
+    get extensions: List&lt;String&gt;
+    fun export(document: Document): Result&lt;Bytes, ExportError&gt;
+}
+
+// The host calls it through `Plugged&lt;Exporter&gt;`, whose members return `Result&lt;_, PluginFailure&gt;`
+
+// In a separate project with [lib] type = "plugin"
+@Plugin
+pub class MarkdownExporter : Exporter {
+    get name = "Markdown"
+    get extensions = ["md"]
+    fun export(document: Document): Result&lt;Bytes, ExportError&gt; = ...
+}
+
+// In the host
+let plugins = Plugin.loadAll&lt;Exporter&gt;("plugins/")?           // every plugin in the directory implementing Exporter v1
+let md = Plugin.load&lt;Exporter&gt;("plugins/markdown.so")?        // a Plugged&lt;Exporter&gt;
+let label = md.name?                                          // Result&lt;String, PluginFailure&gt;
+let bytes = (md.export(doc)?)?                               // Result&lt;Result&lt;Bytes, ExportError&gt;, PluginFailure&gt;</code></pre></div>
+<ul>
+<li><strong>Boundary types.</strong> The parameters and results of a plugin interface may use only types with a defined boundary layout: primitives, <code>String</code>, <code>Bytes</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, <code>T?</code>, <code>Result</code>, tuples, values and fieldless or data-carrying enums made of these, <code>Duration</code> and <code>Instant</code>, and other plugin interfaces. The compiler rejects anything else, such as a plain class or a generic trait, at the declaration. The layout of these types at the boundary is fixed by the interface version, not by the compiler.</li>
+<li><strong>Versioning.</strong> Adding a method with a default implementation keeps the version. Any other change requires a new version number. A host may accept several versions only through adapters: each older version is kept as its own trait (<code>Exporter.V1</code>, generated from the published interface file), and the host declares <code>@Adapts(Exporter.V1) fun upgrade(old: Plugged&lt;Exporter.V1&gt;): Plugged&lt;Exporter&gt;</code>. <code>Plugin.load&lt;Exporter&gt;(path)</code> then accepts version 1 plugins through the adapter and version 2 plugins directly; without an adapter, an older version is refused at load with an error naming the version.</li>
+<li><strong>Safety.</strong> A plugin runs in the host's process with the host's permissions. Loading checks the interface name, version and boundary layout before any plugin code runs. A failure inside a plugin call is isolated like <code>catchFailure</code>.</li>
+<li><strong>Every call is fallible on the host side.</strong> The host never holds a plugin as the interface itself but as <code>Plugged&lt;I&gt;</code>, which has every member of <code>I</code> with its result wrapped: a member returning <code>T</code> returns <code>Result&lt;T, PluginFailure&gt;</code> (getters included), and one returning <code>Result&lt;T, E&gt;</code> returns <code>Result&lt;Result&lt;T, E&gt;, PluginFailure&gt;</code>, so a plugin's own errors and its crashes stay apart. The plugin implements the plain interface. Inside the host's own code an implementation of <code>I</code> (a built-in exporter, a test double) is wrapped with <code>Plugged.local(x)</code>, which never fails.</li>
+<li><strong>Unloading.</strong> <code>plugin.unload()</code> releases a plugin once nothing refers to objects it created. Reference counting makes this checkable: unloading while references remain is refused.</li>
+<li><strong>Untrusted plugins</strong> should be WebAssembly components instead, which run sandboxed (<a href="#hosting-webassembly-from-dovy">23.5</a>), or scripts, which need no build (<a href="31-scripting.html">chapter 31</a>). A script may implement a <code>@PluginInterface</code> trait, so one host accepts all three.</li>
+</ul>
+<h3 id="the-boundary-contract">The boundary contract</h3>
+<p>A plugin and its host may be built by different compiler versions, years apart. What crosses between them is fixed by two versions only: the interface's own version, and the <strong>runtime boundary version</strong>, which every compiler from 1.0 on supports for every earlier revision.</p>
+<ul>
+<li><strong>One runtime.</strong> A plugin links no runtime of its own. At load, the host hands it a table of the runtime's entry points (allocation, counts, failures, fibers, the scheduler), checked against the runtime boundary version. Objects, counts and fibers are therefore one system on both sides: an object made by the plugin is freed by the same allocator, wherever its last reference goes.</li>
+<li><strong>Ownership at a call.</strong> Arguments are borrowed for the call, as in any Dovy call (<a href="03-bindings-and-functions.html#how-arguments-are-passed-locked">3.4</a>); a result belongs to the caller. A side that keeps an argument beyond the call takes its own count. Boundary types are values or plugin interfaces, so a plugin can never hold a host's plain class, and a host can never reach a plugin's internals except through an interface.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Layout.</strong> Each boundary type has a layout fixed by the runtime boundary version, independent of the compiler: field order, sizes, the representation of <code>String</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, enums and <code>Result</code>, and the method table of an interface. Methods are laid out in declaration order with a count, so a host that knows more methods than an older plugin uses its own defaults for the missing slots, which is why adding a method with a default keeps the interface version.</li>
+<li><strong>Errors and failures.</strong> A <code>Result</code> crosses as a value. A failure inside a plugin call is caught at the boundary, its stack trace kept, and returned as <code>Err(PluginFailure)</code>; it never unwinds through the host's frames.</li>
+<li><strong>Fibers and callbacks.</strong> A plugin call runs on the caller's fiber and may park. A plugin that starts tasks does so in a <code>TaskScope</code> the host gives it, so the host decides how long they may live. A callback from the plugin into a host interface is an ordinary call on the same fiber.</li>
+<li><strong>Unloading.</strong> <code>unload()</code> succeeds only when no object, closure, method table or task that came from the plugin remains, no fiber has a frame of the plugin's code on its stack, and no reflected handle (a <code>Method</code> or <code>Type</code> from <a href="13-annotations-and-comptime.html#135-reflection">13.5</a>) points into it: the runtime counts all of them per plugin. Otherwise it returns an error naming what is still alive. Calling <code>unload()</code> from inside a call into the plugin is therefore always refused.</li>
+<li><strong>The ABI document.</strong> The runtime boundary version is published as a machine-readable file, <code>boundary-vN.toml</code>, in the repository: the entry-point table (names, order, C signatures), the calling convention per target (the platform C convention, the failure pointer returned first as in <a href="21-implementation.html">21.8</a>), the byte layout of every boundary type, and the ownership of each argument and result. Golden fixtures for each version (byte dumps of every boundary type, and a plugin built by the first compiler of that version) are kept in the conformance suite, and a new compiler must load and call them.</li>
+<li><strong>Tests.</strong> The conformance suite builds plugins with every supported earlier runtime boundary version and loads them into the current host, and the other way round.</li>
+</ul>
+<p>A Dovy dynamic library (<code>type = "dynamic"</code>) makes none of these promises: it shares the full API, generics and plain classes included, and is accepted only from the same compiler and lock file.</p>
+</details>
+<h3 id="on-webassembly">On WebAssembly</h3>
+<ul>
+<li><code>link = "dynamic"</code> with <code>load = "lazy"</code> produces a separate <code>.wasm</code> module for the dependency. In the browser it is fetched on first use, which is how a web application splits its code. With WASI, the host loads it from the module's directory.</li>
+<li>Plugins on WebAssembly are WebAssembly components. A <code>@PluginInterface</code> trait is also exported as a component interface, so the same interface serves native plugins and sandboxed components.</li>
+</ul>
+<h3 id="what-this-costs">What this costs</h3>
+<p>Calls across a dynamic boundary cannot be inlined or specialized, and code in a dynamic library is not removed by whole-program optimization. Release builds therefore report, per dynamic dependency, the size it adds and the number of call sites that lost inlining, so the choice is made with numbers.</p>
+<h2 id="2310-clusters">23.10 Clusters</h2>
+<p>A program can run as several cooperating nodes (<a href="29-distributed-execution.html">chapter 29</a>). Deployment stays one binary per node:</p>
+<ul>
+<li><strong>The same build everywhere, or a compatible one.</strong> Each binary carries a manifest of its remote entry points and transferable types. Nodes of different architectures and operating systems mix freely, since the wire format is canonical, and <code>dovy cluster check old new</code> checks before a rolling upgrade that the two builds' schemas can be exchanged in each direction; whether a method still means the same thing is left to its author (<a href="29-distributed-execution.html#298-code-identity-and-rolling-upgrades">29.8</a>).</li>
+<li><strong>No extra process.</strong> Membership, transport, placement and consensus are in the runtime library. A program that never calls <code>cluster.join()</code> links none of it.</li>
+<li><strong>Targets.</strong> Every native tier-1 target can be a full node, <code>wasm32-wasi</code> where the host gives it sockets, and <code>wasm32-web</code> as a client node through a gateway (<a href="29-distributed-execution.html#2912-webassembly-and-other-targets">29.12</a>).</li>
+<li><code>dovy build --cluster-manifest</code> writes the manifest next to the binary for deployment tools, and <code>dovy cluster status</code> inspects a running cluster.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="22-grammar.html"><small>Previous</small>22. Grammar</a><a class="next" href="24-conveniences.html"><small>Next</small>24. Built-in conveniences</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#231-execution-model-no-virtual-machine">23.1 Execution model: no virtual machine</a></li>
+<li><a href="#232-native-targets">23.2 Native targets</a></li>
+<li><a href="#233-kinds-of-output">23.3 Kinds of output</a></li>
+<li><a href="#234-cross-compilation">23.4 Cross-compilation</a></li>
+<li><a href="#235-webassembly">23.5 WebAssembly</a></li>
+<li><a href="#236-build-modes-per-target">23.6 Build modes per target</a></li>
+<li><a href="#237-startup-and-footprint-targets">23.7 Startup and footprint targets</a></li>
+<li><a href="#238-embedded-and-freestanding-programs">23.8 Embedded and freestanding programs</a></li>
+<li><a href="#239-libraries-dynamic-linking-and-plugins">23.9 Libraries, dynamic linking and plugins</a></li>
+<li><a href="#2310-clusters">23.10 Clusters</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

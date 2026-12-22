@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Dovy language: concise as a script, native speed, fibers on every core</title>
+<meta name="description" content="What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.">
+<meta property="og:title" content="The Dovy language: concise as a script, native speed, fibers on every core">
+<meta property="og:description" content="What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/language.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="The Dovy language: concise as a script, native speed, fibers on every core">
+<meta name="twitter:description" content="What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.">
+<link rel="canonical" href="https://dovy.cc/language.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "The Dovy language: concise as a script, native speed, fibers on every core",
+  "description": "What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.",
+  "url": "https://dovy.cc/language.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "The Dovy language", "item": "https://dovy.cc/language.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html" aria-current="page">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section id="language">
+    <div class="wrap">
+      <h1 class="as-h2">What Dovy gives you</h1>
+      <p class="section-lead"><span class="pill done">Works today</span> <span class="pill wip">Being built</span> <span class="pill plan">Specified and planned</span></p>
+      <div class="cards three">
+        <article class="card"><span class="pill done">Works today</span><h3>Concise as a script</h3><p>Type inference, lambdas, enums with data, exhaustive <code>match</code>, null safety with <code>T?</code>, <code>?.</code> and <code>??</code>, and errors as values with <code>Result</code> and postfix <code>?</code>.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>Native speed</h3><p>Cranelift for fast dev builds, LLVM for release builds, portable <code>Simd&lt;T, N&gt;</code>, fused collection pipelines and auto-vectorized loops.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>Memory without pauses</h3><p>Reference counting optimized at compile time, a per-fiber cycle collector with no global pause, and no borrow checker in sight.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>Fibers on every core</h3><p>Millions of lightweight fibers, <code>async</code>/<code>await</code>, channels, <code>select</code>, timeouts and <code>shared class</code>, with lock order checked at compile time. No function is ever coloured <code>async</code>.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>One binary, any target</h3><p>Native builds for macOS, Linux and Windows on x64 and arm64, cross-compiled from any machine, shipping only the code the program uses.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>C at full speed</h3><p><code>import c "header.h"</code> binds C libraries directly, with callbacks, structs by value, variadics and C libraries built from Git, vcpkg or Conan.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>Services in a few lines</h3><p>What Spring, Hibernate, Spring Data and MapStruct give a Java service: configuration, validation, JSON, repositories and checked SQL, DTO mappers, dependency injection, HTTP controllers, events and schedules, all resolved at compile time. <a href="services.html">How</a></p></article>
+        <article class="card"><span class="pill plan">Planned</span><h3>AI without a second runtime</h3><p><code>Tensor</code> on CPU and GPU, <code>@Kernel</code> for CUDA, ROCm, Metal, Vulkan and WebGPU, and <code>@Differentiable</code> gradients at compile time.</p></article>
+        <article class="card"><span class="pill plan">Planned</span><h3>Bring your code</h3><p><code>dovy migrate</code> has a language model translate Java, Python, PHP or Rust projects, then keeps only what passes the project's own tests.</p></article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="home-examples.js?v=20261218fib" defer></script>
+<script src="common.js?v=20261218ex" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="search.js?v=20261220a" defer></script>
+<script src="share.js?v=1" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+</body>
+</html>

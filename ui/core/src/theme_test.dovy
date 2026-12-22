@@ -33,8 +33,11 @@ test "an ambient value reaches the components below, and a change reruns its rea
     expect(screen.find(byText("12 km"))).toFindOne()
 }
 
-test "an ambient with no provider fails, naming the component" {
-    let r = catchFailure { render { Distance(5) } }
+// Content given as a value is out of the compiler's sight (30.11), so
+// the read fails at run time instead.
+test "an ambient with no provider the compiler can see fails, naming the component" {
+    let content: () -> Unit = { Distance(5) }
+    let r = catchFailure { render(content = content) }
     let message = match r {
         Ok(_)  -> ""
         Err(f) -> f.message
@@ -82,4 +85,34 @@ test "an error boundary shows its fallback, and the rest of the window keeps wor
     screen.find(byLabel("Next")).click()
     expect(screen.find(byText("total 1"))).toFindOne()
     expect(screen.find(byText("could not show the total"))).toFindNone()
+}
+
+@View
+fun DarkPanel() {
+    Column {
+        Card(modifier = Modifier.id("light")) {
+            Text("outside")
+        }
+        provide(Theme.dark) {
+            Card(modifier = Modifier.id("dark")) {
+                Text("inside")
+            }
+        }
+    }
+}
+
+test "a theme provided around part of the window restyles only that part (30.5)" {
+    let screen = render(width = 300, height = 260) { DarkPanel() }
+    let light = (screen.find(byId("light")).first() ?? fail("no card")).bounds
+    let dark = (screen.find(byId("dark")).first() ?? fail("no card")).bounds
+    let img = screen.image()
+    let outside = img.at(Int((light.x + light.w).floor()) - 6, Int((light.y + light.h).floor()) - 6)
+    let inside = img.at(Int((dark.x + dark.w).floor()) - 6, Int((dark.y + dark.h).floor()) - 6)
+    assert(outside != inside)
+    assert(img.at(295, 255) == Theme.light.palette.paper)
+    expect(screen).toMatchGolden("theme-provided.png")
+    // The window's own theme still changes everything outside.
+    screen.window.setTheme(Theme.dark)
+    let after = screen.image()
+    assert(after.at(295, 255) == Theme.dark.palette.paper)
 }

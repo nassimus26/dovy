@@ -12,6 +12,14 @@
 #     ./deploy.sh            stage the site and upload it
 #     ./deploy.sh --dry-run  only stage it into target/site (open it with
 #                            `python3 -m http.server -d target/site`)
+#     ./deploy.sh --local    publish this working folder as it is, instead
+#                            of the latest main
+#
+# By default it publishes the latest main from GitHub, whatever this folder
+# has checked out: it fetches origin/main into a temporary worktree and runs
+# from there, so an old checkout never uploads old pages over new ones.
+# Files under site/videos/ that this folder changed or added and has not
+# committed are copied in on top, so newer local videos still go up.
 #
 # The host, the account and the password are never stored in this
 # repository. Put the host and account in `.deploy.env` at the root of the
@@ -30,6 +38,35 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 cd "$root"
 
+local_only=""
+args=()
+for a in "$@"; do
+    if [ "$a" = "--local" ]; then local_only=1; else args+=("$a"); fi
+    # A dry run stages this folder, to look at before committing.
+    [ "$a" = "--dry-run" ] && local_only=1
+done
+set -- "${args[@]+"${args[@]}"}"
+
+if [ -z "$local_only" ] && [ -z "${DOVY_DEPLOY_FROM_MAIN:-}" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+    git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+    holder="$(mktemp -d "${TMPDIR:-/tmp}/dovy-deploy.XXXXXX")"
+    tree="$holder/main"
+    git worktree add --quiet --detach "$tree" origin/main
+    cleanup() { git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$holder"; git -C "$root" worktree prune; }
+    trap cleanup EXIT
+    [ -f .deploy.env ] && cp .deploy.env "$tree/"
+    # Local videos not committed yet (newer than main's) go up too.
+    git status --porcelain --untracked-files=all -- site/videos | while read -r _ path; do
+        [ -f "$path" ] && mkdir -p "$tree/$(dirname "$path")" && cp -p "$path" "$tree/$path"
+    done
+    echo "Publishing origin/main $(git rev-parse --short origin/main) (./deploy.sh --local publishes this folder instead)"
+    set +e
+    DOVY_DEPLOY_FROM_MAIN=1 "$tree/deploy.sh" "$@"
+    status=$?
+    set -e
+    exit $status
+fi
+
 if [ -f .deploy.env ]; then
     # shellcheck disable=SC1091
     . ./.deploy.env
@@ -39,6 +76,7 @@ stage="$root/target/site"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
+python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
          dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
     cp "assets/logo/$f" "$stage/img/"
@@ -146,7 +184,8 @@ if command -v lftp >/dev/null 2>&1; then
     fi
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
-        mirror --reverse --verbose --exclude-glob .DS_Store '$stage' '$dir';
+        mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ '$stage' '$dir';
+        mirror --reverse --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
         bye"
 else
     # OpenSSH sftp uploads and overwrites, but does not remove files the

@@ -1,0 +1,15 @@
+crm 2
+Ok(900 Won ana null null)
+Ok(Ok(900) Err(no deal d9) reopened no deal d9)
+Ok(3)
+Ok([0, 6.75, 6])
+Ok(Circle(r=2))
+Ok(900 Won ana null null)
+Ok(Ok(900) Err(no deal d9) reopened no deal d9)
+Ok(4)
+Ok([0, 6.75, 6])
+Ok(Circle(r=2))
+2
+Ok([deal, 4])
+Ok([one, 1])
+true

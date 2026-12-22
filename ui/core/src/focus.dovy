@@ -36,6 +36,15 @@ pub enum Key {
     F3
     F4
     F5
+    F6
+    F7
+    F8
+    F9
+    F10
+    F11
+    F12
+    /// The Menu key, which opens the context menu of what has the focus.
+    ContextMenu
     A
     B
     C
@@ -272,6 +281,13 @@ extend Window {
     internal fun focusElement(e: u32, keyboard: Bool) {
         if not isFocusable(e) or not reachable(e) {
             return
+        }
+        if keyboard and focusedEl != e and arena.kind[Int(e)] == K_FIELD {
+            // A field reached by the keyboard has its text selected.
+            let p = fields.get(arena.props[Int(e)])
+            let cs = synced(p)
+            p.anchor = 0
+            p.caret = cs.count
         }
         focusedEl = e
         focusedIdentity = arena.identity[Int(e)]
@@ -581,11 +597,17 @@ extend Window {
     // the commands from the focused element up, then the default and
     // cancel buttons of the window.
     internal fun pressShortcut(s: Shortcut) {
-        let plain = not s.mods.primary and not s.mods.alt
-        if plain and ownKey(s.key) {
+        if self.contextKey(s) {
             return
         }
-        if s.mods.primary and not s.mods.alt and not s.mods.shift and clipboardKey(s.key) {
+        if self.keyTaken(s) {
+            return
+        }
+        let plain = not s.mods.primary and not s.mods.alt
+        if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_FIELD and self.fieldKey(focusedEl, s) {
+            return
+        }
+        if plain and ownKey(s.key) {
             return
         }
         if runCommand(s) {
@@ -611,50 +633,7 @@ extend Window {
                 return true
             }
         }
-        if kind == K_FIELD and k == Key.Backspace {
-            let p = fields.get(arena.props[Int(focusedEl)])
-            let t = p.value.peek()
-            let cs = t.chars().toList()
-            if not cs.isEmpty {
-                var out = ""
-                for i in 0..<(cs.count - 1) {
-                    out = "$out${cs[i]}"
-                }
-                p.value.value = out
-            }
-            return true
-        }
         return false
-    }
-
-    // Cut, copy and paste in the focused text field (`Mod+X`, `Mod+C`,
-    // `Mod+V`, 30.1). A secure field is never cut or copied.
-    internal fun clipboardKey(k: Key): Bool {
-        if focusedEl == 0 or arena.kind[Int(focusedEl)] != K_FIELD {
-            return false
-        }
-        let p = fields.get(arena.props[Int(focusedEl)])
-        match k {
-            Key.C -> {
-                if not p.secure {
-                    clipboard.write(p.value.peek())
-                }
-            }
-            Key.X -> {
-                if not p.secure {
-                    clipboard.write(p.value.peek())
-                    p.value.value = ""
-                }
-            }
-            Key.V -> {
-                let t = clipboard.read() ?? ""
-                if p.enabled and not t.isEmpty {
-                    p.value.value = p.value.peek() + t
-                }
-            }
-            else  -> return false
-        }
-        return true
     }
 
     internal fun press(k: Key, shift: Bool) {
@@ -680,6 +659,9 @@ extend Window {
                 }
             }
             Key.Escape -> {
+                if dismissPopups() {
+                    return
+                }
                 let traps = openTraps()
                 if not traps.isEmpty {
                     let d = traps[traps.count - 1]

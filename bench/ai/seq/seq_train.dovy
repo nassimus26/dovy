@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two training steps on random data, `ml` only, as seq_train.py:
+//  decoder: an embedding of VOCAB, LAYERS pre-norm transformer decoder
+//           blocks of SIZE with HEADS heads attending to a memory
+//           [BATCH, MEM, SIZE], a linear head to VOCAB, cross-entropy
+//           over every position;
+//  gru:     a GRU of SIZE over [BATCH, GRU_STEPS, SIZE], the loss the
+//           mean square of its output.
+// Each is a forward, a loss, a backward, clipping and AdamW. Prints the
+// first step and the median of the others, in ms. BENCH chooses one
+// (decoder, gru or all), BENCH_STEPS the number of steps.
+
+import tensor.{Tensor, tensor, randn}
+import ml.{TransformerDecoderLayer, Embedding, Linear, LayerNorm, GRU, Parameter}
+import ml.{Adam, crossEntropy, clipGradients}
+import os
+import time.{Instant}
+
+const VOCAB = 700
+const SIZE = 104
+const HEADS = 4
+const LAYERS = 4
+const BATCH = 24
+const LENGTH = 96
+const MEM = 260
+const GRU_STEPS = 160
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sortedBy { it }
+    return s[s.count / 2]
+}
+
+fun report(name: String, times: List<f64>, loss: f32) {
+    print("${name} first_step_ms ${times[0]}")
+    print("${name} step_ms ${median(times.drop(1))}")
+    print("${name} loss ${loss}")
+}
+
+fun decoderBench(steps: Int) {
+    let emb = Embedding(VOCAB, SIZE, seed = 1)
+    let blocks = List.generate(LAYERS) { TransformerDecoderLayer(SIZE, HEADS, feedforward = 4 * SIZE, dropout = f32(0), normFirst = true, gelu = true, seed = 10 + it) }
+    let norm = LayerNorm(SIZE)
+    let head = Linear(SIZE, VOCAB, seed = 3)
+    var params: List<Parameter> = emb.parameters()
+    for b in blocks {
+        params.addAll(b.parameters())
+    }
+    params.addAll(norm.parameters())
+    params.addAll(head.parameters())
+    let opt = Adam(params, rate = f32(0.0001), weightDecay = f32(0.01))
+    var times: List<f64> = []
+    var loss = f32(0)
+    for step in 0..<steps {
+        var floored: List<f32> = []
+        for i in 0..<(BATCH * LENGTH) {
+            floored.add(f32((i * 2654435761 + step * 40503) % VOCAB))
+        }
+        let memory: Tensor<f32> = randn([BATCH, MEM, SIZE], seed = 200 + step)
+        var labels: List<Int> = []
+        for i in 0..<(BATCH * LENGTH) {
+            labels.add((i * 7919 + step) % VOCAB)
+        }
+        let started = Instant.now()
+        let (x0, embBack) = emb.apply(tensor(floored, [BATCH, LENGTH]))
+        var x = x0
+        var backs: List<(Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)> = []
+        for b in blocks {
+            let (y, back) = b.decodeApply(x, memory)
+            x = y
+            backs.add(back)
+        }
+        let (n, normBack) = norm.apply(x)
+        let (logits, headBack) = head.apply(n)
+        let l = crossEntropy(logits.reshaped([BATCH * LENGTH, VOCAB]), labels)
+        var g = normBack(headBack(l.grad.reshaped([BATCH, LENGTH, VOCAB])))
+        var k = blocks.count - 1
+        while k >= 0 {
+            g = backs[k](g).0
+            k -= 1
+        }
+        _ = embBack(g)
+        clipGradients(params, f32(1))
+        opt.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+        loss = l.value
+    }
+    report("decoder", times, loss)
+}
+
+fun gruBench(steps: Int) {
+    let gru = GRU(SIZE, SIZE, seed = 5)
+    let params = gru.parameters()
+    let opt = Adam(params, rate = f32(0.0001), weightDecay = f32(0.01))
+    var times: List<f64> = []
+    var loss = f32(0)
+    for step in 0..<steps {
+        let x: Tensor<f32> = randn([BATCH, GRU_STEPS, SIZE], seed = 300 + step)
+        let started = Instant.now()
+        let (y, back) = gru.apply(x)
+        let count = f32(y.count)
+        loss = (y * y).sum().item() / count
+        _ = back(y * (f32(2) / count))
+        clipGradients(params, f32(1))
+        opt.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+    }
+    report("gru", times, loss)
+}
+
+fun main(): Result<Unit> {
+    let steps = (os.env("BENCH_STEPS") ?? "6").toInt() ?? 6
+    let which = os.env("BENCH") ?? "all"
+    if which == "all" or which == "decoder" {
+        decoderBench(steps)
+    }
+    if which == "all" or which == "gru" {
+        gruBench(steps)
+    }
+    return Ok(Unit)
+}

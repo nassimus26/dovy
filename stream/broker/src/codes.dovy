@@ -135,6 +135,8 @@ internal fun apis(): List<Api> = [
     Api(API_DESCRIBE_PRODUCERS, 0, 0, 0),
     Api(API_DESCRIBE_TRANSACTIONS, 0, 0, 0),
     Api(API_LIST_TRANSACTIONS, 0, 2, 0),
+    Api(API_SASL_HANDSHAKE, 0, 1, 99),
+    Api(API_SASL_AUTHENTICATE, 0, 2, 2),
 ]
 
 internal fun apiOf(key: Int): Api? {

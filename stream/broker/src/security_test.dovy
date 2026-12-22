@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Authentication (SASL: SCRAM-SHA-256, SCRAM-SHA-512, PLAIN) and the ACLs
+// it gives a name to, through librdkafka as a client would and through
+// the SCRAM exchange step by step.
+
+import dovydb.{Database}
+import fs
+import crypto
+import crypto.{Hash}
+import kafka.{Producer, Consumer, Admin, KafkaError}
+
+fun secureServer(name: String, options: StreamOptions): StreamServer {
+    let dir = ".dovy-build/stream-sec-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok() ?? fail("db")
+    return match StreamServer.start(db, options) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+}
+
+fun saslSettings(s: StreamServer, user: String, password: String, mechanism: String): Map<String, String> {
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = s.bootstrap
+    m["broker.address.family"] = "v4"
+    m["security.protocol"] = "SASL_PLAINTEXT"
+    m["sasl.mechanism"] = mechanism
+    m["sasl.username"] = user
+    m["sasl.password"] = password
+    m["message.timeout.ms"] = "5000"
+    return m
+}
+
+test "clients authenticate with SCRAM and PLAIN, and the ACLs name them" {
+    let s = secureServer("acl", StreamOptions(sasl = true, superUsers = ["User:admin"], allowIfNoAcl = false))
+    assert s.addScramUser("admin", "adminpw").ok() == true
+    assert s.addScramUser("alice", "alicepw").ok() == true
+    // Already there: kept.
+    assert s.addScramUser("alice", "other").ok() == false
+    let admin = Admin.open(saslSettings(s, "admin", "adminpw", "SCRAM-SHA-256")).secOk()
+    admin.createTopic("vault", 1).secOk()
+    // Alice is who she says, but nothing allows her to write yet.
+    let p = Producer.open(saslSettings(s, "alice", "alicepw", "SCRAM-SHA-512")).secOk()
+    let denied = p.send("vault", "gold", timeout = 10s)
+    assert denied.ok() == null
+    // Allowed to write once an ACL names her.
+    let allow = Acl(RES_TOPIC, "vault", PATTERN_LITERAL, "User:alice", "*", OP_WRITE, PERM_ALLOW)
+    assert changeAcls(s.broker.acls, [allow], []).ok() != null
+    let p2 = Producer.open(saslSettings(s, "alice", "alicepw", "PLAIN")).secOk()
+    assert p2.send("vault", "gold", timeout = 10s).ok() != null
+    // A wrong password is refused.
+    let bad = Producer.open(saslSettings(s, "alice", "nope", "SCRAM-SHA-256")).secOk()
+    assert bad.send("vault", "lead", timeout = 6s).ok() == null
+    s.close()
+}
+
+// The client's side of SCRAM, as RFC 5802 computes it.
+fun clientProof(salted: Bytes, authMessage: String, hash: Hash): Bytes {
+    let clientKey = crypto.hmac(salted, "Client Key".bytes(), hash)
+    let storedKey = crypto.digest(clientKey, hash)
+    let signature = crypto.hmac(storedKey, authMessage.bytes(), hash)
+    var out = List<u8>()
+    for i in 0..<clientKey.count {
+        out.add(u8(Int(clientKey[i]) ^ Int(signature[i])))
+    }
+    return Bytes.of(out)
+}
+
+test "SCRAM-SHA-256 checks the proof and signs the server's answer" {
+    let s = secureServer("scram", StreamOptions(sasl = true, listen = false))
+    assert s.addScramUser("bob", "pencil").ok() == true
+    let b = s.broker
+    let session = SaslSession()
+    session.mechanism = MECH_SCRAM_256
+    let first = scramStep(b, session, "n,,n=bob,r=abc".bytes())
+    let serverFirst = match first {
+        SaslStep.Continue(out) -> out.decodeUtf8() ?? fail("utf-8")
+        else -> fail("no server-first-message")
+    }
+    assert serverFirst.startsWith("r=abc")
+    let parts = serverFirst.split(",")
+    let nonce = parts[0].slice(StrIndex(2))
+    let salt = Bytes.fromBase64(parts[1].slice(StrIndex(2))) ?? fail("salt")
+    let iterations = parts[2].slice(StrIndex(2)).toInt() ?? fail("iterations")
+    let salted = crypto.pbkdf2("pencil".bytes(), salt, iterations, 32, Hash.Sha256).ok() ?? fail("pbkdf2")
+    let withoutProof = "c=biws,r=$nonce"
+    let authMessage = "n=bob,r=abc,$serverFirst,$withoutProof"
+    let proof = clientProof(salted, authMessage, Hash.Sha256)
+    // A proof for another password fails, and ends the session.
+    let wrong = SaslSession()
+    wrong.mechanism = MECH_SCRAM_256
+    _ = scramStep(b, wrong, "n,,n=bob,r=abc".bytes())
+    let other = crypto.pbkdf2("eraser".bytes(), salt, iterations, 32, Hash.Sha256).ok() ?? fail("pbkdf2")
+    let refusedStep = scramStep(b, wrong, "$withoutProof,p=${clientProof(other, authMessage, Hash.Sha256).base64()}".bytes())
+    assert match refusedStep {
+        SaslStep.Fail(code, _) -> code == ERR_SASL_AUTHENTICATION_FAILED
+        else -> false
+    }
+    let done = scramStep(b, session, "$withoutProof,p=${proof.base64()}".bytes())
+    match done {
+        SaslStep.Done(principal, out) -> {
+            assert principal == "User:bob"
+            let serverKey = crypto.hmac(salted, "Server Key".bytes(), Hash.Sha256)
+            assert out.decodeUtf8() == "v=${crypto.hmac(serverKey, authMessage.bytes(), Hash.Sha256).base64()}"
+        }
+        else -> fail("not authenticated")
+    }
+    s.close()
+}
+
+test "a super user may do anything, and without SASL everyone is anonymous" {
+    let s = secureServer("super", StreamOptions(listen = false, superUsers = ["User:root"], allowIfNoAcl = false))
+    let h = Header(API_METADATA, 12, 0, "t", true, "127.0.0.1", "User:root")
+    assert permits(s.broker, h, RES_TOPIC, "any", OP_WRITE)
+    assert permitsCluster(s.broker, h, OP_ALTER)
+    let anon = Header(API_METADATA, 12, 0, "t", true, "127.0.0.1")
+    assert anon.principal == PRINCIPAL
+    assert not permits(s.broker, anon, RES_TOPIC, "any", OP_WRITE)
+    s.close()
+}
+
+test "metrics count requests and list partitions" {
+    let s = secureServer("metrics", StreamOptions(listen = false))
+    assert s.createTopic("m", 3).ok() != null
+    _ = s.call(API_API_VERSIONS, 3, Bytes.of([u8(0), u8(0), u8(0)]))
+    let text = s.metricsText()
+    assert text.contains("dovystream_partitions 3")
+    assert text.contains("dovystream_request_seconds_count{api=\"ApiVersions\"}")
+    s.close()
+}
+
+fun Result<T, KafkaError>.secOk<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}

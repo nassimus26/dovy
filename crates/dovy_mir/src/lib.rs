@@ -23,28 +23,28 @@ pub mod verify;
 
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DataId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LayoutId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VTableId(pub u32);
 
 /// The method table of one type for one trait: a pointer-sized number
 /// that identifies the type, then the address of the function for each
 /// member of the trait, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct VTable {
     pub type_id: u64,
     /// How far the data's address is from the start of its heap block:
@@ -56,14 +56,14 @@ pub struct VTable {
     pub dyn_key: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeInfoId(pub u32);
 
 /// What the runtime knows of the type of a heap block, which the block's
 /// header points to: how to release its contents, how to visit the blocks
 /// it references (for the cycle collector), and whether it can be part of
 /// a cycle.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TypeInfo {
     pub name: String,
     pub drop: Option<FuncId>,
@@ -87,7 +87,7 @@ pub struct TypeInfo {
 
 /// An entry of a class's method table: a function, or the class's method
 /// table for a trait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableEntry {
     Func(FuncId),
     VTable(VTableId),
@@ -127,7 +127,7 @@ pub const LIST_UNIQUE_MASK: u64 = 0xFFFF_FFFF | (0x07FF_FFFF << 32) | (1 << 62) 
 pub const LIST_ELEMS: u32 = 32;
 
 /// A source file of the program.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct SourceFile {
     /// The path shown in failures, such as `src/main.dovy`.
     pub display: String,
@@ -137,7 +137,7 @@ pub struct SourceFile {
 
 /// A position in the source: an index into [`Program::files`], and a line
 /// and column counted from 1. Line 0 means no position.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Loc {
     pub file: u32,
     pub line: u32,
@@ -145,7 +145,7 @@ pub struct Loc {
 }
 
 /// A whole program, ready for a backend.
-#[derive(Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct Program {
     pub files: Vec<SourceFile>,
     pub functions: Vec<Function>,
@@ -190,7 +190,7 @@ pub struct Program {
 /// A generic function whose instances have no end (chapter 2.13): its
 /// name, where it is declared, and the start of the type that grew past
 /// [`MAX_TYPE_DEPTH`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Endless {
     pub name: String,
     pub loc: Loc,
@@ -204,7 +204,7 @@ pub const MAX_TYPE_DEPTH: u32 = 64;
 
 /// A function C calls by its symbol, and how a narrow integer result is
 /// extended: `Some(true)` as signed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Export {
     pub func: FuncId,
     pub ret_signed: Option<bool>,
@@ -213,7 +213,7 @@ pub struct Export {
 /// A `@Layout(C)` value an `@Export` function takes or gives, as a C
 /// header declares it: its name, the file that declares it (a binding of
 /// `import c`, or Dovy code), and each field's C type and name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct CStructDecl {
     pub name: String,
     pub file: u32,
@@ -225,7 +225,7 @@ pub struct CStructDecl {
 
 /// An `@Export` function as a C header declares it, without its symbol:
 /// the result type and each parameter's type and name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct CPrototype {
     pub ret: String,
     pub params: Vec<(String, String)>,
@@ -233,7 +233,7 @@ pub struct CPrototype {
 
 /// A C function: its symbol, and its parameters and result, each with
 /// whether a narrow integer is extended as signed.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Foreign {
     pub symbol: String,
     pub params: Vec<(MTy, bool)>,
@@ -243,7 +243,7 @@ pub struct Foreign {
     pub variadic: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForeignId(pub u32);
 
 impl Program {
@@ -330,7 +330,7 @@ pub const STRING: LayoutId = LayoutId(0);
 
 /// A block of memory with a size and alignment: a string, a value, or the
 /// fields of a class instance.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Layout {
     pub size: u32,
     pub align: u32,
@@ -350,7 +350,7 @@ pub struct Layout {
 }
 
 /// How a counted reference is counted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RcKind {
     /// A pointer to a counted block: a class instance, a list, a task, a
     /// closure's environment, a captured variable's cell.
@@ -365,7 +365,7 @@ pub enum RcKind {
 }
 
 /// A counted reference at an offset, present only when every guard holds.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RefSlot {
     pub offset: u32,
     pub kind: RcKind,
@@ -374,14 +374,14 @@ pub struct RefSlot {
     pub guards: Vec<Guard>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Guard {
     pub offset: u32,
     pub ty: MTy,
     pub test: GuardTest,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GuardTest {
     /// The integer there equals this (an enum's tag).
     Eq(i64),
@@ -398,7 +398,7 @@ impl RefSlot {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct LayoutField {
     pub name: String,
     /// From the start of the layout (after the header of a class instance).
@@ -407,7 +407,7 @@ pub struct LayoutField {
 }
 
 /// The source-level type of a variable or field, for debug information.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DbgTy {
     Bool,
     Char,
@@ -431,7 +431,7 @@ pub enum DbgTy {
 }
 
 /// The variant names an enum's tag stands for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TagNames {
     pub name: String,
     pub bytes: u8,
@@ -441,7 +441,7 @@ pub struct TagNames {
 }
 
 /// A variable of the source, for the debugger.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Var {
     pub name: String,
     pub local: LocalId,
@@ -453,7 +453,7 @@ pub struct Var {
 }
 
 /// Machine-level types of locals and places.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MTy {
     I8,
     I16,
@@ -483,7 +483,7 @@ impl MTy {
 }
 
 /// The type of each lane of a [`MTy::Vec`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lane {
     I8,
     I16,
@@ -528,7 +528,7 @@ impl Lane {
 }
 
 /// How the bits of an operation are read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Num {
     Int {
         bits: u8,
@@ -558,7 +558,7 @@ impl Num {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Function {
     /// The Dovy name, for diagnostics and debug information.
     pub name: String,
@@ -639,7 +639,7 @@ pub struct Function {
 }
 
 /// What a backend may recognize a prelude function as (`Function::idiom`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Idiom {
     /// `Simd<i32, N>.dotAccumulate(a, b)` (chapter 27.5): each lane plus
     /// the products of its four bytes of `a` and `b`. Its parameters are
@@ -648,7 +648,7 @@ pub enum Idiom {
 }
 
 /// An inlining hint for the release backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Inline {
     #[default]
     Default,
@@ -662,7 +662,7 @@ pub enum Inline {
 }
 
 /// How a function is called.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Abi {
     /// From Dovy code only: the platform's C convention, returning the
     /// failure, or null, first and the scalar result after it (21.8).
@@ -681,7 +681,7 @@ impl Function {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Default, Clone)]
 pub struct Block {
     pub stmts: Vec<Statement>,
     pub term: Terminator,
@@ -691,7 +691,7 @@ pub struct Block {
 }
 
 /// A statement and the source position it comes from.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Statement {
     pub kind: Stmt,
     pub loc: Loc,
@@ -702,14 +702,14 @@ pub struct Statement {
     pub unwind: Option<BlockId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Base {
     Local(LocalId),
     /// The memory a pointer local points to.
     Deref(LocalId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
     pub base: Base,
     pub offset: u32,
@@ -726,7 +726,7 @@ impl Place {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum Const {
     /// An integer of the given type, as bits.
     Int(i64, MTy),
@@ -752,7 +752,7 @@ pub enum Const {
 /// The size of each of [`Program::globals`]: the runtime's `Once`.
 pub const GLOBAL_BYTES: u32 = 40;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum Operand {
     /// The scalar stored at a place.
     Copy(Place),
@@ -762,7 +762,7 @@ pub enum Operand {
     Const(Const),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
     Add,
     /// Integer addition that wraps around instead of failing: only for
@@ -795,7 +795,7 @@ impl BinOp {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
     Neg,
     /// Bitwise complement.
@@ -805,7 +805,7 @@ pub enum UnOp {
 }
 
 /// Why a check fails. The runtime has the message for each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum TrapKind {
     Overflow = 1,
@@ -821,7 +821,7 @@ pub enum TrapKind {
 /// Where a check sits in the source, as text such as `src/main.dovy:3`.
 pub type Site = DataId;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum Rvalue {
     Use(Operand),
     /// Arithmetic fails on integer overflow, division by zero and shifts
@@ -837,6 +837,10 @@ pub enum Rvalue {
     /// `a * b + c` with one rounding (IEEE 754 fusedMultiplyAdd), on
     /// `f32` or `f64` scalars or vectors. It cannot fail.
     Fma(Num, Operand, Operand, Operand),
+    /// The second operand where the first, an `I8` (0 or 1), is 1, else the
+    /// third: with no branch, both already computed. On vectors the first
+    /// is a vector of `I8` as long as the others, and each lane chooses.
+    Select(Num, Operand, Operand, Operand),
     /// A numeric conversion that fails if an integer result cannot hold the
     /// value. A float result is the nearest one; it fails only if the value
     /// is too large for it.
@@ -848,7 +852,7 @@ pub enum Rvalue {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum Stmt {
     /// Store a scalar.
     Assign(Place, Rvalue),
@@ -864,7 +868,7 @@ pub enum Stmt {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Callee {
     Func(FuncId),
     Runtime(RuntimeFn),
@@ -892,7 +896,7 @@ impl Callee {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Default)]
 pub enum Terminator {
     Goto(BlockId),
     /// To `then` if the `I8` condition is not zero.
@@ -918,7 +922,7 @@ pub enum Terminator {
 }
 
 /// Functions the runtime library provides. Strings are passed by address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeFn {
     /// `(text: *String)`
     Print,
@@ -1093,6 +1097,9 @@ pub enum RuntimeFn {
     /// The last step of a hash: mix in the process's other keys, so that
     /// which keys collide cannot be worked out ahead of a run.
     HashFinish,
+    /// A hint to fetch the cache line at an address ahead of its reads
+    /// (`Ptr.prefetch`); optimized code does it inline.
+    Prefetch,
     /// Weak references to class instances (chapter 10.5).
     WeakRetain,
     WeakRelease,
@@ -1352,6 +1359,7 @@ impl RuntimeFn {
             RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
             RuntimeFn::ListReserve => "dovy_rt_list_reserve",
             RuntimeFn::HashMix => "dovy_rt_hash_mix",
+            RuntimeFn::Prefetch => "dovy_rt_prefetch",
             RuntimeFn::HashStr => "dovy_rt_hash_str",
             RuntimeFn::HashF64 => "dovy_rt_hash_f64",
             RuntimeFn::HashSeed => "dovy_rt_hash_seed",
@@ -1488,6 +1496,7 @@ impl RuntimeFn {
             RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
             RuntimeFn::ListReserve => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
+            RuntimeFn::Prefetch => (&[Ptr], None),
             RuntimeFn::HashStr => (&[Ptr], Some(I64)),
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::HashSeed => (&[], Some(I64)),
@@ -1657,6 +1666,7 @@ impl fmt::Display for Program {
                                 Rvalue::Offset(a, b, k) => format!("offset({a}, {b} * {k})"),
                                 Rvalue::Splat(a) => format!("splat({a})"),
                                 Rvalue::Fma(n, a, b, c) => format!("fma.{n:?}({a}, {b}, {c})"),
+                                Rvalue::Select(n, a, b, c) => format!("select.{n:?}({a}, {b}, {c})"),
                                 Rvalue::Cast { from, to, value, .. } => format!("cast {from:?} -> {to:?} ({value})"),
                             };
                             writeln!(f, "    {p} = {rv}")?;
@@ -1705,5 +1715,18 @@ mod tests {
         assert_eq!(super::mangle(&["a", "bc"], "θ"), "_DV1a2bc2θ");
         assert_eq!(super::mangle(&["app"], "Point.scale"), "_DV3app5Point5scale");
         assert_eq!(super::mangle(&["app"], "@Export.name$7"), "_DV3app8$AExport6name$7");
+    }
+}
+
+impl Program {
+    /// The program as bytes, to keep on disk (the script worker's cache,
+    /// 31.10); read back with `from_bytes` by the same build of `dovy`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).unwrap_or_default()
+    }
+
+    /// A program written by `to_bytes`, or None when the bytes are not one.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Program> {
+        postcard::from_bytes(bytes).ok()
     }
 }

@@ -6,7 +6,9 @@
 // not (with the nearest suggested), a field of another type, a column that
 // may be null in a field that may not, a `@Computed` or `filter` reading a
 // column the publication has not, a key that is not the publication's, a
-// repository that would write the copy.
+// repository that would write the copy; and on the owner's side, a `to`
+// that is empty, names `public`, names a database twice, names one that
+// is not a plain name, or is given to a type that publishes no rows.
 
 import sql
 
@@ -56,5 +58,24 @@ trait Writers : sql.Repository<Copy, Int> {
     @Query("delete from h where id = :id")
     fun remove(id: Int): Result<Int>
 }
+
+@Published("empty", to = [])
+@Table("accounts")
+value ToNobody(@Id id: Int)
+
+@Published("open", to = ["public"])
+@Table("accounts")
+value ToEveryone(@Id id: Int)
+
+@Published("twice", to = ["billing", "billing"])
+@Table("accounts")
+value ToTwice(@Id id: Int)
+
+@Published("odd", to = ["Billing-DB"])
+@Table("accounts")
+value ToOddName(@Id id: Int)
+
+@Published("contract", to = ["billing"])
+value ToWithoutRows(@Id id: Int)
 
 fun main() {}

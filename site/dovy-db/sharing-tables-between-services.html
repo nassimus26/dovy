@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sharing a table between services · Dovy-DB documentation</title>
+<meta name="description" content="One service owns a table. Other services need a copy of it in their own database, kept up to date. Dovy-DB does the copying; this page is about who decides what.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/sharing-tables-between-services.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/sharing-tables-between-services.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Sharing a table between services">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Sharing a table between services · Dovy-DB documentation">
+<meta property="og:description" content="One service owns a table. Other services need a copy of it in their own database, kept up to date. Dovy-DB does the copying; this page is about who decides what.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/sharing-tables-between-services.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Sharing a table between services",
+  "description": "One service owns a table. Other services need a copy of it in their own database, kept up to date. Dovy-DB does the copying; this page is about who decides what.",
+  "url": "https://dovy.cc/dovy-db/sharing-tables-between-services.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Sharing a table between services", "item": "https://dovy.cc/dovy-db/sharing-tables-between-services.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html" aria-current="page">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>Sharing a table between services</h1>
+<p class="hero-lead">One service owns a table. Other services need a copy of it in their own database, kept up to date. Dovy-DB does the copying; this page is about <strong>who decides what</strong>.</p>
+</header>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">   accounts service (owner)                         billing service (consumer)
+  ┌────────────────────────────────┐               ┌──────────────────────────────────┐
+  │ config/app.toml                │               │ config/app.toml                  │
+  │   [subscribers.billing]   ① ───┼── password ──▶│   [sources.accounts]             │
+  │   [subscribers.shipping]       │               │     url = ".../accounts"         │
+  │                                │               │                                  │
+  │ @Published("customers",        │   customers   │ @Table("customers")          ③   │
+  │   version = 1,                 │   version 1   │ @Replicated(from = "accounts",   │
+  │   to = ["billing",        ② ───┼──────────────▶│   publication = "customers")     │
+  │         "shipping"])           │   rows, in    │ value BillingCustomer(...)       │
+  │ value CustomerV1(...)          │   order, once │                                  │
+  └────────────────────────────────┘               └──────────────────────────────────┘
+                 │                                  ┌──────────────────────────────────┐
+                 └─────────────────────────────────▶│ shipping: @Table("recipients")   │
+                                                    └──────────────────────────────────┘</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p>Status: runs (2026-12-17), in both compilers. <code>@Published(to = [...])</code>, <code>[subscribers.&lt;name&gt;]</code> in the owner's configuration, grants per version enforced on an authenticated connection, revocation that cuts a live copy off, <code>dovy doc --data</code>, and the runnable example in <a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a>. The machinery underneath is <a href="cross-database-replication.html">Replicating between databases</a>.</p>
+</div>
+<p>The rule is simple: <strong>the owner decides who may copy, each consumer decides where its copy goes.</strong></p>
+</details>
+<h2 id="who-does-what-in-three-steps">Who does what, in three steps</h2>
+<p><strong>① The owner's configuration lists the databases it shares with.</strong> Each one gets a name and a password. The name is how the owner's code refers to it, and the role that database connects as.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># accounts: config/app.toml
+[subscribers.billing]
+password = "${env:BILLING_SYNC_PASSWORD}"
+
+[subscribers.shipping]
+password = "${file:/run/secrets/shipping-sync}"</code></pre></div>
+<p><strong>② The owner's annotation says which of them may copy each publication.</strong> <code>to</code> names them. A database left out cannot subscribe; one removed later is cut off at its next batch.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// accounts (or its contracts package)
+@Published("customers", version = 1, to = ["billing", "shipping"])
+@Table("customers")
+value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)</code></pre></div>
+<p><strong>③ The consumer's annotation names the source and where it keeps the copy.</strong> <code>from</code> is the owner, <code>@Table</code> is the consumer's own table name, chosen freely. The fields are the columns it keeps, and <code>filter</code> the rows.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// billing
+@Table("customers")
+@Replicated(from = "accounts", publication = "customers", version = 1, filter = "active", maxLag = 5s)
+value BillingCustomer(@Id id: Int, name: String, @Computed("lower(email)") email: String)
+
+// shipping: the same publication, its own name and columns
+@Table("recipients")
+@Replicated(from = "accounts", publication = "customers", version = 1, filter = "city is not null")
+value Recipient(@Id id: Int, name: String, city: String?)</code></pre></div>
+<p>That is all. The owner never learns where billing stores its copy, and billing never sees the owner's tables: only the publication's columns.</p>
+<h2 id="side-by-side">Side by side</h2>
+<div class="table"><table>
+<tr><th></th><th>Owner (accounts)</th><th>Consumer (billing)</th></tr>
+<tr><td>Declares</td><td>What it offers: <code>@Published(name, version, to)</code></td><td>What it keeps: <code>@Replicated(from, publication, version)</code> on a <code>@Table</code> type</td></tr>
+<tr><td>Decides</td><td>Who may copy (<code>to</code>), the columns, the key, the query behind them</td><td>Where the copy goes (<code>@Table</code>), which columns and rows (<code>filter</code>, <code>@Computed</code>), how stale it may be (<code>maxLag</code>)</td></tr>
+<tr><td>Configures</td><td><code>[subscribers.&lt;name&gt;]</code> with each password</td><td><code>[sources.&lt;owner&gt;]</code> with the owner's address, connecting as its own name</td></tr>
+<tr><td>Runs at start</td><td><code>customerV1Publication()</code></td><td><code>billingCustomerSubscription(url, options)</code> and <code>Replications.start(db)</code></td></tr>
+<tr><td>Serves or reads</td><td><code>PgServer.start(db, users = subscriberUsers(cfg.subscribers), replication = { Publisher() })</code></td><td>Its copy, through a read-only repository</td></tr>
+<tr><td>The compiler checks</td><td>Every name in <code>to</code> is listed in <code>[subscribers]</code>, is a plain name, given once, never <code>public</code></td><td>Every field, <code>@Computed</code> and <code>filter</code> column is a column of the publication, types agree, the key is the publication's, nothing writes the copy</td></tr>
+</table></div>
+<h2 id="the-owners-code">The owner's code</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{PgServer}
+import dovydb_replicate.{Publisher, Subscriber, subscriberUsers}
+
+@Derive(Config)
+value AccountsConfig(pub port: Int = 5432, pub subscribers: Map&lt;String, Subscriber&gt; = [:])
+
+fun serve(db: Database, cfg: AccountsConfig): Result&lt;PgServer&gt; {
+    // ② at every start: create or replace publication customers version 1
+    //   (key id) to billing, shipping as select ...
+    Session(db).execute(customerV1Publication())?
+    // ① each listed database is a user the server authenticates
+    return PgServer.start(db, port = cfg.port, users = subscriberUsers(cfg.subscribers), replication = { Publisher() })
+}</code></pre></div>
+<p><code>customerV1Publication()</code> is <code>create or replace publication</code>: run at every start, it creates the version the first time, does nothing when nothing changed, takes a new query behind the same columns, and sets exactly the databases of <code>to</code>. A changed contract (other columns, another key) is refused: publish <code>version = 2</code> beside it.</p>
+<h2 id="the-consumers-code">The consumer's code</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># billing: config/app.toml
+[sources.accounts]
+url = "postgresql://billing@accounts-db:5432/accounts"
+password-from = "env:ACCOUNTS_SYNC_PASSWORD"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Source(pub url: String, pub passwordFrom: String)
+
+@Derive(Config)
+value BillingConfig(pub sources: Map&lt;String, Source&gt; = [:])
+
+fun follow(db: Database, cfg: BillingConfig): Result&lt;Replications&gt; {
+    let accounts = cfg.sources["accounts"] ?? return Err(Error("no [sources.accounts]"))
+    // ③ at every start: the subscription equals the type
+    Session(db).execute(billingCustomerSubscription(accounts.url, "password_from = '${accounts.passwordFrom}'"))?
+    return Replications.start(db)
+}</code></pre></div>
+<p>The user in the URL is the name the owner gave this database (<code>billing</code>), and the password is the one the owner configured for it. <code>replicationHealth(db, billingCustomerReplication())</code> is an error while the copy is not streaming or is more than <code>maxLag</code> behind, for a <code>/ready</code> endpoint.</p>
+<h2 id="what-is-enforced-and-where">What is enforced, and where</h2>
+<ul>
+<li><strong>On the wire, not only in code.</strong> A publication version holds the roles it is published to. The owner's server serves it only to a client that proved, by SCRAM-SHA-256, that it is one of them. A server started without users authenticates nobody, so it serves only publications granted to <code>public</code> in SQL, and says why it refuses the others: "publication customers version 1 is granted to "billing", but this server does not authenticate its clients".</li>
+<li><strong>Others are refused, and told why.</strong> <code>audit</code>, which the owner did not name, gets "role "audit" may not subscribe to publication customers version 1, which is published to billing, shipping"; its subscription stops in state <code>failed</code> with that error. The catalog queries a PostgreSQL subscriber or Debezium send see only the publications their role may read.</li>
+<li><strong>Revocation is immediate.</strong> Removing a database from <code>to</code> (or <code>revoke subscribe on publication customers version 1 from shipping</code> in SQL) ends its stream before the next batch, and within a second when nothing changes; its slot on the owner is dropped, so the owner stops keeping changes for it. Its copy stays as it was, read-only, in state <code>failed</code> with "may not subscribe". Granted again, <code>alter subscription ... resume</code> refills it.</li>
+<li><strong>Per version.</strong> <code>to</code> belongs to one version: version 2 can go to fewer or more databases than version 1.</li>
+<li><strong>Names are not secrets, passwords are.</strong> <code>to</code> and <code>[subscribers]</code> hold names, which ship in the contracts package. Passwords come from <code>${env:...}</code> or <code>${file:...}</code> and are never in the catalog; the server keeps only their SCRAM keys.</li>
+</ul>
+<h2 id="watching-it">Watching it</h2>
+<ul>
+<li><strong>On the owner:</strong> <code>select name, version, grants from dovy_publications</code> lists each version and the databases it goes to; <code>pg_replication_slots</code> the copies being kept; each refusal and each cut-off is logged with the role, the publication and the reason.</li>
+<li><strong>On the consumer:</strong> <code>dovy_replications</code> gives each subscription's state, lag and last error; metrics <code>dovy_replication_state</code> and <code>dovy_replication_lag_ms</code>.</li>
+<li><strong>The whole system, drawn:</strong> <code>dovy doc --data --with ../billing --with ../shipping -o datamap.html</code> writes one HTML page, with zoom and pan, of every service's database: its tables, what it publishes and to whom, what it copies and from where, and the arrows between them. A copy whose owner does not publish to it, or of a publication that does not exist, is drawn dashed in red. Click a table, a publication or a copy to see its columns, filter, computed columns and readers.</li>
+</ul>
+<h2 id="when-something-fails">When something fails</h2>
+<div class="table"><table>
+<tr><th>What happens</th><th>What you see</th><th>What to do</th></tr>
+<tr><td><code>to</code> names a database the owner's configuration does not list</td><td>A build error at the <code>to</code>, with the nearest listed name</td><td>Add <code>[subscribers.&lt;name&gt;]</code> or fix the name</td></tr>
+<tr><td>A consumer connects with a wrong password</td><td>Its subscription retries, with "password authentication failed" as its last error</td><td>Fix the password; it goes on by itself</td></tr>
+<tr><td>A consumer the owner did not name subscribes</td><td>State <code>failed</code>, "may not subscribe ... published to ..."</td><td>Ask the owner to add it to <code>to</code></td></tr>
+<tr><td>The owner removes a consumer from <code>to</code></td><td>That consumer's stream ends at once, state <code>failed</code>; its copy stays as it was</td><td>Granted again: <code>alter subscription ... resume</code></td></tr>
+<tr><td>The owner's server has no users</td><td>Named publications are refused with "does not authenticate its clients"</td><td>Start it with <code>users = subscriberUsers(...)</code></td></tr>
+<tr><td>The owner changes the columns of a version</td><td><code>create or replace publication</code> is refused</td><td>Publish a new version</td></tr>
+</table></div>
+<p>The rest (crashes, partitions, restores from backups, schema changes, rows the copy refuses) is handled as <a href="cross-database-replication.html#when-things-fail">Replicating between databases</a> describes.</p>
+<h2 id="coming-from-grant-subscribe-in-sql">Coming from <code>grant subscribe</code> in SQL</h2>
+<p>Publications created in SQL keep working: <code>grant subscribe on publication customers to billing_sync</code> grants every version, <code>grant ... version 1 to billing, shipping</code> one version, <code>revoke ... from</code> takes it back. To move to the annotation, add <code>to</code> with the same names to the <code>@Published</code> type, list them in <code>[subscribers]</code>, and start the server with <code>users = subscriberUsers(...)</code>: from then on the annotation is the list, and a name removed from it is revoked at the next start. A <code>@Published</code> type without <code>to</code> changes no grant, so the two can live side by side while a team moves.</p>
+<h2 id="run-it">Run it</h2>
+<p><a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a> is the system above: <code>accounts</code>, <code>billing</code> and <code>shipping</code>, three programs with three databases, and <code>accounts_contracts</code>, the package of the owner's publication types that all three compile against. <code>./run.sh</code> builds and starts them, prints each copy as it changes, then writes the data map:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">accounts: publishes customers v1 to billing, shipping
+accounts: serving on port 5541
+shipping: recipients = [1 Ada Paris, 3 Cy Lyon]
+billing: customers = [1 Ada ada@example.org, 2 Bob bob@example.org]
+accounts: 1 customer added, 2 changed
+shipping: recipients = [1 Ada Paris, 2 Bob Lille, 3 Cy Lyon, 4 Di Nantes]
+billing: customers = [2 Bob bob@example.org, 4 Di di@example.org]
+shipping: copy healthy
+billing: copy healthy</code></pre></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="replication.html"><small>Previous</small>Replication and distribution</a><a class="next" href="cross-database-replication.html"><small>Next</small>Replicating between databases</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#who-does-what-in-three-steps">Who does what, in three steps</a></li>
+<li><a href="#side-by-side">Side by side</a></li>
+<li><a href="#the-owners-code">The owner's code</a></li>
+<li><a href="#the-consumers-code">The consumer's code</a></li>
+<li><a href="#what-is-enforced-and-where">What is enforced, and where</a></li>
+<li><a href="#watching-it">Watching it</a></li>
+<li><a href="#when-something-fails">When something fails</a></li>
+<li><a href="#coming-from-grant-subscribe-in-sql">Coming from grant subscribe in SQL</a></li>
+<li><a href="#run-it">Run it</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

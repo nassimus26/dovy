@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get started with Dovy: install it on macOS, Linux or Windows</title>
+<meta name="description" content="Install the dovy command with Homebrew, apt, dnf, Scoop, Nix, Docker or the install script, create your first project and find the tutorials, guides and specification.">
+<meta property="og:title" content="Get started with Dovy: install it on macOS, Linux or Windows">
+<meta property="og:description" content="Install the dovy command with Homebrew, apt, dnf, Scoop, Nix, Docker or the install script, create your first project and find the tutorials, guides and specification.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/get-started.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="Get started with Dovy: install it on macOS, Linux or Windows">
+<meta name="twitter:description" content="Install the dovy command with Homebrew, apt, dnf, Scoop, Nix, Docker or the install script, create your first project and find the tutorials, guides and specification.">
+<link rel="canonical" href="https://dovy.cc/get-started.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Get started with Dovy: install it on macOS, Linux or Windows",
+  "description": "Install the dovy command with Homebrew, apt, dnf, Scoop, Nix, Docker or the install script, create your first project and find the tutorials, guides and specification.",
+  "url": "https://dovy.cc/get-started.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Get started with Dovy", "item": "https://dovy.cc/get-started.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html" aria-current="page">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section id="start">
+    <div class="wrap two">
+      <div>
+        <h1 class="as-h2">Get started</h1>
+        <p>Install the <code>dovy</code> command for your system. Releases are pre-1.0 (0.x); each way below installs the same binaries and updates them with each release.</p>
+        <div class="seg install-tabs" role="tablist" aria-label="Your system">
+          <button type="button" role="tab" id="os-macos" aria-controls="install-macos" aria-selected="true" aria-pressed="true">macOS</button>
+          <button type="button" role="tab" id="os-linux" aria-controls="install-linux" aria-selected="false" aria-pressed="false">Linux</button>
+          <button type="button" role="tab" id="os-windows" aria-controls="install-windows" aria-selected="false" aria-pressed="false">Windows</button>
+        </div>
+        <div class="install" id="install-macos" role="tabpanel" aria-labelledby="os-macos">
+          <p class="how"><strong>Homebrew</strong><span>macOS 13+, Apple silicon and Intel</span></p>
+          <div class="code-card small"><pre><code class="sh">brew install nassimus26/dovy/dovy</code></pre></div>
+          <p class="how"><strong>Install script</strong><span>into ~/.dovy/bin, checksum verified</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how-note">Then install Xcode's command line tools, which <code>dovy</code> uses to link programs: <code>xcode-select --install</code>.</p>
+        </div>
+        <div class="install" id="install-linux" role="tabpanel" aria-labelledby="os-linux" hidden>
+          <p class="how"><strong>Debian, Ubuntu</strong><span>apt, signed repository</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/apt.sh | sudo sh
+sudo apt install dovy</code></pre></div>
+          <p class="how"><strong>Fedora, RHEL</strong><span>dnf, signed repository</span></p>
+          <div class="code-card small"><pre><code class="sh">sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo
+sudo dnf install dovy</code></pre></div>
+          <p class="how"><strong>Any distribution</strong><span>install script, or Homebrew</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how"><strong>Nix</strong><span>flake, Linux and macOS</span></p>
+          <div class="code-card small"><pre><code class="sh">nix profile install github:nassimus26/dovy-packages</code></pre></div>
+          <p class="how"><strong>Containers</strong><span>Docker or Podman, amd64 and arm64, <a href="#containers">every image</a></span></p>
+          <div class="code-card small"><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
+          <p class="how-note">x86-64 and Arm, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10). <code>dovy</code> links programs with <code>gcc</code> or <code>clang</code>.</p>
+        </div>
+        <div class="install" id="install-windows" role="tabpanel" aria-labelledby="os-windows" hidden>
+          <p class="how"><strong>PowerShell</strong><span>install script, into %USERPROFILE%\.dovy\bin</span></p>
+          <div class="code-card small"><pre><code class="sh">irm https://dovy.cc/install.ps1 | iex</code></pre></div>
+          <p class="how"><strong>Scoop</strong><span>Windows 10+, x64 and Arm64</span></p>
+          <div class="code-card small"><pre><code class="sh">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
+scoop install dovy</code></pre></div>
+          <p class="how"><strong>winget</strong><span>once Microsoft has accepted the package</span></p>
+          <div class="code-card small"><pre><code class="sh">winget install NassimMoualek.Dovy</code></pre></div>
+          <p class="how-note"><code>dovy</code> links programs with the Visual Studio Build Tools ("Desktop development with C++") or LLVM.</p>
+        </div>
+        <p class="how"><strong>Then</strong><span>on any system</span></p>
+        <div class="code-card small"><pre><code class="sh">dovy new hello
+cd hello
+dovy run</code></pre></div>
+        <p>Every way to install, the editor plugins and direct downloads are on the <a href="docs/24-tools-and-plugins.html">download page</a>.</p>
+        <p>The <a href="tutorials/index.html">tutorials</a> take you from your first program to concurrency, AI and user interfaces in fifteen short lessons, and the <a href="docs/index.html">documentation</a> covers the tools, the build and the guides.</p>
+        <p><a href="docs/01-getting-started.html">Getting started</a> covers building from source (Rust 1.97 or newer), checking, cross-platform targets and the debugger.</p>
+      </div>
+      <div class="containers">
+        <h2 id="containers">Containers</h2>
+        <p class="images-lede" id="images"><strong>The smallest Linux image.</strong> Dovy and every product are static programs: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing else. Each server image is about 10 MB to download.</p>
+        <div class="seg reg-tabs" role="group" aria-label="Registry"><button type="button" data-reg="ghcr" aria-pressed="true">GitHub</button><button type="button" data-reg="quay" aria-pressed="false">Quay.io</button><button type="button" data-reg="docker" aria-pressed="false">Docker Hub</button></div>
+        <div class="table-wrap"><table class="images"><thead><tr><th>Image</th><th>What it is</th><th>Port</th></tr></thead><tbody>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy</code></td><td>The toolchain, on Debian</td><td>&mdash;</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy:alpine</code></td><td>The toolchain on Alpine; builds static programs</td><td>&mdash;</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-db</code></td><td>Dovy-DB, PostgreSQL protocol; 11 MB, <code>FROM scratch</code></td><td>5432</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-cache</code></td><td>Dovy-Cache, Redis protocol; 9.5 MB, <code>FROM scratch</code></td><td>6379</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-stream</code></td><td>Dovy-Stream, Kafka protocol; 10 MB, <code>FROM scratch</code></td><td>9092</td></tr>
+        </tbody></table></div>
+        <p class="how"><strong>Dovy-DB</strong><span>PostgreSQL clients, data in a volume</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data quay.io/nassimus26/dovy-db</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data docker.io/nassimus26/dovy-db</code></pre></div>
+        <p class="how"><strong>Dovy-Cache</strong><span>Redis clients</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 6379:6379 quay.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 6379:6379 docker.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <p class="how"><strong>Dovy-Stream</strong><span>Kafka clients, data in a volume</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data quay.io/nassimus26/dovy-stream</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data docker.io/nassimus26/dovy-stream</code></pre></div>
+        <p class="how-note">linux/amd64 and linux/arm64, from 0.3.0; tags <code>latest</code> and each version. Options, clusters and your own program on an empty image: <a href="docs/25-container-images.html">Container images</a>.</p>
+      </div>
+    </div>
+    <div class="wrap read-more">
+        <h2>Read more</h2>
+        <ul class="reading">
+          <li><a href="spec/00-tour.html">A tour of Dovy</a><span>The language in fifteen minutes</span></li>
+          <li><a href="spec/index.html">The specification</a><span>Every chapter, from lexical structure to distributed execution</span></li>
+          <li><a href="docs/02-memory-model.html">Memory without a garbage collector</a><span>Reference counting, moves and cycles, compared with ownership</span></li>
+          <li><a href="docs/23-data-science-libraries.html">Data science libraries</a><span>pandas, Polars, plotting, Jupyter, SciPy, XGBoost, LightGBM, Hugging Face, ONNX and OpenCV, typed: what is bound today</span></li>
+          <li><a href="spec/27-performance.html">Performance goals and gates</a><span>The targets every release must meet</span></li>
+          <li><a href="spec/decisions.html">The decision log</a><span>Why the language is the way it is</span></li>
+          <li><a href="docs/05-dovy-for-python-developers.html">Dovy for Python developers</a><span>The same ideas side by side, and what changes</span></li>
+          <li><a href="docs/09-concurrency.html">Concurrency</a><span>Fibers, threads and shared state, with lock order checked at compile time</span></li>
+          <li><a href="docs/10-web-services.html">Web services</a><span>HTTP/1.1 to HTTP/3, WebSockets, gRPC and GraphQL, served on fibers</span></li>
+          <li><a href="docs/16-distributed-systems.html">Distributed systems</a><span>Remote tasks, objects and channels, tested on a simulated network</span></li>
+          <li><a href="docs/20-cross-platform.html">Cross-platform</a><span>One codebase, a native executable for every target</span></li>
+          <li><a href="spec/roadmap.html">Roadmap and status</a><span>What works today, what is being finished, and what comes next</span></li>
+        </ul>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="home-examples.js?v=20261218fib" defer></script>
+<script src="common.js?v=20261218ex" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="search.js?v=20261220a" defer></script>
+<script src="share.js?v=1" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+</body>
+</html>

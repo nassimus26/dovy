@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's GPU rasterizer on Direct3D 12 (roadmap 5.5, chapter 30.3), for
+# Windows: the display list `ui/core` builds, drawn by the GPU through the
+# shared front end (`GpuFrame`), into a DXGI swapchain of the window or
+# into a texture for tests, with the reference rasterizer's pixels.
+# d3d12.dll, dxgi.dll and the HLSL compiler are loaded when a renderer
+# opens, so a build links nothing extra and a machine without Direct3D 12
+# falls back to the CPU instead of failing to start. Tested under Wine
+# (vkd3d on Vulkan).
+[package]
+name = "uid3d12"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }

@@ -118,10 +118,11 @@ hello, Dana
 
 ## Dependencies
 
-Dependencies are Git repositories with semver tags, or local paths. `dovy.toml` says what you want and `dovy.lock` pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.
+Dependencies are packages of the registry, Git repositories with semver tags, or local paths. `dovy.toml` says what you want and `dovy.lock` pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.
 
 | Command | What it does |
 |---|---|
+| `dovy add postgres` | Adds the newest version of a registry package (`dovy search <words>` finds them) |
 | `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only, `--optional` for one a feature enables) |
 | `dovy remove orm` | Removes a dependency |
 | `dovy update [names]` | Moves to the newest versions the requirements allow |
@@ -133,6 +134,13 @@ Dependencies are Git repositories with semver tags, or local paths. `dovy.toml` 
 | `dovy cache` | Manages the dependency cache |
 
 The [dependencies tutorial](../tutorials/10-dependencies.md) walks through them.
+
+
+### The registry
+
+The default registry's index is [github.com/nassimus26/dovy-index](https://github.com/nassimus26/dovy-index), with a [search page](https://nassimus26.github.io/dovy-index/). It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does. First published: `ui`, `postgres`, `mysql`, `sqlite`, `mongo`, `migrate`, `kafka`, `xgboost`, `lightgbm`, `onnxruntime`, `keystore_java`. Dovy 0.4.0 and later read it by default; with 0.3.0, set `DOVY_REGISTRY=https://github.com/nassimus26/dovy-index`.
+
+To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, then `dovy publish` checks the tag and opens the pull request that adds its entry to the index ([spec 12.4](../spec/12-modules-and-packages.md#the-registry)).
 
 ## Release and operations
 

@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A node's figures in Prometheus's text format (`dovy-cache
+// --metrics-port`), read when Prometheus scrapes them: what `INFO` shows,
+// command by command and error by error, and in a cluster the node's
+// groups, their leaders, their keys and the slots moving. Nothing is
+// counted for this on the command path, so serving them costs nothing
+// between scrapes. Names follow the Redis exporter's, under `dovy_cache_`.
+
+// The `INFO` fields that only go up: exposed as counters, `_total`.
+const COUNTERS: List<String> = [
+    "total_connections_received", "total_commands_processed", "expired_keys", "evicted_keys",
+    "keyspace_hits", "keyspace_misses", "total_error_replies", "rejected_connections",
+    "total_net_input_bytes", "total_net_output_bytes", "expired_subkeys", "evicted_clients",
+]
+
+// The text served at `/metrics`.
+pub fun prometheusText(server: CacheServer): String {
+    let out = StringBuilder()
+    out.append("# HELP dovy_cache_up Whether the node answers.\n# TYPE dovy_cache_up gauge\ndovy_cache_up 1\n")
+    let info = server.store.infoQuietly()
+    var commands: List<(String, List<(String, String)>)> = []
+    var errors: List<(String, String)> = []
+    var dbs: List<(String, List<(String, String)>)> = []
+    for raw in info.split("\n") {
+        let line = raw.trim()
+        if line.isEmpty or line.startsWith("#") {
+            continue
+        }
+        let parts = line.split(":")
+        if parts.count < 2 {
+            continue
+        }
+        let key = parts[0]
+        let value = parts.drop(1).join(":")
+        if key.startsWith("cmdstat_") {
+            commands.add((key.drop(8), promFields(value)))
+        } else if key.startsWith("errorstat_") {
+            errors.add((key.drop(10), promField(promFields(value), "count")))
+        } else if key.startsWith("db") and (key.drop(2).toInt() != null) {
+            dbs.add((key.drop(2), promFields(value)))
+        } else if promNumber(value) and promName(key) {
+            if COUNTERS.contains(key) {
+                let name = if key.endsWith("_total") { "dovy_cache_$key" } else { "dovy_cache_${key}_total" }
+                promMetric(out, name, "counter", "INFO's $key.", [("", value)])
+            } else {
+                promMetric(out, "dovy_cache_$key", "gauge", "INFO's $key.", [("", value)])
+            }
+        }
+    }
+    if commands.count > 0 {
+        promFamily(out, "dovy_cache_commands_total", "counter", "Commands run, by command.")
+        for (cmd, fs) in commands {
+            out.append("dovy_cache_commands_total{cmd=\"${promEscaped(cmd)}\"} ${promField(fs, "calls")}\n")
+        }
+        promFamily(out, "dovy_cache_commands_duration_seconds_total", "counter", "Time spent running commands, by command.")
+        for (cmd, fs) in commands {
+            let usec = (promField(fs, "usec").toInt() ?? 0)
+            out.append("dovy_cache_commands_duration_seconds_total{cmd=\"${promEscaped(cmd)}\"} ${promSeconds(usec)}\n")
+        }
+        promFamily(out, "dovy_cache_commands_failed_calls_total", "counter", "Commands that answered an error, by command.")
+        for (cmd, fs) in commands {
+            out.append("dovy_cache_commands_failed_calls_total{cmd=\"${promEscaped(cmd)}\"} ${promField(fs, "failed_calls")}\n")
+        }
+        promFamily(out, "dovy_cache_commands_rejected_calls_total", "counter", "Commands refused before running, by command.")
+        for (cmd, fs) in commands {
+            out.append("dovy_cache_commands_rejected_calls_total{cmd=\"${promEscaped(cmd)}\"} ${promField(fs, "rejected_calls")}\n")
+        }
+    }
+    if errors.count > 0 {
+        promFamily(out, "dovy_cache_errors_total", "counter", "Error replies, by their first word.")
+        for (e, n) in errors {
+            out.append("dovy_cache_errors_total{err=\"${promEscaped(e)}\"} $n\n")
+        }
+    }
+    if dbs.count > 0 {
+        promFamily(out, "dovy_cache_db_keys", "gauge", "Keys, by database.")
+        for (db, fs) in dbs {
+            out.append("dovy_cache_db_keys{db=\"db$db\"} ${promField(fs, "keys")}\n")
+        }
+        promFamily(out, "dovy_cache_db_keys_expiring", "gauge", "Keys with a time to live, by database.")
+        for (db, fs) in dbs {
+            out.append("dovy_cache_db_keys_expiring{db=\"db$db\"} ${promField(fs, "expires")}\n")
+        }
+    }
+    let l = server.link
+    if l != null {
+        clusterFigures(out, server, l)
+    }
+    return out.build()
+}
+
+fun clusterFigures(out: StringBuilder, server: CacheServer, l: CacheLink) {
+    let groups = l.slots.groups()
+    var led = 0
+    var leaderless = 0
+    for g in groups {
+        let leader = l.leaderOf(g)
+        if leader == l.id {
+            led += 1
+        }
+        if leader == 0 {
+            leaderless += 1
+        }
+    }
+    var slotsLed = 0
+    for (first, last, g) in l.slots.ranges() {
+        if l.leaderOf(g) == l.id {
+            slotsLed += last - first + 1
+        }
+    }
+    let healthy = l.slots.ready() and leaderless == 0
+    promMetric(out, "dovy_cache_cluster_state", "gauge", "1 when every slot is assigned and every group has a leader, as cluster_state:ok.", [("", if healthy { "1" } else { "0" })])
+    promMetric(out, "dovy_cache_cluster_node_id", "gauge", "This node's id.", [("", "${l.id}")])
+    promMetric(out, "dovy_cache_cluster_nodes", "gauge", "Nodes in the layout.", [("", "${l.slots.nodes().count}")])
+    promMetric(out, "dovy_cache_cluster_groups", "gauge", "Raft groups the slots are spread over.", [("", "${groups.count}")])
+    promMetric(out, "dovy_cache_cluster_groups_led", "gauge", "Groups this node leads.", [("", "$led")])
+    promMetric(out, "dovy_cache_cluster_groups_without_leader", "gauge", "Groups with no known leader.", [("", "$leaderless")])
+    promMetric(out, "dovy_cache_cluster_slots_led", "gauge", "Slots owned by the groups this node leads.", [("", "$slotsLed")])
+    promMetric(out, "dovy_cache_cluster_slots_moving", "gauge", "Slots being moved between groups.", [("", "${l.slots.movingCount()}")])
+    promFamily(out, "dovy_cache_cluster_group_leader", "gauge", "The node leading each group (0: none known).")
+    for g in groups {
+        out.append("dovy_cache_cluster_group_leader{group=\"$g\"} ${l.leaderOf(g)}\n")
+    }
+    promFamily(out, "dovy_cache_cluster_group_keys", "gauge", "Keys of each group this node keeps a replica of.")
+    for g in groups {
+        if l.local.runs(g) {
+            let n = server.store.keyCount(l.spaces.dbOf(g))
+            out.append("dovy_cache_cluster_group_keys{group=\"$g\"} $n\n")
+        }
+    }
+}
+
+fun promFamily(out: StringBuilder, name: String, kind: String, help: String) {
+    out.append("# HELP $name $help\n# TYPE $name $kind\n")
+}
+
+fun promMetric(out: StringBuilder, name: String, kind: String, help: String, values: List<(String, String)>) {
+    promFamily(out, name, kind, help)
+    for (labels, v) in values {
+        out.append("$name$labels $v\n")
+    }
+}
+
+// `a=1,b=2` as pairs.
+fun promFields(text: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for part in text.split(",") {
+        let kv = part.split("=")
+        if kv.count == 2 {
+            out.add((kv[0], kv[1]))
+        }
+    }
+    return out
+}
+
+fun promField(fs: List<(String, String)>, name: String): String {
+    for (k, v) in fs {
+        if k == name {
+            return v
+        }
+    }
+    return "0"
+}
+
+fun promNumber(v: String): Bool = v.toInt() != null or v.toFloat() != null
+
+fun promName(k: String): Bool {
+    for c in k.bytes() {
+        if not ((c >= 0x61 and c <= 0x7a) or (c >= 0x41 and c <= 0x5a) or (c >= 0x30 and c <= 0x39) or c == 0x5f) {
+            return false
+        }
+    }
+    return not k.isEmpty
+}
+
+fun promEscaped(v: String): String = v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+
+fun promSeconds(usec: Int): String {
+    let whole = usec / 1000000
+    let frac = "${usec % 1000000}".padStart(6, '0')
+    return "$whole.$frac"
+}

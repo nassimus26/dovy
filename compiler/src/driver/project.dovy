@@ -31,6 +31,8 @@ pub class Scope(pub prefix: String, pub name: String) {
     pub var deps: List<(String, String)> = []
     pub var migrated: Bool = false
     pub var pythonModule: Bool = false
+    // A Java library (15.5).
+    pub var javaModule: Bool = false
     // The features enabled in the package (12.7); the first scope's are
     // the build's.
     pub var features: List<String> = []
@@ -89,11 +91,26 @@ pub class BuildUnit(pub name: String) {
     pub var pythonHome: Pinned? = null
     // A Python extension module's C code (chapter 15.3).
     pub var pythonC: String = ""
+    // A Java library (chapter 15.5): its Maven coordinates, the Java
+    // release of its classes (0 when the unit is no Java library) and the
+    // Java sources by their path under the source root.
+    pub var javaGroup: String = ""
+    pub var javaArtifact: String = ""
+    pub var javaVersion: String = ""
+    pub var javaRelease: Int = 0
+    pub var javaSources: List<(String, String)> = []
+    // The JNI glue in C, for a release below 22; empty through the Foreign
+    // Function and Memory API.
+    pub var javaJni: String = ""
+    // `[lib.java] targets`.
+    pub var javaTargets: List<String> = []
     // `[build] embed-sbom`: the bill of materials goes inside the program
     // (chapter 18.12).
     pub var embedSbom: Bool = false
     // `[profile.release] size-budget`, in bytes (chapter 23.7).
     pub var sizeBudget: Int? = null
+    // `--offline`: Go modules come from Go's module cache only (15.11).
+    pub var offline: Bool = false
 
     // Whether the unit is built into a program, not a C library or a
     // Python module.
@@ -192,7 +209,12 @@ fun walkSources(dir: String, package: String, tests: Bool, out: inout List<Found
                 continue
             }
             if not isPackageName(name) {
-                return Err("$path cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`)")
+                // A directory with no Dovy source below it holds data
+                // (`src/EN/strings.txt`), not a package.
+                if not hasSources(path) {
+                    continue
+                }
+                return Err("$path cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`); only a directory holding no `.dovy` file may be named otherwise")
             }
             let sub = if package == "" then name else "$package.$name"
             walkSources(path, sub, tests, &out)?
@@ -271,7 +293,7 @@ internal fun scanText(unit: BuildUnit, i: Int): String {
 }
 
 // The foreign language an `import LANG "..."` line of `text` names
-// (`c`, `openapi`, `proto` or `py`), or null when there is none.
+// (`c`, `go`, `openapi`, `proto` or `py`), or null when there is none.
 internal fun foreignImport(text: String): String? {
     for raw in text.split("\n") {
         var l = raw.trimStart()
@@ -282,7 +304,7 @@ internal fun foreignImport(text: String): String? {
             continue
         }
         let rest = l.__slice(7, l.byteCount).trimStart()
-        for lang in ["c", "openapi", "proto", "py"] {
+        for lang in ["c", "go", "openapi", "proto", "py"] {
             if rest.startsWith(lang) and rest.__slice(lang.byteCount, rest.byteCount).trimStart().startsWith("\"") {
                 return lang
             }
@@ -326,6 +348,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
             unit.outDir = joinPath(unit.outDir, targetNameOf(how.triple))
         }
         unit.target = how.triple
+        unit.offline = how.offline
         // A single file has exactly the features the command line names.
         unit.features = askedFeatures().names
         let file = SourceFile(absolute(path), text, "")
@@ -358,14 +381,14 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     let src = joinPath(root, "src")
     let libType = top.libType
     if libType != null {
-        if libType != "c" and libType != "python" {
-            return Err("[lib] type = \"$libType\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`) and Python modules (`type = \"python\"`)")
+        if libType != "c" and libType != "python" and libType != "java" {
+            return Err("[lib] type = \"$libType\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`), Python modules (`type = \"python\"`) and Java libraries (`type = \"java\"`)")
         }
         unit.library = true
     }
     unit.pythonModule = (libType ?? "") == "python"
     if unit.library and not isFile(joinPath(src, "lib.dovy")) {
-        let kind = if unit.pythonModule then "a Python module (`[lib] type = \"python\"`)" else "a C library (`[lib] type = \"c\"`)"
+        let kind = if unit.pythonModule then "a Python module (`[lib] type = \"python\"`)" else if libType == "java" then "a Java library (`[lib] type = \"java\"`)" else "a C library (`[lib] type = \"c\"`)"
         return Err("$root has no src/lib.dovy; $kind is built from it")
     }
     unit.packageOnly = not unit.library and not isFile(joinPath(src, "main.dovy"))
@@ -394,6 +417,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         }
         scope.migrated = p.manifest.migrated
         scope.pythonModule = i == 0 and (p.manifest.libType ?? "") == "python"
+        scope.javaModule = i == 0 and (p.manifest.libType ?? "") == "java"
         scope.listed = true
         scope.declared = p.manifest.name
         let locked = p.locked
@@ -421,8 +445,12 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     let host = targetNameOf(how.triple)
     let python = pyEnvironment(root, graph, how.offline, how.update, host)?
     unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
+    unit.offline = how.offline
     if unit.pythonModule {
         addPythonExtension(unit)?
+    }
+    if top.javaRelease > 0 {
+        addJavaGlue(unit, top.javaGroup, top.javaArtifact, top.version?.text() ?? "0.1.0", top.javaRelease, top.javaTargets)?
     }
     foreignBindings(unit)?
     addStd(unit, std)?
@@ -510,12 +538,14 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     var i = 0
     while i < unit.files.count {
         let lang = foreignImport(scanText(unit, i))
-        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "py" {
+        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "py" and lang != "go" {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }
         i += 1
     }
     addCBindings(unit)?
+    addGoBindings(unit)?
+    addRustBindings(unit)?
     addOpenApiBindings(unit)?
     addProtoBindings(unit)?
     return Ok(Unit)

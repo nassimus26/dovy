@@ -13,6 +13,14 @@ internal class Scope(id: u32, window: Window) : Observer {
     internal var name: String = ""
     internal var body: (() -> Unit)? = null
     internal var args: (any Slot)? = null
+    // What the component's `expose { }` block made in its last run.
+    internal var exposed: (any ViewHandle)? = null
+    // The `modifier` and `ref` it was called with, with those of the
+    // components whose root it is, for the first element it emits (30.2).
+    internal var rootMods: Modifier? = null
+    // Whether its root is a group made for it, because its last run gave
+    // several elements or none.
+    internal var grouped: Bool = false
     internal var slots: List<any Slot> = []
     internal var slotNext: Int = 0
     // Slots inside `key` blocks, by key, and those seen in this run.
@@ -27,6 +35,10 @@ internal class Scope(id: u32, window: Window) : Observer {
     internal var firstEl: u32 = 0
     internal var topCount: Int = 0
     internal var dirty: Bool = false
+    // How many times this instance's body ran, and the window's paint
+    // count when it was made (the inspector shows them).
+    internal var runs: Int = 0
+    internal var bornAt: Int = 0
     internal var visited: Int = 0
     internal var alive: Bool = true
     internal var disposers: List<() -> Unit> = []
@@ -97,17 +109,73 @@ internal fun sameArgs<A>(sc: Scope, args: A): Bool {
 /// so a call keeps its state when a sibling call before it comes or goes;
 /// calls from one site in a loop are told apart by their count, or by
 /// `key`.
+/// Marks a built-in component: like `@View`, its name is also its handle
+/// type (30.2), for `byType<TextField>()` and `ref<TextField>()`, without
+/// the wrapping that gives a component of the program its own scope.
+pub annotation Component on Function
+
+// What the compiler checks of components (30.11), matched by name: the
+// marks below tell it which functions read, provide and end ambient
+// values, and which modifiers place a child in which parents.
+
+/// Marks `ambient<T>()`: a component that reads a `T` requires it, and so
+/// does each caller, up to a `provide` of a `T` or a root.
+pub annotation AmbientRead on Function
+/// Marks `provide(value) { }`: its content has a value of the type given.
+pub annotation AmbientProvide on Function
+/// Marks a parameter whose lambda builds a window: every ambient value its
+/// content requires must be provided inside it, or it does not compile.
+pub annotation AmbientRoot on Parameter
+/// Marks a type every window provides, such as `Theme`: reading it needs
+/// no `provide`.
+pub annotation AmbientDefault on Type
+/// Marks a modifier that places a child in its parent: it compiles only in
+/// the `modifier` of a component inside one of the components named,
+/// separated by spaces, when that parent is a `@Container`.
+pub annotation ChildOf(parents: String) on Function
+/// Marks a component that lays out its children itself, so a child
+/// modifier of another parent is an error inside it.
+pub annotation Container on Function
+/// Marks a modifier that fills its parent along the axes named ("width",
+/// "height"): inside a component that scrolls along one of them it does
+/// not compile, since there is no end to fill (30.11).
+pub annotation Fills(axes: String) on Function
+/// Marks a modifier that gives an element a size along the axes named, so
+/// a scrolling list inside a scroll along that axis has an end.
+pub annotation Bounds(axes: String) on Function
+/// Marks a component whose content scrolls along "width" or "height", or
+/// along the height when its `vertical` argument is `true` ("vertical").
+pub annotation Scrolls(axis: String) on Function
+
 pub annotation View on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         let w =
             currentWindow.get() ?? fail("`${target.name}` is a component, called outside a window")
+        // `modifier`, `key` and `ref`, which every component takes (30.2).
+        let given = __viewArgs.get()
+        let k = given?.key
+        if k != null {
+            w.pushKey(bitsOf(k.hash()))
+        }
+        let mods = w.rootModsOf(given, target.name)
         let sc = w.enterView(target.qualifiedName, call.site)
-        let same = sameArgs(w.scopeAt(sc), call.args)
+        if k != null {
+            w.popKey()
+        }
+        let scope = w.scopeAt(sc)
+        let same = sameArgs(scope, call.args) and sameMods(scope.rootMods, mods)
+        scope.rootMods = mods
         if same and w.canSkip(sc) {
             w.skipView(sc)
             return
         }
-        w.runView(sc, { call.proceed() })
+        w.runView(sc, {
+            let box = __ExposeBox()
+            __exposing.with(box) {
+                call.proceed()
+            }
+            w.scopeAt(sc).exposed = box.handle
+        })
     }
 }
 
@@ -121,6 +189,11 @@ pub fun key<K: Hash>(k: K, content: () -> Unit) {
     w.pushKey(bitsOf(k.hash()))
     content()
     w.popKey()
+}
+
+// `key`, for components with a parameter of that name.
+internal fun keyed(k: Int, content: () -> Unit) {
+    key(k, content)
 }
 
 /// A value kept at this place in the tree across runs (30.2). Inside a
@@ -140,7 +213,11 @@ pub fun state<T>(initial: T): State<T> {
         )
     }
     let st = State<T>(initial, w.tracker, sameFor<T>())
+    st.typeName = T.name
+    st.saveFn = { v -> plainText<T>(v) }
+    st.loadFn = { t -> plainValue<T>(t) }
     w.putSlot(at, st)
+    w.reloadNew(at, st)
     return st
 }
 
@@ -282,4 +359,12 @@ extend Window {
             sc.keyedDisposers[a.key] = ds
         }
     }
+}
+
+// Whether a component's root keeps the modifier of its last run.
+internal fun sameMods(a: Modifier?, b: Modifier?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return a.items.count == b.items.count and "$a" == "$b"
 }

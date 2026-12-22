@@ -83,6 +83,9 @@ internal enum MetaCommand {
     Replicas(group: Int, nodes: List<Int>)
     // A new group, with no slots yet, kept by `nodes`.
     AddGroup(group: Int, nodes: List<Int>)
+    // Group `group` is also read on `nodes`, replica-only nodes that
+    // receive its log as Raft learners and never lead it.
+    Readers(group: Int, nodes: List<Int>)
 }
 
 // The label every node of a Dovy-Cache cluster carries, and the one naming
@@ -90,7 +93,14 @@ internal enum MetaCommand {
 // themselves.
 pub const CACHE_LABEL: String = "dovy-cache"
 
-pub fun cacheLabels(id: Int): List<String> = [CACHE_LABEL, "dovy-cache-node=$id"]
+// The label of a replica-only node (`--replica-only`): it keeps copies of
+// groups for reads and never leads one.
+pub const READER_LABEL: String = "dovy-cache-role=replica"
+
+pub fun cacheLabels(id: Int, replicaOnly: Bool = false): List<String> = if replicaOnly { [CACHE_LABEL, "dovy-cache-node=$id", READER_LABEL] } else { [CACHE_LABEL, "dovy-cache-node=$id"] }
+
+// Whether node `n` is a replica-only node.
+pub fun isReaderNode(n: Node): Bool = n.labels.contains(READER_LABEL)
 
 internal fun cacheNodeId(n: Node): Int? {
     for l in n.labels {
@@ -122,6 +132,14 @@ internal shared class PeerBook(first: List<RaftPeer>) {
 internal shared class MemberLog() {
     var seen: Set<Int> = Set()
     var missing: Map<Int, Int> = Map()
+    // The live nodes that are replica-only, as their labels say.
+    var readerNodes: Set<Int> = Set()
+
+    internal fun noteReaders(list: List<Int>) {
+        readerNodes = Set.of(list)
+    }
+
+    internal fun reads(n: Int): Bool = readerNodes.contains(n)
 
     // Notes the live nodes at monotonic time `now` (ms); the nodes new to
     // this node.
@@ -220,6 +238,9 @@ internal shared class Local(start: Bool) {
 // A change of one group's voters, asked of its leader.
 internal value MembersRequest(group: Int, add: Int, remove: Int)
 
+// Ask a group's leader to add or remove one learner (a replica-only node).
+internal value LearnersRequest(group: Int, add: Int, remove: Int)
+
 // A key on its way to another group: its database, name, DUMP payload and
 // expiry (-1 for none).
 internal value SlotKey(db: Int, key: Bytes, payload: Bytes, at: Int)
@@ -239,6 +260,8 @@ internal value CacheEntry(db: Int, now: Int, proto: Int, commands: List<List<Byt
 pub shared class SlotMap() {
     var owner: List<Int> = []
     var replicaMap: Map<Int, List<Int>> = Map()
+    // The replica-only nodes that read each group.
+    var readerMap: Map<Int, List<Int>> = Map()
     var addresses: Map<Int, (String, Int)> = Map()
     // Slots on the move: slot -> (from, to).
     var moving: Map<Int, (Int, Int)> = Map()
@@ -251,6 +274,22 @@ pub shared class SlotMap() {
     pub fun groupOf(slot: Int): Int = if owner.count == SLOTS { owner[slot] } else { 0 }
 
     pub fun replicasOf(group: Int): List<Int> = replicaMap[group] ?? []
+
+    // The replica-only nodes reading `group`.
+    pub fun readersOf(group: Int): List<Int> = readerMap[group] ?? []
+
+    // Whether node `node` keeps a copy of `group`, as a voter or a reader.
+    pub fun keeps(group: Int, node: Int): Bool = replicasOf(group).contains(node) or readersOf(group).contains(node)
+
+    // Whether node `node` reads some group without being able to lead it.
+    pub fun isReader(node: Int): Bool {
+        for (_, rs) in readerMap {
+            if rs.contains(node) {
+                return true
+            }
+        }
+        return false
+    }
 
     pub fun groups(): List<Int> = replicaMap.keys.sorted()
 
@@ -310,6 +349,11 @@ pub shared class SlotMap() {
             AddGroup(group, nodes) -> {
                 if replicaMap[group] == null {
                     replicaMap[group] = nodes
+                }
+            }
+            Readers(group, nodes) -> {
+                if replicaMap[group] != null {
+                    readerMap[group] = nodes
                 }
             }
         }
@@ -548,6 +592,38 @@ internal value SubmitRequest(group: Int, data: Bytes)
 
 internal value LeaderNotice(node: Int, groups: List<Int>)
 
+// A PUBLISH passed on to the other nodes of the cluster.
+internal value PublishNotice(channel: Bytes, message: Bytes)
+
+// PUBLISH in a cluster reaches the subscribers of every node, as Redis
+// Cluster passes it on over its bus. Each other node gets this node's
+// messages in the order they were published here, through a queue and a
+// fiber of its own, so a slow or lost node holds up no other; a queue that
+// fills while its node is away drops what does not fit, as Redis drops a
+// lost bus link's backlog.
+internal shared class PublishRelay() {
+    var queues: Map<Int, Channel<Bytes>> = Map()
+
+    // The queue to `node`, and whether it was just made (its fiber is then
+    // to start, outside this lock).
+    internal fun queueFor(node: Int): (Channel<Bytes>, Bool) {
+        let q = queues[node]
+        if q != null {
+            return (q, false)
+        }
+        let made = Channel<Bytes>(capacity = 65536)
+        queues[node] = made
+        return (made, true)
+    }
+
+    internal fun close() {
+        for q in queues.values {
+            q.close()
+        }
+        queues = Map()
+    }
+}
+
 internal value Heard(internal node: Int, internal at: Int)
 
 // Who leads the groups this node is not a replica of, as their leaders
@@ -623,7 +699,23 @@ pub shared class CacheLink(
     internal board: LeaderBoard = LeaderBoard(),
     internal local: Local = Local(true),
     internal members: MemberLog = MemberLog(),
+    internal relay: PublishRelay = PublishRelay(),
+    internal relayScope: TaskScope = TaskScope(),
+    // The cluster keeps all its slots in one group, whatever nodes join:
+    // a primary and its replicas, as Sentinel clients expect.
+    // The name Sentinel clients know it by, when they do.
+    pub sentinel: String? = null,
+    // How long a node may be missing before it is replaced, in ms.
+    pub graceMillis: Int = 10000,
 ) {
+    pub get single: Bool = sentinel != null
+    pub fun graceMs(): Int = graceMillis
+
+    // Hand the leadership of `group` to node `to` (SENTINEL FAILOVER).
+    pub fun transferLeader(group: Int, to: Int) {
+        service.transferLeader(group, to)
+    }
+
     internal get peers: List<RaftPeer> = book.all()
 
     pub fun leads(group: Int): Bool = service.leader(group) == id
@@ -787,18 +879,11 @@ pub shared class CacheLink(
     // This node no longer keeps group `group`: its keys go.
     internal fun lose(group: Int) {
         _ = local.close(group)
-        service.drop(group)
+        // Its log is erased by the service, in order with a later open.
+        service.drop(group, erase = true)
         store.clearDb(spaces.dbOf(group))
         applied.reset(group)
         slots.thawAll(group)
-        let dir = logs
-        if dir != null {
-            let d = "$dir/group-$group"
-            for name in fs.list(d).ok() ?? [] {
-                _ = fs.remove("$d/$name")
-            }
-            _ = fs.removeDir(d)
-        }
     }
 
     // After a restart, once the metadata has replayed what its leader has
@@ -807,19 +892,43 @@ pub shared class CacheLink(
     internal fun settleLocal() {
         local.act()
         for g in slots.groups() {
-            if slots.replicasOf(g).contains(id) {
+            if slots.keeps(g, id) {
                 gain(g)
             }
         }
         for g in local.groups() {
-            if not slots.replicasOf(g).contains(id) {
+            if not slots.keeps(g, id) {
                 lose(g)
             }
         }
     }
 
     internal fun close() {
+        relay.close()
         service.close()
+    }
+
+    // Pass a PUBLISH on to every other node (see `PublishRelay`).
+    internal fun relayPublish(channel: Bytes, message: Bytes) {
+        let others = peers.filter { it.id != id }
+        if others.isEmpty {
+            return
+        }
+        let payload = binary.encode(PublishNotice(channel, message))
+        for p in others {
+            let (q, made) = relay.queueFor(p.id)
+            if made {
+                let mesh = on
+                let target = p.node
+                relayScope.spawn {
+                    while true {
+                        let b = q.receive() ?? return
+                        _ = mesh.call(target, "cache.publish", b, 1s)
+                    }
+                }
+            }
+            _ = q.trySend(payload)
+        }
     }
 
     // The leader of `group`: add or remove one voter, waiting until the
@@ -848,7 +957,170 @@ pub shared class CacheLink(
         if not changed {
             return "ok"
         }
-        return service.changeMembers(req.group, voters).error ?? "ok"
+        return service.changeMembers(req.group, voters, status.membership.learners.filter { not voters.contains(it) }).error ?? "ok"
+    }
+
+    // The leader of `group`: add or remove one learner, waiting until the
+    // change is committed.
+    internal fun learnHere(req: LearnersRequest): String {
+        let status = service.status(req.group) ?? return "no group ${req.group}"
+        if status.leader != id {
+            return "not the leader"
+        }
+        if req.add != 0 and not book.knows(req.add) {
+            return "node ${req.add} is not known yet"
+        }
+        if not status.membership.outgoing.isEmpty {
+            return "a change is under way"
+        }
+        let voters = status.membership.voters
+        var learners = status.membership.learners
+        var changed = false
+        if req.add != 0 and not learners.contains(req.add) and not voters.contains(req.add) {
+            learners.add(req.add)
+            changed = true
+        }
+        if req.remove != 0 and learners.contains(req.remove) {
+            learners = learners.filter { it != req.remove }
+            changed = true
+        }
+        if not changed {
+            return "ok"
+        }
+        return service.changeMembers(req.group, voters, learners).error ?? "ok"
+    }
+
+    internal fun serveLearners(r: Request): Result<Bytes, String> {
+        let req = binary.decode<LearnersRequest>(r.payload).ok() ?? return Err("not a learners request")
+        return Ok(learnHere(req).bytes())
+    }
+
+    // Add learner `add` to `group` and take out `remove`, through its
+    // leader wherever it is.
+    internal fun changeLearners(group: Int, add: Int, remove: Int, limit: Duration = 30s): Result<Unit, String> {
+        let req = LearnersRequest(group, add, remove)
+        let started = __monotonicNanos()
+        var last = "no leader"
+        var turn = 0
+        while __monotonicNanos() - started < limit.nanos {
+            var leader = leaderOf(group)
+            let all = peers
+            if leader == 0 {
+                leader = all[turn % all.count].id
+                turn += 1
+            }
+            if leader == id {
+                last = learnHere(req)
+            } else {
+                let node = nodeOf(leader)
+                if node != null {
+                    last = match on.call(node, "cache.learners", binary.encode(req), 10s) {
+                        Ok(b) -> b.decodeUtf8() ?? "an unreadable answer"
+                        Err(e) -> e.message
+                    }
+                }
+            }
+            if last == "ok" {
+                return Ok(())
+            }
+            sleep(100ms)
+        }
+        return Err("group $group did not change its learners: $last")
+    }
+
+    // Have replica-only node `to` read group `group`.
+    internal fun addReader(group: Int, to: Int): Result<Unit, String> {
+        let before = slots.readersOf(group)
+        if before.contains(to) {
+            return Ok(())
+        }
+        if leaderOf(group) == 0 {
+            return Err("group $group has no leader")
+        }
+        var next = before
+        next.add(to)
+        _ = meta(MetaCommand.Readers(group, next))?
+        match changeLearners(group, to, 0) {
+            Ok(_) -> return Ok(())
+            Err(e) -> {
+                _ = meta(MetaCommand.Readers(group, before))
+                return Err(e)
+            }
+        }
+    }
+
+    // Node `from` no longer reads group `group`.
+    internal fun removeReader(group: Int, from: Int): Result<Unit, String> {
+        let before = slots.readersOf(group)
+        if not before.contains(from) {
+            return Ok(())
+        }
+        if leaderOf(group) == 0 {
+            return Err("group $group has no leader")
+        }
+        changeLearners(group, 0, from)?
+        _ = meta(MetaCommand.Readers(group, before.filter { it != from }))?
+        return Ok(())
+    }
+
+    // Replica-only nodes: each live one reads the metadata and one data
+    // group, the group read by the fewest; the readers spread evenly over
+    // the groups; a lost one reads nothing any more.
+    internal fun placeReaders(readers: List<Int>, lost: List<Int>) {
+        let metaLearners = service.status(META_GROUP)?.membership?.learners ?? []
+        for n in readers {
+            if not metaLearners.contains(n) {
+                _ = changeLearners(META_GROUP, n, 0)
+            }
+        }
+        for n in lost {
+            if metaLearners.contains(n) {
+                _ = changeLearners(META_GROUP, 0, n)
+            }
+        }
+        let gs = slots.groups()
+        for g in gs {
+            for r in slots.readersOf(g) {
+                if lost.contains(r) {
+                    _ = removeReader(g, r)
+                }
+            }
+        }
+        for r in readers {
+            if slots.isReader(r) {
+                continue
+            }
+            var best = 0
+            for g in gs {
+                if best == 0 or slots.readersOf(g).count < slots.readersOf(best).count {
+                    best = g
+                }
+            }
+            if best != 0 {
+                _ = addReader(best, r)
+            }
+        }
+        // One move at a time from the most read group to the least.
+        var most = 0
+        var least = 0
+        for g in gs {
+            if most == 0 or slots.readersOf(g).count > slots.readersOf(most).count {
+                most = g
+            }
+            if least == 0 or slots.readersOf(g).count < slots.readersOf(least).count {
+                least = g
+            }
+        }
+        if most != 0 and slots.readersOf(most).count - slots.readersOf(least).count > 1 {
+            for r in slots.readersOf(most) {
+                if readers.contains(r) and not slots.readersOf(least).contains(r) {
+                    if addReader(least, r).ok() != null {
+                        _ = removeReader(most, r)
+                    }
+                    break
+                }
+            }
+        }
     }
 
     internal fun serveMembers(r: Request): Result<Bytes, String> {
@@ -947,7 +1219,9 @@ pub shared class CacheLink(
     // the groups again; a node lost past the grace gives its replicas up.
     internal fun reconcile(grace: Int) {
         let now = monotonicMs()
-        let live = members.live()
+        let everyone = members.live()
+        let live = everyone.filter { not members.reads(it) }
+        let readers = everyone.filter { members.reads(it) }
         if not live.contains(id) or not slots.ready() {
             return
         }
@@ -964,6 +1238,7 @@ pub shared class CacheLink(
                 _ = changeVoters(META_GROUP, 0, n)
             }
         }
+        placeReaders(readers, lost)
         // 2. Lost replicas move to live nodes; groups short of replicas
         // get more.
         let want = min(slots.targetReplicas(), live.count)
@@ -985,7 +1260,7 @@ pub shared class CacheLink(
             }
         }
         // 3. A group for each node, then the slots spread evenly.
-        if slots.groups().count < live.count and slots.movingCount() == 0 {
+        if not single and slots.groups().count < live.count and slots.movingCount() == 0 {
             let held = slots.replicaCounts(live)
             var order = live
             order.sortWith { a, b -> (held[a] ?? 0) - (held[b] ?? 0) }
@@ -1038,7 +1313,7 @@ pub shared class CacheLink(
     // A node that leads more than its share of the groups hands one to a
     // replica that leads fewer, so writes spread over the nodes.
     internal fun spreadLeaders() {
-        let live = members.live()
+        let live = members.live().filter { not members.reads(it) }
         let gs = slots.groups()
         if live.isEmpty or gs.isEmpty {
             return
@@ -1064,6 +1339,47 @@ pub shared class CacheLink(
                 }
             }
         }
+    }
+
+    // Before this node stops (an upgrade, a reboot): hand every group it
+    // leads to a live replica, so writes go on without waiting for an
+    // election, and wait until it leads none or `limit` has passed. The
+    // groups it still leads then.
+    pub fun handOff(limit: Duration = 5s): Int {
+        let deadline = __monotonicNanos() + limit.nanos
+        while true {
+            let live = members.live()
+            var mine: List<Int> = []
+            var led: Map<Int, Int> = Map()
+            for g in slots.groups() {
+                let l = leaderOf(g)
+                led[l] = (led[l] ?? 0) + 1
+                if l == id {
+                    mine.add(g)
+                }
+            }
+            if leads(META_GROUP) {
+                mine.add(META_GROUP)
+            }
+            if mine.isEmpty or __monotonicNanos() > deadline {
+                return mine.count
+            }
+            for g in mine {
+                let voters = if g == META_GROUP { service.status(META_GROUP)?.membership?.voters ?? slots.nodes() } else { slots.replicasOf(g) }
+                var best = 0
+                for r in voters {
+                    if r != id and live.contains(r) and (best == 0 or (led[r] ?? 0) < (led[best] ?? 0)) {
+                        best = r
+                    }
+                }
+                if best != 0 {
+                    service.transferLeader(g, best)
+                    led[best] = (led[best] ?? 0) + 1
+                }
+            }
+            sleep(100ms)
+        }
+        return 0
     }
 
     // Where clients reach the leader of `group`, if known.
@@ -1125,8 +1441,8 @@ internal fun firstLayout(nodes: List<Int>, groups: Int, replicas: Int): MetaComm
 
 // Start this node's part of a cluster on `on`: the metadata group and the
 // data groups, on every peer, applying what commits to `store`.
-internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?, join: Bool = false, grace: Duration = 10s, snapshotEvery: Int = 100000): Result<CacheLink, String> {
-    let nodes = peers.map { it.id }.sorted()
+internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?, join: Bool = false, grace: Duration = 10s, snapshotEvery: Int = 100000, fsync: String = "always", sentinel: String? = null): Result<CacheLink, String> {
+    let nodes = peers.filter { not it.learner }.map { it.id }.sorted()
     let first = firstLayout(nodes, groups, replicas)
     var groupIds = [META_GROUP]
     var layout: Map<Int, List<Int>> = Map()
@@ -1165,11 +1481,11 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
     let feed = Channel<Committed>(capacity = 1024)
     // The keys live only in memory: a restarted replica gets its snapshot
     // back first.
-    let service = match RaftService.start(on, id, peers, groupIds, feed, config.copy(replaySnapshot = true), logs = logs, join = join, layout = layout, entry = "cache.raft") {
+    let service = match RaftService.start(on, id, peers, groupIds, feed, config.copy(replaySnapshot = true), logs = logs, join = join, layout = layout, entry = "cache.raft", syncEntries = fsync == "always", syncEvery = if fsync == "everysec" { 1s } else { null }) {
         Ok(s) -> s
         Err(e) -> return Err("the node's Raft logs: ${e.message}")
     }
-    let link = CacheLink(on, id, service, PeerBook(peers), Outcomes(), SlotMap(), Spaces(store), Applied(), store, logs, local = Local(not restarting))
+    let link = CacheLink(on, id, service, PeerBook(peers), Outcomes(), SlotMap(), Spaces(store), Applied(), store, logs, local = Local(not restarting), sentinel = sentinel, graceMillis = grace.nanos / 1000000)
     for g in groupIds {
         if g != META_GROUP {
             _ = link.local.open(g)
@@ -1178,6 +1494,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
     on.handle("cache.submit") { r -> link.serveSubmit(r) }
     on.handle("cache.leaders") { r -> link.serveLeaders(r) }
     on.handle("cache.members") { r -> link.serveMembers(r) }
+    on.handle("cache.learners") { r -> link.serveLearners(r) }
     scope.spawn {
         while true {
             let c = feed.receive() ?? break
@@ -1253,17 +1570,25 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         var turn = 0
         while true {
             var live: List<Int> = []
+            var readers: List<Int> = []
             for n in on.nodes(CACHE_LABEL) {
                 let nid = cacheNodeId(n) ?? continue
                 live.add(nid)
+                if isReaderNode(n) {
+                    readers.add(nid)
+                }
                 if not link.book.knows(nid) or (link.nodeOf(nid)?.id ?? "") != n.id {
-                    link.service.setPeers(link.book.add(RaftPeer(nid, n)))
+                    link.service.setPeers(link.book.add(RaftPeer(nid, n, isReaderNode(n))))
                 }
             }
+            link.members.noteReaders(readers)
             if link.slots.ready() {
-                var named = link.service.status(META_GROUP)?.membership?.voters ?? []
+                let ms = link.service.status(META_GROUP)?.membership
+                var named = ms?.voters ?? []
+                named.addAll(ms?.learners ?? [])
                 for g in link.slots.groups() {
                     named.addAll(link.slots.replicasOf(g))
+                    named.addAll(link.slots.readersOf(g))
                 }
                 link.members.expect(named, monotonicMs())
             }
@@ -1294,9 +1619,23 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
             }
         }
         Replicas(group, nodes) -> {
-            let before = link.slots.replicasOf(group).contains(link.id)
+            let before = link.slots.keeps(group, link.id)
             link.slots.apply(cmd)
-            let after = link.slots.replicasOf(group).contains(link.id)
+            let after = link.slots.keeps(group, link.id)
+            if not link.local.live() {
+                return encoded(OK, 3)
+            }
+            if after and not before {
+                link.gain(group)
+            } else if before and not after {
+                link.lose(group)
+            }
+            return encoded(OK, 3)
+        }
+        Readers(group, nodes) -> {
+            let before = link.slots.keeps(group, link.id)
+            link.slots.apply(cmd)
+            let after = link.slots.keeps(group, link.id)
             if not link.local.live() {
                 return encoded(OK, 3)
             }

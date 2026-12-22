@@ -1,0 +1,332 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The date picker (30.5): a field that shows a date and opens a month
+// under it, one Tab stop with the arrows inside (30.9). The days are
+// cells of a grid named by their full date, so a screen reader reads
+// "Thursday, March 14, 2024" and a test finds that name.
+
+import time.{Date, DayOfWeek, Instant, TimeZone, daysInMonth}
+import i18n.{Locale, en}
+
+internal const C_DATE: u8 = 11
+internal const C_DAY: u8 = 12
+internal const C_DAY_NAV: u8 = 13
+internal const C_DAY_NAME: u8 = 14
+
+/// A date chosen from a calendar, bound two ways to `selected` (`null`
+/// shows `label` as a placeholder). A click, Space, Enter or Alt+Down
+/// opens the month of the date, or of today; there the arrows move by a
+/// day and a week, Page Up and Page Down by a month, Home and End to the
+/// ends of the week, Enter chooses and Escape closes. Days before `from`
+/// or after `until` cannot be chosen. `pattern` and `locale` write the
+/// date as `Date.format` does; the week starts on `firstDay`.
+@Component
+pub fun DatePicker(
+    selected: State<Date?>,
+    label: String,
+    from: Date? = null,
+    until: Date? = null,
+    pattern: String = "MMM d, yyyy",
+    locale: Locale = en,
+    firstDay: DayOfWeek = DayOfWeek.Monday,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let w = win()
+    let p = popupControl(C_DATE, label, enabled, modifier, site) { owner, open ->
+        let shown = viewedOf(w, owner)
+        let focus = Date.ofEpochDay(shown.value)
+        let chosen = selected.value
+        let today = todayIn(w)
+        // The header: the month, and the buttons to the next and previous.
+        Row(gap = 4.dp, align = Align.Center, modifier = Modifier.padding(4.dp)) {
+            let prev = control(C_DAY_NAV, "Previous month", true, Modifier.NONE, site)
+            prev.index = -1
+            prev.onClick = { shown.value = monthMoved(Date.ofEpochDay(shown.peek()), -1).epochDay() }
+            Text(focus.format("MMMM yyyy", locale), style = Type.Title, modifier = Modifier.weight(1))
+            let next = control(C_DAY_NAV, "Next month", true, Modifier.NONE, site)
+            next.index = 1
+            next.onClick = { shown.value = monthMoved(Date.ofEpochDay(shown.peek()), 1).epochDay() }
+        }
+        // The grid: the names of the days, then six weeks from the one
+        // holding the first of the month.
+        let start = weekStart(Date(focus.year, focus.month, 1), firstDay)
+        Column(modifier = Modifier.role(Role.Grid)) {
+            Row {
+                for i in 0..<7 {
+                    key(i) {
+                        let d = start.plusDays(i)
+                        dayName(d.format("EEEE", locale), d.format("EEE", locale), site)
+                    }
+                }
+            }
+            for week in 0..<6 {
+                key(week) {
+                    Row {
+                        for i in 0..<7 {
+                            let d = start.plusDays(week * 7 + i)
+                            key(d.epochDay()) {
+                                let inRange = (from == null or d >= from) and (until == null or d <= until)
+                                let cell = control(C_DAY, d.format("EEEE, MMMM d, yyyy", locale), inRange, Modifier.NONE, site)
+                                cell.hint = "${d.day}"
+                                cell.index = d.epochDay()
+                                cell.flagged = d.month != focus.month
+                                cell.checkedItem = chosen == d
+                                cell.today = today == d
+                                cell.onClick = {
+                                    selected.value = d
+                                    open.value = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    p.date = selected
+    p.from = from
+    p.until = until
+    let now = selected.value
+    p.hint = if now == null then "" else now.format(pattern, locale)
+}
+
+// The name of a day over its column: read, never focused.
+internal fun dayName(name: String, short: String, site: Int) {
+    let w = win()
+    let e = w.emit(K_CONTROL, Modifier.NONE, site)
+    let found = w.controls.find(w.arena.props[Int(e)])
+    let p = found ?? ControlProps(C_DAY_NAME, name, true)
+    if found == null {
+        w.arena.props[Int(e)] = w.controls.put(p)
+    }
+    p.label = name
+    p.hint = short
+}
+
+// The day a date picker's popup shows, as days since 1970, made once.
+internal fun viewedOf(w: Window, p: ControlProps): State<Int> {
+    let made = p.viewed
+    if made != null {
+        return made
+    }
+    let s = State<Int>(0, w.tracker, sameFor<Int>())
+    p.viewed = s
+    return s
+}
+
+// Today in the system's zone, read again after a minute.
+internal fun todayIn(w: Window): Date {
+    let cached = w.todayCache
+    if cached != null and w.clock >= cached.0 and w.clock - cached.0 < 60000000000 {
+        return cached.1
+    }
+    let d = Instant.now().inZone(TimeZone.system()).date
+    w.todayCache = (w.clock, d)
+    return d
+}
+
+// The same day `by` months later, on the last day of a shorter month.
+internal fun monthMoved(d: Date, by: Int): Date {
+    let total = d.year * 12 + (d.month - 1) + by
+    let month = wrapped(total, 12) + 1
+    let year = (total - month + 1) / 12
+    return Date(year, month, min(d.day, daysInMonth(year, month)))
+}
+
+// `a` modulo `b`, from 0 to b - 1 also when `a` is negative.
+internal fun wrapped(a: Int, b: Int): Int = ((a % b) + b) % b
+
+// The first day of the week holding `d`, weeks starting on `first`.
+internal fun weekStart(d: Date, first: DayOfWeek): Date {
+    let f = match first {
+        DayOfWeek.Monday    -> 0
+        DayOfWeek.Tuesday   -> 1
+        DayOfWeek.Wednesday -> 2
+        DayOfWeek.Thursday  -> 3
+        DayOfWeek.Friday    -> 4
+        DayOfWeek.Saturday  -> 5
+        DayOfWeek.Sunday    -> 6
+    }
+    let mondayBased = wrapped(d.epochDay() + 3, 7)
+    return d.plusDays(-wrapped(mondayBased - f, 7))
+}
+
+extend Window {
+    // Opens a date picker on its date, or today, inside its range.
+    internal fun openDatePicker(e: u32, p: ControlProps) {
+        let shown = viewedOf(self, p)
+        var day = p.date?.peek() ?? todayIn(self)
+        day = clampDay(p, day)
+        shown.value = day.epochDay()
+        openStateOf(self, p).value = true
+        settle()
+        focusDay(e, day.epochDay())
+    }
+
+    internal fun clampDay(p: ControlProps, d: Date): Date {
+        let low = p.from
+        let high = p.until
+        if low != null and d < low {
+            return low
+        }
+        if high != null and d > high {
+            return high
+        }
+        return d
+    }
+
+    // Focuses the cell of `day` in the popup of the picker `e`.
+    internal fun focusDay(e: u32, day: Int) {
+        let pop = findIn(e, Finder([Cond.Kind(K_POPUP)]))
+        if pop.isEmpty {
+            return
+        }
+        for c in findIn(pop[0], Finder([Cond.RoleIs(Role.Cell)])) {
+            if controls.get(arena.props[Int(c)]).index == day {
+                focusElement(c, true)
+                return
+            }
+        }
+    }
+
+    // The keys of a day: move, choose, close.
+    internal fun dayKey(e: u32, p: ControlProps, k: Key): Bool {
+        let pop = popupOf(e)
+        let anchor = arena.parent[Int(pop)]
+        let owner = controls.get(arena.props[Int(anchor)])
+        let d = Date.ofEpochDay(p.index)
+        let forward = if rtl then Key.Left else Key.Right
+        let back = if rtl then Key.Right else Key.Left
+        let to: Date? = match {
+            k == forward      -> d.plusDays(1)
+            k == back         -> d.plusDays(-1)
+            k == Key.Down     -> d.plusDays(7)
+            k == Key.Up       -> d.plusDays(-7)
+            k == Key.PageDown -> monthMoved(d, 1)
+            k == Key.PageUp   -> monthMoved(d, -1)
+            k == Key.Home     -> d.plusDays(-(rowIndexOf(e)))
+            k == Key.End      -> d.plusDays(6 - rowIndexOf(e))
+            else              -> null
+        }
+        if to != null {
+            let day = clampDay(owner, to)
+            viewedOf(self, owner).value = day.epochDay()
+            settle()
+            focusDay(anchor, day.epochDay())
+            return true
+        }
+        match k {
+            Key.Enter  -> activateControl(e)
+            Key.Space  -> activateControl(e)
+            Key.Escape -> {
+                inWindow(popups.get(arena.props[Int(pop)]).onDismiss)
+                focusElement(anchor, true)
+            }
+            Key.Tab    -> {
+                dismissPopups()
+                return false
+            }
+            else       -> return false
+        }
+        return true
+    }
+
+    // The place of `e` among its siblings.
+    internal fun rowIndexOf(e: u32): Int {
+        var i = 0
+        var c = arena.first[Int(arena.parent[Int(e)])]
+        while c != 0 and c != e {
+            i += 1
+            c = arena.next[Int(c)]
+        }
+        return i
+    }
+
+    // A date field, a day or a month button, drawn.
+    internal fun paintDatePart(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+        let pal = palette()
+        let enabled = isEnabled(e)
+        let textY = b.y + ((b.h - 17.5) / 2).floor()
+        if p.style == C_DAY_NAV {
+            let lit = (focusedEl == e or hovered == e) and enabled
+            if lit {
+                ops.add(Op.Round(b, 8, pal.surface))
+            }
+            let cx = b.x + b.w / 2
+            let cy = b.y + b.h / 2
+            let s: f32 = if (p.index < 0) != rtl then 1 else -1
+            ops.add(
+                Op.Polygon(
+                    [
+                        cx + 2.5 * s, cy - 5,
+                        cx + 3.9 * s, cy - 3.6,
+                        cx + 0.3 * s, cy,
+                        cx + 3.9 * s, cy + 3.6,
+                        cx + 2.5 * s, cy + 5,
+                        cx - 2.5 * s, cy,
+                    ],
+                    pal.ink,
+                ),
+            )
+            return
+        }
+        if p.style == C_DAY_NAME {
+            let s = textSize(p.hint, 12, INF)
+            ops.add(Op.Glyphs(b.x + ((b.w - s.w) / 2).round(), b.y + ((b.h - 15) / 2).floor(), p.hint, 12, pal.muted))
+            return
+        }
+        if p.style == C_DAY {
+            let cell = Rect(b.x + 2, b.y + 2, b.w - 4, b.h - 4)
+            let lit = (focusedEl == e or hovered == e) and enabled
+            var ink = if not enabled then pal.line else if p.flagged then pal.muted else pal.ink
+            if p.checkedItem {
+                ops.add(Op.Round(cell, cell.h / 2, pal.accent))
+                ink = pal.onAccent
+            } else if lit {
+                ops.add(Op.Round(cell, cell.h / 2, pal.surface))
+            }
+            if p.today and not p.checkedItem {
+                ops.add(Op.RoundStroke(cell, cell.h / 2, pal.accent, 1))
+            }
+            if focusedEl == e and keyboardModality {
+                ops.add(Op.RoundStroke(Rect(cell.x - 1, cell.y - 1, cell.w + 2, cell.h + 2), (cell.h + 2) / 2, pal.ring, 2))
+            }
+            let s = textSize(p.hint, 14, INF, if p.checkedItem or p.today then Weight.SemiBold else Weight.Regular)
+            ops.add(Op.Text(b.x + ((b.w - s.w) / 2).round(), textY, p.hint, 14, if p.checkedItem or p.today then Weight.SemiBold else Weight.Regular, ink))
+            return
+        }
+        // The field: the date, or the label as a placeholder, and a calendar.
+        let open = (p.popupOpen?.peek() ?? false) and enabled
+        let hot = hovered == e and enabled
+        let radius = themeNow().radius
+        ops.add(Op.Round(b, radius, if not enabled or hot or open then pal.surface else pal.paper))
+        ops.add(Op.RoundStroke(b, radius, if open then pal.accent else pal.line, if open then 2 else 1))
+        let empty = p.hint.isEmpty
+        let ink = if not enabled or empty then pal.muted else pal.ink
+        ops.add(Op.Clip(Rect(b.x, b.y, b.w - 32, b.h)))
+        ops.add(Op.Text(b.x + 12, textY, if empty then p.label else p.hint, 14, Weight.Regular, ink))
+        ops.add(Op.Unclip)
+        // A small calendar: a frame, its top band and two rings.
+        let c = Rect(b.x + b.w - 28, b.y + (b.h - 16) / 2, 16, 15)
+        let stroke = if enabled then pal.muted else pal.line
+        ops.add(Op.RoundStroke(c, 3, stroke, 1.5))
+        ops.add(Op.Fill(Rect(c.x, c.y + 4, c.w, 1.5), stroke))
+        ops.add(Op.Fill(Rect(c.x + 4, c.y - 2, 1.5, 4), stroke))
+        ops.add(Op.Fill(Rect(c.x + c.w - 5.5, c.y - 2, 1.5, 4), stroke))
+        ops.add(Op.Fill(Rect(c.x + 4, c.y + 8, 3, 3), stroke))
+    }
+
+    internal fun measureDatePart(p: ControlProps, c: Constraints): Size {
+        if p.style == C_DAY_NAV {
+            return Size(c.clampW(32), c.clampH(32))
+        }
+        if p.style == C_DAY or p.style == C_DAY_NAME {
+            return Size(c.clampW(38), c.clampH(if p.style == C_DAY_NAME then 24 else 36))
+        }
+        let shown = if p.hint.isEmpty then p.label else p.hint
+        return Size(c.clampW(max(180, textSize(shown, 14, INF).w + 48)), c.clampH(40))
+    }
+}

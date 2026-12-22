@@ -237,7 +237,7 @@ internal fun overlapping(a: List<Int>, b: List<Int>): Bool {
     return true
 }
 
-// `x.copy(field = value)` (chapter 2.10).
+// `x.copy(field = value)` (chapter 2.6).
 extend BodyCk {
     internal fun copyCall(recv: Int, adt: Int, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
         let t = self.ty(recv)

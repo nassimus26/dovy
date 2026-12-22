@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Checkpoints of `ml.cluster.TensorParallel` and `PipelineParallel`
+// (29.10): every part's parameters and optimizer state (Adam's moments
+// and step count) and the step count, saved and resumed by a new trainer.
+// The resumed run takes exactly the steps the saved one takes; resumed
+// on two groups of nodes (data parallelism on top) or with another
+// pipeline schedule, the same steps up to rounding. A checkpoint with
+// another number of parts is refused.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, Tanh, mse}
+import ml.cluster.{TensorParallel, PipelineParallel, Schedule, PartJob, PartResult, ColumnLinear, RowLinear, runShard, runStage, adam}
+import fs
+import os
+
+fun shardNet(): any Layer = Sequential([ColumnLinear(3, 8, seed = 1), Tanh(), RowLinear(8, 1, seed = 2)])
+
+fun makeStage(i: Int): any Layer = match i {
+    0 -> Sequential([Linear(3, 8, seed = 1), Tanh()])
+    1 -> Sequential([Linear(8, 8, seed = 2), Tanh()])
+    else -> Linear(8, 1, seed = 3)
+}
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([12, 3], seed = 7)
+    let y = x.sum(1, keep = true).map({ v -> v * f32(0.5) })
+    let tpPath = "${os.tempDir()}/tp-checkpoint.safetensors"
+    let ppPath = "${os.tempDir()}/pp-checkpoint.safetensors"
+
+    let tp = TensorParallel(main, 2, adam(rate = f32(0.05)))
+    for _ in 0..<4 {
+        _ = tp.step(x, y) { node, job -> main.run(node) { runShard(job, shardNet, lossOf) } }.ok() ?? fail("tp")
+    }
+    tp.save(tpPath).ok() ?? fail("save tp")
+    let back = TensorParallel(main, 2, adam(rate = f32(0.05)))
+    back.resume(tpPath).ok() ?? fail("resume tp")
+    let wide = TensorParallel(main, 2, adam(rate = f32(0.05)), replicas = 2)
+    wide.resume(tpPath).ok() ?? fail("resume tp on two groups")
+    print("tensor parallel, steps after resume: ${back.steps}")
+    var exact = true
+    var near = true
+    for _ in 0..<3 {
+        let a = tp.step(x, y) { node, job -> main.run(node) { runShard(job, shardNet, lossOf) } }.ok() ?? fail("a")
+        let b = back.step(x, y) { node, job -> main.run(node) { runShard(job, shardNet, lossOf) } }.ok() ?? fail("b")
+        let c = wide.step(x, y) { node, job -> main.run(node) { runShard(job, shardNet, lossOf) } }.ok() ?? fail("c")
+        exact = exact and a == b
+        near = near and close(a, c)
+    }
+    print("tensor parallel, resumed run takes the same steps: ${exact}")
+    print("tensor parallel, resumed on two groups: ${near}")
+
+    let pp = PipelineParallel(main, 3, adam(rate = f32(0.05)), micro = 3)
+    for _ in 0..<4 {
+        _ = pp.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("pp")
+    }
+    pp.save(ppPath).ok() ?? fail("save pp")
+    let again = PipelineParallel(main, 3, adam(rate = f32(0.05)), micro = 3)
+    again.resume(ppPath).ok() ?? fail("resume pp")
+    let other = PipelineParallel(main, 3, adam(rate = f32(0.05)), micro = 3, schedule = Schedule.GPipe)
+    other.resume(ppPath).ok() ?? fail("resume pp with GPipe")
+    print("pipeline, steps after resume: ${again.steps}")
+    exact = true
+    near = true
+    for _ in 0..<3 {
+        let a = pp.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("a")
+        let b = again.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("b")
+        let c = other.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("c")
+        exact = exact and a == b
+        near = near and close(a, c)
+    }
+    print("pipeline, resumed run takes the same steps: ${exact}")
+    print("pipeline, resumed with GPipe: ${near}")
+
+    let wrong = PipelineParallel(main, 3, adam())
+    print("a checkpoint of two shards for three stages: ${wrong.resume(tpPath).ok() == null}")
+    fs.remove(tpPath).ok()
+    fs.remove(ppPath).ok()
+    sim.close()
+}

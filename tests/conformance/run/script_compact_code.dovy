@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts run as compact code (31.10): loops over ranges, lists, maps and
+// strings, `break` and `continue` from inside a `match`, `return` from a
+// loop, closures made in a loop, `and`, `or`, `not` and `if` as a value.
+
+import script.{ScriptHost}
+
+fun main() {
+    let host = ScriptHost()
+    let src = """
+        fun firstEven(xs: List<Int>): Int? {
+            for x in xs {
+                if x % 2 == 0 {
+                    return x
+                }
+            }
+            return null
+        }
+        fun classify(n: Int): String = match {
+            n < 0 -> "neg"
+            n == 0 -> "zero"
+            else -> "pos"
+        }
+        var out: List<String> = []
+        for i in 0..<10 {
+            if i == 2 {
+                continue
+            }
+            match i {
+                5 -> {
+                    break
+                }
+                else -> out.add("\$i")
+            }
+        }
+        print(out)
+        let m = ["a": 1, "b": 2]
+        for (k, v) in m {
+            print("\$k=\$v")
+        }
+        for p in m {
+            print(p)
+        }
+        for c in "hé" {
+            print(c)
+        }
+        for (a, b) in [[1, 2], [3, 4]] {
+            print(a + b)
+        }
+        print(firstEven([1, 3, 6, 8]))
+        print(firstEven([1]))
+        print([classify(-3), classify(0), classify(4)])
+        var fs: List<() -> Int> = []
+        for i in 1..3 {
+            fs.add({ i * 10 })
+        }
+        print(fs.map { it() })
+        var n = 0
+        while true {
+            n += 1
+            if n > 3 and n % 2 == 0 {
+                break
+            }
+        }
+        print(n)
+        let x = if n > 2 { "big" } else { "small" }
+        print(x)
+        print(not (n > 2) or n == 4 and true)
+        for i in 10..1 {
+            print("never")
+        }
+        // Fused forms: a local and an Int, two locals, `x op= y`.
+        var a = 7
+        var b = 3
+        a += b * 2
+        a -= 1
+        a = a * 2
+        var s = "ab"
+        s += "c"
+        s += s
+        print([a, a % b, a / b, b - a, s])
+        var f = 1.5
+        f += 2.0
+        print(f)
+        var big = 9223372036854775806
+        big += 1
+        print(big)
+        // Methods on a variable change its own copy only.
+        var xs = [1, 2]
+        let ys = xs
+        xs.add(3)
+        var m = ["k": 1]
+        let m2 = m
+        m.put("j", 2)
+        print([xs, ys])
+        print([m, m2])
+        print(xs.map { v -> v * 10 }.filter { it > 10 })
+        let sq = { v ->
+            if v > 2 {
+                return v * v
+            }
+            0
+        }
+        print([sq(1), sq(3)])
+        var hits = 0
+        for k in 0..<5 {
+            hits += k
+        }
+        print(hits)
+        // Elements and fields of a variable; `??`.
+        var grid = [1, 2, 3]
+        let keep = grid
+        grid[0] = 9
+        var counts: Map<String, Int> = [:]
+        for w in ["a", "b", "a"] {
+            counts[w] = (counts[w] ?? 0) + 1
+        }
+        let missing: Int? = null
+        let fallback = missing ?? {
+            let t = 40
+            t + 2
+        }
+        print([grid, keep, grid[2]])
+        print([counts, counts["z"] ?? -1, fallback])
+        """
+    match host.compile("e.dovy", src) {
+        Ok(s) -> print(s.run())
+        Err(e) -> print(e.message)
+    }
+}

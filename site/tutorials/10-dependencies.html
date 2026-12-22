@@ -15,7 +15,12 @@
 <meta property="og:description" content="Level 10 · Intermediate. Using other people's packages, and your own, with the package manager built into dovy.">
 <meta property="og:url" content="https://dovy.cc/tutorials/10-dependencies.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -56,7 +61,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -91,6 +96,8 @@
 <li><a href="12-multithreading.html">Multithreading</a></li>
 <li><a href="13-artificial-intelligence.html">Artificial intelligence</a></li>
 <li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+<li><a href="15-calling-go.html">Calling Go</a></li>
+<li><a href="16-scripting-and-web-pages.html">Scripting and web pages</a></li>
 </ul>
 </details>
 </aside>
@@ -142,7 +149,7 @@ testkit = "github.com/acme/testkit@1.2"                         # for tests only
 </ul>
 <h2 id="the-lock-file">The lock file</h2>
 <p>The first build writes <code>dovy.lock</code>: the exact commit and checksum of every dependency. Commit it. Every later build, on any machine, uses exactly those versions, until you ask for newer ones.</p>
-<p>In a <a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md#126-workspaces">workspace</a>, several projects under one <code>dovy.toml</code>, there is one <code>dovy.lock</code>, at the workspace's root. A library that several of its programs use is locked at one version for all of them, so they never drift apart.</p>
+<p>In a <a href="../spec/12-modules-and-packages.html#126-workspaces">workspace</a>, several projects under one <code>dovy.toml</code>, there is one <code>dovy.lock</code>, at the workspace's root. A library that several of its programs use is locked at one version for all of them, so they never drift apart.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy add &lt;repo&gt;@&lt;version&gt;</code></td><td>Adds a dependency (<code>--path</code>, <code>--branch</code>, <code>--tag</code>, <code>--rev</code>, <code>--dev</code>, <code>--features</code>, <code>--optional</code>)</td></tr>
@@ -196,12 +203,12 @@ numpy = "&gt;=2.0"</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

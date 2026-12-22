@@ -15,7 +15,12 @@
 <meta property="og:description" content="A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted. Both work today in the in-process cache; the server adds a memory budget and LFU.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/expiry-and-eviction.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -91,18 +96,23 @@
 <li><a href="api-reference.html">API reference</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="operations.html">Operations</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>Expiry and eviction</h1>
 <p class="hero-lead">A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted. Both work today in the in-process cache; the server adds a memory budget and LFU.</p>
 </header>
@@ -118,7 +128,8 @@ print("${short.get("x")} ${short.get("forever")} ${short.stats().expirations}") 
 <h2 id="eviction-by-size-works-today">Eviction by size (works today)</h2>
 <p><code>Cache(size = n)</code> keeps at most <code>n</code> entries. Past that, putting a new entry evicts the least recently used one. Reading an entry with <code>get</code> or <code>getOrLoad</code> marks it as recently used; <code>peek</code> and <code>containsKey</code> read without marking it. <code>stats().evictions</code> counts the entries evicted.</p>
 <h2 id="eviction-under-a-memory-budget-server">Eviction under a memory budget (server)</h2>
-<div class="note"><strong>Works on one node today</strong> (<code>--maxmemory</code>, <code>--maxmemory-policy</code>). The server keeps every node under a memory budget.</div>
+<div class="note"><p><strong>Works on one node today</strong> (<code>--maxmemory</code>, <code>--maxmemory-policy</code>). The server keeps every node under a memory budget.</p>
+</div>
 <div class="table"><table>
 <tr><th>Setting</th><th>Effect</th></tr>
 <tr><td><code>maxmemory</code></td><td>The node's budget, in bytes of keys, values and their overhead</td></tr>
@@ -148,12 +159,12 @@ print("${short.get("x")} ${short.get("forever")} ${short.stats().expirations}") 
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

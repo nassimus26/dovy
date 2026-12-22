@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The viewport's triangles drawn by a GPU renderer: Vulkan (lavapipe in
+// the cloud) against the reference rasterizer. Without a Vulkan device the
+// test says so and passes.
+
+import ui.{render, state, Modifier, Dp, Image, displayList}
+import uivulkan.{Gpu, Target, Renderer}
+import dovy3d.{sphere, Rgba, Material}
+
+test "the viewport's triangles on Vulkan are the reference rasterizer's, within a few levels on edges" {
+    let gpu = match Gpu.open() {
+        Ok(g) -> g
+        Err(e) -> {
+            print("no Vulkan device (${e.show()}): GPU test skipped")
+            return Ok(())
+        }
+    }
+    let m = sphere(1, 24, 12).withMaterial(Material(baseColor = Rgba(220, 170, 60), metallic = 1, roughness = 0.35))
+    let screen = render(width = 160, height = 120) {
+        let cam = state(OrbitCamera.framing(m))
+        Viewport3D(m, cam, label = "Sphere", modifier = Modifier.size(Dp(160), Dp(120)))
+    }
+    // What a GPU-drawn window's frame holds: triangles, not a picture.
+    screen.window.gpuDrawn = true
+    screen.resize(160, 120)
+    screen.frame()
+    let ops = screen.window.displayList()
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
+    r.draw(t, ops, 1).ok() ?? fail("draw failed")
+    let onGpu = t.read().ok() ?? fail("read failed")
+    let reference = Image.drawing(160, 120, ops)
+    let a = onGpu.rgba()
+    let b = reference.rgba()
+    var worst = 0
+    var differ = 0
+    var i = 0
+    while i < a.count {
+        for k in 0..<4 {
+            let d = Int(a[i + k]) - Int(b[i + k])
+            let ad = if d < 0 then -d else d
+            worst = max(worst, ad)
+            if ad > 2 {
+                differ += 1
+            }
+        }
+        i += 4
+    }
+    // Overlapping antialiased edges round once per triangle, so a few
+    // channels on them may be off by a few levels.
+    assert differ <= a.count / 1000 and worst <= 8, "$differ channels differ by more than 2 (largest $worst)"
+    t.close()
+    r.close()
+    gpu.close()
+}

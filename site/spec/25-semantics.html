@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>25. Semantic rules and conformance · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked.">
+<link rel="canonical" href="https://dovy.cc/spec/25-semantics.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/25-semantics.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 25. Semantic rules and conformance">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="25. Semantic rules and conformance · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:url" content="https://dovy.cc/spec/25-semantics.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "25. Semantic rules and conformance",
+  "description": "Everything in this chapter is Locked.",
+  "url": "https://dovy.cc/spec/25-semantics.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "25. Semantic rules and conformance", "item": "https://dovy.cc/spec/25-semantics.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html" aria-current="page">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>25. Semantic rules and conformance</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+</header>
+<p>The other chapters describe the language by example. This chapter states the rules that an implementation must follow where examples leave room for doubt: how names resolve, how types relate, in what order things happen, what concurrent code may observe, what <code>unsafe</code> code must not do, and how Dovy types look across the C boundary. Where this chapter and an example elsewhere disagree, this chapter wins and the example is a defect.</p>
+<h2 id="251-normative-sources">25.1 Normative sources</h2>
+<p>The definition of Dovy is, in order of precedence:</p>
+<ol>
+<li>This chapter.</li>
+<li>The grammar in <a href="22-grammar.html">chapter 22</a>, which is normative for syntax.</li>
+<li>The other chapters of this specification.</li>
+<li>The conformance suite (25.10), which is normative for any behaviour the text does not decide.</li>
+</ol>
+<p>An implementation conforms when it accepts every program the specification accepts, rejects every program it rejects with a diagnostic, and gives every accepted program the behaviour specified, in both build modes.</p>
+<h2 id="252-names-and-scopes">25.2 Names and scopes</h2>
+<ul>
+<li><strong>Scopes</strong>, from innermost outwards: block, function (parameters and type parameters), type (members, then type parameters), file (imports), package (all top-level declarations of every file in the directory), prelude.</li>
+<li>A name resolves to the innermost declaration that is visible (<a href="06-visibility.html">chapter 6</a>). A local may shadow a name from an outer scope; two declarations of one name in one scope are an error.</li>
+<li><strong>Imports never shadow package declarations.</strong> An import of a name that the package also declares is an error, so a file's meaning does not change when another file of the package changes.</li>
+</ul>
+<ul>
+<li><strong>Members.</strong> In <code>x.name</code>, a member of <code>x</code>'s type wins over an extension. Among extensions, the one with the most specific receiver wins first: <code>Int</code> over a generic <code>T</code>, <code>String</code> over <code>String?</code> (<a href="03-bindings-and-functions.html#38-extension-functions">3.8</a>). Among equally specific ones, one declared in the current package wins over an imported one; two imported extensions of one name that both apply are an error at the use, resolved by importing only one.</li>
+<li><strong>Inside a type</strong>, an unqualified name is looked up as a local, then a member of <code>self</code>, then outer scopes. <code>self.name</code> and <code>Type.name</code> force member lookup.</li>
+<li><strong>Patterns.</strong> In a pattern, a name that starts with a lowercase letter or <code>_</code> is always a new binding. A name that starts with an uppercase letter must resolve to a fieldless variant, a <code>const</code> or a type, and is an error otherwise (<a href="08-control-flow.html#patterns">8.2</a>). Resolution never decides whether a name binds.</li>
+</ul>
+<h2 id="253-types-and-subtyping">25.3 Types and subtyping</h2>
+<p>The subtype relation <code>A &lt;: B</code> is the smallest relation closed under these rules:</p>
+<div class="table"><table>
+<tr><th>Rule</th><th></th></tr>
+<tr><td>Reflexive and transitive</td><td><code>A &lt;: A</code>; <code>A &lt;: B</code> and <code>B &lt;: C</code> give <code>A &lt;: C</code></td></tr>
+<tr><td><code>Never</code></td><td><code>Never &lt;: T</code> for every <code>T</code></td></tr>
+<tr><td>Null</td><td><code>T &lt;: T?</code>, and <code>Null &lt;: T?</code> for the type of <code>null</code></td></tr>
+<tr><td>Traits</td><td>A type that implements trait <code>R</code> is a subtype of <code>any R</code>. The bare name <code>R</code> is a bound, never a type</td></tr>
+<tr><td>Classes</td><td>A class is a subtype of its superclass</td></tr>
+<tr><td><code>dyn</code></td><td><code>T &lt;: dyn</code> for every <code>T</code>. The reverse needs <code>as</code> or <code>is</code></td></tr>
+<tr><td>Variance</td><td><code>G&lt;A&gt; &lt;: G&lt;B&gt;</code> when <code>A &lt;: B</code> and the parameter is <code>out</code>; when <code>B &lt;: A</code> and it is <code>in</code>; only when <code>A = B</code> otherwise</td></tr>
+<tr><td>Value collections</td><td><code>List&lt;A&gt; &lt;: List&lt;B&gt;</code>, <code>Set&lt;A&gt; &lt;: Set&lt;B&gt;</code>, <code>Map&lt;K, A&gt; &lt;: Map&lt;K, B&gt;</code> when <code>A &lt;: B</code> and <code>A</code> and <code>B</code> have the same representation (a class and its superclass, a reference type and its nullable form). Any other element conversion, such as to <code>any R</code>, is an explicit <code>map</code></td></tr>
+<tr><td>Functions</td><td><code>(P1) -&gt; R1 &lt;: (P2) -&gt; R2</code> when <code>P2 &lt;: P1</code> and <code>R1 &lt;: R2</code></td></tr>
+<tr><td>Tuples</td><td>Element-wise</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>There are <strong>no implicit conversions</strong> outside this relation: no numeric widening, no string conversion, no truthiness.</li>
+<li><strong>Least upper bound.</strong> The type of <code>if</code>, <code>match</code> and list literals is the least upper bound of the branches or elements: their common supertype, made nullable if any branch is <code>null</code>. If the only common supertype is <code>dyn</code>, a type annotation is required, so <code>dyn</code> is never inferred.</li>
+<li><strong>Narrowing.</strong> After <code>x is T</code>, <code>x != null</code> or a pattern match, <code>x</code> has the narrower type in the branch where the test holds, and in the code after an <code>if</code> whose other branch leaves the scope. Narrowing applies to local <code>let</code> bindings, parameters, and local <code>var</code> bindings not captured by a lambda that may run in between. A field is narrowed only when read through a local <code>let</code>.</li>
+<li><strong>Trait coherence.</strong> For any type and trait, with the trait's type arguments (for an operator trait, all but <code>Out</code>), there is at most one implementation in a program. Where an implementation may be written, and the whole-build overlap check that rejects two packages supplying the same one, are defined in <a href="04-type-members.html#47-extending-a-type">chapter 4</a>.</li>
+</ul>
+</details>
+<h2 id="254-inference">25.4 Inference</h2>
+<ul>
+<li>Inference is local to a function body (<a href="02-types.html#217-type-inference">chapter 2</a>). Parameter types are always written. Return types and the types of properties and constants are written on every <code>pub</code> declaration and every recursive function; elsewhere an expression body may leave them out, and its inferred type becomes the signature.</li>
+<li>Within a body, types flow in two directions: from initializers to bindings, and from an expected type into expressions such as lambdas, empty collection literals, <code>null</code>, numeric literals and generic calls.</li>
+<li>A numeric literal with no expected type is <code>Int</code> or <code>f64</code>. An expected type fixes it, and a literal that does not fit that type is a compile error. An integer literal is accepted where a float type is expected, so <code>let x: f64 = 1</code> is valid; this is the type of the literal, not a conversion (<a href="01-lexical.html#15-literals">1.5</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Type arguments of a generic call are solved from the arguments and the expected result type together. When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.</li>
+<li>Inference never chooses <code>dyn</code> and never inserts a conversion. It reads nothing of another function but its signature: a body is checked against the written or already inferred signatures of what it calls, never against their bodies.</li>
+<li><strong>Inferred signatures.</strong> A non-public function without a written result type gets the type its expression body has. If finding that type needs the inferred signature of a function that needs this one's (directly or through others), the cycle is an error, <code>inference-cycle</code>, which names the functions and asks for a result type on one of them; recursion therefore always needs one. A block body (<code>{ ... }</code>) without a result type returns <code>Unit</code>, public or not, so it needs no annotation.</li>
+</ul>
+</details>
+<h2 id="255-order-of-evaluation-and-initialization">25.5 Order of evaluation and initialization</h2>
+<ul>
+<li><strong>Expressions</strong> evaluate left to right, operands before the operator, arguments in the order written (named arguments in the order written, not the order of the parameters), then the call (<a href="07-expressions.html#715-evaluation-order">chapter 7</a>).</li>
+<li><strong>Assignment</strong> evaluates the target's sub-expressions (the receiver, the index) before the right-hand side, and stores last. In <code>a[i] += f()</code>, <code>a</code> and <code>i</code> are evaluated once.</li>
+<li><strong>Default arguments</strong> are evaluated at the call, after the explicit arguments, in parameter order.</li>
+<li><strong>Construction</strong> follows <a href="04-type-members.html#order-of-construction">chapter 4</a>.</li>
+<li><strong>Destruction.</strong> When the last reference to an object goes, its <code>close()</code> runs if it is <code>Closeable</code> (a <code>Finish</code> is abandoned, never finished, <a href="09-errors.html#97-deterministic-cleanup">9.7</a>), then its fields are released in reverse order of declaration. A <code>use</code> binding is closed at the end of its scope on every path, in reverse order of declaration. Any other local may be released at its last use instead of at the end of its scope, so a program cannot rely on when a plain local's object is closed or freed; binding it with <code>use</code> fixes that point.</li>
+</ul>
+<ul>
+<li><strong>Top-level and static <code>lazy let</code></strong> are initialized on first use, once, safely from any fiber; a plain top-level <code>let</code> does not exist (<a href="03-bindings-and-functions.html#32-constants-and-top-level-bindings">3.2</a>). A failed initialization fails that use and every later one, with the same message. If initializing one requires itself, directly or through others, the program fails with the cycle in the message. The compiler reports a cycle it can see as an error.</li>
+<li><strong><code>main</code></strong> runs after the runtime has started and before any <code>lazy let</code> has been initialized, except constants, which have no run-time initialization.</li>
+</ul>
+<h2 id="256-memory-model-for-concurrent-code">25.6 Memory model for concurrent code</h2>
+<p>Safe code has no data races (<a href="11-concurrency.html">chapter 11</a>), so its behaviour is sequentially consistent as long as its atomics use the default ordering: every execution is equivalent to some interleaving of the fibers' steps. The rules below define what that means precisely and what <code>Atomic&lt;T&gt;</code> and <code>unsafe</code> code may observe.</p>
+<ul>
+<li><strong>Happens-before</strong> is the transitive closure of: program order within a fiber; starting a task, which happens before its first step; the end of a task, which happens before <code>await</code> on it returns, and before its scope ends; a send on a channel, which happens before the matching receive returns; releasing a lock, which happens before the next acquisition of it; the end of a method of a <code>shared class</code> that holds the object's lock, which happens before the next such method starts; and a synchronizing operation on an atomic, as below.</li>
+<li><strong>Atomics</strong> default to sequentially consistent ordering. <code>load(order = Acquire)</code>, <code>store(order = Release)</code>, <code>update(order = AcqRel)</code> and <code>Relaxed</code> are available. Their meaning is that of the C++ and Rust memory models for the same orderings, which are the model Dovy adopts. <code>Relaxed</code> is lint-reported outside the <code>sync</code> module.</li>
+</ul>
+<ul>
+<li><strong>Reference counts</strong> of shared objects use atomic operations whose ordering guarantees that an object's destruction happens after every use of it in every fiber.</li>
+<li><strong>Data races in <code>unsafe</code> code</strong> (two accesses to one location, at least one a write, not ordered by happens-before, not both atomic) are undefined behaviour (25.7).</li>
+</ul>
+<h2 id="257-what-unsafe-code-must-not-do">25.7 What <code>unsafe</code> code must not do</h2>
+<p>Safe code cannot cause undefined behaviour. Inside <code>unsafe</code>, the programmer takes on these obligations, and breaking one makes the behaviour of the whole program undefined:</p>
+<ol>
+<li>Dereference a pointer that is null, dangling, misaligned or outside the allocation it came from.</li>
+<li>Read memory that has not been initialized, or read a value whose bits are not valid for its type, such as a <code>Bool</code> other than 0 or 1, an enum tag with no variant, or a <code>String</code> that is not UTF-8.</li>
+<li>Create a data race (25.6).</li>
+<li>Change the reference count of an object other than through the runtime's functions, or free an object that is still referenced.</li>
+<li>Call a function through a pointer of the wrong type or calling convention.</li>
+<li>Unwind a failure across a C frame. A Dovy function exported to C catches failures at the boundary and aborts, unless it is declared to return a <code>Result</code>.</li>
+<li>Break an invariant that a safe API relies on, such as the length of a <code>List</code> or the immutability of a <code>let</code> binding.</li>
+</ol>
+<p>Sanitizer builds (<a href="20-debugging.html#208-sanitizers">chapter 20</a>) detect most of these in testing.</p>
+<h2 id="258-layout-at-the-c-boundary">25.8 Layout at the C boundary</h2>
+<p>Dovy's own layout is unspecified and may change between compiler versions (F7). Only these types have a guaranteed layout, and only they may cross the C ABI by value:</p>
+<div class="table"><table>
+<tr><th>Dovy</th><th>C</th></tr>
+<tr><td><code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code></td><td><code>int8_t</code> to <code>int64_t</code>, <code>uint8_t</code> to <code>uint64_t</code></td></tr>
+<tr><td><code>f32</code>, <code>f64</code></td><td><code>float</code>, <code>double</code></td></tr>
+<tr><td><code>Bool</code></td><td><code>bool</code>, one byte</td></tr>
+<tr><td><code>Char</code></td><td><code>uint32_t</code>, a Unicode scalar value</td></tr>
+<tr><td><code>c.Int</code>, <code>c.Long</code>, <code>c.Size</code> and the other <code>c</code> aliases</td><td>The platform's C type</td></tr>
+<tr><td><code>Ptr&lt;T&gt;</code>, <code>Ptr&lt;T&gt;?</code></td><td><code>T*</code>; null only for the nullable form</td></tr>
+<tr><td>A <code>value</code> with <code>@Layout(C)</code></td><td>A <code>struct</code> with the same fields in the same order</td></tr>
+<tr><td>An enum with an integer backing type and no fields, with <code>@Layout(C)</code></td><td>An integer of that type</td></tr>
+<tr><td><code>Array&lt;T, N&gt;</code> of a C-compatible <code>T</code>, inside a <code>@Layout(C)</code> value</td><td><code>T[N]</code></td></tr>
+<tr><td>A function type with <code>@Convention(C)</code></td><td>A function pointer</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>A <code>@Layout(C)</code> enum is its backing value in memory and in a C call, extended to 32 bits where the C ABI extends a narrower integer. C may only pass one of its variants' values (25.7). In a C library's header, an <code>int32_t</code>-backed enum is a C <code>enum</code>, and another is a <code>typedef</code> of its integer with an <code>enum</code> of its values named <code>Type_Variant</code>.</li>
+<li><code>String</code>, <code>List</code>, classes, enums with fields and <code>T?</code> for non-pointer <code>T</code> do not cross by value. Bindings pass them through <code>Ptr</code>, <code>c.Str</code> or handles, which the binding generator produces.</li>
+<li>Exported symbols use the name given in <code>@Export</code>, or the Dovy name prefixed by its package path with <code>_</code> separators. No other symbol of a Dovy program is part of any interface.</li>
+<li>Callbacks from C into Dovy may arrive on any thread. A callback made during a C call from Dovy runs as the calling fiber. A call from a thread Dovy did not start runs on a temporary fiber of Dovy's pool while that thread waits (<a href="15-interop.html#158-foreign-calls-and-fibers">15.8</a>).</li>
+</ul>
+</details>
+<h2 id="259-floating-point">25.9 Floating point</h2>
+<ul>
+<li><code>f32</code> and <code>f64</code> are IEEE 754 binary32 and binary64. Operations round to nearest, ties to even. There is no fast-math by default; <code>@FastMath</code> on a function allows reassociation inside it.</li>
+<li><code>f16</code> is IEEE 754 binary16 and <code>bf16</code> is bfloat16 (the upper half of a binary32). Both round to nearest, ties to even, and follow every rule of this section. Arithmetic on them gives the result of computing in <code>f32</code> and rounding once to the operand type, whether or not the processor computes in half precision natively, so results are identical across targets. Conversions between float types are explicit (<code>f32(x)</code>, <code>bf16(y)</code>), and narrowing rounds to nearest even.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Fused multiply-add is used only when written as <code>fma(a, b, c)</code>, so results are identical across targets and build modes.</li>
+<li><strong>One meaning per operator.</strong> <code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> on floats follow IEEE 754 everywhere: written directly, called through <code>Eq</code> or <code>Ord</code> in generic code, and in the generated equality of a value with float fields. <code>NaN != NaN</code>, and <code>-0.0 == 0.0</code>. A generic function never sees a different answer from the same comparison written inline.</li>
+<li><strong><code>Hash</code></strong> for floats normalizes <code>-0.0</code> to <code>0.0</code>, so equal floats hash equally. A <code>NaN</code> can never be found again by equality, so inserting one as a key of a <code>Map</code> or an element of a <code>Set</code> fails, like an index out of range: it is a bug, reported where it happens rather than as a map that grows on every lookup.</li>
+<li><strong>Sorting</strong> uses <code>Ord.compare</code>, which for floats is the IEEE 754 <code>totalOrder</code>: <code>-NaN &lt; -∞ &lt; ... &lt; -0.0 &lt; 0.0 &lt; ... &lt; ∞ &lt; NaN</code>. <code>sorted()</code>, <code>min()</code>, <code>max()</code>, <code>SortedMap</code> and binary search therefore always terminate with a consistent order, and NaNs sort to the ends. The operators and <code>compare</code> disagree only on <code>NaN</code> and on the sign of zero, which is exactly where IEEE comparison is not an order.</li>
+<li><strong>Keys of collections.</strong> Each kind of collection has one key identity, written down here because floats make <code>==</code> and <code>compare</code> differ:<ul><li>*Hashed* collections (<code>Map</code>, <code>Set</code>, <code>ConcurrentMap</code> and the others built on <code>Hash</code>) identify keys by <code>==</code>. <code>-0.0</code> and <code>0.0</code> are one key (the one inserted first is kept). A key that is not equal to itself fails on insertion: a NaN, and also any value or tuple that contains one, since generated equality compares field by field (<code>(1.0, NaN) != (1.0, NaN)</code>). The check is <code>key != key</code>, made on every insertion, so a user-written <code>==</code> that is not reflexive fails the same way.</li><li>*Sorted* collections (<code>SortedMap</code>, <code>SortedSet</code>, <code>ConcurrentSortedMap</code>, binary search) identify keys by <code>compare(a, b) == 0</code>, the total order. <code>-0.0</code> and <code>0.0</code> are two keys, NaNs are allowed and sorted to the ends, and NaNs with different payloads or signs are different keys; a value containing floats is ordered by its generated <code>compare</code>, field by field, with the same rule.</li><li>Copying between the two kinds converts identity: <code>SortedSet([-0.0, 0.0]).toSet()</code> has one element; <code>set.toSortedSet()</code> never fails.</li><li><code>Eq</code>, <code>Hash</code> and <code>Ord</code> written by hand must agree as their traits document (equal values hash equally; <code>compare == 0</code> exactly when <code>==</code> for types other than floats). The collections rely on it but do not check it beyond reflexivity; a type whose implementations disagree gets the behaviour of whichever one the collection uses, never memory unsafety.</li></ul></li>
+<li>Converting a float to an integer fails when the value is <code>NaN</code>, not whole, or out of range (<a href="02-types.html#22-built-in-types">2.2</a>). <code>i64.truncating(x)</code> and <code>i64.saturating(x)</code> are the explicit alternatives.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> <code>f16</code> and <code>bf16</code> are implemented in dev, release and mixed builds and in the reference interpreter. They are held as 16 bits; each operation widens its operands to <code>f32</code> exactly, computes there, and rounds once back, to nearest even, so results are identical on every target. Negation flips the sign bit. Constants are folded with the same rounding at compile time, and a literal too large for the type is a compile error. A conversion to a half rounds from the exact <code>f64</code> (or <code>f32</code>) value and fails when a finite value is too large, as conversions to <code>f32</code> do. <code>print</code> and string templates show the shortest text that reads back as the same half (<code>f16(0.1)</code> shows <code>0.1</code>). Values of these types are equal and hashed by their numeric value in generated equality. Today the conversions are runtime calls in every build; release builds will use the native half-precision instructions where the target has them (F16C, AVX-512 FP16, Armv8.2 FP16), which give the same results, together with <code>Simd</code> lanes of these types.</p>
+</details>
+<h2 id="2510-conformance-suite">25.10 Conformance suite</h2>
+<ul>
+<li>The conformance suite is a set of Dovy programs, each with the diagnostics or the output it must produce. It lives in the compiler repository and is part of the specification.</li>
+<li>Every rule in this specification has at least one test that names its section. A rule without a test is a defect of the specification.</li>
+<li>Every test runs on every tier-1 target in both build modes, and the results must be identical except where a section says otherwise.</li>
+<li><strong>A run says what it executed.</strong> Each part of the suite reports how many programs it executed and how many it skipped, and why: a build mode whose toolchain is missing, such as release builds without clang, is reported as skipped, never as passed. A run that claims conformance is made with <code>DOVY_CONFORMANCE=required</code>, under which a missing toolchain fails the run instead. The continuous-integration matrix makes required runs on the targets where the toolchain is installed.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>The inventory of rules.</strong> Each program names the sections it tests in its leading comment. The suite fails on a program that names a section the specification does not have, and generates <code>tests/conformance/INVENTORY.md</code>, which lists every numbered section with the programs that name it. A section listed with none is a known gap, the defect of the previous rule, and closing those gaps is tracked work rather than a claim of coverage.</li>
+<li><strong>Known deviations.</strong> Where the implementation does not yet do what the text requires, the difference is listed here, dated, with the test that will check the rule once it holds. A deviation is never described in a status paragraph only, and never by changing the rule to match the implementation.</li>
+</ul>
+<div class="table"><table>
+<tr><th>Since</th><th>Rule</th><th>The implementation today</th><th>Test that will check it</th></tr>
+<tr><td>2026-12-07</td><td><code>Simd.fma</code> rounds once (<a href="27-performance.html#275-simd-portable-vectors-first-class-from-the-first-release">27.5</a>)</td><td>Fused for <code>f32</code> and <code>f64</code> lanes since 2026-12-09 (<code>run/simd_fma.dovy</code>); <code>f16</code> and <code>bf16</code> lanes still multiply, then add, rounding twice</td><td><code>run/simd_fma.dovy</code>, extended with half-precision lanes whose fused and unfused results differ</td></tr>
+<tr><td>2026-12-09</td><td>A reduction skips the inactive lanes of the tail of <code>list.lanes</code> (<a href="27-performance.html#275-simd-portable-vectors-first-class-from-the-first-release">27.5</a>)</td><td>The tail's inactive lanes are zero, which <code>sum</code> and <code>any</code> skip in effect, but <code>product</code>, <code>reduceMin</code>, <code>reduceMax</code> and <code>all</code> do not</td><td><code>run/simd_lanes.dovy</code>, extended with <code>reduceMin</code> over a tail of positive values</td></tr>
+<tr><td>2026-12-09</td><td>Slicing a string is O(1) (<a href="02-types.html#23-strings">2.3</a>)</td><td><code>s.slice(from, until)</code> copies the bytes, because a string's bytes follow its block header; O(1) slices need a string that can point into another's bytes</td><td><code>run/string_api.dovy</code>, extended with a slice of a long string inside a loop measured by <code>dovy bench</code></td></tr>
+<tr><td>2026-12-12</td><td><code>list[2..5]</code> is a List sharing storage, copied on write (<a href="07-expressions.html#710-indexing-and-slicing">7.10</a>)</td><td><code>list[a..&lt;b]</code> is <code>list.slice(a, b)</code>, which copies the elements into a list of its own (the whole list is given back as it is); sharing needs a list that can point into another's block</td><td><code>run/element_updates.dovy</code></td></tr>
+<tr><td>2026-12-09</td><td>File operations go through <code>io_uring</code> on Linux and the I/O thread pool elsewhere, on every system (<a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>)</td><td>The <code>fs</code> package runs each operation on the I/O thread pool on Linux and macOS; on Windows every operation fails with <code>IoErrorKind.Unsupported</code></td><td><code>run/fs_files.dovy</code>, run on the Windows targets</td></tr>
+<tr><td>2026-12-09</td><td><code>Finish</code> is a prelude trait, and <code>use</code> on a <code>Finish</code> calls <code>finish()</code> when its block ends normally (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>)</td><td><code>fs.File</code> has <code>finish()</code> and abandons a <code>File.create</code> closed without it, but <code>Finish</code> is not yet a trait: call <code>finish()</code> yourself</td><td><code>run/fs_open_files.dovy</code>, with <code>use</code> finishing the file</td></tr>
+<tr><td>2026-12-09</td><td><code>file.readAt</code> and <code>file.writeAt</code> read into and write from <code>Bytes</code> buffers (<a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>)</td><td><code>readAt</code> and <code>writeAt</code> read and write text; <code>readBytesAt(offset, count)</code> gives new <code>Bytes</code> and <code>writeBytesAt(offset, bytes)</code> writes them, but no call reads into a buffer the caller gives</td><td><code>run/bytes.dovy</code>, reading into a <code>ByteBuffer</code></td></tr>
+<tr><td>2026-12-09</td><td>Sockets go through <code>io_uring</code> on Linux and IOCP on Windows (<a href="21-implementation.html#217-runtime">21.7</a>), with <code>Bytes</code> buffers (<a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>)</td><td>The <code>net</code> package uses epoll on Linux and kqueue on macOS and FreeBSD, with data copied into each <code>Bytes</code>; on Windows every operation fails with <code>NetErrorKind.Unsupported</code></td><td><code>run/net_sockets.dovy</code>, run on the Windows targets</td></tr>
+<tr><td>2026-12-09</td><td>Slicing <code>Bytes</code> shares the buffer, in O(1) (<a href="28-collections-and-streams.html#283-the-collections">28.3</a>)</td><td><code>slice</code>, <code>take</code> and <code>drop</code> copy the bytes: a slice would need <code>==</code> and <code>hash</code> that compare the bytes rather than the fields, which a <code>value</code> cannot yet define</td><td><code>run/bytes.dovy</code>, with slices of a large buffer measured by <code>dovy bench</code></td></tr>
+<tr><td>2026-12-09</td><td>The current time comes from the <code>Clock</code> in context (<a href="17-standard-library.html#176-time">17.6</a>)</td><td><code>Instant.now()</code> reads the system clock directly</td><td>a <code>run/</code> program that sets <code>test.clock</code> and reads <code>Instant.now()</code></td></tr>
+<tr><td>2026-12-11</td><td>A failure of a task held only by a collection fails the block holding the collection, at its end (<a href="11-concurrency.html#113-structured-concurrency">11.3</a>)</td><td>The collection's end waits for the task, and the owner fails at its next cancellation point instead</td><td>a <code>run/</code> program awaiting nothing from a <code>List&lt;Task&lt;T&gt;&gt;</code> whose task fails</td></tr>
+<tr><td>2026-12-11</td><td>A <code>close()</code> that fails while its task unwinds from a cancellation is reported (<a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>)</td><td>It is attached to the cancellation, which nobody reports</td><td>a <code>run/</code> program cancelling a task whose cleanup fails</td></tr>
+</table></div>
+<ul>
+<li>A behaviour found in an implementation and not covered by the text is settled by adding a test and, where needed, a sentence to the relevant chapter, recorded in the decision log.</li>
+</ul>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="24-conveniences.html"><small>Previous</small>24. Built-in conveniences</a><a class="next" href="26-evolution.html"><small>Next</small>26. Versions, evolution and governance</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#251-normative-sources">25.1 Normative sources</a></li>
+<li><a href="#252-names-and-scopes">25.2 Names and scopes</a></li>
+<li><a href="#253-types-and-subtyping">25.3 Types and subtyping</a></li>
+<li><a href="#254-inference">25.4 Inference</a></li>
+<li><a href="#255-order-of-evaluation-and-initialization">25.5 Order of evaluation and initialization</a></li>
+<li><a href="#256-memory-model-for-concurrent-code">25.6 Memory model for concurrent code</a></li>
+<li><a href="#257-what-unsafe-code-must-not-do">25.7 What unsafe code must not do</a></li>
+<li><a href="#258-layout-at-the-c-boundary">25.8 Layout at the C boundary</a></li>
+<li><a href="#259-floating-point">25.9 Floating point</a></li>
+<li><a href="#2510-conformance-suite">25.10 Conformance suite</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

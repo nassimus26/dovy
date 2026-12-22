@@ -1,8 +1,12 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Layout (30.4): constraints in, sizes out. Text is 7 dp a character at
-// the body size of 14 and 17.5 dp tall, until shaping lands.
+// Layout (30.4): constraints in, sizes out. Text is as wide as the
+// bundled font sets it at the body size of 14, rounded up to a whole dp,
+// and 17.5 dp tall.
+
+// The width layout gives `s` at the body size.
+internal fun wide(s: String): f32 = textWidth(s, 14).ceil()
 
 test "a row places its children side by side with its gap" {
     let screen = render(width = 400, height = 300) {
@@ -11,8 +15,8 @@ test "a row places its children side by side with its gap" {
             Text("cdef", modifier = Modifier.id("b"))
         }
     }
-    expect(screen.find(byId("a"))).toHaveBounds(0, 0, 14, 17.5)
-    expect(screen.find(byId("b"))).toHaveBounds(24, 0, 28, 17.5)
+    expect(screen.find(byId("a"))).toHaveBounds(0, 0, wide("ab"), 17.5)
+    expect(screen.find(byId("b"))).toHaveBounds(wide("ab") + 10, 0, wide("cdef"), 17.5)
 }
 
 fun weighted() {
@@ -23,13 +27,26 @@ fun weighted() {
     }
 }
 
+test "a bare spacer pushes what follows it to the end of the row" {
+    let ab = wide("ab")
+    let screen = render(width = 300, height = 100) {
+        Row(modifier = Modifier.fillWidth()) {
+            Text("ab", modifier = Modifier.id("start"))
+            Spacer()
+            Text("ab", modifier = Modifier.id("end"))
+        }
+    }
+    expect(screen.find(byId("end"))).toHaveBounds(300 - ab, 0, ab, 17.5)
+}
+
 test "weights share what a row leaves, and right-to-left mirrors it" {
-    let ltr = render(width = 414, height = 100, content = weighted)
-    expect(ltr.find(byId("fixed"))).toHaveBounds(0, 0, 14, 17.5)
-    expect(ltr.find(byId("one"))).toHaveBounds(14, 0, 100, 0)
-    expect(ltr.find(byId("three"))).toHaveBounds(114, 0, 300, 0)
-    let rtl = render(width = 414, height = 100, rtl = true, content = weighted)
-    expect(rtl.find(byId("fixed"))).toHaveBounds(400, 0, 14, 17.5)
+    let ab = wide("ab")
+    let ltr = render(width = 400 + ab, height = 100, content = weighted)
+    expect(ltr.find(byId("fixed"))).toHaveBounds(0, 0, ab, 17.5)
+    expect(ltr.find(byId("one"))).toHaveBounds(ab, 0, 100, 0)
+    expect(ltr.find(byId("three"))).toHaveBounds(ab + 100, 0, 300, 0)
+    let rtl = render(width = 400 + ab, height = 100, rtl = true, content = weighted)
+    expect(rtl.find(byId("fixed"))).toHaveBounds(400, 0, ab, 17.5)
     expect(rtl.find(byId("three"))).toHaveBounds(0, 0, 300, 0)
 }
 
@@ -40,7 +57,7 @@ test "padding and fixed sizes come from modifiers, not wrappers" {
             Spacer(modifier = Modifier.size(50.dp, 20.dp) + Modifier.id("box"))
         }
     }
-    expect(screen.find(byId("x"))).toHaveBounds(8, 8, 7, 17.5)
+    expect(screen.find(byId("x"))).toHaveBounds(8, 8, wide("x"), 17.5)
     expect(screen.find(byId("box"))).toHaveBounds(8, 29.5, 50, 20)
 }
 
@@ -54,11 +71,12 @@ test "a grid sizes fixed, automatic and fraction columns, with spans" {
             Text("e", modifier = Modifier.id("e"))
         }
     }
+    let b = wide("bbbb")
     expect(screen.find(byId("a"))).toHaveBounds(0, 0, 50, 17.5)
-    expect(screen.find(byId("b"))).toHaveBounds(60, 0, 28, 17.5)
-    expect(screen.find(byId("c"))).toHaveBounds(98, 0, 202, 17.5)
-    expect(screen.find(byId("d"))).toHaveBounds(0, 22.5, 88, 17.5)
-    expect(screen.find(byId("e"))).toHaveBounds(98, 22.5, 202, 17.5)
+    expect(screen.find(byId("b"))).toHaveBounds(60, 0, b, 17.5)
+    expect(screen.find(byId("c"))).toHaveBounds(70 + b, 0, 230 - b, 17.5)
+    expect(screen.find(byId("d"))).toHaveBounds(0, 22.5, 60 + b, 17.5)
+    expect(screen.find(byId("e"))).toHaveBounds(70 + b, 22.5, 230 - b, 17.5)
 }
 
 test "a flow wraps its children into lines" {
@@ -79,7 +97,7 @@ test "text wraps at spaces within its width" {
     let screen = render(width = 70, height = 300) {
         Text("one two three", modifier = Modifier.id("t"))
     }
-    expect(screen.find(byId("t"))).toHaveBounds(0, 0, 49, 35)
+    expect(screen.find(byId("t"))).toHaveBounds(0, 0, wide("one two"), 35)
 }
 
 test "a split shares its space by ratio" {
@@ -104,7 +122,7 @@ fun Measured() {
 
 test "state set in onLayout lays the window out again in the same frame" {
     let screen = render { Measured() }
-    expect(screen.find(byText("width 70"))).toFindOne()
+    expect(screen.find(byText("width ${wide("measure me")}"))).toFindOne()
     assert(screen.window.frames == 1)
     assert(screen.problems().isEmpty)
 }

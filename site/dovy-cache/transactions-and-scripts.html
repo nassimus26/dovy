@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy-Cache runs several commands as one step in three ways: Redis's transactions, MULTI and EXEC with optimistic WATCH; Lua scripts, as Redis runs them; and scripts written as Dovy functions.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/transactions-and-scripts.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -91,22 +96,28 @@
 <li><a href="api-reference.html">API reference</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="operations.html">Operations</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>Transactions and scripts</h1>
 <p class="hero-lead">Dovy-Cache runs several commands as one step in three ways: Redis's transactions, <code>MULTI</code> and <code>EXEC</code> with optimistic <code>WATCH</code>; Lua scripts, as Redis runs them; and scripts written as Dovy functions.</p>
 </header>
-<div class="note"><strong>Works today</strong>, on one node and in a cluster: <code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>; Lua with <code>EVAL</code>, <code>EVALSHA</code>, <code>EVAL_RO</code>, <code>SCRIPT</code> and libraries loaded with <code>FUNCTION LOAD</code> and called with <code>FCALL</code>; Dovy functions called with <code>FCALL</code>.</div>
+<div class="note"><p><strong>Works today</strong>, on one node and in a cluster: <code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>; Lua with <code>EVAL</code>, <code>EVALSHA</code>, <code>EVAL_RO</code>, <code>SCRIPT</code> and libraries loaded with <code>FUNCTION LOAD</code> and called with <code>FCALL</code>; Dovy functions called with <code>FCALL</code>.</p>
+</div>
 <h2 id="multi-exec-and-watch">MULTI, EXEC and WATCH</h2>
 <p>As in Redis:</p>
 <ul>
@@ -191,12 +202,12 @@ redis-cli fcall transfer 2 {acct}:a {acct}:b 30</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

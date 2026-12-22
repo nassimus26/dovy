@@ -21,27 +21,53 @@
 //
 //     events.publish(OrderPlaced(order.id, order.total))
 
+import fencing
+
+// When a handler runs for an event published inside a database
+// transaction (24.6, 24.9): after it commits (the default), inside it just
+// before it commits (the handler's work joins it, and a failure rolls it
+// back), after it rolls back, or once it ends either way. Outside a
+// transaction an event is delivered at once to every handler but those
+// of `AfterRollback`.
+pub enum Phase { AfterCommit, BeforeCommit, AfterRollback, AfterCompletion }
+
 // The handlers of a topic, under its lock.
 shared class Handlers<T>() {
     var next = 1
     var list: List<(Int, shared (T) -> Unit)> = []
+    var phases: List<(Int, Phase)> = []
     var delivered = 0
     var failed = 0
 
-    internal fun add(h: shared (T) -> Unit): Int {
+    internal fun add(h: shared (T) -> Unit, phase: Phase): Int {
         let id = next
         next += 1
         list.add((id, h))
+        phases.add((id, phase))
         return id
     }
 
     internal fun remove(id: Int): Bool {
         let before = list.count
         list.removeWhere { it.0 == id }
+        phases.removeWhere { it.0 == id }
         return list.count < before
     }
 
     internal fun all(): List<(Int, shared (T) -> Unit)> = list
+
+    // The handlers of these phases.
+    internal fun of(wanted: List<Phase>): List<(Int, shared (T) -> Unit)> {
+        var out: List<(Int, shared (T) -> Unit)> = []
+        var i = 0
+        while i < list.count {
+            if wanted.contains(phases[i].1) {
+                out.add(list[i])
+            }
+            i += 1
+        }
+        return out
+    }
 
     internal fun count(): Int = list.count
 
@@ -56,7 +82,19 @@ shared class Handlers<T>() {
 
     internal fun clear() {
         list = []
+        phases = []
     }
+}
+
+// How many events a topic refused under a stale fence.
+shared class Refusals() {
+    var n = 0
+
+    internal fun add() {
+        n += 1
+    }
+
+    internal fun count(): Int = n
 }
 
 // A subscription to a topic, to cancel it.
@@ -71,9 +109,15 @@ pub value Subscription<T>(pub id: Int, topic: Topic<T>) {
 // publish too.
 pub shared class Topic<T>() {
     let handlers = Handlers<T>()
+    // The newest fencing token admitted per lease, and the events refused
+    // for an older one (29.4).
+    let gate = fencing.FenceGate()
+    let refusals = Refusals()
 
-    // Runs `handler` for every event published from now on.
-    pub fun subscribe(handler: shared (T) -> Unit): Subscription<T> = Subscription(handlers.add(handler), self)
+    // Runs `handler` for every event published from now on; inside a
+    // database transaction, at the `phase` of it that it names.
+    pub fun subscribe(handler: shared (T) -> Unit, phase: Phase = Phase.AfterCommit): Subscription<T> =
+        Subscription(handlers.add(handler, phase), self)
 
     pub fun unsubscribe(id: Int): Bool = handlers.remove(id)
 
@@ -85,11 +129,54 @@ pub shared class Topic<T>() {
     // Handlers that failed so far.
     pub get failed: Int = handlers.failures()
 
+    // Events refused because they were published under a fencing token
+    // older than one this topic admitted (29.4): the lease they ran under
+    // has a newer holder, which published since.
+    pub get fenced: Int = refusals.count()
+
+    // Whether an event published now may go: always outside a `fenced`
+    // block; inside one, unless a newer token of its lease went through.
+    fun admitted(): Bool {
+        let f = fencing.fence() ?? return true
+        if gate.admit(f) {
+            return true
+        }
+        refusals.add()
+        return false
+    }
+
     // Runs every handler on its own fiber with `event`, in the current
     // task scope (`TaskScope.current`), and returns at once. A failing
     // handler does not stop the others and is counted in `failed`.
+    // Inside a database transaction (24.6) the event waits for it: it is
+    // delivered once the transaction commits, and never if it rolls back.
     pub fun publish(event: T) {
-        let all = handlers.all()
+        let held = heldKey.get()
+        if held != null {
+            let me = self
+            let committed: shared () -> Unit = { me.runAll(event, [Phase.AfterCommit, Phase.AfterCompletion]) }
+            let rolledBack: shared () -> Unit = { me.runAll(event, [Phase.AfterRollback, Phase.AfterCompletion]) }
+            let before: shared () -> Failure? = { me.runAndWait(event, [Phase.BeforeCommit]) }
+            let kept = held.add(committed, rolledBack, before)
+            if kept {
+                return
+            }
+        }
+        publishNow(event)
+    }
+
+    // As `publish`, but at once, even inside a transaction. Under a stale
+    // fence the event is dropped and counted in `fenced`.
+    pub fun publishNow(event: T) {
+        if not admitted() {
+            return
+        }
+        runAll(event, [Phase.AfterCommit, Phase.BeforeCommit, Phase.AfterCompletion])
+    }
+
+    // The handlers of `phases`, each on its own fiber, at once.
+    fun runAll(event: T, phases: List<Phase>) {
+        let all = handlers.of(phases)
         let tally = handlers
         let scope = TaskScope.current
         for (_, h) in all {
@@ -102,14 +189,27 @@ pub shared class Topic<T>() {
 
     // As `publish`, but gives the first handler failure as an error.
     pub fun publishAndWait(event: T): Result<Unit, Failure> {
+        if not admitted() {
+            let f = fencing.fence()
+            let why = if f != null { "an event under the stale token ${f.token} of lease ${f.name} is refused" } else { "a stale fence" }
+            let caught = catchFailure<Unit> { fail(why) }
+            return match caught {
+                Ok(_) -> Ok(Unit)
+                Err(failure) -> Err(failure)
+            }
+        }
         let outcome = deliver(event)
         let f = outcome.0 ?? return Ok(Unit)
         return Err(f)
     }
 
+    // Runs the handlers of `phases` and waits for them: the first failure.
+    fun runAndWait(event: T, phases: List<Phase>): Failure? = deliverTo(event, handlers.of(phases)).0
+
     // The first failure, and how many handlers failed.
-    fun deliver(event: T): (Failure?, Int) {
-        let all = handlers.all()
+    fun deliver(event: T): (Failure?, Int) = deliverTo(event, handlers.all())
+
+    fun deliverTo(event: T, all: List<(Int, shared (T) -> Unit)>): (Failure?, Int) {
         var tasks: List<Task<Failure?>> = []
         for (_, h) in all {
             tasks.add(async {
@@ -138,6 +238,89 @@ pub shared class Topic<T>() {
     // Removes every handler.
     pub fun clear() {
         handlers.clear()
+    }
+}
+
+// Events published inside a transaction (24.6), held until it ends.
+// A transaction makes one with `holding`, then gives it to `deliverHeld`
+// once it commits, or to `dropHeld` once it rolls back. Once it is over,
+// it takes nothing more: a task the transaction started that publishes
+// later delivers at once.
+pub shared class Held() {
+    var waiting: List<shared () -> Unit> = []
+    var undone: List<shared () -> Unit> = []
+    var before: List<shared () -> Failure?> = []
+    var open = true
+
+    // Keeps an event's deliveries for after a commit, after a rollback and
+    // before the commit; false once the transaction is over.
+    internal fun add(committed: shared () -> Unit, rolledBack: shared () -> Unit, beforeCommit: shared () -> Failure?): Bool {
+        if not open {
+            return false
+        }
+        waiting.add(committed)
+        undone.add(rolledBack)
+        before.add(beforeCommit)
+        return true
+    }
+
+    // What is held for an outcome, closing it.
+    internal fun take(committed: Bool): List<shared () -> Unit> {
+        open = false
+        let out = if committed { waiting } else { undone }
+        waiting = []
+        undone = []
+        before = []
+        return out
+    }
+
+    // The next before-commit delivery, or null: those of events published
+    // by a before-commit handler come after.
+    internal fun nextBefore(): (shared () -> Failure?)? {
+        if before.count == 0 {
+            return null
+        }
+        let first = before[0]
+        before.removeAt(0)
+        return first
+    }
+
+    // How many events wait.
+    pub get count: Int = waiting.count
+}
+
+lazy let heldKey: ContextKey<Held> = ContextKey<Held>()
+
+// Runs `body` with the events that `publish` is given in it, on this
+// fiber and the tasks it starts, kept in `held`.
+pub fun holding<R>(held: Held, body: () -> R): R = heldKey.with(held, body)
+
+// Publishes what `held` kept, in the order it was published, outside any
+// lock: the transaction committed.
+pub fun deliverHeld(held: Held) {
+    for deliver in held.take(true) {
+        deliver()
+    }
+}
+
+// Runs the handlers of `Phase.AfterRollback` and `AfterCompletion` for
+// what `held` kept, and forgets the rest: the transaction rolled back.
+pub fun dropHeld(held: Held) {
+    for deliver in held.take(false) {
+        deliver()
+    }
+}
+
+// Runs, inside the transaction and waiting for each, the handlers of
+// `Phase.BeforeCommit` for what `held` kept: the first failure, which
+// rolls the transaction back.
+pub fun beforeCommit(held: Held): Failure? {
+    while true {
+        let next = held.nextBefore() ?? return null
+        let failed = next()
+        if failed != null {
+            return failed
+        }
     }
 }
 
@@ -176,9 +359,10 @@ fun makeBus(): Bus {
 
 // Runs the function, on a fiber of its own, for each event of its
 // parameter's type published with `events.publish` (chapter 24.9).
-pub annotation On on Function {
+// Inside a database transaction, `phase` says when (`Phase`).
+pub annotation On(phase: Phase = Phase.AfterCommit) on Function {
     comptime fun apply(target: FunctionDecl) = handlers.add(
-        OnHandler { b -> b.topic<target.argsType>(__typeKey<target.argsType>()).subscribe(target.reference) },
+        OnHandler { b -> b.topic<target.argsType>(__typeKey<target.argsType>()).subscribe(target.reference, phase) },
     )
 }
 
@@ -188,9 +372,14 @@ pub fun topic<T>(): Topic<T> = bus.topic<T>(__typeKey<T>())
 
 // Runs every handler of events of `event`'s type (its `@On` functions and
 // the subscribers of `topic<T>()`) on its own fiber, in the current task
-// scope, and returns at once.
+// scope, and returns at once; inside a transaction, once it commits.
 pub fun publish<T>(event: T) {
     topic<T>().publish(event)
+}
+
+// As `publish`, but at once, even inside a transaction.
+pub fun publishNow<T>(event: T) {
+    topic<T>().publishNow(event)
 }
 
 // As `publish`, but returns when every handler has finished, with the

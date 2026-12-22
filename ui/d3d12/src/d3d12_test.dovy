@@ -1,0 +1,389 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Direct3D 12 rasterizer against the CPU reference rasterizer, on
+// whatever device there is (vkd3d on lavapipe, under Wine, in the cloud):
+// the Vulkan back end's tests (ui/vulkan), the same display lists and the
+// same bounds. Off Windows, or without a device, the tests say so and pass.
+
+
+import ui.{Color, Op, Rect, Image, Icons, Weight, Window, Screen, Column, Row, Text, Avatar, LazyColumn, Modifier, View, byRole, Role, displayList, dp}
+
+// The device, or null with a note when there is none.
+fun gpuOrSkip(): Gpu? {
+    return match Gpu.open() {
+        Ok(g)  -> g
+        Err(e) -> {
+            print("no Direct3D 12 device (${e.show()}): GPU test skipped")
+            null
+        }
+    }
+}
+
+test "a Direct3D 12 device opens and an offscreen target is cleared and read back" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    assert(gpu.name != "")
+    let t = Target.open(gpu, 64, 32).ok() ?? fail("no target")
+    t.clear(Color(10, 120, 250, 255)).ok() ?? fail("clear failed")
+    let img = t.read().ok() ?? fail("read failed")
+    assert(img.width == 64 and img.height == 32)
+    assert(img.at(0, 0) == Color(10, 120, 250, 255))
+    assert(img.at(63, 31) == Color(10, 120, 250, 255))
+    t.close()
+    gpu.close()
+}
+
+// How a GPU frame differs from the reference rasterizer's: the pixels that
+// differ, and the largest difference of a channel.
+class Difference(var pixels: Int = 0, var most: Int = 0) {}
+
+fun compare(gpu: Image, cpu: Image): Difference {
+    let d = Difference()
+    let a = gpu.rgba()
+    let b = cpu.rgba()
+    assert(a.count == b.count)
+    var i = 0
+    while i < a.count {
+        var worst = 0
+        for k in 0..<4 {
+            let diff = Int(a[i + k]) - Int(b[i + k])
+            worst = max(worst, if diff < 0 then -diff else diff)
+        }
+        if worst > 0 {
+            d.pixels += 1
+            d.most = max(d.most, worst)
+        }
+        i += 4
+    }
+    return d
+}
+
+// The GPU's drawing of `ops`, `w` by `h` dp at `scale`.
+fun gpuDrawing(gpu: Gpu, r: Renderer, ops: List<Op>, w: Int, h: Int, scale: f32): Image {
+    let t = Target.open(gpu, Int((f32(w) * scale).ceil()), Int((f32(h) * scale).ceil())).ok() ?? fail("no target")
+    r.draw(t, ops, scale).ok() ?? fail("draw failed")
+    let img = t.read().ok() ?? fail("read failed")
+    t.close()
+    return img
+}
+
+test "boxes and outlines on the GPU are the reference rasterizer's pixels exactly, at any density" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Fill(Rect(10, 10, 100, 40), Color(30, 90, 200, 255)),
+        Op.Fill(Rect(40.3, 25.6, 70.2, 33.4), Color(250, 20, 20, 128)),
+        Op.Fill(Rect(0, 60, 160, 20), Color(0, 0, 0, 77)),
+        Op.Stroke(Rect(20.5, 85, 90, 30), Color(10, 160, 60, 200), 2.5),
+        Op.Fill(Rect(150, 100, 40, 40), Color(255, 200, 0, 3)),
+    ]
+    for scale in [f32(1), f32(1.5), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        assert(d.pixels == 0)
+    }
+    r.close()
+    gpu.close()
+}
+
+test "rounded rectangles, outlines, polygons and icons on the GPU are the reference rasterizer's coverage, to one level in 255, and shadows to two" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Round(Rect(20, 20, 120, 50), 12, Color(255, 255, 255, 255)),
+        Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255)),
+        Op.RoundStroke(Rect(110, 90, 70, 40), 8, Color(200, 40, 40, 255), 2),
+        Op.Round(Rect(150, 20, 30, 30), 40, Color(20, 20, 20, 160)),
+        Op.Round(Rect(10.3, 10.7, 50, 20), 3, Color(20, 20, 20, 255)),
+        Op.Round(Rect(62.2, 3.6, 30, 12), 0, Color(20, 90, 20, 200)),
+        Op.RoundStroke(Rect(100.4, 2.3, 40, 14), 7, Color(20, 20, 120, 255), 1.5),
+        Op.Polygon([5, 140, 25, 128, 40, 146.5], Color(120, 0, 160, 220)),
+        Op.Icon(Rect(60, 126, 20, 20), Icons.Search, Color(30, 30, 30, 255)),
+        Op.Icon(Rect(90, 126, 20, 20), Icons.Check, Color(0, 120, 60, 255)),
+    ]
+    for scale in [f32(1), f32(1.25), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("scale $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        // Rounded rectangles are drawn from their box (an instance each):
+        // the pixel's overlap with the box along straight edges, and at the
+        // corners the reference rasterizer's own lines, made in the shader;
+        // polygons and icons from the lines the reference rasterizer
+        // fills. 32-bit floats on the GPU against 64-bit ones on the CPU: a
+        // sum next to a step of 1/255 may round to the other side.
+        assert(d.most <= 1)
+        assert(d.pixels * 100 <= g.width * g.height)
+    }
+    // Shadows: their layers are blended in one (one minus the product of
+    // what each lets through) where the reference rasterizer blends them
+    // one by one, rounding each time: within two levels.
+    let shadows = [
+        Op.Fill(Rect(0, 0, 200, 150), Color(240, 240, 240, 255)),
+        Op.Shadow(Rect(20, 20, 120, 50), 12, 8, Color(0, 0, 0, 60)),
+        Op.Shadow(Rect(30, 90, 50, 30), 4, 16, Color(0, 0, 80, 120)),
+        Op.Round(Rect(20, 20, 120, 50), 12, Color(255, 255, 255, 255)),
+    ]
+    for scale in [f32(1), f32(1.25), f32(2)] {
+        let g = gpuDrawing(gpu, r, shadows, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, shadows, scale))
+        print("shadows at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        assert(d.most <= 2)
+    }
+    // A rounded rectangle alone: no pixel differs.
+    let one = [Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255))]
+    let g = gpuDrawing(gpu, r, one, 200, 150, 2)
+    assert(compare(g, Image.drawing(g.width, g.height, one, 2)).pixels == 0)
+    r.close()
+    gpu.close()
+}
+
+test "text on the GPU, from the glyph atlas, is the reference rasterizer's pixels exactly" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Glyphs(10, 10, "Hello, Dovy-UI!", 14, Color(20, 20, 20, 255)),
+        Op.Text(10.3, 40.6, "Bold and kerned: AVATAR Wolf", 18, Weight.SemiBold, Color(30, 90, 200, 255)),
+        Op.Glyphs(12, 80, "translucent 0123456789", 12, Color(200, 0, 0, 120)),
+        Op.Glyphs(12, 100, "مرحبا بالعالم", 16, Color(0, 0, 0, 255)),
+    ]
+    for scale in [f32(1), f32(1.5), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 260, 130, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("text at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        assert(d.pixels == 0)
+    }
+    assert(r.atlas.count > 20)
+    r.close()
+    gpu.close()
+}
+
+// A picture with colour, transparency and sharp edges to scale.
+fun checker(w: Int, h: Int): Image {
+    var px: List<u8> = []
+    for y in 0..<h {
+        for x in 0..<w {
+            let on = (x / 3 + y / 3) % 2 == 0
+            px.add(u8(if on then 250 else 10))
+            px.add(u8(x * 255 / max(1, w - 1)))
+            px.add(u8(y * 255 / max(1, h - 1)))
+            px.add(u8(if x < w / 4 then 0 else if x < w / 2 then 128 else 255))
+        }
+    }
+    return Image.fromRgba(w, h, px)
+}
+
+test "pictures on the GPU, scaled up, down and to fractional boxes, are the reference rasterizer's pixels, to one level where blended over colour" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let small = checker(12, 9)
+    let big = checker(90, 70)
+    let ops = [
+        Op.Fill(Rect(0, 0, 200, 150), Color(240, 230, 210, 255)),
+        Op.Picture(Rect(10, 10, 60, 45), small),
+        Op.Picture(Rect(80.4, 10.7, 33.3, 25.1), big),
+        Op.Picture(Rect(120, 60, 70, 80), small),
+        Op.Picture(Rect(10, 70, 100, 70), big),
+    ]
+    for scale in [f32(1), f32(1.25), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("pictures at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        // The scaling is exact; the blend of a translucent pixel over a
+        // colour is the driver's (lavapipe rounds its fixed-point blend
+        // to one level either side).
+        assert(d.most <= 1)
+    }
+    // On white, where the blend's rounding cannot show, no pixel differs.
+    let plain = [Op.Picture(Rect(10, 10, 60, 45), small), Op.Picture(Rect(80.4, 10.7, 33.3, 25.1), big)]
+    let g = gpuDrawing(gpu, r, plain, 200, 150, 1.25)
+    assert(compare(g, Image.drawing(g.width, g.height, plain, 1.25)).pixels == 0)
+    r.close()
+    gpu.close()
+}
+
+test "clips on the GPU nest and cut every kind of operation where the reference rasterizer does" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Clip(Rect(10.4, 10.6, 150, 100)),
+        Op.Fill(Rect(0, 0, 200, 150), Color(220, 235, 255, 255)),
+        Op.Clip(Rect(40, 30, 200, 40.5)),
+        Op.Glyphs(20, 35, "clipped text runs past the edge", 16, Color(0, 0, 0, 255)),
+        Op.Unclip,
+        Op.Round(Rect(100, 50, 100, 80), 20, Color(0, 150, 80, 200)),
+        Op.Picture(Rect(0, 80, 60, 60), checker(10, 10)),
+        Op.Unclip,
+        Op.Fill(Rect(150, 120, 40, 20), Color(255, 0, 0, 255)),
+    ]
+    for scale in [f32(1), f32(1.5)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("clips at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        assert(d.most <= 1)
+    }
+    r.close()
+    gpu.close()
+}
+
+test "frames drawn again only where they changed are a whole frame's pixels, and a frame with no change is not submitted" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let win = Window("damage") {}
+    let paper = Op.Fill(Rect(0, 0, 300, 160), Color(255, 255, 255, 255))
+    let frame = { x: f32, label: String ->
+        [
+            paper,
+            Op.Fill(Rect(x, 20, 60, 30), Color(30, 90, 200, 255)),
+            Op.Stroke(Rect(200, 20, 80, 40), Color(0, 0, 0, 255), 2),
+            Op.Glyphs(20, 100, label, 14, Color(20, 20, 20, 255)),
+            Op.Text(160, 120, "kept as it was", 14, Weight.Regular, Color(0, 120, 0, 255)),
+        ]
+    }
+    for scale in [f32(1), f32(1.5)] {
+        let t = Target.open(gpu, Int((300 * scale).ceil()), Int((160 * scale).ceil())).ok() ?? fail("no target")
+        r.draw(t, frame(10, "Clicked 0"), scale, win).ok() ?? fail("draw failed")
+        assert(r.frame.damage == null)
+        let steps: List<(f32, String)> = [(14, "Clicked 0"), (14, "Clicked 1"), (40, "Clicked 12")]
+        for (x, label) in steps {
+            let ops = frame(x, label)
+            r.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            assert(r.frame.damage != null)
+            let g = t.read().ok() ?? fail("read failed")
+            let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+            print("damage at $scale: ${d.pixels} pixels differ")
+            assert(d.pixels == 0)
+        }
+        // The same list once more: nothing submitted.
+        let before = gpu.submissions
+        r.draw(t, frame(40, "Clicked 12"), scale, win).ok() ?? fail("draw failed")
+        assert(r.frame.kept)
+        assert(gpu.submissions == before)
+        t.close()
+    }
+    r.close()
+    gpu.close()
+}
+
+test "frames are recorded while the GPU draws the one before, each in upload buffers of its own, and the last is the reference rasterizer's pixels" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let win = Window("in flight") {}
+    let t = Target.open(gpu, 300, 160).ok() ?? fail("no target")
+    var ops: List<Op> = []
+    var slots: Set<Int> = []
+    // Each frame moves the box, changes the label and its glyphs (new
+    // instances, lines and atlas rows), with no wait between frames.
+    for i in 0..<12 {
+        ops = [
+            Op.Fill(Rect(0, 0, 300, 160), Color(255, 255, 255, 255)),
+            Op.Fill(Rect(f32(10 + i * 7), 20, 60, 30), Color(30, 90, 200, 255)),
+            Op.Round(Rect(f32(200 - i * 3), 60, 80, 40), 10, Color(200, 40, 40, 200)),
+            Op.Glyphs(20, 120, "frame ${i * 37} of ${i * 1000 + 7}", 14, Color(20, 20, 20, 255)),
+        ]
+        r.draw(t, ops, 1, win).ok() ?? fail("draw failed")
+        slots.add(gpu.slot)
+    }
+    assert(slots.count == FRAMES_IN_FLIGHT)
+    let g = t.read().ok() ?? fail("read failed")
+    let d = compare(g, Image.drawing(300, 160, ops, 1))
+    print("in flight: ${d.pixels} pixels differ, at most ${d.most}, ${gpu.waits} waits")
+    assert(d.most <= 1)
+    t.close()
+    r.close()
+    gpu.close()
+}
+
+test "pictures stay in the GPU's texture from frame to frame: only new ones, or ones over which another was copied, are copied again" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let a = checker(100, 60)
+    let b = checker(80, 60)
+    let c = checker(150, 40)
+    let white = Op.Fill(Rect(0, 0, 400, 200), Color(255, 255, 255, 255))
+    let both = [white, Op.Picture(Rect(10, 10, 100, 60), a), Op.Picture(Rect(150, 10, 80, 60), b)]
+    let t = Target.open(gpu, 400, 200).ok() ?? fail("no target")
+    r.draw(t, both, 1).ok() ?? fail("draw failed")
+    let first = gpu.bytesUp
+    // The same pictures again: nothing of theirs is copied.
+    let before = gpu.bytesUp
+    r.draw(t, both, 1).ok() ?? fail("draw failed")
+    let again = gpu.bytesUp - before
+    assert(again < 100 * 60 * 4)
+    assert(compare(t.read().ok() ?? fail("read failed"), Image.drawing(400, 200, both, 1)).pixels == 0)
+    // A wider picture packed where both were: copied, over part of `b`.
+    let wide = [white, Op.Picture(Rect(10, 100, 150, 40), c)]
+    r.draw(t, wide, 1).ok() ?? fail("draw failed")
+    // Both back: `a` was overwritten, and `b` in part, so both are copied
+    // again, and the frame is the reference rasterizer's.
+    let back = gpu.bytesUp
+    r.draw(t, both, 1).ok() ?? fail("draw failed")
+    assert(gpu.bytesUp - back >= (100 * 60 + 80 * 60) * 4)
+    assert(compare(t.read().ok() ?? fail("read failed"), Image.drawing(400, 200, both, 1)).pixels == 0)
+    assert(first > 0)
+    t.close()
+    r.close()
+    gpu.close()
+}
+
+class Item(pub id: Int, pub name: String) {}
+
+@View
+fun ScrollingList(items: List<Item>) {
+    Column {
+        Text("A list that scrolls")
+        LazyColumn(items, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { it ->
+            Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+                Avatar(it.name, size = 32.dp)
+                Text(it.name)
+            }
+        }
+    }
+}
+
+test "a list that scrolls by whole pixels is moved on the GPU, only the strip that comes into view drawn, the reference rasterizer's pixels" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    var items: List<Item> = []
+    for i in 0..<200 {
+        items.add(Item(i, "Item number $i"))
+    }
+    for scale in [f32(1), f32(2), f32(1.5)] {
+        let win = Window("scroll") { ScrollingList(items) }
+        win.width = 320
+        win.height = 240
+        win.settle()
+        let list = Screen(win).find(byRole(Role.List)).first() ?? fail("no list")
+        let t = Target.open(gpu, Int((320 * scale).ceil()), Int((240 * scale).ceil())).ok() ?? fail("no target")
+        r.draw(t, win.displayList(), scale, win).ok() ?? fail("draw failed")
+        let before = r.frame.shifted
+        var moves = 0
+        for by in [f32(3), f32(3), f32(40), f32(-7), f32(2)] {
+            list.scrollBy(by)
+            win.settle()
+            let ops = win.displayList()
+            r.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            if r.frame.shift != null {
+                moves += 1
+                // The strip that came into view, and little else.
+                var drawn = 0
+                for b in r.frame.boxes {
+                    drawn += (b.x1 - b.x0) * (b.y1 - b.y0)
+                }
+                assert(drawn * 4 < t.width * t.height)
+            }
+            let g = t.read().ok() ?? fail("read failed")
+            let diff = compare(g, Image.drawing(g.width, g.height, ops, scale))
+            print("scrolled by $by at $scale: ${diff.pixels} pixels differ, by up to ${diff.most}, moved ${r.frame.shift?.show() ?? "no"}")
+            assert(diff.most <= 1 and diff.pixels * 1000 < g.width * g.height)
+        }
+        assert(r.frame.shifted - before == moves)
+        // Whole pixels: every step at density 1 and 2; at 1.5 a step of 3
+        // dp is 4.5 pixels, drawn again instead.
+        if scale != 1.5 {
+            assert(moves == 5)
+        }
+        t.close()
+    }
+    r.close()
+    gpu.close()
+}

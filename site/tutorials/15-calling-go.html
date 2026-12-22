@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling Go · Dovy tutorials</title>
+<meta name="description" content="Level 15 · Advanced. Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.">
+<link rel="canonical" href="https://dovy.cc/tutorials/15-calling-go.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/tutorials/15-calling-go.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy tutorials, Calling Go">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Calling Go · Dovy tutorials">
+<meta property="og:description" content="Level 15 · Advanced. Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.">
+<meta property="og:url" content="https://dovy.cc/tutorials/15-calling-go.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Calling Go",
+  "description": "Level 15 · Advanced. Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.",
+  "url": "https://dovy.cc/tutorials/15-calling-go.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Advanced"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Calling Go", "item": "https://dovy.cc/tutorials/15-calling-go.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy tutorials">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html" aria-current="page">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Tutorials</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Beginner</p>
+<ul>
+<li><a href="01-hello-dovy.html">Hello, Dovy</a></li>
+<li><a href="02-values-and-types.html">Values and types</a></li>
+<li><a href="03-functions-and-control-flow.html">Functions and control flow</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Intermediate</p>
+<ul>
+<li><a href="05-your-own-types.html">Your own types</a></li>
+<li><a href="06-traits-and-generics.html">Traits and generics</a></li>
+<li><a href="07-errors-and-resources.html">Errors and resources</a></li>
+<li><a href="08-closures-and-pipelines.html">Closures and pipelines</a></li>
+<li><a href="09-projects-packages-and-tests.html">Projects, packages and tests</a></li>
+<li><a href="10-dependencies.html">Dependencies</a></li>
+</ul>
+<p class="side-group">Advanced</p>
+<ul>
+<li><a href="11-concurrency.html">Concurrency</a></li>
+<li><a href="12-multithreading.html">Multithreading</a></li>
+<li><a href="13-artificial-intelligence.html">Artificial intelligence</a></li>
+<li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+<li><a href="15-calling-go.html" aria-current="page">Calling Go</a></li>
+<li><a href="16-scripting-and-web-pages.html">Scripting and web pages</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Tutorials</a></p>
+<h1>Calling Go</h1>
+<p class="hero-lead"><strong>Level 15 · Advanced.</strong> Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.</p>
+</header>
+<p>Go has a large standard library and many well-tested modules. A Dovy program uses them with one <code>import go</code>: <code>dovy</code> asks the Go toolchain to compile the packages the program imports, reads their API from what Go compiled, and writes typed bindings, so nobody writes cgo, C or a header. This tutorial needs Go 1.21 or newer (<code>go version</code>); <a href="../spec/15-interop.html#1511-go">15.11</a> has the details.</p>
+<h2 id="gos-standard-library">Go's standard library</h2>
+<p>Go's standard library needs no dependency. Its packages are imported by their path:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "strings"
+import go "strconv"
+
+fun main() {
+    print(strings.ToUpper("héllo, go"))
+    print(strings.Fields("  one two   three "))
+    print(strconv.Quote("tab\there"))
+    match strconv.Atoi("x42") {
+        Ok(n) -&gt; print(n)
+        Err(e) -&gt; print("${e.message} (${e.type})")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+HÉLLO, GO
+[one, two, three]
+"tab\there"
+strconv.Atoi: parsing "x42": invalid syntax (*strconv.NumError)</div></div>
+<p>Go's types become Dovy's: <code>string</code> is <code>String</code>, <code>[]string</code> is <code>List&lt;String&gt;</code>, <code>int</code> is <code>Int</code>. A Go function whose last result is an <code>error</code> returns a <code>Result</code>, so <code>match</code> and <code>?</code> work on it, and the <code>GoError</code> holds Go's message and the error's Go type.</p>
+<h2 id="a-go-module-of-your-own">A Go module of your own</h2>
+<p>Go code of your project lives in a Go module, here in <code>go/geom</code> of a project <code>shapes</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/go/geom/go.mod</em></div><pre><code class="go">module example.com/geom
+
+go 1.22</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/go/geom/geom.go</em></div><pre><code class="go">// Package geom measures shapes.
+package geom
+
+import (
+	"errors"
+	"fmt"
+	"math"
+)
+
+// Shape is a regular polygon.
+type Shape struct {
+	Name  string
+	Sides int
+	Side  float64
+}
+
+// NewShape makes a regular polygon.
+func NewShape(name string, sides int, side float64) *Shape {
+	return &amp;Shape{Name: name, Sides: sides, Side: side}
+}
+
+// Perimeter is the length around the shape.
+func (s *Shape) Perimeter() float64 { return float64(s.Sides) * s.Side }
+
+// Area is the area of the regular polygon.
+func (s *Shape) Area() float64 {
+	n := float64(s.Sides)
+	return n * s.Side * s.Side / (4 * math.Tan(math.Pi/n))
+}
+
+func (s *Shape) String() string { return fmt.Sprintf("%s(%d×%g)", s.Name, s.Sides, s.Side) }
+
+// ErrTooFew is returned for a polygon with fewer than three sides.
+var ErrTooFew = errors.New("a polygon needs three sides")
+
+// Parse reads "name sides side", like "square 4 2".
+func Parse(text string) (*Shape, error) {
+	var s Shape
+	if _, err := fmt.Sscanf(text, "%s %d %g", &amp;s.Name, &amp;s.Sides, &amp;s.Side); err != nil {
+		return nil, err
+	}
+	if s.Sides &lt; 3 {
+		return nil, ErrTooFew
+	}
+	return &amp;s, nil
+}
+
+// Total adds the areas of the shapes.
+func Total(shapes []*Shape) float64 {
+	t := 0.0
+	for _, s := range shapes {
+		t += s.Area()
+	}
+	return t
+}
+
+// Root is the square root of x, and panics on a negative x.
+func Root(x float64) float64 {
+	if x &lt; 0 {
+		panic(fmt.Sprintf("Root(%g): negative", x))
+	}
+	return math.Sqrt(x)
+}</code></pre></div>
+<p><code>dovy add --go</code> adds the module to the project:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shapes $ dovy add --go --path go/geom</span>
+Added go example.com/geom go/geom
+  use  import go "example.com/geom"</div></div>
+<p>It wrote <code>[go-dependencies]</code> into <code>dovy.toml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[go-dependencies]
+"example.com/geom" = { path = "go/geom" }</code></pre></div>
+<p>The program imports the package by its path, and calls it by its last element, <code>geom</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/src/main.dovy</em></div><pre><code class="dovy">import go "example.com/geom"
+import go "errors"
+
+fun main() {
+    let square = geom.NewShape("square", 4, 2.0) ?? fail("no shape")
+    print("$square: perimeter ${square.Perimeter()}, area ${square.Area()}")
+    square.setSide(3.0)
+    print("${square.Name()} now has sides of ${square.Side()}")
+
+    for text in ["hexagon 6 1", "line 2 5", "circle"] {
+        match geom.Parse(text) {
+            Ok(s) -&gt; print("parsed $s")
+            Err(e) if errors.Is(e.value, geom.ErrTooFew()) -&gt; print("too few sides: ${e.message}")
+            Err(e) -&gt; print("not a shape: ${e.message}")
+        }
+    }
+    let shapes: List&lt;geom.Shape?&gt; = [square, geom.NewShape("triangle", 3, 1.0)]
+    print("total area ${geom.Total(shapes)}")
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shapes $ dovy run</span>
+square(4×2): perimeter 8, area 4
+square now has sides of 3
+parsed hexagon(6×1)
+too few sides: a polygon needs three sides
+not a shape: EOF
+total area 9.433012701892219</div></div>
+<p>What happened:</p>
+<ul>
+<li><code>geom.Shape</code> is a Dovy class that holds the Go value. Go keeps the value alive while Dovy holds it, and lets it go when the Dovy object goes away. Its methods are methods, and its exported fields have a getter (<code>Name()</code>) and a setter (<code>setName</code>).</li>
+<li><code>NewShape</code> returns a Go pointer, which may be <code>nil</code>, so its type is <code>Shape?</code>; <code>?? fail(...)</code> says that a <code>nil</code> here is a bug.</li>
+<li>Printing a Go value prints what Go's <code>fmt.Print</code> prints, here through the <code>String</code> method.</li>
+<li><code>e.value</code> is the Go error itself, so Go's <code>errors.Is</code> compares it with <code>geom.ErrTooFew</code>. A package variable is a function that reads it.</li>
+<li>The first <code>dovy run</code> builds the Go code into one archive linked into the program. Later builds skip Go until a Go file, a module or the Go version changes.</li>
+</ul>
+<h2 id="panics-and-fibers">Panics and fibers</h2>
+<p>A Go panic does not cross into Dovy: it fails the calling fiber, which <code>catchFailure</code> turns into an <code>Err</code>, like any failure. Go calls from several fibers run in parallel:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/src/main.dovy</em></div><pre><code class="dovy">import go "example.com/geom"
+
+fun main() {
+    match catchFailure({ geom.Root(-4.0) }) {
+        Ok(r) -&gt; print(r)
+        Err(e) -&gt; print(e.message.lines()[0])
+    }
+    var tasks: List&lt;Task&lt;f64&gt;&gt; = []
+    for i in 1..100 {
+        tasks.add(async { geom.Root(f64(i * i)) })
+    }
+    var total = 0.0
+    for t in tasks {
+        total += await t
+    }
+    print(total)
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shapes $ dovy run</span>
+Go panic: Root(-4): negative
+5050</div></div>
+<h2 id="functions-channels-and-buffers">Functions, channels and buffers</h2>
+<p>A Go function that takes a <code>func</code> takes a Dovy lambda, a Go channel with a direction is a Dovy <code>Channel</code>, and a <code>[]byte</code> that Go fills is written with <code>&amp;</code>. Two more Go functions in the module show the first two:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/go/geom/more.go</em></div><pre><code class="go">package geom
+
+// Scale replaces the side of each shape by what f gives for it.
+func Scale(shapes []*Shape, f func(name string, side float64) float64) {
+	for _, s := range shapes {
+		s.Side = f(s.Name, s.Side)
+	}
+}
+
+// Sides sends the number of sides of each shape, then closes the channel.
+func Sides(shapes []*Shape) &lt;-chan int {
+	ch := make(chan int)
+	go func() {
+		for _, s := range shapes {
+			ch &lt;- s.Sides
+		}
+		close(ch)
+	}()
+	return ch
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/src/main.dovy</em></div><pre><code class="dovy">import go "example.com/geom"
+import go "strings"
+import go "bytes"
+
+fun main() {
+    print(strings.Map({ c -&gt; if c == 'o' { '0' } else { c } }, "go dovy go"))
+
+    let shapes: List&lt;geom.Shape?&gt; = [geom.NewShape("square", 4, 2.0), geom.NewShape("hexagon", 6, 1.0)]
+    let factor = 1.5
+    geom.Scale(shapes, { name, side -&gt; if name == "square" { side * factor } else { side } })
+    print(shapes.map { it?.Side() ?? 0.0 })
+
+    var total = 0
+    for n in geom.Sides(shapes) {
+        total += n
+    }
+    print("$total sides")
+
+    let data = "hello, go".bytes()
+    let reader = bytes.NewReader(data) ?? fail("no reader")
+    var buf = Bytes.zeros(5)
+    print(reader.Read(&amp;buf))
+    print(buf.decodeUtf8() ?? "")
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shapes $ dovy run</span>
+g0 d0vy g0
+[3, 1]
+10 sides
+Ok(5)
+hello</div></div>
+<p>What happened:</p>
+<ul>
+<li><code>Scale</code> takes a <code>(shared (String, f64) -&gt; f64)?</code>: Go calls the lambda for each shape, and <code>null</code> would be Go's <code>nil</code>. It is <code>shared</code> because Go may call it from any goroutine, so it may capture <code>factor</code>, a <code>let</code>, but not a <code>var</code>. A lambda for a Go func whose last result is an <code>error</code> returns a <code>Result</code>, and <code>Err(golang.error("why"))</code> is the error Go gets. A Go func that Go returns is a Dovy function too, which calls Go.</li>
+<li><code>Sides</code> returns a <code>Channel&lt;Int&gt;</code>: a goroutine moves what Go sends into it, and closes it when Go closes its channel, which ends the <code>for</code>. A <code>Channel</code> passed where Go takes a <code>&lt;-chan T</code> goes the other way.</li>
+<li><code>Read</code> takes <code>buf</code> as <code>inout Bytes</code>: Go writes into it, and the bytes come back to <code>buf</code>. <code>NewReader</code> takes a plain <code>Bytes</code>: the bridge reads Go's source, and a <code>[]byte</code> that Go never writes, through every function it is passed to, is not <code>inout</code>.</li>
+</ul>
+<h2 id="modules-from-the-internet">Modules from the internet</h2>
+<p>A published module is added by a package path, at its newest version or the one after <code>@</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add --go github.com/google/uuid
+dovy add --go golang.org/x/text/language@v0.21.0</code></pre></div>
+<p><code>dovy add --go</code> asks Go which module holds the package and writes its version into <code>[go-dependencies]</code>; Go downloads it from its module proxy at the first build, and the checksums of every module go into <code>dovy.lock</code>, which you commit. <code>dovy vendor</code> copies the Go modules into <code>vendor/go</code>, which later builds use without Go's module cache or the network. <code>dovy remove --go github.com/google/uuid</code> takes it out. <code>[go] version = "1.23.4"</code> in <code>dovy.toml</code> pins the Go release, which Go fetches by itself.</p>
+<p>Generic Go functions and types are bound for the instances you name in <code>[go] instantiate</code>: <code>instantiate = ["slices.Max[[]int]", "slices.Index[[]string] as IndexOf"]</code> gives <code>slices.Max_ints([3, 9, 2])</code> and <code>slices.IndexOf(names, "y")</code>. A type argument Go would infer, such as the <code>E</code> of <code>S ~[]E</code>, may be left out.</p>
+<h2 id="dovy-from-go">Dovy from Go</h2>
+<p>The other way works too. A Dovy C library (<a href="../spec/15-interop.html#152-c">15.2</a>) whose manifest names a Go module path also writes a Go package:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]
+type = "c"
+go = "example.com/mathlib"</code></pre></div>
+<p><code>dovy build</code> writes <code>go/mathlib/</code> beside the library: a <code>go.mod</code>, the archive and a <code>mathlib.go</code> with a Go function for each <code>@Export</code> function, <code>mathlib_add</code> becoming <code>mathlib.Add</code>. A Go program requires it with a <code>replace</code> to that folder and calls Dovy from any goroutine.</p>
+<h2 id="what-to-remember">What to remember</h2>
+<ul>
+<li><code>import go "path"</code> binds a Go package; Go's standard library needs nothing more, other modules go in <code>[go-dependencies]</code> with <code>dovy add --go</code>.</li>
+<li>Scalars, strings, byte slices, slices and maps are copied into Dovy types; every other Go value is a handle class, nullable where Go allows <code>nil</code>.</li>
+<li>A Go <code>func</code> parameter takes a <code>shared</code> Dovy lambda or <code>null</code>, a Go func result is a Dovy function, a Go channel whose direction is known is a <code>Channel&lt;T&gt;</code>, and a <code>[]byte</code> parameter Go writes into is <code>inout Bytes</code> (<code>&amp;buf</code>), which gets what Go wrote.</li>
+<li>Generic Go functions and types are bound for the instances <code>[go] instantiate</code> names.</li>
+<li>An <code>error</code> result is a <code>Result&lt;T, golang.GoError&gt;</code>; a panic fails the fiber.</li>
+<li>Every Go package of a program shares one Go runtime, built into the executable.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="14-user-interfaces.html"><small>Previous</small>User interfaces with Dovy-UI</a><a class="next" href="16-scripting-and-web-pages.html"><small>Next</small>Scripting and web pages</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#gos-standard-library">Go's standard library</a></li>
+<li><a href="#a-go-module-of-your-own">A Go module of your own</a></li>
+<li><a href="#panics-and-fibers">Panics and fibers</a></li>
+<li><a href="#functions-channels-and-buffers">Functions, channels and buffers</a></li>
+<li><a href="#modules-from-the-internet">Modules from the internet</a></li>
+<li><a href="#dovy-from-go">Dovy from Go</a></li>
+<li><a href="#what-to-remember">What to remember</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

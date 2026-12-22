@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Documentation · Dovy documentation</title>
-<meta name="description" content="Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language specification is on GitHub.">
+<meta name="description" content="Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language specification is on its own pages.">
 <link rel="canonical" href="https://dovy.cc/docs/index.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,17 +12,22 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Documentation · Dovy documentation">
-<meta property="og:description" content="Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language specification is on GitHub.">
+<meta property="og:description" content="Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language specification is on its own pages.">
 <meta property="og:url" content="https://dovy.cc/docs/index.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@graph": [{
   "@type": "CollectionPage",
   "headline": "Documentation",
-  "description": "Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language specification is on GitHub.",
+  "description": "Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language specification is on its own pages.",
   "url": "https://dovy.cc/docs/index.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -115,12 +125,13 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Documentation</h1>
-<p class="hero-lead">Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> is on GitHub.</p>
+<p class="hero-lead">Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language <a href="../spec/index.html">specification</a> is on its own pages.</p>
 </header>
 <h2 id="start-here">Start here</h2>
 <div class="cards">
 <a class="card" href="01-getting-started.html"><strong>Getting started</strong><span>This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program.</span></a>
 <a class="card" href="24-tools-and-plugins.html"><strong>Tools and plugins</strong><span>Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the </span></a>
+<a class="card" href="25-container-images.html"><strong>Container images</strong><span>Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0.</span></a>
 <a class="card" href="20-cross-platform.html"><strong>Native cross-platform: write it once, run everywhere</strong><span>Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor.</span></a>
 <a class="card" href="08-language-guide.html"><strong>Language guide</strong><span>This guide is a compact tour of the whole language, for readers who already program.</span></a>
 <a class="card" href="06-the-dovy-command.html"><strong>The dovy command</strong><span>One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager.</span></a>
@@ -133,16 +144,19 @@
 <a class="card" href="21-producer-consumer.html"><strong>Producers and consumers</strong><span>A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed.</span></a>
 <a class="card" href="22-thread-safe-collections.html"><strong>Thread-safe collections</strong><span>The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot.</span></a>
 <a class="card" href="10-web-services.html"><strong>Web services and HTTP</strong><span>The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, Ope</span></a>
+<a class="card" href="26-scripting-and-hosting.html"><strong>Scripting and shared hosting</strong><span>Any Dovy program can run Dovy scripts while it runs: rules, formulas, automations and extensions its users write, checked when they are loaded, sandboxed, and bounded in time and memory.</span></a>
+<a class="card" href="27-moving-from-php.html"><strong>Moving from PHP</strong><span>A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail a</span></a>
+<a class="card" href="28-services.html"><strong></strong><span>import config import config.{Sources} import sql import sql.{Crud, Database, Migration}</span></a>
 <a class="card" href="11-application-services.html"><strong>Application services</strong><span>Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches.</span></a>
 <a class="card" href="12-data-and-repositories.html"><strong>Data: repositories, SQL and Dovy-DB</strong><span>Dovy talks to databases through the sql package and repositories that the compiler writes from your types.</span></a>
 <a class="card" href="13-ai-and-numbers.html"><strong>AI and numerical computing</strong><span>Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime.</span></a>
 <a class="card" href="14-testing.html"><strong>Testing</strong><span>Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel.</span></a>
-<a class="card" href="15-interoperability.html"><strong>Interoperability: Python, Rust and C</strong><span>Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks.</span></a>
+<a class="card" href="15-interoperability.html"><strong>Interoperability: Python, Rust, Go and C</strong><span>Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks.</span></a>
 <a class="card" href="23-data-science-libraries.html"><strong>Data science libraries</strong><span>Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, g</span></a>
 <a class="card" href="16-distributed-systems.html"><strong>Distributed systems</strong><span>A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine.</span></a>
 <a class="card" href="17-security.html"><strong>Security and cryptography</strong><span>Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, S</span></a>
 <a class="card" href="18-performance.html"><strong>Performance</strong><span>Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, </span></a>
-<a class="card" href="19-user-interfaces.html"><strong>User interfaces: Dovy-UI</strong><span>Dovy-UI is the ui package: one toolkit for macOS, Windows, Linux, the web, iOS and Android.</span></a>
+<a class="card" href="19-user-interfaces.html"><strong>User interfaces: Dovy-UI</strong><span>Dovy-UI is the ui package: one toolkit for the desktop, the web and phones.</span></a>
 </div>
 <h2 id="in-depth">In depth</h2>
 <div class="cards">
@@ -157,6 +171,7 @@
 <a class="card" href="../dovy-stream/index.html"><strong>Dovy-Stream</strong><span>The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage.</span></a>
 <a class="card" href="../dovy-ai/index.html"><strong>Dovy-AI</strong><span>The deep-learning stack written in Dovy: native tensors, compiled gradients, layers and optimizers. Not a PyTorch wrapper.</span></a>
 <a class="card" href="../dovy-ui/index.html"><strong>Dovy-UI</strong><span>The reactive UI toolkit that draws the same interface on macOS, Windows, Linux, the web, iOS and Android.</span></a>
+<a class="card" href="../dovy-3d/index.html"><strong>Dovy-3D</strong><span>Meshes, the PLY, OBJ, glTF and STL formats, a CPU rasterizer and a 3D viewport for Dovy-UI.</span></a>
 </div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -177,12 +192,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

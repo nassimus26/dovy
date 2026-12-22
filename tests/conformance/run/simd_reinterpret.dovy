@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd.bits<U>()` (14.5): each lane's bits read as a type of the same
+// size, both ways, and a power of two built from its exponent bits.
+fun main() {
+    let x: Simd<f32, 8> = Simd.of([f32(1), f32(-2), f32(0.5), f32(0), f32(3), f32(-0.25), f32(1024), f32(7)])
+    let b = x.bits<i32>()
+    print(b.toArray())
+    print(b.bits<f32>().toArray())
+    let e: Simd<i32, 8> = Simd.of([i32(0), i32(1), i32(2), i32(-1), i32(10), i32(-126), i32(127), i32(3)])
+    print((e + Simd.splat(i32(127))).shl(23).bits<f32>().toArray())
+    let d: Simd<f64, 4> = Simd.of([1.0, -1.0, 0.5, 2.0])
+    print(d.bits<Int>().toArray())
+}

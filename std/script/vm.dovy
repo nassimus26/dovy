@@ -1,0 +1,556 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compact code for the functions of a script (31.10): the statements and
+// expressions that run most (locals, arithmetic, comparisons, `if`, `while`,
+// `for` over a range, calls of the script's functions, `return`) become a
+// list of integers run by a loop, with no tree to walk and no result to
+// wrap at each step. Everything else stays a tree, run by the tree-walking
+// interpreter from inside the code (`EXPR`, `STMT`), so the two always
+// agree. The code is made once, when a script is loaded, and is a value:
+// a loaded script stays shareable between fibers.
+
+// One function's code.
+internal value Code(
+    internal ops: List<Int>,
+    internal floats: List<f64>,
+    internal strings: List<String>,
+    // The trees run by the tree-walking interpreter.
+    internal nodes: List<Node>,
+    internal types: List<TypeRef>,
+    // How many `for` loops it holds.
+    internal loops: Int,
+    // For calls from code: the function's parameters, its slots, its name
+    // and line, and how each parameter and the result are checked (K_*).
+    internal nparams: Int = 0,
+    internal ncells: Int = 0,
+    internal name: String = "",
+    internal line: Int = 0,
+    internal pkinds: List<Int> = [],
+    internal ptypes: List<TypeRef> = [],
+    internal rkind: Int = 0,
+    internal rtype: TypeRef = NO_TYPE,
+)
+
+// How a value is checked against a declared type: not at all, one of the
+// common types with one comparison, or by `coerce`.
+internal const K_ANY: Int = 0
+internal const K_INT: Int = 1
+internal const K_STR: Int = 2
+internal const K_BOOL: Int = 3
+internal const K_F64: Int = 4
+internal const K_OTHER: Int = 5
+
+internal fun kindOf(t: TypeRef): Int {
+    if t.nullable or not t.args.isEmpty {
+        return if t.name == "" { K_ANY } else { K_OTHER }
+    }
+    return match t.name {
+        ""       -> K_ANY
+        "Int"    -> K_INT
+        "String" -> K_STR
+        "Bool"   -> K_BOOL
+        "f64"    -> K_F64
+        else     -> K_OTHER
+    }
+}
+
+// The code of `d` with what calls from code need to know of it.
+internal fun withDecl(c: Code, d: Node, lambda: Bool): Code {
+    var pk: List<Int> = []
+    var pt: List<TypeRef> = []
+    for i in 0..<d.slot {
+        let t = if not lambda and i < d.types.count { d.types[i] } else { NO_TYPE }
+        pt.add(t)
+        pk.add(kindOf(t))
+    }
+    var rt = if d.types.isEmpty { NO_TYPE } else { d.types[d.types.count - 1] }
+    if lambda or rt.name == "Unit" {
+        rt = NO_TYPE
+    }
+    return c.copy(
+        nparams = d.slot,
+        ncells = d.ival,
+        name = d.name,
+        line = d.line,
+        pkinds = pk,
+        ptypes = pt,
+        rkind = kindOf(rt),
+        rtype = rt,
+    )
+}
+
+// The operations, each followed by its operands.
+internal const C_INT: Int = 1         // n: push the Int n
+internal const C_FLOAT: Int = 22      // k: push floats[k]
+internal const C_STR: Int = 23        // k: push strings[k]
+internal const C_NULL: Int = 24
+internal const C_TRUE: Int = 25
+internal const C_FALSE: Int = 26
+internal const C_LOAD: Int = 2        // up slot: push a local
+internal const C_LOADRAW: Int = 3     // up slot: push a local about to be replaced
+internal const C_STORE: Int = 4       // up slot: pop into a local
+internal const C_DECL: Int = 5        // slot type node: pop into a new local (`let`, `var`)
+internal const C_BIN: Int = 6         // op line: pop b, a; push a op b
+internal const C_NOT: Int = 7         // line
+internal const C_NEG: Int = 8         // node
+internal const C_JUMP: Int = 9        // target
+internal const C_JFALSE: Int = 10     // target what: pop a Bool, jump when false
+internal const C_POP: Int = 11
+internal const C_CALL: Int = 12       // node argc code: call a function of the script
+internal const C_RET: Int = 13        // pop and return
+internal const C_EXPR: Int = 14       // node brk cont: push what the tree gives
+internal const C_STMT: Int = 15       // node brk cont: run the tree as a statement
+internal const C_TICK: Int = 16       // line
+internal const C_ITER: Int = 17       // loop slots node: pop what a `for` goes through
+internal const C_NEXT: Int = 18       // loop slot0 slot1 line exit reuse: the next turn, or leave
+internal const C_UPD: Int = 32        // up slot op line: pop y; x = x op y
+internal const C_METHOD: Int = 33     // up slot name argc line mutates varName: x.name(args)
+internal const C_INDEXL: Int = 34     // up slot line: pop i; push x[i]
+internal const C_MEMBERL: Int = 35    // up slot name line: push x.name
+internal const C_ELVIS: Int = 36      // target: the top not null: keep it and jump; else pop it
+internal const C_SETIDXL: Int = 37    // up slot line: pop i, v; x[i] = v
+internal const C_AND: Int = 19        // target: pop a Bool; false: push it and jump
+internal const C_OR: Int = 20         // target: pop a Bool; true: push it and jump
+internal const C_BOOL: Int = 21       // what: the top must be a Bool
+// Fused forms of the commonest sequences, for a local `x` and an Int `k`.
+internal const C_BINLK: Int = 27      // up slot k op line: push x op k
+internal const C_BINLL: Int = 28      // up slot up2 slot2 op line: push x op y
+internal const C_UPDK: Int = 29       // up slot k op line: x = x op k
+internal const C_UPDL: Int = 30       // up slot up2 slot2 op line: x = x op y
+internal const C_JNLK: Int = 31       // up slot k op line target what: jump unless x op k
+
+// The names `C_JFALSE`, `C_AND`, `C_OR` and `C_BOOL` report in errors.
+internal const WHAT: List<String> = ["if", "while", "and", "or", "not"]
+
+// Makes the code of every function of a program; a function's node records
+// its code's index (plus one) in `up`.
+internal fun compileProgram(prog: Program): Program {
+    // Lambdas get code too, numbered after the functions.
+    let lambdas = Lambdas(prog.funcs.count + 2)
+    var funcs: Map<String, Node> = [:]
+    var index = 0
+    for (name, d) in prog.funcs {
+        funcs[name] = lambdas.walk(d).copy(up = index + 2)
+        index += 1
+    }
+    let main = lambdas.walk(prog.main).copy(up = 1)
+    var codes: List<Code> = []
+    let withIndex = prog.copy(funcs = funcs, main = main)
+    codes.add(Compiler(withIndex).function(main))
+    for (_, d) in funcs {
+        codes.add(Compiler(withIndex).function(d))
+    }
+    for d in lambdas.decls {
+        codes.add(Compiler(withIndex).lambda(d))
+    }
+    return withIndex.copy(code = codes)
+}
+
+// Numbers the lambdas of a tree: each one's declaration records the index
+// of its code (plus one) in `up`.
+internal class Lambdas(first: Int) {
+    internal var decls: List<Node> = []
+
+    internal fun walk(n: Node): Node {
+        if n.kids.isEmpty {
+            return n
+        }
+        var kids: List<Node> = List()
+        kids.reserve(n.kids.count)
+        for k in n.kids {
+            kids.add(walk(k))
+        }
+        if n.kind == E_LAMBDA {
+            let d = kids[0].copy(up = first + decls.count)
+            decls.add(d)
+            kids[0] = d
+        }
+        return n.copy(kids = kids)
+    }
+}
+
+// A loop being compiled: where `break` and `continue` go.
+value LoopTargets(brk: Int, cont: Int, breaks: List<Int>)
+
+internal class Compiler(prog: Program) {
+    var ops: List<Int> = []
+    var floats: List<f64> = []
+    var strings: List<String> = []
+    var nodes: List<Node> = []
+    var types: List<TypeRef> = []
+    var loops = 0
+    // Innermost last: the jumps of `break`, patched when the loop ends.
+    var stack: List<LoopTargets> = []
+
+    internal fun function(d: Node): Code {
+        compileBlock(d.kids[0], false)
+        ops.add(C_NULL)
+        ops.add(C_RET)
+        return withDecl(Code(ops, floats, strings, nodes, types, loops), d, false)
+    }
+
+    // A lambda's code: its body's value is what it returns.
+    internal fun lambda(d: Node): Code {
+        compileBlock(d.kids[0], true)
+        ops.add(C_RET)
+        return withDecl(Code(ops, floats, strings, nodes, types, loops), d, true)
+    }
+
+    fun emit(op: Int, a: Int) {
+        ops.add(op)
+        ops.add(a)
+    }
+
+    fun node(n: Node): Int {
+        nodes.add(n)
+        return nodes.count - 1
+    }
+
+    // A fallback: the tree, run by the interpreter, with the current loop's
+    // targets for a `break` or `continue` inside it.
+    fun tree(op: Int, n: Node) {
+        ops.add(op)
+        ops.add(node(n))
+        if stack.isEmpty {
+            ops.add(-1)
+            ops.add(-1)
+            return
+        }
+        // `break`: a jump to the loop's end, patched later through `breaks`.
+        let top = stack[stack.count - 1]
+        var br = top.breaks
+        br.add(ops.count)
+        stack[stack.count - 1] = top.copy(breaks = br)
+        ops.add(-1)
+        ops.add(top.cont)
+    }
+
+    // A block's statements; with `value`, its value is left on the stack.
+    fun compileBlock(b: Node, value: Bool) {
+        if b.kids.isEmpty {
+            emit(C_TICK, b.line)
+            if value {
+                ops.add(C_NULL)
+            }
+            return
+        }
+        for i in 0..<b.kids.count {
+            let last = i == b.kids.count - 1
+            compileStmt(b.kids[i], value and last)
+        }
+    }
+
+    fun compileStmt(n: Node, value: Bool) {
+        emit(C_TICK, n.line)
+        match n.kind {
+            S_EXPR     -> {
+                compileExpr(n.kids[0])
+                if not value {
+                    ops.add(C_POP)
+                }
+                return
+            }
+            S_LET      -> {
+                compileExpr(n.kids[0])
+                types.add(n.types[0])
+                ops.add(C_DECL)
+                ops.add(n.slot)
+                ops.add(types.count - 1)
+                ops.add(node(n))
+            }
+            S_ASSIGN   -> {
+                let target = n.kids[0]
+                let rhs = n.kids[1]
+                if target.kind == E_INDEX and n.ival == 0 and target.kids[0].kind == E_LOCAL {
+                    let base = target.kids[0]
+                    compileExpr(rhs)
+                    compileExpr(target.kids[1])
+                    ops.addAll([C_SETIDXL, base.up, base.slot, n.line])
+                } else if target.kind == E_LOCAL and n.ival > 0 and rhs.kind != E_INT and rhs.kind != E_LOCAL {
+                    compileExpr(rhs)
+                    ops.addAll([C_UPD, target.up, target.slot, n.ival, n.line])
+                } else if target.kind == E_LOCAL and n.ival > 0 and rhs.kind == E_INT {
+                    ops.addAll([C_UPDK, target.up, target.slot, rhs.ival, n.ival, n.line])
+                } else if target.kind == E_LOCAL and n.ival > 0 and rhs.kind == E_LOCAL {
+                    ops.addAll([C_UPDL, target.up, target.slot, rhs.up, rhs.slot, n.ival, n.line])
+                } else if target.kind == E_LOCAL and n.ival == 0 and rhs.kind == E_BIN and rhs.kids[0].kind == E_LOCAL and rhs.kids[0].up == target.up and rhs.kids[0].slot == target.slot and rhs.ival <= OP_MOD and rhs.kids[1].kind == E_INT {
+                    // `x = x + 1`
+                    ops.addAll([C_UPDK, target.up, target.slot, rhs.kids[1].ival, rhs.ival, rhs.line])
+                } else if target.kind == E_LOCAL and n.ival != -1 {
+                    if n.ival != 0 {
+                        ops.add(C_LOADRAW)
+                        ops.add(target.up)
+                        ops.add(target.slot)
+                        compileExpr(n.kids[1])
+                        ops.add(C_BIN)
+                        ops.add(n.ival)
+                        ops.add(n.line)
+                    } else {
+                        compileExpr(n.kids[1])
+                    }
+                    ops.add(C_STORE)
+                    ops.add(target.up)
+                    ops.add(target.slot)
+                } else {
+                    tree(C_STMT, n)
+                }
+            }
+            S_RETURN   -> {
+                if n.kids.isEmpty {
+                    ops.add(C_NULL)
+                } else {
+                    compileExpr(n.kids[0])
+                }
+                ops.add(C_RET)
+                return
+            }
+            S_WHILE    -> {
+                let top = ops.count
+                stack.add(LoopTargets(-1, top, []))
+                emit(C_TICK, n.line)
+                let exit = condJump(n.kids[0], 1)
+                compileBlock(n.kids[1], false)
+                emit(C_JUMP, top)
+                ops[exit] = ops.count
+                endLoop()
+            }
+            S_FOR      -> {
+                if n.slots.count > 2 {
+                    tree(C_STMT, n)
+                } else {
+                    compileExpr(n.kids[0])
+                    let loop = loops
+                    loops += 1
+                    ops.add(C_ITER)
+                    ops.add(loop)
+                    ops.add(n.slots.count)
+                    ops.add(node(n))
+                    let top = ops.count
+                    stack.add(LoopTargets(-1, top, []))
+                    ops.add(C_NEXT)
+                    ops.add(loop)
+                    ops.add(n.slots[0])
+                    ops.add(if n.slots.count == 2 { n.slots[1] } else { -1 })
+                    ops.add(n.line)
+                    let exit = ops.count
+                    ops.add(-1)
+                    // Without a closure in the body, no turn's variable can
+                    // outlive the turn: one cell serves every turn.
+                    ops.add(if makesClosure(n.kids[1]) { 0 } else { 1 })
+                    compileBlock(n.kids[1], false)
+                    emit(C_JUMP, top)
+                    ops[exit] = ops.count
+                    endLoop()
+                }
+            }
+            S_BREAK    -> {
+                if stack.isEmpty {
+                    tree(C_STMT, n)
+                } else {
+                    let top = stack[stack.count - 1]
+                    var br = top.breaks
+                    ops.add(C_JUMP)
+                    br.add(ops.count)
+                    ops.add(-1)
+                    stack[stack.count - 1] = top.copy(breaks = br)
+                }
+            }
+            S_CONTINUE -> {
+                if stack.isEmpty {
+                    tree(C_STMT, n)
+                } else {
+                    emit(C_JUMP, stack[stack.count - 1].cont)
+                }
+            }
+            else       -> {
+                // An expression written as a statement (`if`, `match`, a call).
+                if n.kind < S_LET {
+                    compileExpr(n)
+                    if not value {
+                        ops.add(C_POP)
+                    }
+                    return
+                }
+                tree(C_STMT, n)
+            }
+        }
+        if value {
+            ops.add(C_NULL)
+        }
+    }
+
+    // The end of a loop: its `break`s jump here.
+    fun endLoop() {
+        let top = stack.removeLast() ?? return
+        for at in top.breaks {
+            ops[at] = ops.count
+        }
+    }
+
+    fun compileExpr(n: Node) {
+        match n.kind {
+            E_INT        -> emit(C_INT, n.ival)
+            E_FLOAT      -> {
+                floats.add(n.fval)
+                emit(C_FLOAT, floats.count - 1)
+            }
+            E_STR        -> {
+                strings.add(n.text)
+                emit(C_STR, strings.count - 1)
+            }
+            E_BOOL       -> ops.add(if n.ival == 1 { C_TRUE } else { C_FALSE })
+            E_NULL       -> ops.add(C_NULL)
+            E_LOCAL      -> {
+                ops.add(C_LOAD)
+                ops.add(n.up)
+                ops.add(n.slot)
+            }
+            E_BIN        -> {
+                let a = n.kids[0]
+                let b = n.kids[1]
+                if a.kind == E_LOCAL and b.kind == E_INT and n.ival != OP_POW {
+                    ops.addAll([C_BINLK, a.up, a.slot, b.ival, n.ival, n.line])
+                    return
+                }
+                if a.kind == E_LOCAL and b.kind == E_LOCAL and n.ival != OP_POW {
+                    ops.addAll([C_BINLL, a.up, a.slot, b.up, b.slot, n.ival, n.line])
+                    return
+                }
+                compileExpr(n.kids[0])
+                compileExpr(n.kids[1])
+                ops.add(C_BIN)
+                ops.add(n.ival)
+                ops.add(n.line)
+            }
+            E_NOT        -> {
+                compileExpr(n.kids[0])
+                emit(C_NOT, n.line)
+            }
+            E_NEG        -> {
+                compileExpr(n.kids[0])
+                emit(C_NEG, node(n))
+            }
+            E_AND | E_OR -> {
+                compileExpr(n.kids[0])
+                ops.add(if n.kind == E_AND { C_AND } else { C_OR })
+                let at = ops.count
+                ops.add(-1)
+                compileExpr(n.kids[1])
+                emit(C_BOOL, if n.kind == E_AND { 2 } else { 3 })
+                ops[at] = ops.count
+            }
+            E_IF         -> {
+                let otherwise = condJump(n.kids[0], 0)
+                compileBranch(n.kids[1])
+                ops.add(C_JUMP)
+                let end = ops.count
+                ops.add(-1)
+                ops[otherwise] = ops.count
+                if n.kids.count > 2 {
+                    compileBranch(n.kids[2])
+                } else {
+                    ops.add(C_NULL)
+                }
+                ops[end] = ops.count
+            }
+            E_BLOCK      -> compileBlock(n, true)
+            E_INDEX      -> {
+                let base = n.kids[0]
+                if base.kind != E_LOCAL {
+                    tree(C_EXPR, n)
+                    return
+                }
+                compileExpr(n.kids[1])
+                ops.addAll([C_INDEXL, base.up, base.slot, n.line])
+            }
+            E_MEMBER     -> {
+                let base = n.kids[0]
+                if base.kind != E_LOCAL or n.ival != 0 {
+                    tree(C_EXPR, n)
+                    return
+                }
+                strings.add(n.name)
+                ops.addAll([C_MEMBERL, base.up, base.slot, strings.count - 1, n.line])
+            }
+            E_ELVIS      -> {
+                compileExpr(n.kids[0])
+                ops.add(C_ELVIS)
+                let at = ops.count
+                ops.add(-1)
+                compileBranch(n.kids[1])
+                ops[at] = ops.count
+            }
+            E_METHOD     -> {
+                let recv = n.kids[0]
+                if recv.kind != E_LOCAL or n.ival != 0 or n.names.any({ it != "" }) {
+                    tree(C_EXPR, n)
+                    return
+                }
+                for i in 1..<n.kids.count {
+                    compileExpr(n.kids[i])
+                }
+                strings.add(n.name)
+                let nameAt = strings.count - 1
+                strings.add(recv.name)
+                ops.addAll([C_METHOD, recv.up, recv.slot, nameAt, n.kids.count - 1, n.line, if MUTATORS.contains(n.name) { 1 } else { 0 }, strings.count - 1])
+            }
+            E_CALL       -> {
+                let callee = n.kids[0]
+                let d = if callee.kind == E_GLOBAL { prog.funcs[callee.name] } else { null }
+                if d == null or n.names.any({ it != "" }) {
+                    tree(C_EXPR, n)
+                    return
+                }
+                for i in 1..<n.kids.count {
+                    compileExpr(n.kids[i])
+                }
+                ops.add(C_CALL)
+                ops.add(node(d))
+                ops.add(n.kids.count - 1)
+                // The callee's code, when every parameter has its argument.
+                ops.add(if d.up > 0 and d.slot == n.kids.count - 1 { d.up - 1 } else { -1 })
+            }
+            else         -> tree(C_EXPR, n)
+        }
+    }
+
+    // The condition of an `if` (`what` 0) or a `while` (1): jumps when it
+    // is false, to a target patched later at the returned position.
+    fun condJump(c: Node, what: Int): Int {
+        if c.kind == E_BIN and c.ival >= OP_LT and c.kids[0].kind == E_LOCAL and c.kids[1].kind == E_INT {
+            let a = c.kids[0]
+            ops.addAll([C_JNLK, a.up, a.slot, c.kids[1].ival, c.ival, c.line, -1, what])
+            return ops.count - 2
+        }
+        compileExpr(c)
+        ops.add(C_JFALSE)
+        let at = ops.count
+        ops.add(-1)
+        ops.add(what)
+        return at
+    }
+
+    // A branch of an `if`: a block, or an `if` of an `else if`.
+    fun compileBranch(b: Node) {
+        if b.kind == E_BLOCK {
+            compileBlock(b, true)
+        } else {
+            compileExpr(b)
+        }
+    }
+}
+
+// Whether a tree makes a closure (a lambda or a local function), which
+// could keep a variable of it alive.
+internal fun makesClosure(n: Node): Bool {
+    if n.kind == E_LAMBDA or n.kind == S_FUN or n.kind == D_FUN {
+        return true
+    }
+    for k in n.kids {
+        if makesClosure(k) {
+            return true
+        }
+    }
+    return false
+}

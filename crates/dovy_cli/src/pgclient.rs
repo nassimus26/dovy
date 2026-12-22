@@ -219,7 +219,9 @@ impl Client {
                             let p = password.clone().ok_or("the server asks for a password")?;
                             c.scram(&p)?;
                         }
-                        other => return Err(format!("the server asks for a sign-in this client does not speak ({other})")),
+                        other => {
+                            return Err(format!("the server asks for a sign-in this client does not speak ({other})"));
+                        }
                     }
                 }
                 b'E' => return Err(error_text(&body)),
@@ -357,7 +359,10 @@ mod tests {
     #[test]
     fn urls_md5_and_base64() {
         let u = parse_url("postgresql://bill%40x:p%3Aw@db.local:6543/accounts?sslmode=disable").unwrap();
-        assert_eq!((u.user.as_str(), u.password.as_deref(), u.host.as_str(), u.port, u.database.as_str()), ("bill@x", Some("p:w"), "db.local", 6543, "accounts"));
+        assert_eq!(
+            (u.user.as_str(), u.password.as_deref(), u.host.as_str(), u.port, u.database.as_str()),
+            ("bill@x", Some("p:w"), "db.local", 6543, "accounts")
+        );
         let d = parse_url("postgres://h").unwrap();
         assert_eq!((d.user.as_str(), d.port, d.database.as_str()), ("postgres", 5432, "postgres"));
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");

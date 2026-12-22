@@ -51,6 +51,9 @@ pub value ProjectScope(
     // The keys of its optional dependencies that the build leaves out, so
     // that an import of one says what to enable.
     off: List<String>,
+    // A Java library (15.5): its `@Export` go to Java, and only the
+    // glue's `__java` functions to C.
+    javaModule: Bool = false,
 )
 
 // The system and processor this compiler was built for.
@@ -520,6 +523,9 @@ extend Collector {
                     readImport(file, tree, decl)
                 }
             }
+            // A file with kernels sees `gpu` as `__gpu`, which the
+            // functions generated next to them name (`kernels.dovy`).
+            self.importGpuForKernels(file, tree)
             file += 1
         }
     }
@@ -588,7 +594,7 @@ extend Collector {
         return false
     }
 
-    fun pushImport(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, tree: Tree, node: Int) {
+    internal fun pushImport(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, tree: Tree, node: Int) {
         pkgs.imports.add(Import(file, kind, pkg, name, bind, public, tree.starts[node], tree.ends[node]))
     }
 
@@ -693,10 +699,10 @@ extend Collector {
             pythonImport(file, tree, decl, target, lit)
             return
         }
-        if lang != "c" and lang != "openapi" and lang != "proto" {
-            let what = if lang == "java" then "Java" else if lang == "js" then "JavaScript" else if lang == "rust" then "Rust" else if lang == "cpp" then "C++" else ""
+        if lang != "c" and lang != "openapi" and lang != "proto" and lang != "go" and lang != "rust" {
+            let what = if lang == "java" then "Java" else if lang == "js" then "JavaScript" else if lang == "cpp" then "C++" else ""
             if what == "" {
-                problem(file, tree, decl, "Dovy does not import from `$lang`", "the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)")
+                problem(file, tree, decl, "Dovy does not import from `$lang`", "the languages are `c`, `cpp`, `go`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)")
             } else {
                 problem(file, tree, decl, "importing from $what is not compiled yet")
             }
@@ -707,6 +713,12 @@ extend Collector {
         var bind = ""
         if aliasName >= 0 {
             bind = tree.textOf(aliasName)
+        } else if lang == "go" {
+            bind = goPackageName(target)
+        } else if lang == "rust" {
+            // `geo` for `"textkit::geo"`.
+            let parts = target.split("::")
+            bind = parts[parts.count - 1]
         } else {
             var start = 0
             var i = 0
@@ -734,14 +746,14 @@ extend Collector {
         }
         let pkg = pkgs.findFrom(file, "__${lang}_${clean.build()}")
         if pkg < 0 {
-            let what = if lang == "proto" then "the Protocol Buffers file" else if lang == "openapi" then "the OpenAPI document" else "the C header"
-            let help = if lang == "proto" then "`import proto` is compiled by the `dovy` command, which reads the file" else if lang == "openapi" then "`import openapi` is compiled by the `dovy` command, which reads the document" else "`import c` is compiled by the `dovy` command, which reads the header with clang"
+            let what = if lang == "proto" then "the Protocol Buffers file" else if lang == "openapi" then "the OpenAPI document" else if lang == "go" then "the Go package" else if lang == "rust" then "the Rust module" else "the C header"
+            let help = if lang == "proto" then "`import proto` is compiled by the `dovy` command, which reads the file" else if lang == "openapi" then "`import openapi` is compiled by the `dovy` command, which reads the document" else if lang == "go" then "`import go` is compiled by the `dovy` command, which reads the package with the Go toolchain" else if lang == "rust" then "`import rust` is compiled by the `dovy` command, which reads the crate with Cargo" else "`import c` is compiled by the `dovy` command, which reads the header with clang"
             problem(file, tree, lit, "$what `$target` was not read", help)
             return
         }
         if not pkgs.foreignPkgs.contains(pkg) {
             pkgs.foreignPkgs.add(pkg)
-            pkgs.foreignShown.add(if lang == "c" then "the C header \"$target\"" else if lang == "proto" then "the Protocol Buffers file \"$target\"" else "the OpenAPI document \"$target\"")
+            pkgs.foreignShown.add(if lang == "c" then "the C header \"$target\"" else if lang == "proto" then "the Protocol Buffers file \"$target\"" else if lang == "go" then "the Go package \"$target\"" else if lang == "rust" then "the Rust module \"$target\"" else "the OpenAPI document \"$target\"")
         }
         pushImport(file, IMPORT_PACKAGE, pkg, "", bind, public, tree, decl)
     }
@@ -795,7 +807,17 @@ extend Collector {
                 why = rest.__slice(name.byteCount + 3, rest.byteCount)
             }
         }
-        return if why == "" then "" else "the header declares it, but it is not bound yet: $why (chapter 15.2)"
+        if why == "" {
+            return ""
+        }
+        var k = 0
+        while k < pkgs.foreignPkgs.count and pkgs.foreignPkgs[k] != pkg {
+            k += 1
+        }
+        if k < pkgs.foreignShown.count and pkgs.foreignShown[k].startsWith("the Rust module") {
+            return "the crate declares it, but it is not bound yet: $why (chapter 15.4)"
+        }
+        return "the header declares it, but it is not bound yet: $why (chapter 15.2)"
     }
 
     // `pkg.name`, written in `file` with `pkg` an imported package,
@@ -831,4 +853,49 @@ extend Collector {
         }
         return found
     }
+}
+
+// The name a Go import path is bound to, as Go names the package by
+// convention (`go_name` of dovy_syntax): its last element, without a
+// major version (`/v2`, `.v3`) and without a `go-` prefix or `-go`
+// suffix (chapter 15.11).
+internal fun goPackageName(path: String): String {
+    var parts: List<String> = []
+    for p in path.split("/") {
+        if p != "" {
+            parts.add(p)
+        }
+    }
+    if parts.count == 0 {
+        return path
+    }
+    var last = parts[parts.count - 1]
+    if parts.count > 1 and goMajor(last) {
+        last = parts[parts.count - 2]
+    }
+    let dot = last.__find(".", 0)
+    if dot >= 0 {
+        last = last.__slice(0, dot)
+    }
+    if last.startsWith("go-") {
+        last = last.__slice(3, last.byteCount)
+    }
+    if last.endsWith("-go") {
+        last = last.__slice(0, last.byteCount - 3)
+    }
+    return last
+}
+
+fun goMajor(s: String): Bool {
+    if s.byteCount < 2 or s.__byte(0) != 0x76 {
+        return false
+    }
+    var i = 1
+    while i < s.byteCount {
+        if s.__byte(i) < 0x30 or s.__byte(i) > 0x39 {
+            return false
+        }
+        i += 1
+    }
+    return true
 }

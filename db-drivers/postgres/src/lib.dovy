@@ -805,6 +805,9 @@ pub class PgDriver(pub connection: Connection) : Driver {
     // Dovy-DB names itself in `server_version`, and keeps row versions.
     override fun keepsVersions(): Bool = (connection.parameters["server_version"] ?? "").contains("Dovy-DB")
 
+    // "dovydb" behind Dovy-DB's server, which speaks this protocol.
+    override fun dialect(): String = if keepsVersions() then "dovydb" else "postgres"
+
     // Every statement in one round trip.
     override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> =
         Ok((connection.pipeline(statements)?).map { sql.Done(it.changed, it.rows) })
@@ -950,6 +953,8 @@ class PooledDriver(pool: Pool) : Driver {
     var held: Int? = null
     // Whether the server keeps row versions (Dovy-DB), once asked.
     var versions: Bool? = null
+
+    override fun dialect(): String = if keepsVersions() then "dovydb" else "postgres"
 
     override fun keepsVersions(): Bool {
         let known = versions

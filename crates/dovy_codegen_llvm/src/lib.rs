@@ -119,6 +119,27 @@ fn ty(t: MTy) -> &'static str {
     }
 }
 
+/// The LLVM comparison `op` makes on `num`, scalar or vector: the first
+/// words of its instruction.
+fn comparison(op: BinOp, num: Num) -> &'static str {
+    let which = match op {
+        BinOp::Eq => 0,
+        BinOp::Ne => 1,
+        BinOp::Lt => 2,
+        BinOp::Le => 3,
+        BinOp::Gt => 4,
+        BinOp::Ge => 5,
+        other => panic!("{other:?} is not a comparison"),
+    };
+    let names = match num {
+        Num::Float { .. } => ["fcmp oeq", "fcmp une", "fcmp olt", "fcmp ole", "fcmp ogt", "fcmp oge"],
+        Num::Int { signed: true, .. } => ["icmp eq", "icmp ne", "icmp slt", "icmp sle", "icmp sgt", "icmp sge"],
+        Num::Int { .. } => ["icmp eq", "icmp ne", "icmp ult", "icmp ule", "icmp ugt", "icmp uge"],
+        Num::Half { .. } => unreachable!("halves are written out in lowering"),
+    };
+    names[which]
+}
+
 /// `<n x lane>`, made once per kind of vector.
 fn vec_ty(lane: dovy_mir::Lane, n: u8) -> &'static str {
     use std::sync::Mutex;
@@ -273,17 +294,21 @@ struct Module<'p> {
 }
 
 /// The thread's pool of small blocks, read from its thread-local slot on
-/// x86-64 Linux. Assembly, as in the runtime, so that the read is never
-/// merged with an earlier one: a fiber may have moved to another thread
-/// since.
-const POOL_SLOT: &str = "call ptr asm \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
+/// x86-64 Linux. Assembly, as in the runtime, marked `sideeffect` so that
+/// the read is never merged with an earlier one nor moved out of a loop:
+/// without it LLVM takes assembly with no memory operand for a pure
+/// function, and a fiber may have moved to another thread since, after a
+/// call that parked it, and would push and pop on that thread's lists.
+const POOL_SLOT: &str = "call ptr asm sideeffect \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
 
 impl<'p> Module<'p> {
     /// The function that allocates a block of a size class: the runtime's,
     /// or where the thread's pool is at hand a pop from its free list, then
     /// the next block of the class's current page, which calls the runtime
     /// when that page is full. The pool is the runtime's `pool::Pool`: 17
-    /// list heads, then the 17 next blocks of the pages, then their ends.
+    /// list heads, then the 17 next blocks of the pages, then their ends,
+    /// then the blocks handed out and freed per class, which the runtime's
+    /// counters read (chapter 20.10).
     fn pool_alloc(&mut self) -> &'static str {
         if !self.pool_slot {
             return "@\"dovy_rt_alloc_class\"";
@@ -305,6 +330,11 @@ impl<'p> Module<'p> {
                  pop:\n\
                  \x20 %next = load ptr, ptr %head, align 8\n\
                  \x20 store ptr %next, ptr %slot, align 8\n\
+                 \x20 %pi = add i64 %class, 51\n\
+                 \x20 %pc = getelementptr inbounds i64, ptr %h, i64 %pi\n\
+                 \x20 %pn = load i64, ptr %pc, align 8\n\
+                 \x20 %pn1 = add i64 %pn, 1\n\
+                 \x20 store i64 %pn1, ptr %pc, align 8\n\
                  \x20 ret ptr %head\n\
                  page:\n\
                  \x20 %ni = add i64 %class, 17\n\
@@ -319,6 +349,11 @@ impl<'p> Module<'p> {
                  \x20 %bytes = shl i64 %class, 4\n\
                  \x20 %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n\
                  \x20 store ptr %after, ptr %np, align 8\n\
+                 \x20 %bi = add i64 %class, 51\n\
+                 \x20 %bc = getelementptr inbounds i64, ptr %h, i64 %bi\n\
+                 \x20 %bn = load i64, ptr %bc, align 8\n\
+                 \x20 %bn1 = add i64 %bn, 1\n\
+                 \x20 store i64 %bn1, ptr %bc, align 8\n\
                  \x20 ret ptr %fresh\n\
                  slow:\n\
                  \x20 %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n\
@@ -333,7 +368,10 @@ impl<'p> Module<'p> {
             program,
             arch: dovy_codegen::c_arch(triple),
             darwin: triple.operating_system.is_like_darwin(),
+            // Not Android: its programs are shared libraries, where the
+            // executable's static TLS block is not theirs.
             pool_slot: triple.operating_system == target_lexicon::OperatingSystem::Linux
+                && triple.environment != target_lexicon::Environment::Android
                 && triple.architecture == target_lexicon::Architecture::X86_64,
             triple: triple.clone(),
             cpu: options.cpu.clone(),
@@ -480,6 +518,11 @@ impl<'p> Module<'p> {
                      \x20 %head = load ptr, ptr %slot, align 8\n\
                      \x20 store ptr %head, ptr %p, align 8\n\
                      \x20 store ptr %p, ptr %slot, align 8\n\
+                     \x20 %fi = add i64 %class, 68\n\
+                     \x20 %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n\
+                     \x20 %fn = load i64, ptr %fc, align 8\n\
+                     \x20 %fn1 = add i64 %fn, 1\n\
+                     \x20 store i64 %fn1, ptr %fc, align 8\n\
                      \x20 ret void\n\
                      call:\n"
                 )
@@ -1041,7 +1084,7 @@ fn non_negative(func: &Function) -> Vec<bool> {
                             addr(a, &mut ok);
                             addr(b, &mut ok);
                         }
-                        Rvalue::Fma(_, a, b, c) => {
+                        Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                             addr(a, &mut ok);
                             addr(b, &mut ok);
                             addr(c, &mut ok);
@@ -1889,6 +1932,13 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
+        if rt == RuntimeFn::Prefetch {
+            // Inline: a read prefetch into every level of cache.
+            let name = "@llvm.prefetch.p0";
+            self.m.declare(name, format!("declare void {name}(ptr, i32, i32, i32)"));
+            self.emit(format!("call void {name}(ptr {}, i32 0, i32 3, i32 1)", vals[0].text));
+            return;
+        }
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
         let r = ret.map(ty);
         self.m.runtime(rt.symbol(), &ps, r, false);
@@ -2145,6 +2195,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let v = self.coerce(v, ty(from.mty()));
                 self.cast(*from, *to, &v.text, *site)
             }
+            Rvalue::Select(num, c, a, b) => {
+                let t = ty(num.mty());
+                let c = self.operand(c);
+                let c = self.coerce(c, "i8").text;
+                let [a, b] = [a, b].map(|o| {
+                    let v = self.operand(o);
+                    self.coerce(v, t).text
+                });
+                let c = self.ins(format!("icmp ne i8 {c}, 0"));
+                V::new(self.ins(format!("select i1 {c}, {t} {a}, {t} {b}")), t)
+            }
             Rvalue::Fma(num, a, b, c) => {
                 let t = ty(num.mty());
                 let f = if num.mty() == MTy::F32 { "f32" } else { "f64" };
@@ -2172,6 +2233,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let s = self.coerce(s, lt);
                 let one = self.ins(format!("insertelement {vt} poison, {lt} {}, i64 0", s.text));
                 V::new(self.ins(format!("shufflevector {vt} {one}, {vt} poison, <{n} x i32> zeroinitializer")), vt)
+            }
+            Rvalue::Bin(op, num, a, b, _) if op.is_comparison() => {
+                let lanes = format!("<{n} x {}>", ty(num.mty()));
+                let (a, b) = (self.operand(a), self.operand(b));
+                let c = self.ins(format!("{} {lanes} {}, {}", comparison(*op, *num), a.text, b.text));
+                V::new(self.ins(format!("zext <{n} x i1> {c} to {vt}")), vt)
+            }
+            Rvalue::Select(_, c, a, b) => {
+                let [c, a, b] = [c, a, b].map(|o| self.operand(o).text);
+                let c = self.ins(format!("icmp ne <{n} x i8> {c}, zeroinitializer"));
+                V::new(self.ins(format!("select <{n} x i1> {c}, {vt} {a}, {vt} {b}")), vt)
             }
             Rvalue::Bin(op, num, a, b, _) => {
                 let (a, b) = (self.operand(a), self.operand(b));

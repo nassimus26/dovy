@@ -1,0 +1,7 @@
+same as one model with BatchNorm2d on the whole batch: true
+rows loaded by the workers, same as rows sent: true
+learns: true
+workers by step: [4, 4, 3, 3, 2, 2, 2]
+steps taken again: [0, 0, 1, 0, 1, 0, 0]
+nodes keeping the run: 2
+same parameters and running statistics: true

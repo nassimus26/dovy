@@ -15,7 +15,12 @@
 <meta property="og:description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.">
 <meta property="og:url" content="https://dovy.cc/docs/14-testing.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html" aria-current="page">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -285,6 +295,26 @@ test "a hold lapses after 15 minutes" {
 }</code></pre></div>
 <div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test</span>
 test result: ok. 5 passed, 0 failed</div></div>
+<p>Each test also has <code>test</code>, its own set of fakes. <code>test.clock</code> is a <code>TestClock</code> already in place for the whole test, from the first time the test asks for it, so <code>let clock = test.clock</code> at the top does what <code>TestClock().run { }</code> does without the block; <code>test.realClock()</code> puts the real one back. A test that never asks keeps the real clock. With <code>import sql.{database, conflict}</code>, <code>test.database()</code> gives the test a database of its own, in memory, with the project's migrations applied, and <code>test.conflict(db)</code> makes the next write through it fail with a conflict, so the code that retries or reports it is tested:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "a lapsed hold frees the stock" {
+    let clock = test.clock
+    let db = test.database()
+    // ... hold stock, then:
+    clock.advance(16min)
+}</code></pre></div>
+<p><code>test.env</code> changes the environment the test sees: <code>set</code>, <code>remove</code> and <code>clear</code> hide the process's variables from <code>os.env</code>, configuration sources and the programs the test starts, for this test alone. <code>test.random(seed = 42)</code> makes the test's randomness repeat: <code>math.Random()</code> without a seed, <code>Uuid.v4()</code> and <code>Uuid.v7()</code> draw from one sequence started by the seed (and <code>crypto.random</code> too with <code>crypto = true</code>), so a test that fails fails the same way next time:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "the port comes from the environment" {
+    test.env.set("PORT", "9090")
+    test.random(seed = 42)
+    assert loadSettings().port == 9090
+}</code></pre></div>
+<p>A test never reaches another machine by accident: connections and name lookups for anything but the test's own machine are refused unless <code>test.network.allow("host:port")</code> lets them through, and <code>test.network.refuse(...)</code> takes down one more, to test what happens when a service is gone. <code>test.http.on(method, url)</code> answers HTTP requests in place of the server, for <code>http.send</code>, <code>http.Client</code> and the typed clients of <code>@HttpClient</code>, and <code>test.http.requests</code> lists what the code sent. With <code>import fs.{disk, realDisk}</code>, <code>test.disk</code> gives the test an empty disk in memory, so files it writes are its own:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "rates come from the provider" {
+    test.http.on("GET", "https://rates.example.com/eur").returns(200, "{\"usd\": 1.1}")
+    test.disk.write("conf/app.toml", "currency = \"EUR\"\n")
+    assert currentRate()? == 1.1
+    assert test.http.requests.count == 1
+}</code></pre></div>
 <h2 id="running-a-subset">Running a subset</h2>
 <p>A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:</p>
 <div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test lapses</span>
@@ -374,13 +404,95 @@ test result: ok. 5 passed, 0 failed</div></div>
 <tr><td>A cluster</td><td><code>cluster.simulate(nodes = 5, faults = ...)</code> in one process, deterministic under a seed (<a href="16-distributed-systems.html#testing-a-cluster">Distributed systems</a>)</td></tr>
 <tr><td>Time</td><td><code>TestClock</code>, as above</td></tr>
 </table></div>
-<p>Mocks, spies and stubs generated by the compiler (<code>mock&lt;PaymentGateway&gt;()</code>), property tests, snapshot tests and benchmarks in <code>bench</code> blocks are specified in <a href="https://github.com/nassimus26/dovy/blob/main/spec/19-testing.md">chapter 19 of the specification</a> and arrive next. Until then, a small hand-written implementation of a trait is the fake: a test passes <code>FakeGateway()</code> where the code takes <code>any PaymentGateway</code>.</p>
+<p>Mocks, spies and stubs generated by the compiler (<code>mock&lt;PaymentGateway&gt;()</code>), property tests, snapshot tests and benchmarks in <code>bench</code> blocks are specified in <a href="../spec/19-testing.html">chapter 19 of the specification</a> and arrive next. Until then, a small hand-written implementation of a trait is the fake: a test passes <code>FakeGateway()</code> where the code takes <code>any PaymentGateway</code>.</p>
+<h2 id="fluent-assertions">Fluent assertions</h2>
+<p><code>assert</code> checks one condition and shows the value of each part. For longer checks, <code>assertThat</code> reads as AssertJ does, with no import (<a href="../spec/19-testing.html#fluent-assertions-assertthat">spec 19.3</a>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">assertThat(order.lines).hasSize(3).extracting { it.sku }.containsExactly("A-1", "B-2", "C-3")
+assertThat(users).filteredOn { it.active }.allSatisfy { assertThat(it.email).endsWith("@example.com") }
+assertThat(saved).usingRecursiveComparison().ignoringFields("id", "customer.createdAt").withTolerance(0.001).isEqualTo(expected)
+assertThat { stock.take(3) }.failsWith("out of stock")
+softly {
+    assertThat(invoice.total).isEqualTo(150)
+    assertThat(invoice.lines).isNotEmpty()
+}</code></pre></div>
+<ul>
+<li>The checks offered depend on the value's type: numbers (<code>isBetween</code>, <code>isPositive</code>, <code>isCloseTo(x, within = 0.01)</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>isBlank</code>, <code>isEqualToIgnoringCase</code>), lists (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> giving the value's subject), <code>Result</code> (<code>isOk</code>, <code>isErr</code>) and blocks (<code>fails</code>, <code>failsWith</code>, <code>succeeds</code>).</li>
+<li><code>usingRecursiveComparison()</code> walks every nested object, value, list, set, map and nullable field and reports each differing field by its path (<code>customer.address.city</code>, <code>lines[0].price</code>). Options: <code>ignoringFields</code>, <code>ignoringFieldsOfTypes("Instant")</code>, <code>comparingOnlyFields</code>, <code>ignoringCollectionOrder()</code>, <code>withTolerance(x)</code> for floating-point numbers.</li>
+<li><code>softly { }</code> reports every failed check of its block at once; <code>.describedAs("the invoice of $id")</code> names the subject in messages.</li>
+<li>A project adds its own checks as extensions: <code>extend Subject&lt;Invoice&gt; { pub fun isPaid(): Subject&lt;Invoice&gt; { if not actual.paid { failWith("expected $actual to be paid") }; return self } }</code>.</li>
+<li>Not yet: subjects for time, files, tensors and JSON, comparing two different types field by field, per-field comparators, <code>@Softly</code>, and <code>fails&lt;E&gt;()</code> by error type.</li>
+</ul>
+<h2 id="testing-your-own-annotations">Testing your own annotations</h2>
+<p>An annotation is tested by compiling code that uses it, in a test block (<a href="../spec/13-annotations-and-comptime.html#testing-an-annotation">spec 13.9</a>). The compiler compiles the snippet while it checks the test, with the declarations of the test's package in scope, so the annotation's checks and the code it generates run as they would in a program:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "a nullable @Id is refused" {
+    assertCompileError("""
+        @Entity("users") value User(@Id id: Int?, name: String)
+    """, contains = "cannot be nullable", at = "id")
+}
+
+test "an entity gets its table name" {
+    assertCompiles("""
+        @Entity("users") value User(@Id id: Int, name: String)
+        fun use(u: User): String = u.tableName()
+    """)
+}</code></pre></div>
+<ul>
+<li><code>assertCompiles(source)</code> fails with every error the snippet has; <code>assertCompileError(source, contains, at)</code> and <code>assertCompileWarning(source, contains, at)</code> pass when one error or warning contains <code>contains</code> and, when <code>at</code> is given, points at that text of the snippet.</li>
+<li>The snippet is a string the compiler knows. It sees the package's declarations, its private ones included, but not its imports of other packages yet.</li>
+<li><code>dovy expand file.dovy</code> prints a file with the members its annotations generated, as <code>extend</code> blocks marked with the annotation.</li>
+<li>Not yet: <code>assertExpands</code> with a stored snapshot.</li>
+</ul>
+<h2 id="performance-tests-and-benchmarks">Performance tests and benchmarks</h2>
+<p>Benchmarks and performance checks are tests like the others, with no harness to set up (<a href="../spec/19-testing.html#1914-performance-and-profiling-tests">spec 19.14</a>). Their numbers come from the runtime's own counters, so allocation counts are exact and the same in every build. <code>measure</code>, <code>consume</code> and the assertions come from the <code>perf</code> package:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+
+test "the hot path does not allocate" {
+    let xs = squares(100)
+    assertNoAllocation { total(xs) }          // fails with the count if it does
+}
+
+test "parsing stays lean" {
+    let r = measure(runs = 200) { parse(text) }
+    assert(r.allocationsPerRun &lt;= 12)         // exact, in every build
+    assert(r.allocatedBytesPerRun &lt;= 4096)
+    print(r.summary())                        // median, mean ± spread, p99, allocations
+}
+
+test "a thousand requests leak nothing" {
+    let d = memoryDelta { for _ in 0..&lt;1000 { app.handle(request) } }
+    assert(d.liveBlocks == 0)                 // after a cycle collection
+    assert(d.fibers == 0)                     // every task finished
+}
+
+bench "making lists" {
+    measure("100 squares", runs = 200) { consume(squares(100)) }
+    measure("1000 squares", runs = 50) { consume(squares(1000)) }
+}</code></pre></div>
+<p><code>dovy bench</code> builds the <code>bench</code> blocks in release mode and runs them one after the other; <code>dovy test</code> leaves them out. Each <code>measure</code> gives a row:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">bench "making lists" (src/main_test.dovy)
+                runs   median     mean  ± spread      p99  allocations/run  bytes/run
+  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       3712
+  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120</code></pre></div>
+<ul>
+<li><code>dovy bench making</code> runs the benchmarks whose name contains <code>making</code>; <code>--dev</code> builds without optimizing, to check them quickly.</li>
+<li><code>consume(x)</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
+<li>Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (<code>dovy test --release</code>).</li>
+<li>Planned (roadmap 7.3): <code>@Param</code>, measuring for a time rather than a count of runs, modes, forks, saved baselines with <code>dovy bench --check</code> and <code>assertFasterThan</code>, <code>measure(fibers = n)</code>, and <code>profile { }</code> and <code>@Profile</code> with the profilers.</li>
+</ul>
 <h2 id="habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</h2>
-<p>1. <strong>One behaviour per test, named as a sentence.</strong> "reserving more than the level fails and changes nothing" says what broke when it fails. 2. <strong>Exact expectations.</strong> Compare whole values and exact errors; <code>assert r.ok() == null</code> hides the wrong error. 3. <strong>No real time.</strong> Use <code>TestClock</code> instead of <code>sleep</code> in tests; a test that waits a second is a suite that waits minutes. 4. <strong>No shared state between tests.</strong> Tests run in parallel; each builds what it needs. Mark the rare exception <code>@Serial</code>. 5. <strong>No network in unit tests.</strong> Routers, memory databases and simulated clusters answer in-process; keep real services for a few tagged integration tests. 6. <strong>Race-check concurrent code</strong> with <code>--race</code> in CI, and keep the seed of any failure as a regression test. 7. <strong>Run on every change.</strong> <code>dovy test --watch</code> in a terminal beside the editor, or <code>dovy test --changed</code> before a commit, the full suite with <code>--coverage-min</code> in CI, and <code>dovy fmt --check</code> beside it.</p>
+<ol>
+<li><strong>One behaviour per test, named as a sentence.</strong> "reserving more than the level fails and changes nothing" says what broke when it fails.</li>
+<li><strong>Exact expectations.</strong> Compare whole values and exact errors; <code>assert r.ok() == null</code> hides the wrong error.</li>
+<li><strong>No real time.</strong> Use <code>TestClock</code> instead of <code>sleep</code> in tests; a test that waits a second is a suite that waits minutes.</li>
+<li><strong>No shared state between tests.</strong> Tests run in parallel; each builds what it needs. Mark the rare exception <code>@Serial</code>.</li>
+<li><strong>No network in unit tests.</strong> Routers, memory databases and simulated clusters answer in-process; keep real services for a few tagged integration tests.</li>
+<li><strong>Race-check concurrent code</strong> with <code>--race</code> in CI, and keep the seed of any failure as a regression test.</li>
+<li><strong>Run on every change.</strong> <code>dovy test --watch</code> in a terminal beside the editor, or <code>dovy test --changed</code> before a commit, the full suite with <code>--coverage-min</code> in CI, and <code>dovy fmt --check</code> beside it.</li>
+</ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="13-ai-and-numbers.html"><small>Previous</small>AI and numerical computing</a><a class="next" href="15-interoperability.html"><small>Next</small>Interoperability: Python, Rust and C</a></nav>
+<nav class="pager"><a class="prev" href="13-ai-and-numbers.html"><small>Previous</small>AI and numerical computing</a><a class="next" href="15-interoperability.html"><small>Next</small>Interoperability: Python, Rust, Go and C</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
@@ -392,6 +504,9 @@ test result: ok. 5 passed, 0 failed</div></div>
 <li><a href="#coverage">Coverage</a></li>
 <li><a href="#concurrent-code">Concurrent code</a></li>
 <li><a href="#services-databases-and-clusters">Services, databases and clusters</a></li>
+<li><a href="#fluent-assertions">Fluent assertions</a></li>
+<li><a href="#testing-your-own-annotations">Testing your own annotations</a></li>
+<li><a href="#performance-tests-and-benchmarks">Performance tests and benchmarks</a></li>
 <li><a href="#habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -401,12 +516,12 @@ test result: ok. 5 passed, 0 failed</div></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

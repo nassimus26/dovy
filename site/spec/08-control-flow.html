@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>8. Control flow and pattern matching · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked.">
+<link rel="canonical" href="https://dovy.cc/spec/08-control-flow.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/08-control-flow.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 8. Control flow and pattern matching">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="8. Control flow and pattern matching · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:url" content="https://dovy.cc/spec/08-control-flow.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "8. Control flow and pattern matching",
+  "description": "Everything in this chapter is Locked.",
+  "url": "https://dovy.cc/spec/08-control-flow.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "8. Control flow and pattern matching", "item": "https://dovy.cc/spec/08-control-flow.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html" aria-current="page">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>8. Control flow and pattern matching</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+</header>
+<h2 id="81-if">8.1 <code>if</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">if user.isAdmin {
+    audit(user)
+} else if user.isGuest {
+    limit(user)
+} else {
+    serve(user)
+}
+
+let label = if score &gt; 90 then "A" else "B"      // one-line form
+if name == null then return</code></pre></div>
+<ul>
+<li>The condition is a <code>Bool</code>. There are no parentheses around it.</li>
+<li>The body is a block, or <code>then</code> followed by a single expression (<a href="decisions.html#q1">Q1</a>).</li>
+<li>Used as an expression, <code>if</code> needs an <code>else</code>.</li>
+<li>Its type joins the types of the two branches. An empty <code>[]</code> or <code>[:]</code> in one branch takes the type of the other, so <code>if done then [] else pending</code> needs no written type (<code>run/empty_branch_literals.dovy</code>).</li>
+</ul>
+<p>A condition may test and destructure with <code>is</code>. The bindings are in scope in the body:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">if response is Ok(body) {
+    print(body)
+}
+
+if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circle
+    warn("large circle")
+}</code></pre></div>
+<h2 id="82-match">8.2 <code>match</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let description = match shape {
+    Circle(r) if r &gt; 100 -&gt; "huge circle"
+    Circle(r)            -&gt; "circle of radius $r"
+    Rect(w, h)           -&gt; "rectangle $w by $h"
+    Empty                -&gt; "nothing"
+}</code></pre></div>
+<ul>
+<li>Arms are tried top to bottom. The first that matches is taken.</li>
+<li>An arm is <code>pattern -&gt; expression</code> or <code>pattern -&gt; { block }</code>.</li>
+<li><code>match</code> must be exhaustive. The compiler checks enums, <code>Bool</code>, nullable types and tuples of them completely. For other types an <code>else -&gt;</code> arm is required.</li>
+<li>An arm that can never match is an error. It is almost always a typo or an arm placed after a broader one.</li>
+<li>Adding a variant to an enum makes every non-exhaustive <code>match</code> on it a compile error, which is how the compiler finds the code to update.</li>
+</ul>
+<h3 id="match-without-a-subject"><code>match</code> without a subject</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let fee = match {
+    total &gt; 1000      -&gt; 0
+    customer.isMember -&gt; 5
+    else              -&gt; 10
+}</code></pre></div>
+<p>Each arm is a <code>Bool</code> condition, tried top to bottom. An <code>else</code> arm is required. This replaces chains of <code>else if</code> that compute a value.</p>
+<h3 id="patterns">Patterns</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match value {
+    0                       -&gt; "zero"                      // literal
+    1..9                    -&gt; "one digit"                 // range
+    "GET" | "HEAD"          -&gt; "read"                      // alternatives
+    null                    -&gt; "nothing"                   // null
+    n if n &lt; 0              -&gt; "negative"                  // binding with a guard
+    Circle(r)               -&gt; "circle"                    // enum variant, by position
+    Rect(height = h)        -&gt; "rect of height $h"         // by field name; other fields ignored
+    Point(0, y)             -&gt; "on the y axis"             // value destructuring
+    (x, _)                  -&gt; "pair starting with $x"     // tuple, with a wildcard
+    []                      -&gt; "empty list"                // list patterns
+    [only]                  -&gt; "one element"
+    [first, ...rest]        -&gt; "starts with $first"
+    is Admin                -&gt; "an admin"                  // type test; narrows the subject
+    u is User               -&gt; "user ${u.name}"            // type test with a binding
+    else                    -&gt; "something else"
+}</code></pre></div>
+<ul>
+<li><strong>Case decides, never scope.</strong> A name that starts with a lowercase letter or <code>_</code> always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a <code>const</code> or a type, and is a compile error otherwise. So a misspelt variant, <code>Circel</code>, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: <code>n if n == limit</code>.</li>
+<li>A range pattern may be open at either end, and a bound is a literal or the name of a <code>const</code>: <code>..&lt;0</code>, <code>1..</code>, <code>0..&lt;LIMIT</code>. Ranges count toward exhaustiveness: <code>..&lt;0</code>, <code>0</code> and <code>1..</code> cover every <code>Int</code>. Status: implemented, open ends and <code>const</code> bounds included, and ranges count toward exhaustiveness and unreachable arms.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>A <code>const</code> used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so <code>match n { LIMIT -&gt; ... }</code> behaves like <code>match n { 10 -&gt; ... }</code>. Its value must be a number, character, <code>Bool</code> or string of the type matched; a constant of any other type is a compile error that suggests a guard (<code>p if p == ORIGIN</code>). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.</li>
+<li>A class is taken apart by the fields its constructor's header declares, in their order or by name: <code>User(name, 36)</code>, <code>Node(v, rest)</code>, <code>Pair(first = 1)</code>. A field the code here cannot see is a compile error unless the pattern is <code>_</code>. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (<code>run/class_patterns.dovy</code>).</li>
+<li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[Circle(r), ...rest]</code>.</li>
+<li>Status: literal, range, binding, variant, value, class, tuple, <code>null</code> and type-test (<code>is T</code>, <code>u is T</code>) and list patterns (<code>[]</code>, <code>[x]</code>, <code>[first, ...rest]</code>, <code>[..., last]</code>, <code>[a, ...middle, z]</code>) are implemented. List patterns count toward exhaustiveness by length, so <code>[]</code> and <code>[head, ...tail]</code> cover every list. A <code>...rest</code> binding may be read in the arm's guard, and bound in every alternative of <code>|</code> when each leaves out as many elements before and after it: <code>["a", ...rest] | ["b", ...rest]</code>.</li>
+<li>All alternatives in <code>a | b</code> must bind the same names with the same types.</li>
+<li>A guard <code>if cond</code> may use the names the pattern binds.</li>
+<li>The value of a <code>match</code> joins the types of its arms. An arm that is an empty <code>[]</code> or <code>[:]</code> takes the type of the other arms, so <code>match n { 0 -&gt; [], _ -&gt; [n, n] }</code> needs no written type (<code>run/empty_branch_literals.dovy</code>).</li>
+</ul>
+<p>Patterns are also used in <code>let</code>, in <code>for</code> and after <code>is</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let (q, r) = divmod(a, b)
+for (key, value) in map { ... }
+if event is KeyPress(key = Enter) { submit() }</code></pre></div>
+</details>
+<h2 id="83-loops">8.3 Loops</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for user in users { ... }
+for i in 0..&lt;count { ... }
+for (i, user) in users.indexed() { ... }
+for (key, value) in map { ... }
+for line in file.lines()? { ... }        // an I/O error leaves the function
+
+while queue.isNotEmpty {
+    process(queue.removeFirst())
+}
+
+while true {
+    let line = readLine() ?? break
+    handle(line)
+}</code></pre></div>
+<ul>
+<li><code>for</code> works on anything that implements <code>Iterable&lt;T&gt;</code>.</li>
+<li><code>while true</code> is the infinite loop. There is no <code>do ... while</code> and no C-style <code>for (;;)</code>.</li>
+<li>Loops are statements. To build a value from a loop, use the collection methods: <code>map</code>, <code>filter</code>, <code>fold</code>, <code>sumOf</code> and the rest.</li>
+<li>A loop body that waits (a request, a query) runs its iterations one after the other, and <code>?</code> in it leaves at the first error, as in any other code: functions are not marked <code>async</code> (<a href="11-concurrency.html#112-async-and-await">11.2</a>), so there is no "await in a loop" to get wrong. To run iterations at once, use <code>parMap</code>, <code>tryParMap</code> or <code>parEach</code> instead of <code>for</code>; how their errors end the loop is in <a href="11-concurrency.html#errors-from-work-run-at-once">11.3</a>.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for id in ids {
+    let page = fetch(id)?                     // one at a time; the first error leaves
+    save(page)
+}
+let pages = ids.tryParMap(limit = 8) { fetch(it) }?   // 8 at a time; the first error cancels the rest</code></pre></div>
+<h3 id="break-continue-and-labels"><code>break</code>, <code>continue</code> and labels</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">search: for row in grid {
+    for cell in row {
+        if cell.isTarget {
+            found = cell
+            break search
+        }
+        if cell.isBlocked then continue search
+    }
+}</code></pre></div>
+<p><code>break</code> and <code>continue</code> apply to the innermost loop, or to the loop whose label they name. A label is written before <code>for</code> or <code>while</code> (<code>search: for ...</code>); a loop inside a loop with a label cannot reuse it, and naming a label no loop around the <code>break</code> or <code>continue</code> has is a compile error that lists the labels in reach. A label does not reach into a lambda: inside one, <code>break</code> and <code>continue</code> are about the lambda's own loops. Status: implemented (<code>run/labelled_loops.dovy</code>, <code>errors/labelled_loops.dovy</code>), compile-time code included.</p>
+<h2 id="84-return">8.4 <code>return</code></h2>
+<p><code>return</code> leaves the enclosing function, or the enclosing lambda if there is one. <code>return</code> with no value returns <code>Unit</code>. <code>return</code>, <code>break</code>, <code>continue</code> and <code>fail(...)</code> are expressions of type <code>Never</code>, so they may appear on the right of <code>??</code>, in an <code>if ... then</code> and in a <code>match</code> arm.</p>
+<h2 id="85-scoped-cleanup-with-use">8.5 Scoped cleanup with <code>use</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">use file = File.open(path)?
+use lock = mutex.lock()</code></pre></div>
+<p><code>use</code> binds a <code>Closeable</code> and closes it when the enclosing block ends, on every path. Several <code>use</code> bindings close in reverse order. See <a href="09-errors.html#97-deterministic-cleanup">chapter 9</a>.</p>
+<h2 id="86-sequences-and-yield">8.6 Sequences and <code>yield</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fibonacci(): Seq&lt;Int&gt; = seq {
+    var (a, b) = (0, 1)
+    while true {
+        yield(a)
+        (a, b) = (b, a + b)
+    }
+}
+
+fibonacci().take(10).toList()</code></pre></div>
+<p><code>seq { ... }</code> builds a lazy <code>Seq&lt;T&gt;</code>, or a <code>Seq&lt;T, E&gt;</code> when it uses <code>?</code> on a <code>Result</code> (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>). Each <code>yield(x)</code> produces one element and suspends until the next is requested. The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.</p>
+<p>A <code>seq</code> block may call functions that park, such as reading a socket or querying a database. The consumer's fiber parks with it, so a paged API or a stream of rows is an ordinary <code>Seq</code> read with <code>for</code>, with no separate asynchronous stream type:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun allCustomers(api: CrmApi) = seq {
+    var page = api.customers(page = 1)?
+    while true {
+        for c in page.items { yield(c) }
+        page = api.customers(page = page.next ?? break)?
+    }
+}</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> <code>seq { ... }</code> blocks are in: the block's elements have the type of the expected <code>Seq&lt;T&gt;</code>, written where it is used (<code>fun f(): Seq&lt;Int&gt; = seq { ... }</code>, <code>let s: Seq&lt;Int&gt; = seq { ... }</code>); <code>yield(x)</code> sends <code>x</code> to the consumer and parks until the next element is asked for; under an expected <code>Seq&lt;T, E&gt;</code> the block's value is a <code>Result&lt;Unit, E&gt;</code> (a block that ends without a value ends with <code>Ok(())</code>), and an <code>Err</code>, by <code>?</code> or returned, ends the sequence. Without a written type, as in <code>allCustomers</code> above, the elements have the type all the yielded values fit, and the error the type of the errors its <code>?</code>s return (<code>Never</code> without one); a block that yields nothing needs its type written. The block runs as a producer task that parks between elements, not yet as a state machine, so it captures what an <code>async</code> block may capture: no <code>var</code> of the enclosing function, and only values safe to share (<code>run/seq.dovy</code>, <code>errors/seq_blocks.dovy</code>). (<code>run/seq_inferred.dovy</code>).</p>
+<p>Collection pipelines are eager by default, and release builds fuse them into one loop. <code>list.lazy()</code> gives a <code>Seq</code> whose <code>map</code> and <code>filter</code> run element by element. Concurrent stages, push-based streams, parallel pipelines and I/O streams are in <a href="28-collections-and-streams.html">chapter 28</a>.</p>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="07-expressions.html"><small>Previous</small>7. Expressions and operators</a><a class="next" href="09-errors.html"><small>Next</small>9. Null, errors and cleanup</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#81-if">8.1 if</a></li>
+<li><a href="#82-match">8.2 match</a></li>
+<li><a href="#83-loops">8.3 Loops</a></li>
+<li><a href="#84-return">8.4 return</a></li>
+<li><a href="#85-scoped-cleanup-with-use">8.5 Scoped cleanup with use</a></li>
+<li><a href="#86-sequences-and-yield">8.6 Sequences and yield</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

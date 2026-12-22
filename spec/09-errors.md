@@ -134,6 +134,7 @@ trait Error {
     get message: String
     get cause: any Error? = null
     get isTransient: Bool = false      // worth retrying: a timeout, a dropped connection
+    get kindName: String = ""          // the kind by name, for `@Retry(on = [...])`
 }
 
 enum ConfigError : Error {

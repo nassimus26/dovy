@@ -62,6 +62,17 @@ let server = PgServer.start(db, host = "0.0.0.0", port = 5432,
 
 With no users, any user name is let in without a password. That suits tests on the loopback interface. With users, each must authenticate with SCRAM-SHA-256. The server keeps only each password's salted keys, and an unknown user goes through the same exchange as a known one, so nobody can learn which user names exist. With `requireTls`, a connection that does not ask for TLS is refused.
 
+## The `dovy-db` command
+
+`db/node` is that server as a command, and from 0.3.0 an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):
+
+```sh
+docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db
+dovy build --release db/node -o dovy-db && ./dovy-db --data data      # the same, from the repository
+```
+
+It listens on `--listen HOST:PORT` (127.0.0.1:5432 by default; the image listens on 0.0.0.0) and keeps the database in `--data DIR`. Users come from `--user NAME:PASSWORD_FILE` or from `DOVY_DB_USER` (default `dovy`) with `DOVY_DB_PASSWORD` or `DOVY_DB_PASSWORD_FILE`; without one it serves only the loopback interface, unless given `--trust`. `--tls-cert`, `--tls-key` and `--require-tls` turn on TLS. Each node of a cluster gets `--node-id N --cluster HOST:PORT --seeds HOST:PORT,... --nodes K` (`--join` for a node added to a running cluster, `--replicas R`, `--lost-after SECS`): ranges are split as they grow and move by themselves as nodes join and are lost ([Clusters](clusters.md)). SIGTERM stops it in order.
+
 ## Connecting
 
 Any PostgreSQL client connects, for example:

@@ -1,0 +1,6 @@
+chain: 3 gradients, within 1e-6: true
+pair: 3 gradients, within 1e-6: true
+[0, 0, 0, 0]
+outer: 3 gradients, within 1e-6: true
+0.319 0.09
+indexed: 3 gradients, within 1e-6: true

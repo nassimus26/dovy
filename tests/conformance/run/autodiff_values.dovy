@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// @Differentiable functions of value types made of differentiable fields
+// (27.8): the gradient of a value parameter is a value of its type, a
+// value type's fields may be value types, and a value parameter (or one
+// of its value fields, or a constructor call) passes whole to another
+// such function. `wrt` picks parameters by position, a value counting as
+// one. The gradients agree with central differences.
+
+import math.diff.{grad, valueAndGrad, vjp}
+import tensor.{Tensor, tensor, vector}
+
+value Dense(weight: Tensor<f64>, bias: Tensor<f64>)
+
+value Model(first: Dense, second: Dense, scale: f64)
+
+@Differentiable
+fun dense(d: Dense, x: Tensor<f64>): Tensor<f64> = x @ d.weight + d.bias
+
+@Differentiable
+fun model(m: Model, x: Tensor<f64>): Tensor<f64> = dense(m.second, dense(m.first, x).tanh()) * m.scale
+
+@Differentiable
+fun loss(m: Model, x: Tensor<f64>, y: Tensor<f64>): f64 {
+    let d = model(m, x) - y
+    return (d * d).mean().item()
+}
+
+// A constructor call passed whole, and a scalar of the type read directly.
+@Differentiable
+fun shifted(m: Model, x: Tensor<f64>, by: f64): f64 {
+    let moved = dense(Dense(m.first.weight, m.first.bias + by), x)
+    return moved.sum().item() * m.scale
+}
+
+fun model0(): Model =
+    Model(
+        Dense(tensor([0.5, -0.25, 0.75, 0.1, -0.3, 0.2], [2, 3]), vector([0.1, 0.0, -0.1])),
+        Dense(tensor([0.3, -0.6, 0.2], [3, 1]), vector([0.05])),
+        1.5,
+    )
+
+fun close(a: f64, b: f64): Bool = (a - b).abs() < 1e-6 * max(1.0, b.abs())
+
+fun round(x: f64): f64 = (x * 1000000.0).round() / 1000000.0
+
+// The gradients of `loss` in `m.first.weight` against central differences.
+fun checkFirstWeight(m: Model, x: Tensor<f64>, y: Tensor<f64>, g: Model): Bool {
+    var ok = true
+    let h = 1e-5
+    let w = m.first.weight.toList()
+    let gw = g.first.weight.toList()
+    for i in 0..<w.count {
+        var up = w
+        up[i] = w[i] + h
+        var down = w
+        down[i] = w[i] - h
+        let mu = m.copy(first = m.first.copy(weight = tensor(up, [2, 3])))
+        let md = m.copy(first = m.first.copy(weight = tensor(down, [2, 3])))
+        let numeric = (loss(mu, x, y) - loss(md, x, y)) / (2.0 * h)
+        ok = ok and close(gw[i], numeric)
+    }
+    return ok
+}
+
+fun main() {
+    let m = model0()
+    let x = tensor([1.0, -2.0, 0.5, 3.0], [2, 2])
+    let y = tensor([0.2, -0.4], [2, 1])
+    let (value, (g, dx0, dy0)) = valueAndGrad(loss)(m, x, y)
+    print(round(value))
+    print(g.second.bias.toList().map(round))
+    print(round(g.scale))
+    print(checkFirstWeight(m, x, y, g))
+    let h = 1e-6
+    let numericScale = (loss(m.copy(scale = m.scale + h), x, y) - loss(m.copy(scale = m.scale - h), x, y)) / (2.0 * h)
+    print(close(g.scale, numericScale))
+
+    print(dx0.shape)
+    print(round(dy0.sum().item()))
+
+    // Only the model's gradient.
+    let gm = grad(loss, wrt = (0))(m, x, y)
+    print(gm.first.bias.toList() == g.first.bias.toList())
+    // Only the input's.
+    let gx = grad(loss, wrt = (1))(m, x, y)
+    print(gx.toList() == dx0.toList())
+    // The target's and the model's, in the order of the parameters.
+    let (gm2, gy) = grad(loss, wrt = (2, 0))(m, x, y)
+    print(gm2.scale == g.scale and gy.toList() == dy0.toList())
+
+    // A pullback with a seed, for a tensor result.
+    let (out, back) = vjp(model)(m, x)
+    let (dm, dx) = back(out * 0.0 + 1.0)
+    print(out.shape)
+    print(dx.shape)
+    print(dm.second.weight.shape)
+
+    // A constructor call inside: the gradient of `by` is the count of the
+    // outputs (2 × 3) times `scale`, and `second` is not used.
+    let (s, (ds, dx2, dby)) = valueAndGrad(shifted)(m, x, 0.25)
+    print(round(s))
+    print(round(dby))
+    print(ds.second.bias.toList())
+    print(dx2.shape)
+}

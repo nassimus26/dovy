@@ -1,0 +1,423 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The schema at startup (24.6), as Hibernate's `ddl-auto` but safe:
+//
+//   Validate     compare the live schema with the migrations, stop with
+//                the differences (the mode for production)
+//   Migrate      apply what is pending, then validate (the mode for dev)
+//   Create       build the schema straight from the types (or, without
+//                types, from the migrations): tests and local databases
+//   CreateDrop   the same, dropped again when the returned value closes
+//                (the mode for tests)
+//   None         nothing
+//
+// `Create` and `CreateDrop` refuse a database that is not on this machine
+// unless `allowRemote`. The compiler checks every `@Table` type against
+// the schema the migrations build, so a database that validates against
+// the migrations holds every table and column the types read.
+
+import config
+import sql.{Database, Driver, DbError, DbErrorKind, SqlValue}
+
+pub enum Mode {
+    Validate
+    Migrate
+    Create
+    CreateDrop
+    None
+}
+
+// The mode a setting names (`validate`, `migrate`, `create`,
+// `create-drop`, `none`), or null.
+pub fun modeNamed(text: String): Mode? = match text.trim().lower().replace("_", "-") {
+    "validate" -> Mode.Validate
+    "migrate" -> Mode.Migrate
+    "create" -> Mode.Create
+    "create-drop" -> Mode.CreateDrop
+    "createdrop" -> Mode.CreateDrop
+    "none" -> Mode.None
+    else -> null
+}
+
+// The mode for a profile when the configuration names none: `dev`
+// migrates, `test` creates and drops, every other profile (`prod`)
+// validates.
+pub fun defaultMode(profile: String): Mode = match profile {
+    "dev" -> Mode.Migrate
+    "test" -> Mode.CreateDrop
+    else -> Mode.Validate
+}
+
+// The `[sql]` table of the configuration (24.3): `schema = "validate"`
+// and the rest of how migrations run.
+@Derive(Config)
+@ConfigRoot("sql")
+pub value SchemaConfig(
+    // The startup mode; empty means the profile's default.
+    pub schema: String = "",
+    pub migrations: String = "migrations",
+    pub outOfOrder: Bool = false,
+    // Let `Create` and `CreateDrop` run on a database on another machine.
+    pub allowRemoteCreate: Bool = false,
+    pub contexts: List<String> = [],
+)
+
+// One column a type maps.
+pub value ColumnDef(pub name: String, pub dovy: String, pub nullable: Bool, pub key: Bool, pub generated: Bool)
+
+// One table a type maps.
+pub value TableDef(pub name: String, pub columns: List<ColumnDef>)
+
+// The tables of `@Table` types, for `Create` and `CreateDrop`:
+// `Tables().add<Todo>().add<Order>()`.
+pub class Tables() {
+    pub var defs: List<TableDef> = []
+
+    pub fun add<T>(): Tables {
+        var name = ""
+        comptime if T.annotation<Table>() != null {
+            name = T.annotation<Table>()?.name ?? ""
+        }
+        if name == "" {
+            fail("Tables.add: the type has no @Table")
+        }
+        var cols: List<ColumnDef> = []
+        comptime for f in T.fields {
+            var key = false
+            var generated = false
+            comptime if f.annotation<Id>() != null {
+                key = true
+                generated = f.annotation<Id>()?.generated ?? false
+            }
+            comptime if f.type.kind == Nullable {
+                cols.add(ColumnDef(f.name, f.type.inner.name, true, key, generated))
+            } else {
+                cols.add(ColumnDef(f.name, f.type.name, false, key, generated))
+            }
+        }
+        defs.add(TableDef(name, cols))
+        return self
+    }
+
+    // The `create table` statements, with the dialect's column types.
+    pub fun ddl(d: any Dialect): List<String> {
+        var out: List<String> = []
+        for t in defs {
+            var cols: List<String> = []
+            for c in t.columns {
+                var line = "${c.name} ${d.columnType(c.dovy)}"
+                if c.key {
+                    line = "$line primary key"
+                    if c.generated {
+                        line = match d.name() {
+                            "postgres" -> "${c.name} bigserial primary key"
+                            "mysql" -> "$line auto_increment"
+                            else -> line
+                        }
+                    }
+                } else if not c.nullable {
+                    line = "$line not null"
+                }
+                cols.add(line)
+            }
+            out.add("create table ${t.name} (${cols.join(", ")})")
+        }
+        return out
+    }
+}
+
+// The tables and columns the migrations build: `create table`, `drop
+// table`, and `alter table` adding, dropping or renaming a column or
+// renaming the table.
+pub value Expected(pub tables: Map<String, List<String>>)
+
+pub fun expectedOf(steps: List<Step>): Expected {
+    var tables: Map<String, List<String>> = Map()
+    for s in steps {
+        for st in statements(s.up) {
+            apply(&tables, words(st))
+        }
+    }
+    return Expected(tables)
+}
+
+// The differences between what the migrations build and the live schema:
+// a table or a column missing.
+pub fun compare(expected: Expected, live: Map<String, List<String>>): List<String> {
+    var out: List<String> = []
+    for (t, cols) in expected.tables {
+        let have = live[t] ?? {
+            out.add("table `$t` is missing")
+            continue
+        }
+        for c in cols {
+            if not have.contains(c) {
+                out.add("column `$t.$c` is missing")
+            }
+        }
+    }
+    return out
+}
+
+// A statement as words and punctuation, names unquoted and lowercase.
+fun words(st: String): List<String> {
+    var out: List<String> = []
+    let b = StringBuilder()
+    var quote: Char? = null
+    for c in st.chars() {
+        let q = quote
+        if q != null {
+            if c == q or (q == '[' and c == ']') {
+                quote = null
+            } else {
+                b.appendChar(c)
+            }
+            continue
+        }
+        if c == '"' or c == '`' or c == '[' {
+            quote = c
+            continue
+        }
+        if c == '(' or c == ')' or c == ',' {
+            if b.build() != "" {
+                out.add(b.build().lower())
+                b.clear()
+            }
+            out.add("$c")
+            continue
+        }
+        if c == ' ' or c == '\n' or c == '\t' or c == '\r' {
+            if b.build() != "" {
+                out.add(b.build().lower())
+                b.clear()
+            }
+            continue
+        }
+        b.appendChar(c)
+    }
+    if b.build() != "" {
+        out.add(b.build().lower())
+    }
+    return out
+}
+
+// `public.todos` -> `todos`.
+fun bare(name: String): String = name.split(".").last ?? name
+
+const NOT_COLUMNS: List<String> = ["primary", "unique", "foreign", "constraint", "check", "key", "index", "exclude", "fulltext", "spatial"]
+
+fun apply(tables: inout Map<String, List<String>>, w: List<String>) {
+    if w.count < 3 {
+        return
+    }
+    if w[0] == "create" {
+        var i = 1
+        while i < w.count and (w[i] == "temporary" or w[i] == "temp" or w[i] == "unlogged" or w[i] == "or" or w[i] == "replace") {
+            i += 1
+        }
+        if i >= w.count or w[i] != "table" {
+            return
+        }
+        i += 1
+        if i + 2 < w.count and w[i] == "if" {
+            i += 3
+        }
+        if i >= w.count {
+            return
+        }
+        let name = bare(w[i])
+        i += 1
+        if i >= w.count or w[i] != "(" {
+            return
+        }
+        i += 1
+        var cols: List<String> = []
+        var depth = 0
+        var first = true
+        while i < w.count {
+            let t = w[i]
+            if t == "(" {
+                depth += 1
+            } else if t == ")" {
+                if depth == 0 {
+                    break
+                }
+                depth -= 1
+            } else if t == "," and depth == 0 {
+                first = true
+            } else if first and depth == 0 {
+                if not NOT_COLUMNS.contains(t) {
+                    cols.add(t)
+                }
+                first = false
+            }
+            i += 1
+        }
+        tables[name] = cols
+        return
+    }
+    if w[0] == "drop" and w[1] == "table" {
+        var i = 2
+        if i + 1 < w.count and w[i] == "if" {
+            i += 2
+        }
+        if i < w.count {
+            tables.remove(bare(w[i]))
+        }
+        return
+    }
+    if w[0] == "alter" and w[1] == "table" {
+        var i = 2
+        if i + 1 < w.count and w[i] == "if" {
+            i += 2
+        }
+        if i < w.count and w[i] == "only" {
+            i += 1
+        }
+        if i + 1 >= w.count {
+            return
+        }
+        let name = bare(w[i])
+        var cols = tables[name] ?? return
+        i += 1
+        let verb = w[i]
+        i += 1
+        if verb == "rename" and i < w.count {
+            if w[i] == "to" and i + 1 < w.count {
+                tables.remove(name)
+                tables[bare(w[i + 1])] = cols
+                return
+            }
+            if w[i] == "column" {
+                i += 1
+            }
+            if i + 2 < w.count and w[i + 1] == "to" {
+                let at = cols.indexOf(w[i]) ?? return
+                cols[at] = w[i + 2]
+                tables[name] = cols
+            }
+            return
+        }
+        if verb == "add" and i < w.count {
+            if w[i] == "column" {
+                i += 1
+            }
+            if i + 2 < w.count and w[i] == "if" {
+                i += 3
+            }
+            if i < w.count and not NOT_COLUMNS.contains(w[i]) and not cols.contains(w[i]) {
+                cols.add(w[i])
+                tables[name] = cols
+            }
+            return
+        }
+        if verb == "drop" and i < w.count {
+            if w[i] == "column" {
+                i += 1
+            }
+            if i + 1 < w.count and w[i] == "if" {
+                i += 2
+            }
+            if i < w.count and not NOT_COLUMNS.contains(w[i]) {
+                cols.removeWhere { it == w[i] }
+                tables[name] = cols
+            }
+            return
+        }
+    }
+}
+
+// What `schema` leaves open: with `CreateDrop`, closing it drops the
+// tables it made.
+pub class SchemaSession(db: Database, pub mode: Mode, made: List<String> = []) : Closeable {
+    var dropped = false
+
+    // The tables `Create` or `CreateDrop` made.
+    pub get tables: List<String> = made
+
+    pub fun close() {
+        if dropped or mode != Mode.CreateDrop {
+            return
+        }
+        dropped = true
+        var i = made.count - 1
+        while i >= 0 {
+            _ = db.primary().execute("drop table if exists ${made[i]}", [])
+            i -= 1
+        }
+    }
+}
+
+// Bring the schema to `mode` at startup. `tables` are the types `Create`
+// and `CreateDrop` build from; without them they apply the migrations of
+// `migrations`.
+pub fun Database.schema(
+    mode: Mode,
+    migrations: String = "migrations",
+    tables: Tables? = null,
+    allowRemote: Bool = false,
+    outOfOrder: Bool = false,
+    contexts: List<String> = [],
+    code: Map<String, Code> = Map(),
+): Result<SchemaSession, DbError> {
+    let m = Migrator(self, dir = migrations, outOfOrder = outOfOrder, contexts = contexts, code = code)
+    match mode {
+        Mode.None -> return Ok(SchemaSession(self, mode))
+        Mode.Validate -> {
+            m.validate()?
+            return Ok(SchemaSession(self, mode))
+        }
+        Mode.Migrate -> {
+            m.migrate()?
+            m.validate()?
+            return Ok(SchemaSession(self, mode))
+        }
+        else -> {
+            let d = m.dialect()
+            if not allowRemote and not d.isLocal(primary()) {
+                return Err(DbError(DbErrorKind.Schema, "`$mode` builds the schema from scratch, and this database is not on this machine: use `Migrate` or `Validate`, or pass `allowRemote = true`"))
+            }
+            let given = tables
+            if given != null {
+                var made: List<String> = []
+                for (i, statement) in given.ddl(d).indexed() {
+                    primary().execute(statement, [])?
+                    made.add(given.defs[i].name)
+                }
+                return Ok(SchemaSession(self, mode, made))
+            }
+            let before = d.liveSchema(primary())?
+            m.migrate()?
+            let after = d.liveSchema(primary())?
+            var made: List<String> = []
+            for (t, _) in after {
+                if before[t] == null {
+                    made.add(t)
+                }
+            }
+            made.add("dovy_migrations")
+            if d.name() != "postgres" and d.name() != "mysql" {
+                made.add("dovy_migrations_lock")
+            }
+            return Ok(SchemaSession(self, mode, made))
+        }
+    }
+}
+
+// Bring the schema to the mode `[sql] schema` names, or the active
+// profile's default (dev `Migrate`, test `CreateDrop`, prod `Validate`).
+pub fun Database.schemaFromConfig(sources: config.Sources = config.Sources(), tables: Tables? = null, code: Map<String, Code> = Map()): Result<SchemaSession, DbError> {
+    let c = match config.load<SchemaConfig>(sources) {
+        Ok(v) -> v
+        Err(e) -> return Err(DbError(DbErrorKind.Driver, "configuration: ${e.message}"))
+    }
+    let profile = config.profiles(sources).last ?? "prod"
+    let mode = modeNamed(c.schema) ?? {
+        if c.schema != "" {
+            return Err(DbError(DbErrorKind.Driver, "`sql.schema = ${c.schema}` names no mode: validate, migrate, create, create-drop or none"))
+        }
+        defaultMode(profile)
+    }
+    return schema(mode, c.migrations, tables, c.allowRemoteCreate, c.outOfOrder, c.contexts, code)
+}

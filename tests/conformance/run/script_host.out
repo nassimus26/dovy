@@ -1,0 +1,42 @@
+-- a rule calling the host
+Ok(null)
+Ok(null)
+[tag:d1: big]
+`onDealChanged` takes `deal: Deal`, not the Int 3
+-- checked before it runs
+bad.dovy:1: error: the package `os` is not available to this script: processes and the environment are never available to scripts
+bad.dovy:1: error: the host does not allow the package `json` (it allows `crm`, `math`)
+bad.dovy:1: error: unknown name `totl`: did you mean `total`?
+bad.dovy:1: error: `class` is not available in scripts: a script declares functions, `value` types and enums; state that lasts goes through the host
+bad.dovy:2: error: `crm.tag` takes 2 arguments, not 1
+bad.dovy:2: error: `crm` has no function `delete`
+bad.dovy:2: error: `x` is not a `var`, so it cannot be assigned
+bad.dovy:1: error: the script is written for `crm` version 3; this host serves version 2
+bad.dovy:2: error: `f` takes 1 argument, not 2
+bad.dovy:1: error: this string is not closed
+-- limits
+Limit(kind=Time): the script ran past its time limit (200ms) (line 3)
+Limit(kind=Memory): the script used more than its memory limit (1000000 bytes) (line 3)
+Limit(kind=Depth): the script's calls nested deeper than its limit (50) (line 1)
+Limit(kind=Output): the script printed more than its output limit (200 bytes) (line 2)
+Failure: index 5 is out of range for a list of 2 (line 1)
+Failure: integer overflow: 9223372036854775807 + 1 (line 1)
+Failure: stopped by the rule (line 1)
+-- formulas
+Ok(115)
+-- files inside the grant
+Ok(null)
+Ok(3)
+Err(ScriptFailure(kind=Failure, text=`../etc/passwd` leaves the script's folder, trace=[  at <top level> (files.dovy:4)]))
+-- hot reload
+Ok(1)
+rejected 1, still Ok(1)
+loaded 1, now Ok(2)
+-- reading a list or map in place copies nothing
+100 200 19999
+Ok(null)
+-- tasks and durations
+[3, 5]
+PT2M1.5S
+true
+Ok(null)

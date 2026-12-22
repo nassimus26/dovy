@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// File dialogs on Windows (30.1): the common dialogs of comdlg32 (Open
+// and Save As, owned by the window, so they stay above it) and the
+// shell's folder browser. Each runs its own message loop until the person
+// answers.
+
+@When(os = "windows")
+import ui.{FileDialogs, FileChoice, FileFilter}
+
+@When(os = "windows")
+internal class WinFileDialogs(internal var app: AppWindow) : FileDialogs {
+    fun open(title: String, filters: List<FileFilter>, multiple: Bool, folder: Bool): FileChoice {
+        if folder {
+            return self.browseFolder(title)
+        }
+        var flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+        if multiple {
+            flags = flags | OFN_ALLOWMULTISELECT
+        }
+        return self.common(title, "", filters, flags, false)
+    }
+
+    fun save(title: String, name: String, filters: List<FileFilter>): FileChoice =
+        self.common(title, name, filters, OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR, true)
+
+    // Fills `OPENFILENAMEW` (152 bytes on 64-bit Windows) and shows the
+    // Open or Save As dialog.
+    internal fun common(title: String, name: String, filters: List<FileFilter>, flags: u32, save: Bool): FileChoice {
+        // "Name\0*.a;*.b\0...\0": the filter pairs, ended by an empty one.
+        var spec: List<u16> = []
+        for f in filters {
+            for u in utf16(f.name) {
+                spec.add(u)
+            }
+            spec.add(0)
+            for u in utf16(f.patterns.join(";")) {
+                spec.add(u)
+            }
+            spec.add(0)
+        }
+        spec.add(0)
+        spec.add(0)
+        unsafe {
+            let ofn = calloc(1, 152) ?? fail("out of memory")
+            let file = calloc(FILE_UNITS, 2) ?? fail("out of memory")
+            let filter = calloc(u64(spec.count), 2) ?? fail("out of memory")
+            for (i, u) in spec.indexed() {
+                putU16(filter, i * 2, u)
+            }
+            for (i, u) in utf16(name).indexed() {
+                if i < Int(FILE_UNITS) - 1 {
+                    putU16(file, i * 2, u)
+                }
+            }
+            let caption = wide(title)
+            putU32(ofn, 0, 152)
+            ofn.offset(8).cast<Ptr<Unit>?>().write(app.hwnd)
+            if not filters.isEmpty {
+                ofn.offset(24).cast<Ptr<u8>?>().write(filter)
+                putU32(ofn, 44, 1)
+            }
+            ofn.offset(48).cast<Ptr<u8>?>().write(file)
+            putU32(ofn, 56, u32(FILE_UNITS))
+            ofn.offset(88).cast<Ptr<u16>?>().write(caption)
+            putU32(ofn, 96, flags)
+            let ok = if save then GetSaveFileNameW(ofn) else GetOpenFileNameW(ofn)
+            var result = FileChoice.Cancelled
+            if Int(ok) != 0 {
+                result = FileChoice.Chosen(pathsIn(file.cast<u16>()))
+            } else if CommDlgExtendedError() != 0 {
+                result = FileChoice.Unavailable("the file dialog could not be shown")
+            }
+            free(ofn)
+            free(file)
+            free(filter)
+            free(caption.cast<u8>())
+            return result
+        }
+    }
+
+    // The shell's folder browser (`BROWSEINFOW`, 64 bytes).
+    internal fun browseFolder(title: String): FileChoice {
+        unsafe {
+            let info = calloc(1, 64) ?? fail("out of memory")
+            let shown = calloc(MAX_PATH, 2) ?? fail("out of memory")
+            let caption = wide(title)
+            info.cast<Ptr<Unit>?>().write(app.hwnd)
+            info.offset(16).cast<Ptr<u8>?>().write(shown)
+            info.offset(24).cast<Ptr<u16>?>().write(caption)
+            putU32(info, 32, BIF_RETURNONLYFSDIRS)
+            let list = SHBrowseForFolderW(info)
+            var result = FileChoice.Cancelled
+            if list != null {
+                let path = calloc(MAX_PATH, 2) ?? fail("out of memory")
+                if Int(SHGetPathFromIDListW(list, path.cast<u16>())) != 0 {
+                    result = FileChoice.Chosen([zeroEnded(path.cast<u16>())])
+                }
+                CoTaskMemFree(list)
+                free(path)
+            }
+            free(info)
+            free(shown)
+            free(caption.cast<u8>())
+            return result
+        }
+    }
+}
+
+// The paths a common dialog wrote: one full path, or with several chosen
+// the folder and then each name, each ended by a zero and all by two.
+@When(os = "windows")
+internal fun pathsIn(p: Ptr<u16>): List<String> {
+    var parts: List<String> = []
+    var at = 0
+    while true {
+        var n = 0
+        while unsafe { p.offset(at + n).read() } != 0 {
+            n += 1
+        }
+        if n == 0 {
+            break
+        }
+        parts.add(unsafe { fromUtf16(p.offset(at), n) })
+        at += n + 1
+    }
+    if parts.count <= 1 {
+        return parts
+    }
+    let folder = parts[0]
+    var out: List<String> = []
+    for i in 1..<parts.count {
+        out.add(if folder.endsWith("\\") then folder + parts[i] else "$folder\\${parts[i]}")
+    }
+    return out
+}
+
+@When(os = "windows")
+internal fun zeroEnded(p: Ptr<u16>): String {
+    var n = 0
+    while unsafe { p.offset(n).read() } != 0 {
+        n += 1
+    }
+    return unsafe { fromUtf16(p, n) }
+}
+
+@When(os = "windows")
+internal const FILE_UNITS: u64 = 32768
+@When(os = "windows")
+internal const MAX_PATH: u64 = 260

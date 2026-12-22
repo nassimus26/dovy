@@ -1,0 +1,311 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-serve` (`dovy serve`): `.dovy` pages next to HTML and CSS, as
+// shared hosting serves PHP.
+//
+//   dovy-serve [DIR]                     HTTP on 127.0.0.1:8080, for a reverse proxy
+//   dovy-serve DIR --listen HOST:PORT    HTTP elsewhere
+//   dovy-serve DIR --fastcgi HOST:PORT   FastCGI, for Apache or nginx
+//   dovy-serve DIR --cgi                 one request, as a CGI program
+//   dovy-serve --sites DIR ...           one site per folder of DIR, by host name
+//   dovy-serve DIR --check               check every page and exit
+//
+// Limits every site gets at most (a site's `site.toml` may ask for less):
+//   --time DURATION      per request (2s)
+//   --memory SIZE        allocated per request (64mb)
+//   --output SIZE        printed per request (16mb)
+//   --concurrency N      pages of one site running at once (16)
+//   --connections N      connections answered at once (64)
+//   --max-body SIZE      request bodies (8mb)
+//   --debug              show a failing page's error to the visitor
+//
+// Logs, for every site, besides those its `site.toml` names (repeat the
+// option for more files; `{site}` is the site's folder name):
+//   --access-log [FORMAT:]PATH   requests: combined (default), common, json
+//   --error-log [FORMAT:]PATH    failures and page.log lines: text, json
+
+import fs
+import http
+import http.{Router, Response, Request, Headers}
+import json.{JsonValue}
+import os
+
+fun usage(): String =
+    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check | --runnable SITE_DIR | --from-php PATH [--force]] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
+
+value BadOption(text: String) : Error {
+    get message = text
+}
+
+// Every site the server answers for: one folder, or one folder per host
+// name under `root`, each opened on its first request.
+pub value Sites(pub root: String, pub perHost: Bool, pub max: SiteConfig, internal open: OpenSites = OpenSites()) {
+    pub fun site(host: String): Result<Site, String> {
+        let key = if perHost { siteName(host) ?? return Err("no site") } else { "" }
+        let known = open.get(key)
+        if known != null {
+            return Ok(known)
+        }
+        // Opened outside the lock; two first requests may both open it.
+        let dir = if perHost { fs.join(root, key) } else { root }
+        if perHost and (not fs.isDirectory(dir) or fs.isLink(dir)) {
+            return Err("no site")
+        }
+        let s = Site.open(dir, max)?
+        return Ok(open.put(key, s))
+    }
+}
+
+pub shared class OpenSites() {
+    var sites: Map<String, Site> = [:]
+
+    pub fun get(key: String): Site? = sites[key]
+
+    // Keeps the first site opened for `key`, so every request shares its
+    // page cache and counts.
+    pub fun put(key: String, s: Site): Site {
+        let known = sites[key]
+        if known != null {
+            return known
+        }
+        if sites.count >= 100000 {
+            sites.clear()
+        }
+        sites[key] = s
+        return s
+    }
+}
+
+// A host name as the folder it is served from: lower case, without its
+// port and a leading `www.`; null for anything that is not a host name.
+pub fun siteName(host: String): String? {
+    var h = host.lower()
+    let colon = h.indexOf(":")
+    if colon != null {
+        h = h.__slice(0, colon.byte)
+    }
+    if h.startsWith("www.") {
+        h = h.drop(4)
+    }
+    if h.isEmpty or h.startsWith(".") or h.contains("..") {
+        return null
+    }
+    for b in h.bytes() {
+        let c = Int(b)
+        if not ((c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 46) {
+            return null
+        }
+    }
+    return h
+}
+
+pub value Server(pub sites: Sites, pub connections: Int, pub maxBody: Int) {
+    pub fun handle(r: PageRequest): PageResponse {
+        let site = match sites.site(r.host) {
+            Ok(s)  -> s
+            Err(e) -> {
+                if e != "no site" {
+                    logLine("dovy-serve: ${r.host}: $e")
+                }
+                return PageResponse.text(404, "No site here\n")
+            }
+        }
+        return site.handle(r)
+    }
+
+    pub fun describe(): String = if sites.perHost { "the sites under ${sites.root}" } else { sites.root }
+}
+
+fun hostPort(text: String): Result<(String, Int), BadOption> {
+    let colon = text.lastIndexOf(":") ?? return Err(BadOption("expected HOST:PORT, not $text"))
+    let port = text.__slice(colon.byte + 1, text.byteCount).toInt(10) ?? return Err(BadOption("expected HOST:PORT, not $text"))
+    return Ok((text.__slice(0, colon.byte), port))
+}
+
+fun main(args: List<String>): Result<Unit> {
+    // Started by a web server as a CGI program: it sets GATEWAY_INTERFACE,
+    // and may pass the words of a query without `=` as arguments, which are
+    // not options.
+    let underCgi = (os.env("GATEWAY_INTERFACE") ?? "") != ""
+    let named = args.any({ it.startsWith("--") })
+    let opts = if underCgi and not named { [] } else { args }
+    var dir = "."
+    var listen = "127.0.0.1:8080"
+    var fastcgi = ""
+    var cgi = underCgi
+    var check = false
+    var perHost = false
+    var max = SiteConfig()
+    var connections = 64
+    var i = 0
+    while i < opts.count {
+        let opt = opts[i]
+        if opt == "--help" or opt == "-h" {
+            print(usage())
+            return Ok(())
+        }
+        if opt == "--cgi" {
+            cgi = true
+            i += 1
+            continue
+        }
+        // Which Dovy blocks of a web site's pages the playground runs, as
+        // JSON on standard output (the site's run-snippets.json).
+        if opt == "--runnable" or opt == "--runnable-report" {
+            if i + 1 >= opts.count {
+                return Err(BadOption("--runnable needs the site's folder"))
+            }
+            let (json, checked, ok) = runnableSnippets(opts[i + 1], PlaygroundConfig(path = "play/run"), report = opt == "--runnable-report")
+            _ = fs.stdout().write(json)
+            printError("$ok of $checked Dovy blocks run in the playground")
+            return Ok(())
+        }
+        // Writes `name.dovy` next to each `name.php` of a file or folder,
+        // and lists what needs a person.
+        if opt == "--from-php" {
+            if i + 1 >= opts.count {
+                return Err(BadOption("--from-php needs a PHP file or a folder"))
+            }
+            let report = match convertPhpTree(opts[i + 1], force = opts.contains("--force")) {
+                Ok(r)  -> r
+                Err(e) -> return Err(BadOption(e))
+            }
+            for w in report.written {
+                print("wrote $w")
+            }
+            for s in report.skipped {
+                print("kept $s (it exists; --force replaces it)")
+            }
+            for n in report.notes {
+                print("${n.file}:${n.line}: ${n.text}")
+            }
+            print("${report.written.count} files converted, ${report.notes.count} places to check (marked TODO(php) in the files)")
+            return Ok(())
+        }
+        if opt == "--check" {
+            check = true
+            i += 1
+            continue
+        }
+        if opt == "--debug" {
+            max = max.copy(debug = true)
+            i += 1
+            continue
+        }
+        if not opt.startsWith("--") {
+            dir = opt
+            i += 1
+            continue
+        }
+        if i + 1 >= opts.count {
+            printError(usage())
+            return Err(BadOption("$opt needs a value"))
+        }
+        let v = opts[i + 1]
+        let bad = BadOption("bad value for $opt: $v")
+        match opt {
+            "--listen"      -> {
+                listen = v
+            }
+            "--fastcgi"     -> {
+                fastcgi = v
+            }
+            "--sites"       -> {
+                dir = v
+                perHost = true
+            }
+            "--time"        -> {
+                max = max.copy(time = durationOf(JsonValue.Str(v)) ?? return Err(bad))
+            }
+            "--memory"      -> {
+                max = max.copy(memory = sizeOf(JsonValue.Str(v)) ?? return Err(bad))
+            }
+            "--output"      -> {
+                max = max.copy(output = sizeOf(JsonValue.Str(v)) ?? return Err(bad))
+            }
+            "--max-body"    -> {
+                max = max.copy(maxBody = sizeOf(JsonValue.Str(v)) ?? return Err(bad))
+            }
+            "--concurrency" -> {
+                max = max.copy(concurrency = v.toInt(10) ?? return Err(bad))
+            }
+            "--connections" -> {
+                connections = v.toInt(10) ?? return Err(bad)
+            }
+            "--access-log"  -> {
+                var more = max.serverAccess
+                more.add(v)
+                max = max.copy(serverAccess = more)
+            }
+            "--error-log"   -> {
+                var more = max.serverErrors
+                more.add(v)
+                max = max.copy(serverErrors = more)
+            }
+            else            -> {
+                printError(usage())
+                return Err(BadOption("unknown option $opt"))
+            }
+        }
+        i += 2
+    }
+    // CGI: the site is the folder holding the program's `cgi-bin/` (so a
+    // site may live in a subfolder of the web root), else the web root.
+    if cgi and dir == "." {
+        dir = cgiSite(os.env("SCRIPT_FILENAME") ?? "") ?? os.env("DOCUMENT_ROOT") ?? "."
+    }
+    let server = Server(Sites(dir, perHost, max), connections, max.maxBody)
+    if check {
+        if perHost {
+            return Err(BadOption("--check takes one site's folder"))
+        }
+        let site = match Site.open(dir, max) {
+            Ok(s)  -> s
+            Err(e) -> return Err(BadOption(e))
+        }
+        let problems = site.checkAll()
+        for p in problems {
+            printError(p.message)
+        }
+        let pages = pagesUnder(dir, "").count
+        if not problems.isEmpty {
+            return Err(BadOption("${problems.count} of $pages pages have errors"))
+        }
+        print("$pages pages checked, no errors")
+        return Ok(())
+    }
+    if cgi {
+        serveCgi(server)
+        return Ok(())
+    }
+    if fastcgi != "" {
+        let (h, p) = hostPort(fastcgi)?
+        match listenFastCgi(h, p, server) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(BadOption(e))
+        }
+        return Ok(())
+    }
+    let (h, p) = hostPort(listen)?
+    let router = Router().use { request, next -> fromHttp(server, request) }
+    logLine("dovy-serve: HTTP on $h:$p, serving ${server.describe()}")
+    _ = http.Server(host = h, port = p, workers = connections, maxBody = max.maxBody).serveUntilShutdown(router)?
+    return Ok(())
+}
+
+fun fromHttp(server: Server, request: Request): Response {
+    var headers: List<(String, String)> = []
+    for h in request.headers.entries {
+        headers.add((h.name, h.value))
+    }
+    let host = request.header("Host") ?? ""
+    let https = (request.header("X-Forwarded-Proto") ?? "").lower() == "https"
+    let r = PageRequest(request.method, request.path, request.query, headers, request.body, host, https, request.header("X-Forwarded-For") ?? "")
+    let resp = server.handle(r)
+    var out = Headers()
+    for (k, v) in resp.headers {
+        out = out.with(k, v)
+    }
+    return Response(resp.status, out, resp.body)
+}

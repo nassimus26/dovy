@@ -18,9 +18,12 @@ pub value Palette(
     ring: Color,
     scrim: Color,
     error: Color,
+    shadow: Color = Color(16, 24, 40, 28),
 ) {}
 
 /// A theme: colours, the sizes of the type scale and the spacing unit.
+/// Every window provides one.
+@AmbientDefault
 pub value Theme(
     palette: Palette,
     body: f32 = 14,
@@ -28,6 +31,7 @@ pub value Theme(
     headline: f32 = 28,
     caption: f32 = 12,
     spacing: Dp = Dp(8),
+    radius: f32 = 8,
 ) {
     /// Dovy-UI's own look, light.
     pub static const light: Theme = Theme(
@@ -94,6 +98,9 @@ pub value Theme(
 }
 
 // The name ambient values of `T` are kept under.
+// The name a provided theme is kept under among the ambient values.
+internal const THEME_KEY: String = "Theme"
+
 internal fun ambientName<T>(): String {
     comptime if T.name == "" {
         fail("a type without a name")
@@ -104,12 +111,14 @@ internal fun ambientName<T>(): String {
 /// Provides `value` to everything `content` builds, which reads it with
 /// `ambient<T>()`. When the value changes, the components that read it
 /// run again.
+@AmbientProvide
 pub fun provide<T>(value: T, content: () -> Unit) {
     comptime if T.name == "" {
         fail("a type without a name")
     }
     let w = currentWindow.get() ?? fail("`provide` is called outside a component")
     let st = state(value)
+    st.provided = true
     st.provideValue(value)
     let saved = w.ambients
     w.ambients[T.name] = st
@@ -117,9 +126,11 @@ pub fun provide<T>(value: T, content: () -> Unit) {
     w.ambients = saved
 }
 
-/// The value of `T` provided above this component. Without a provider it
-/// fails, naming the component (the compiler's check of 30.2 comes with
-/// the `@View` pass).
+/// The value of `T` provided above this component. The compiler checks
+/// that each read has a provider above it on every path from a window
+/// (30.11); one it cannot see, such as content passed as a value, fails
+/// here, naming the component.
+@AmbientRead
 pub fun ambient<T>(): T {
     comptime if T.name == "" {
         fail("a type without a name")
@@ -153,7 +164,11 @@ extend Window {
         needsLayout = true
     }
 
-    internal fun palette(): Palette = themeState.peek().palette
+    internal fun palette(): Palette = themeNow().palette
+
+    // The theme in force where painting is: one provided around the
+    // element being painted (`provide(Theme.dark) { }`), or the window's.
+    internal fun themeNow(): Theme = paintTheme ?? themeState.peek()
 }
 
 /// Shows `fallback` in place of `content` when building `content` fails

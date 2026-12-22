@@ -5,7 +5,7 @@
 # Installs the `dovy` command from a GitHub Release of nassimus26/dovy.
 #
 #   curl -fsSL https://dovy.cc/install.sh | sh
-#   curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.1.1
+#   curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.3.0
 #
 # It picks the archive for this machine (macOS or Linux, x86-64 or Arm),
 # checks it against the release's SHA256SUMS, and puts `dovy` in
@@ -13,7 +13,7 @@
 # that folder unless --modify-path is given, which adds the folder to the
 # PATH in the shell's profile. Running it again updates `dovy` in place.
 #
-# Environment: DOVY_VERSION (a tag such as v0.1.1, default: the latest
+# Environment: DOVY_VERSION (a tag such as v0.3.0, default: the latest
 # release), DOVY_INSTALL_DIR (default: ~/.dovy/bin).
 
 set -eu
@@ -32,7 +32,7 @@ Install the dovy command.
 
 Usage: install.sh [--version TAG] [--dir DIR] [--modify-path]
 
-  --version TAG   install this release (for example v0.1.1); default: latest
+  --version TAG   install this release (for example v0.3.0); default: latest
   --dir DIR       install into DIR; default: ~/.dovy/bin
   --modify-path   add DIR to the PATH in your shell's profile
 EOF

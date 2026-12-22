@@ -15,7 +15,12 @@
 <meta property="og:description" content="A topic is a named stream of records. It is cut into partitions, and each partition is an ordered, append-only log: records get increasing offsets, and consumers read them in that order. This is Kafka's model, kept exactly, so applications written for Kafka behave the same.">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/topics-and-partitions.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -97,17 +102,46 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
 <h1>Topics and partitions</h1>
 <p class="hero-lead">A topic is a named stream of records. It is cut into partitions, and each partition is an ordered, append-only log: records get increasing offsets, and consumers read them in that order. This is Kafka's model, kept exactly, so applications written for Kafka behave the same.</p>
 </header>
 <h2 id="records">Records</h2>
 <p>A record has a key, a value, a timestamp and headers. In the <code>kafka</code> package, an incoming record is a <code>Record(topic, partition, offset, key, value, timestamp)</code>, with <code>text</code> giving the value as UTF-8 when it is text; an outgoing one is <code>Outgoing(topic, value, key, partition)</code>.</p>
+<h3 id="avro-values-and-a-schema-registry">Avro values and a schema registry</h3>
+<p>The broker stores a record's bytes as the producer wrote them and never decodes them, so the format of a value is the programs' choice. For compact, typed values that can change between releases, the standard library has Apache Avro (<code>avro</code>): a value's schema is derived from its Dovy type, the value is written with no field names or tags, and a reader of another version of the type reads it by the writer's schema.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
+import avro.registry.{SchemaRegistry}
+
+value Payment(pub id: Int, pub amount: f64, pub currency: String = "EUR")
+
+fun sendPayment(registry: SchemaRegistry, p: Payment): Result&lt;Bytes, avro.AvroError&gt; {
+    // The schema of `Payment` is registered once under `payments-value`;
+    // the message is a zero byte, the schema's id and the Avro bytes.
+    return avro.serialize(registry, "payments", p)
+}
+
+fun readPayment(registry: SchemaRegistry, value: Bytes): Result&lt;Payment, avro.AvroError&gt; =
+    avro.deserialize&lt;Payment&gt;(registry, value)</code></pre></div>
+<p><code>SchemaRegistry("http://localhost:8081")</code> is a client of the Confluent Schema Registry API, so these messages are the ones Kafka's Avro serializers in Java, Python and Go write and read. Without a registry, <code>avro.encode(p)</code> and <code>avro.decode&lt;Payment&gt;(bytes)</code> write and read the bare Avro bytes, and <code>avro.decodeAs&lt;Payment&gt;(bytes, writerSchema)</code> reads what another version wrote. Dovy-Stream does not serve the registry API itself yet; run a registry beside it.</p>
+<h3 id="records-only-their-writers-and-readers-can-read">Records only their writers and readers can read</h3>
+<p>Like Kafka, the broker encrypts connections (TLS, see <a href="operations.html">Operations</a>) and stores what it is sent. A record that must stay secret from the broker, its disks, its tiered storage and its backups is sealed by the producer and opened by the consumer, with <code>crypto.records</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
+import crypto.records.{RecordCipher}
+
+// The topic's name is authenticated with the record: a sealed record
+// copied to another topic does not open.
+fun seal(cipher: RecordCipher, value: Bytes): Bytes = cipher.seal(value, "payments".bytes())
+
+fun open(cipher: RecordCipher, sealed: Bytes): Result&lt;Bytes, crypto.CryptoError&gt; =
+    cipher.open(sealed, "payments".bytes())</code></pre></div>
+<p><code>RecordCipher.of("payments-2026", key)</code> takes a 32-byte key from a key service or <code>crypto.random(32)</code>; each record is sealed with AES-256-GCM under a key of its own, derived from that key and a random salt, and is 35 bytes and the key's name longer than its plaintext. <code>cipher.rotatedTo("payments-2027", newKey)</code> seals new records under a new key and still opens the old ones. Keys (and a compacted topic's tombstones) stay in the clear, so the broker still partitions and compacts by key.</p>
 <h2 id="partitions-and-ordering">Partitions and ordering</h2>
 <ul>
 <li><strong>Order holds within a partition, not across partitions.</strong> A consumer reads each partition in offset order.</li>
@@ -153,12 +187,12 @@ for t in admin.topics()? {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

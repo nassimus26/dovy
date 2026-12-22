@@ -93,7 +93,9 @@ internal fun createPartitions(b: Broker, h: Header, r: Reader): Bytes {
         var error = ERR_NONE
         var detail: String? = null
         let t = b.topics.get(ct.name)
-        if t == null {
+        if not permits(b, h, RES_TOPIC, ct.name, OP_ALTER) {
+            error = ERR_TOPIC_AUTHORIZATION_FAILED
+        } else if t == null {
             error = ERR_UNKNOWN_TOPIC_OR_PARTITION
             detail = "The topic '${ct.name}' does not exist."
         } else if ct.count <= t.partitions.count {
@@ -213,7 +215,7 @@ internal fun alterConfigs(b: Broker, h: Header, r: Reader): Bytes {
                 next[c.name] = value
             }
         }
-        let (error, detail) = changeConfigs(b, res.resourceType, res.resourceName, next, req.validateOnly)
+        let (error, detail) = if configsAllowed(b, h, res.resourceType, res.resourceName, OP_ALTER_CONFIGS) { changeConfigs(b, res.resourceType, res.resourceName, next, req.validateOnly) } else { (configsDenied(res.resourceType), null) }
         out.add(AlterConfigsResponseAlterConfigsResourceResponse(errorCode = error, errorMessage = detail, resourceType = res.resourceType, resourceName = res.resourceName))
     }
     let w = Writer()
@@ -231,7 +233,9 @@ internal fun incrementalAlterConfigs(b: Broker, h: Header, r: Reader): Bytes {
         var error = ERR_NONE
         var detail: String? = null
         var next = currentConfigs(b, type, name)
-        if next == null {
+        if not configsAllowed(b, h, type, name, OP_ALTER_CONFIGS) {
+            error = configsDenied(type)
+        } else if next == null {
             error = if type == 2 { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { ERR_INVALID_REQUEST }
             detail = if type == 2 { "The topic '$name' does not exist." } else { "Unsupported resource type $type." }
         } else {
@@ -378,7 +382,9 @@ internal fun deleteGroups(b: Broker, h: Header, r: Reader): Bytes {
     var results = List<DeleteGroupsResponseDeletableGroupResult>()
     for name in req.groupsNames {
         var error = ERR_NONE
-        if not b.coordinates() {
+        if not permits(b, h, RES_GROUP, name, OP_DELETE) {
+            error = ERR_GROUP_AUTHORIZATION_FAILED
+        } else if not b.coordinates() {
             error = ERR_NOT_COORDINATOR
         } else {
             let g = b.groups.find(name)
@@ -408,7 +414,9 @@ internal fun offsetDelete(b: Broker, h: Header, r: Reader): Bytes {
     let name = req.groupId
     var top = ERR_NONE
     var topics = List<OffsetDeleteResponseOffsetDeleteResponseTopic>()
-    if not b.coordinates() {
+    if not permits(b, h, RES_GROUP, name, OP_DELETE) {
+        top = ERR_GROUP_AUTHORIZATION_FAILED
+    } else if not b.coordinates() {
         top = ERR_NOT_COORDINATOR
     } else if b.groups.find(name) == null and b.offsets.ofGroup(name).isEmpty {
         top = ERR_GROUP_ID_NOT_FOUND
@@ -419,7 +427,9 @@ internal fun offsetDelete(b: Broker, h: Header, r: Reader): Bytes {
             var parts = List<OffsetDeleteResponseOffsetDeleteResponsePartition>()
             for p in t.partitions {
                 var error = ERR_NONE
-                if subscribed.contains(t.name) {
+                if not permits(b, h, RES_TOPIC, t.name, OP_READ) {
+                    error = ERR_TOPIC_AUTHORIZATION_FAILED
+                } else if subscribed.contains(t.name) {
                     error = ERR_GROUP_SUBSCRIBED_TO_TOPIC
                 } else if b.topics.get(t.name)?.partitions?.getOrNull(p.partitionIndex) == null {
                     error = ERR_UNKNOWN_TOPIC_OR_PARTITION
@@ -496,6 +506,11 @@ internal fun dropOffsets(offsets: Offsets, group: String, refs: List<OffsetRef>,
 internal fun electLeaders(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     let req = readElectLeadersRequest(r, v)
+    if not permitsCluster(b, h, OP_ALTER) {
+        let w = Writer()
+        writeElectLeadersResponse(w, v, ElectLeadersResponse(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, replicaElectionResults = []))
+        return w.toBytes()
+    }
     var asked = List<(String, List<Int>)>()
     let named = req.topicPartitions
     if named == null {
@@ -520,3 +535,11 @@ internal fun electLeaders(b: Broker, h: Header, r: Reader): Bytes {
     writeElectLeadersResponse(w, v, ElectLeadersResponse(errorCode = ERR_NONE, replicaElectionResults = results))
     return w.toBytes()
 }
+
+// Whether the request may read (DESCRIBE_CONFIGS) or change
+// (ALTER_CONFIGS) the settings of a resource: a topic's (type 2), or the
+// cluster's for a broker's (type 4) and the others.
+internal fun configsAllowed(b: Broker, h: Header, type: Int, name: String, op: Int): Bool =
+    if type == 2 { permits(b, h, RES_TOPIC, name, op) } else { permitsCluster(b, h, op) }
+
+internal fun configsDenied(type: Int): Int = if type == 2 { ERR_TOPIC_AUTHORIZATION_FAILED } else { ERR_CLUSTER_AUTHORIZATION_FAILED }

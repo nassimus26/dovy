@@ -1,0 +1,198 @@
+{
+  "date": "2026-12-20",
+  "machine": "x86_64 Linux, 4 cores, shared cloud machine",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "dovy_cpu": "native",
+  "versions": {
+    "dovy": "dovy 0.4.0",
+    "pytorch": "2.16.0+cu132",
+    "jax": "0.12.1",
+    "python": "3.13.18"
+  },
+  "runs": 3,
+  "models": [
+    {
+      "name": "mlp",
+      "title": "Multilayer perceptron",
+      "unit": "samples",
+      "dovy_build_s": 54.53409894299989,
+      "dovy_binary_mb": 9.152136,
+      "results": {
+        "Dovy": {
+          "infer_one_ms": 0.037687,
+          "infer_batch_ms": 7.750302,
+          "infer_batch_items": 2048.0,
+          "first_step_ms": 3.598255,
+          "step_ms": 2.824432,
+          "items_per_step": 128.0,
+          "loss": 6.111687e-05,
+          "accuracy": 1.0,
+          "peak_mb": 62.078125,
+          "wall_s": 0.9885730280000189,
+          "items_per_s": 45318.846408764664
+        },
+        "PyTorch, 1 thread": {
+          "infer_one_ms": 0.029602500035252888,
+          "infer_batch_ms": 11.050360999888653,
+          "infer_batch_items": 2048.0,
+          "first_step_ms": 8.529019999969023,
+          "step_ms": 2.527659000179483,
+          "items_per_step": 128.0,
+          "loss": 0.00011321487545501441,
+          "accuracy": 1.0,
+          "peak_mb": 781.828125,
+          "wall_s": 4.06850961400005,
+          "items_per_s": 50639.74214516714
+        },
+        "PyTorch, 4 threads": {
+          "infer_one_ms": 0.022138999952403537,
+          "infer_batch_ms": 2.973192500121513,
+          "infer_batch_items": 2048.0,
+          "first_step_ms": 6.996660999902815,
+          "step_ms": 1.2668540000504436,
+          "items_per_step": 128.0,
+          "loss": 0.00011321487545501441,
+          "accuracy": 1.0,
+          "peak_mb": 785.43359375,
+          "wall_s": 2.936296034999941,
+          "items_per_s": 101037.6886325522
+        },
+        "JAX, 4 threads": {
+          "infer_one_ms": 0.07186850029938796,
+          "infer_batch_ms": 2.9422435000014957,
+          "infer_batch_items": 2048.0,
+          "first_step_ms": 341.2879229999817,
+          "step_ms": 2.168736000385252,
+          "items_per_step": 128.0,
+          "loss": 7.116095366654918e-05,
+          "accuracy": 1.0,
+          "peak_mb": 320.84765625,
+          "wall_s": 4.900697906999994,
+          "items_per_s": 59020.55389741408
+        }
+      }
+    },
+    {
+      "name": "cnn",
+      "title": "Convolutional classifier",
+      "unit": "images",
+      "dovy_build_s": 49.0075789980001,
+      "dovy_binary_mb": 9.197456,
+      "results": {
+        "Dovy": {
+          "infer_one_ms": 0.141292,
+          "infer_batch_ms": 173.093596,
+          "infer_batch_items": 1024.0,
+          "first_step_ms": 16.438374,
+          "step_ms": 12.014422999999999,
+          "items_per_step": 64.0,
+          "loss": 0.005131863,
+          "accuracy": 0.9990234375,
+          "peak_mb": 382.3671875,
+          "wall_s": 5.660233901000083,
+          "items_per_s": 5326.930806414924
+        },
+        "PyTorch, 1 thread": {
+          "infer_one_ms": 0.1137514998390543,
+          "infer_batch_ms": 98.18047799990381,
+          "infer_batch_items": 1024.0,
+          "first_step_ms": 19.035133999750542,
+          "step_ms": 9.683958000096027,
+          "items_per_step": 64.0,
+          "loss": 0.00631282664835453,
+          "accuracy": 0.9990234375,
+          "peak_mb": 786.3671875,
+          "wall_s": 6.241718319000029,
+          "items_per_s": 6608.8679855246555
+        },
+        "PyTorch, 4 threads": {
+          "infer_one_ms": 0.09249400000044261,
+          "infer_batch_ms": 37.23907599987797,
+          "infer_batch_items": 1024.0,
+          "first_step_ms": 13.747500000135915,
+          "step_ms": 5.422440000074857,
+          "items_per_step": 64.0,
+          "loss": 0.006312830373644829,
+          "accuracy": 0.9990234375,
+          "peak_mb": 786.7578125,
+          "wall_s": 4.502011409000261,
+          "items_per_s": 11802.804641289986
+        },
+        "JAX, 4 threads": {
+          "infer_one_ms": 0.26906400012194354,
+          "infer_batch_ms": 41.79267799986519,
+          "infer_batch_items": 1024.0,
+          "first_step_ms": 537.0791129998906,
+          "step_ms": 8.507982000082848,
+          "items_per_step": 64.0,
+          "loss": 0.009178822860121727,
+          "accuracy": 1.0,
+          "peak_mb": 459.19140625,
+          "wall_s": 6.775325734000035,
+          "items_per_s": 7522.347837522081
+        }
+      }
+    },
+    {
+      "name": "lm",
+      "title": "Transformer language model",
+      "unit": "tokens",
+      "dovy_build_s": 48.358913205000135,
+      "dovy_binary_mb": 9.249296,
+      "results": {
+        "Dovy": {
+          "infer_one_ms": 1.328725,
+          "infer_batch_ms": 20.289906,
+          "infer_batch_items": 32.0,
+          "first_step_ms": 35.576603999999996,
+          "step_ms": 31.395933,
+          "items_per_step": 1024.0,
+          "loss": 0.4399344,
+          "accuracy": 0.8193359375,
+          "peak_mb": 43.6171875,
+          "wall_s": 6.96987365699988,
+          "items_per_s": 32615.689427035024
+        },
+        "PyTorch, 1 thread": {
+          "infer_one_ms": 0.8381174998248753,
+          "infer_batch_ms": 10.544827499870735,
+          "infer_batch_items": 32.0,
+          "first_step_ms": 33.91324299991538,
+          "step_ms": 21.27902099982748,
+          "items_per_step": 1024.0,
+          "loss": 0.34653276205062866,
+          "accuracy": 0.873046875,
+          "peak_mb": 797.01953125,
+          "wall_s": 7.638466935999986,
+          "items_per_s": 48122.514659311724
+        },
+        "PyTorch, 4 threads": {
+          "infer_one_ms": 0.669437000169637,
+          "infer_batch_ms": 4.091078000328707,
+          "infer_batch_items": 32.0,
+          "first_step_ms": 18.031259999588656,
+          "step_ms": 9.73394799984817,
+          "items_per_step": 1024.0,
+          "loss": 0.3464653789997101,
+          "accuracy": 0.873046875,
+          "peak_mb": 788.69140625,
+          "wall_s": 5.61278546099993,
+          "items_per_s": 105198.83607514366
+        },
+        "JAX, 4 threads": {
+          "infer_one_ms": 0.7001899998613226,
+          "infer_batch_ms": 6.304303499973685,
+          "infer_batch_items": 32.0,
+          "first_step_ms": 1025.856260999717,
+          "step_ms": 16.12918599994373,
+          "items_per_step": 1024.0,
+          "loss": 0.4294838011264801,
+          "accuracy": 0.8515625,
+          "peak_mb": 397.09375,
+          "wall_s": 10.10960444400007,
+          "items_per_s": 63487.3948383739
+        }
+      }
+    }
+  ]
+}

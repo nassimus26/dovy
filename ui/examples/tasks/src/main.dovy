@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task tracker: the standard components of Dovy-UI working together.
+
+import ui.*
+import uishell
+
+pub value Task(title: String, owner: String, priority: Int, done: Bool)
+
+pub const PRIORITIES: List<String> = ["Low", "Normal", "High"]
+
+pub fun sampleTasks(): List<Task> = [
+    Task("Write the release notes", "Ada Lovelace", 1, false),
+    Task("Review the cache patch", "Grace Hopper", 2, false),
+    Task("Answer the forum", "Alan Turing", 0, true),
+    Task("Fix the flaky test", "Grace Hopper", 2, false),
+]
+
+// The tasks, kept by the window and changed by the form and the menu.
+@View
+pub fun TaskBoard(tasks: State<List<Task>>) {
+    let title = state("")
+    let owner = state(0)
+    let priority = state(1)
+    let urgent = state(false)
+    let chosen: State<String?> = state(null)
+    let people = ["Ada Lovelace", "Grace Hopper", "Alan Turing"]
+    Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
+        Row(gap = 12.dp, align = Align.Center, modifier = Modifier.fillWidth()) {
+            Icon(Icons.Check, label = "Tasks")
+            Text("Tasks", style = Type.Title)
+            Badge("${tasks.value.filter { not it.done }.count} open")
+            Spacer()
+            MenuButton("Board") {
+                MenuItem("Mark all done", shortcut = "Ctrl+D") {
+                    tasks.value = tasks.peek().map { it.copy(done = true) }
+                    toast("Every task is done")
+                }
+                MenuItem("Remove done") {
+                    tasks.value = tasks.peek().filter { not it.done }
+                }
+                MenuDivider()
+                MenuItem("Reset") { tasks.value = sampleTasks() }
+            }
+            Avatar("Ada Lovelace", size = 32.dp, modifier = Modifier.tooltip("Signed in as Ada Lovelace"))
+        }
+        Card(elevated = true, modifier = Modifier.fillWidth()) {
+            Text("New task", style = Type.Title)
+            Row(gap = 12.dp, align = Align.Center) {
+                TextField(title, label = "Title", onSubmit = { add(tasks, title, people[owner.peek()], priority.peek(), urgent.peek()) }, modifier = Modifier.weight(1))
+                Select(owner, people, label = "Owner")
+                Select(priority, PRIORITIES, label = "Priority")
+                Switch(urgent, label = "Urgent")
+                Button("Add", enabled = title.value.trim() != "", modifier = Modifier.tooltip("Add the task to the board")) {
+                    add(tasks, title, people[owner.peek()], priority.peek(), urgent.peek())
+                }
+            }
+        }
+        DataTable(
+            tasks.value,
+            columns = [
+                TableColumn<Task>("Task", { t -> t.title }, order = { a, b -> a.title.compare(b.title) }),
+                TableColumn<Task>("Owner", { t -> t.owner }, width = Track.Fixed(150), order = { a, b -> a.owner.compare(b.owner) }),
+                TableColumn<Task>("Priority", { t -> PRIORITIES[t.priority] }, width = Track.Fixed(100), order = { a, b -> a.priority - b.priority }),
+                TableColumn<Task>("State", { t -> if t.done then "Done" else "Open" }, width = Track.Fixed(80)),
+            ],
+            key = { t -> t.title },
+            label = "Tasks",
+            selected = chosen,
+            onOpen = { t -> toggle(tasks, t.title) },
+            modifier = Modifier.fill(),
+        )
+    }
+}
+
+// Adds the task the form describes, then clears its title.
+fun add(tasks: State<List<Task>>, title: State<String>, owner: String, priority: Int, urgent: Bool) {
+    let text = title.peek().trim()
+    if text == "" {
+        return
+    }
+    let level = if urgent then 2 else priority
+    var next = tasks.peek()
+    next.add(Task(text, owner, level, false))
+    tasks.value = next
+    title.value = ""
+    toast("Added “$text”")
+}
+
+// Opens or closes the task with this title.
+fun toggle(tasks: State<List<Task>>, title: String) {
+    tasks.value = tasks.peek().map { t -> if t.title == title then t.copy(done = not t.done) else t }
+}
+
+// The board as `dovy test --previews` and the editors' preview panels
+// draw it: on a desktop window, and on a phone in the dark theme.
+@Preview(name = "board", width = 860, height = 540)
+fun BoardPreview() {
+    TaskBoard(state(sampleTasks()))
+}
+
+@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)
+fun BoardPhonePreview() {
+    TaskBoard(state(sampleTasks()))
+}
+
+fun main(): Result<Unit> {
+    uishell.run("Tasks", width = 860, height = 540) {
+        let tasks = state(sampleTasks())
+        TaskBoard(tasks)
+    }?
+    return Ok(())
+}

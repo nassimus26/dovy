@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11. Concurrency · Dovy specification</title>
+<meta name="description" content="Fibers with async/await and no function colouring are Locked. The rest of the chapter is Locked as well.">
+<link rel="canonical" href="https://dovy.cc/spec/11-concurrency.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/11-concurrency.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 11. Concurrency">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="11. Concurrency · Dovy specification">
+<meta property="og:description" content="Fibers with async/await and no function colouring are Locked. The rest of the chapter is Locked as well.">
+<meta property="og:url" content="https://dovy.cc/spec/11-concurrency.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "11. Concurrency",
+  "description": "Fibers with async/await and no function colouring are Locked. The rest of the chapter is Locked as well.",
+  "url": "https://dovy.cc/spec/11-concurrency.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "11. Concurrency", "item": "https://dovy.cc/spec/11-concurrency.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html" aria-current="page">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>11. Concurrency</h1>
+<p class="hero-lead">Fibers with <code>async</code>/<code>await</code> and no function colouring are <strong>Locked</strong>. The rest of the chapter is <strong>Locked</strong> as well.</p>
+</header>
+<h2 id="111-fibers">11.1 Fibers</h2>
+<p>Every task runs on a fiber: a lightweight thread scheduled by the runtime over a pool of OS threads.</p>
+<ul>
+<li>Starting a fiber costs about a microsecond and a few kilobytes. A program may run millions.</li>
+<li>Blocking operations (I/O, <code>sleep</code>, waiting for a lock, a channel or a task) park the fiber and free the OS thread for another.</li>
+<li><strong>There is no function colouring.</strong> Any function may block. Ordinary calls never need <code>await</code>, and there are no <code>async fun</code> declarations.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun handle(req: Request): Response {
+    let user = db.findUser(req.userId)?       // parks this fiber; the thread serves other requests
+    let page = render(user)
+    Response.ok(page)
+}</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-15).</strong> Fibers are cheap on Linux and macOS.</p>
+<ul>
+<li>A fiber's stack is 8 MB of addresses, but only touched pages take memory: about 8 KB for a fiber that waits. A million sleeping fibers take 4.3 GB.</li>
+<li>Stacks have no guard page. Each function checks the room left as it starts (<a href="09-errors.html">9.6</a>), so the system's limit on mappings no longer caps the number of fibers.</li>
+<li>A fiber takes a stack only while it runs, and stacks are reused. Starting and awaiting a fiber costs about 0.6 µs.</li>
+<li>A woken fiber runs right after its waker, so a million tasks each sending one item on a bounded channel take about a second.</li>
+<li>Locks, conditions and run queues each have a short lock of their own, so carriers rarely take the scheduler's lock.</li>
+<li>Timers wait in a heap per carrier. A million sleeping fibers start and wake in 10 s.</li>
+<li>Fibers waiting on one object at the same <code>waitUntil</code> are woken one at a time (<a href="#waiting-for-a-condition">11.8</a>), so 100,000 receivers on a channel cost one wake-up per item.</li>
+</ul>
+<p>On Windows a fiber's stack is still a mapping of 256 KB with a guard page.</p>
+</details>
+<h3 id="running-parking-and-holding-a-thread">Running, parking and holding a thread</h3>
+<p>A function's type never says whether it suspends: there is one kind of function. What a call does to its fiber depends only on what it does when it runs:</p>
+<div class="table"><table>
+<tr><th>The call</th><th>What happens to the fiber</th><th>What happens to the OS thread</th></tr>
+<tr><td>Computes</td><td>Runs, yielding at its time slice</td><td>Busy with this fiber; other fibers of the carrier wait at most one time slice</td></tr>
+<tr><td>Waits for I/O, a timer, a lock, a channel or a task</td><td>Parks: it is resumed when the wait ends</td><td>Freed at once for other fibers</td></tr>
+<tr><td>Makes a blocking system call the runtime knows (files, the console, DNS)</td><td>Parks while an I/O thread makes the call</td><td>Freed at once</td></tr>
+<tr><td>Calls into C or Python, or runs <code>blocking { }</code></td><td>Runs on the thread for the whole call</td><td>Held; a replacement carrier keeps the other fibers running if the call is long (<a href="#1111-blocking-the-thread">11.11</a>)</td></tr>
+</table></div>
+<p><code>async { }</code> is not a kind of function either: it is an expression that starts a task (<a href="#112-async-and-await">11.2</a>). Code written for one fiber works unchanged on many, and a library never has a blocking and a non-blocking version.</p>
+<h3 id="how-fibers-are-scheduled">How fibers are scheduled</h3>
+<ul>
+<li><strong>Carriers.</strong> One OS thread per core runs fibers; each has its own run queue. A fiber that becomes ready goes back to the queue of the carrier it last ran on, and a new fiber to its creator's.</li>
+<li><strong>Work stealing.</strong> An idle carrier takes half of the queue of a busy one. A fiber moves with its objects, which stay confined to it, so their counts stay non-atomic: the hand-over between carriers is the synchronization. A fiber woken by another (a channel send, a join) is a hand-off its carrier runs within microseconds, so it may be taken only once it has waited 200 µs. A new task has no such wait: an idle carrier is woken and takes it at once, so tasks started together run together.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Bursts of tasks.</strong> For 1 ms after a task starts, idle carriers keep looking for work instead of sleeping. Numeric code shares out each step (a matrix product split by rows) in tasks started again and again, microseconds apart, and a carrier that slept between two steps would take longer to wake than the step's work. A carrier spins this way only while it pays: while most of the time of its burst spins ends with a new task to run. A server that starts a task for every request is in a burst all the time, and its carriers stop spinning through bursts once their spins mostly end with nothing, or with a fiber that a short spin finds as well; they try again now and then. Outside bursts, at most half as many carriers spin as run fibers. A program that starts no tasks never spins this way.</li>
+<li><strong>Parallel loops.</strong> The runtime function <code>dovy_rt_parallel(body, arg, count)</code> runs <code>body(arg, i)</code> once for every <code>i</code> below <code>count</code>, on the calling fiber and on the carriers that have nothing to run, and returns when every index has run. <code>body</code> is a top-level function passed as a <code>@Convention(C)</code> pointer (<a href="15-interop.html">15.2</a>) and <code>arg</code> what it reads its work from. No fiber is made: an idle carrier takes an index while it spins, as the fiber it was parking, on its stack for C calls, and neither yields nor parks meanwhile, so <code>body</code> must not wait (no <code>await</code>, no lock that may be held, no I/O) and must write only what no other index writes; a failure in it ends the program, as in any function C calls. Starting a loop begins a burst, so carriers keep looking for the next loop's indices, and wakes the carriers that sleep. One loop is shared at a time: a loop started while another runs, inside <code>body</code>, on a thread outside the pool or with one carrier runs on its own fiber, in order. It is for kernels of numeric code (<code>tensor</code> shares its products and element-wise operations with it), where the work of one part is tens of microseconds and a task per part would cost as much to start as to run: four parts of 13 µs each take 18 µs with it and 31 µs as tasks. Tested by <code>run/parallel_loop</code>. Status: implemented.</li>
+<li><strong>Preemption, guaranteed.</strong> Every loop back-edge and every function entry is a preemption point: one load and one branch, folded into the stack-limit check at function entry. Straight-line code between two of them is bounded by the size of the function, so every fiber reaches a preemption point within a bounded time, whatever it computes. A counted loop (<code>for i in a..&lt;b</code>, <code>for x in list</code>) may make its check once every 1,024 turns instead of at each: its turns are bounded the same way, so the bound holds, and a loop of plain arithmetic stays free to become vector instructions (<a href="27-performance.html">27.5</a>) in a program that runs fibers as in one that does not. A fiber that has run for its time slice, 10 ms by default, yields at the next one, and a CPU-bound fiber can never keep the other fibers of its carrier waiting. Foreign code is the one exception, handled by a replacement carrier (<a href="#1111-blocking-the-thread">11.11</a>).</li>
+<li><strong>No starvation.</strong> Every carrier takes work from the shared queue of timers and I/O completions at least once every 61 scheduling decisions, even when its own queue never empties, and an idle carrier sleeps until a timer or an I/O event is due rather than spinning.</li>
+<li><strong>Blocking system calls.</strong> Network I/O uses <code>io_uring</code>, <code>kqueue</code> or IOCP and parks only the fiber. File I/O goes through <code>io_uring</code> on Linux where the kernel supports it, and parks only the fiber. A call that the system cannot do asynchronously, such as reading the console, or a file on other systems, runs on a pool of I/O threads while the fiber parks. A foreign call that runs long gets a replacement carrier started for it (<a href="#1111-blocking-the-thread">11.11</a>).</li>
+<li><strong>CPU-bound work</strong> runs on the same carriers: <code>parMap</code>, <code>async</code> and <code>parallel()</code> split it, and time slices keep latency-sensitive fibers responsive. Work that holds a thread on purpose goes in <code>blocking { }</code>.</li>
+</ul>
+</details>
+<h2 id="112-async-and-await">11.2 <code>async</code> and <code>await</code></h2>
+<p><code>async</code> here is an expression that starts a task, not a kind of function. A function never becomes <code>async</code> by calling one, so libraries are never split into blocking and non-blocking versions.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dashboard(id: Int): Dashboard {
+    let user   = async { fetchUser(id) }
+    let orders = async { fetchOrders(id) }
+    let ads    = async { fetchAds(id) }
+    Dashboard(await user, await orders, await ads)
+}</code></pre></div>
+<ul>
+<li><code>async { ... }</code> starts a child fiber and returns a <code>Task&lt;T&gt;</code> at once.</li>
+<li><code>await task</code> waits for the result. If the task failed, the failure continues in the awaiting fiber; if a sibling's failure cancelled it, that sibling's failure does.</li>
+<li>These are the only two uses of the keywords.</li>
+</ul>
+<p>Helpers for common shapes:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let pages = urls.parMap { fetch(it) }                       // one task per element, results in order
+let pages = urls.parMap(limit = 8) { fetch(it) }            // at most 8 at a time
+let first = race({ fetchFrom(primary) }, { fetchFrom(mirror) })   // first to finish; the other is cancelled
+let pages = urls.tryParMap(limit = 8) { fetch(it) }         // Result: the first Err cancels the rest
+urls.parEach(limit = 8) { warm(it) }                        // for the effect only
+let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first Ok; all Err = Errors</code></pre></div>
+<p><code>await</code> in a loop is sequential, as a plain call is; <a href="#113-structured-concurrency">11.3</a> covers loops, and every other way a task can end.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11).</strong> <code>list.parMap(limit) { ... }</code>, <code>race(first, second)</code> and <code>raceAll(bodies)</code> are in the prelude (<code>run/par_map_race.dovy</code>): <code>parMap</code> runs its block on <code>limit</code> fibers at once (one per element when <code>limit</code> is 0), each taking the next element, and gives the values in the elements' order, a failure in one cancelling the others; a body of a race that fails does not win, and the race fails only when every body does, with the last failure.</p>
+</details>
+<h2 id="113-structured-concurrency">11.3 Structured concurrency</h2>
+<p>A task belongs to the call that started it, and lives inside the block that holds it. No task outlives the block, so concurrency stays visible in the code's shape, as Java's <code>StructuredTaskScope</code> (JDK 28) and Python's <code>TaskGroup</code> make it, but with no scope object to open and no rule checked only at run time.</p>
+<h3 id="who-owns-a-task">Who owns a task</h3>
+<ul>
+<li><code>async { }</code> starts a task owned by the <strong>call</strong> running the expression, and held by the <strong>block</strong> holding the <code>Task</code> value: the variable's block, or the expression's statement when the value is not kept.</li>
+<li>A <code>Task</code> cannot be stored in a field, returned or sent to another fiber, so it cannot outlive its call. The compiler checks this (<code>errors/tasks.dovy</code>); Java checks the same thing at run time with <code>StructureViolationException</code>.</li>
+<li>A task may be kept in a local collection, such as <code>List&lt;Task&lt;T&gt;&gt;</code>: the collection then holds it, and its end is the task's end.</li>
+<li>Long-lived background work uses <code>spawn</code>, which needs an explicit owner:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Mailer(scope: TaskScope) {
+    pub fun start() {
+        scope.spawn { while true { deliver(queue.receive()) } }
+    }
+}</code></pre></div>
+<p>A <code>TaskScope</code> is closed like any <code>Closeable</code>; closing it cancels and awaits its tasks. The program's root scope lives as long as <code>main</code>.</p>
+<h3 id="every-way-out-of-a-block">Every way out of a block</h3>
+<div class="table"><table>
+<tr><th>How the block ends</th><th>What happens to its tasks that are still running</th></tr>
+<tr><td>It reaches its end</td><td>Awaited. If one failed, the block fails with that failure</td></tr>
+<tr><td><code>return</code>, <code>break</code>, <code>continue</code>, or <code>?</code> with an <code>Err</code> or null</td><td>Awaited, as at the end: a jump never leaves work running, and never drops a failure</td></tr>
+<tr><td>It fails, or its fiber is cancelled</td><td>Cancelled, then awaited, before the failure goes on</td></tr>
+<tr><td>A task is cancelled with <code>task.cancel()</code></td><td>That task alone fails with <code>cancelled</code> at its next cancellation point</td></tr>
+</table></div>
+<p>The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped (<a href="#114-cancellation-and-timeouts">11.4</a>).</p>
+<h3 id="loops">Loops</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for url in urls {
+    let page = await async { fetch(url) }     // one at a time: same as `fetch(url)`
+    save(page)
+}
+report()                                      // runs once every iteration has finished</code></pre></div>
+<ul>
+<li><code>await</code> inside a loop is sequential, and so is a plain blocking call: neither colours the function, both park only the fiber (<a href="#111-fibers">11.1</a>). Code after the loop runs once every iteration has finished.</li>
+<li>A task started as a statement of a loop's body is awaited at the end of that turn, because the body is its block. The loop stays sequential, and the compiler warns of it and points to <code>parEach</code> and <code>parMap</code>.</li>
+<li>To run iterations at once, start the tasks first and await them after, or let <code>parMap</code> do it with a limit:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var tasks: List&lt;Task&lt;Page&gt;&gt; = []
+for url in urls {
+    tasks.add(async { fetch(url) })           // all start now
+}
+let pages = tasks.map { await it }            // in order; the first failure cancels the rest
+
+let pages = urls.parMap(limit = 8) { fetch(it) }   // the same, at most 8 at a time
+urls.parEach(limit = 8) { warm(it) }              // for the effect only</code></pre></div>
+<h3 id="failures">Failures</h3>
+<p>A failure is a bug, not a value (<a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>). Among the tasks one call started:</p>
+<ol>
+<li><strong>The first failure wins.</strong> It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it, once, at its next cancellation point: its next <code>await</code>, wait or park, or the end of the block holding a task. Like any failure it is raised once: code that handles it, such as <code>catchFailure { await task }</code>, has handled it. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.</li>
+<li><strong>Awaiting a task that a sibling's failure cancelled</strong> gives that sibling's failure, not <code>cancelled</code>: the cause is never hidden behind its effect.</li>
+<li><strong>Later failures are attached, never lost.</strong> A second task that fails before its cancellation reaches it is added to the first failure's trace as <code>also failed in a sibling task: ...</code>. Java leaves unspecified which failure its <code>join()</code> reports, and Dart's <code>Future.wait</code> drops all but the first; Python groups them all in an <code>ExceptionGroup</code>, which every handler then has to unpack. Dovy raises the first and keeps the others with it.</li>
+<li><strong>Cancellations are not failures.</strong> A task ending with <code>cancelled</code> because its owner, a timeout or <code>task.cancel()</code> stopped it is never reported and never cancels its siblings.</li>
+<li><strong>A catch boundary is a fence.</strong> Tasks started inside <code>catchFailure { }</code> (or <code>timeout</code>) are their own group: when the boundary handles their failure, it cancels nothing outside it, and the owner stops failing with it.</li>
+<li><strong>A failure nothing awaits is still raised.</strong> A task the block did not await fails the block at its end; a task whose owner is already failing has its failure attached to the owner's.</li>
+<li><strong><code>spawn</code>ed tasks are the scope's, not the call's</strong>: a failing one is counted on its scope and written to the standard error, and cancels nothing (<a href="#1112-supervision"><code>Supervisor</code></a> restarts them).</li>
+</ol>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dashboard(id: Int): Dashboard {
+    let user   = async { fetchUser(id) }
+    let orders = async { fetchOrders(id) }      // fails: `user` and `ads` are cancelled now
+    let ads    = async { fetchAds(id) }
+    Dashboard(await user, await orders, await ads)   // fails with `orders`' failure
+}</code></pre></div>
+<h3 id="expected-errors-are-values">Expected errors are values</h3>
+<p>An error is a <code>Result</code> (<a href="09-errors.html#93-result">9.3</a>), and a task returning one succeeded: its <code>Err</code> cancels nothing until the code decides so. <code>?</code> after <code>await</code> propagates it, and the block's end still awaits the other tasks:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun total(): Result&lt;Int, ParseError&gt; {
+    let a = async { parse(first) }
+    let b = async { parse(second) }
+    Ok((await a)? + (await b)?)     // an `Err` in `a` returns at once; `b` is awaited, not lost
+}</code></pre></div>
+<p>To stop the other tasks on the first <code>Err</code>, cancel them (<code>task.cancel()</code>), or use <code>tryParMap</code>, which does it for a loop: the helpers below name the policy.</p>
+<h3 id="errors-from-work-run-at-once">Errors from work run at once</h3>
+<p>A loop whose iterations run at once must say what one error does to the others. Dovy names the two policies in the helper's name, rather than in a flag, and both give back a <code>Result</code>, never throw:</p>
+<div class="table"><table>
+<tr><th>Write</th><th>Iterations</th><th>An <code>Err</code> in one</th><th>A failure (bug) in one</th><th>Gives</th></tr>
+<tr><td><code>for x in xs { f(x)? }</code></td><td>One after the other</td><td>Leaves the loop; later ones never start</td><td>Unwinds the loop</td><td>The function's own result</td></tr>
+<tr><td><code>xs.parMap(limit) { f(it) }</code></td><td>At once</td><td>Is that element's result; the others go on</td><td>Cancels the others, then goes on</td><td><code>List&lt;Result&lt;R, E&gt;&gt;</code>, every element's result in order (collect all)</td></tr>
+<tr><td><code>xs.tryParMap(limit) { f(it) }</code></td><td>At once</td><td>Cancels the ones running, never starts the rest</td><td>Same</td><td><code>Result&lt;List&lt;R&gt;, E&gt;</code>: all values in order, or the first error to arrive (fail fast)</td></tr>
+<tr><td><code>xs.parEach(limit) { }</code> / <code>xs.tryParEach(limit) { }</code></td><td>At once</td><td><code>tryParEach</code>: as <code>tryParMap</code></td><td>Same</td><td><code>Unit</code> / <code>Result&lt;Unit, E&gt;</code></td></tr>
+<tr><td><code>raceOk(bodies)</code></td><td>At once</td><td>Does not win</td><td>Same</td><td><code>Result&lt;T, Errors&lt;E&gt;&gt;</code>: the first <code>Ok</code>, the others cancelled; every error when none succeeds</td></tr>
+<tr><td><code>xs.lazy().tryMapConcurrent(n) { }</code></td><td>At once, as a stream (<a href="28-collections-and-streams.html#287-concurrent-stages">28.7</a>)</td><td>Ends the sequence; stages cancelled</td><td>Same</td><td><code>Seq&lt;R, E&gt;</code></td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Collect all, then decide.</strong> <code>parMap</code> with a block that returns a <code>Result</code> keeps each element's outcome, so the partial results are there: <code>results.oks()</code> are the values that came back, <code>results.errs()</code> the errors, and <code>results.allOk()</code> turns the list into <code>Ok</code> of every value or <code>Err(Errors&lt;E&gt;)</code> with every error and its index (<a href="09-errors.html#several-errors-at-once">9.5</a>).</li>
+<li><strong>Fail fast.</strong> <code>tryParMap</code> is <code>TaskScope</code> with a policy: the first <code>Err</code> closes the scope, which cancels the siblings in flight and leaves the elements not yet taken untouched; it returns once they have all unwound, so nothing runs behind it (11.4).</li>
+<li><strong>Limiting.</strong> <code>limit</code> caps the iterations in flight (0: one per element). Finer control uses a <code>Semaphore</code> or <code>RateLimiter</code> inside the block (<a href="#limiting-and-scheduling-work">11.8</a>).</li>
+<li><strong>Retries per element</strong> go inside the block, so one element's retries hold its slot and never restart the others: <code>xs.tryParMap(limit = 8) { retry(times = 3) { fetch(it) } }</code>.</li>
+<li><strong>A time limit for the whole loop</strong> wraps it: <code>timeout(5s) { xs.tryParMap { fetch(it) } }</code> is null when the time ran out, and the iterations are cancelled.</li>
+<li><strong>Bugs are not errors.</strong> A failure in one iteration is never turned into a value: the others are cancelled and the failure goes on, as everywhere in 11.3.</li>
+</ul>
+<p>This takes the policies Java's <code>StructuredTaskScope</code> joiners (<code>allSuccessfulOrThrow</code>, <code>anySuccessfulOrThrow</code>, <code>awaitAll</code>), Python's <code>TaskGroup</code>/<code>gather(return_exceptions=True)</code> and Dart's <code>Future.wait(eagerError:)</code>/<code>ParallelWaitError</code> offer, keeps them as values in the result type instead of exceptions, and leaves no unstructured form: there is no <code>gather</code> that lets the other tasks run on after the first error.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11):</strong> <code>tryParMap</code>, <code>parEach</code>, <code>tryParEach</code>, <code>raceOk</code>, <code>Errors&lt;E&gt;</code>, <code>allOk</code>, <code>oks</code> and <code>errs</code> are in the prelude (<code>run/par_errors.dovy</code>). <code>parMap</code> runs on the same core, so a failure in one element cancels the others.</p>
+</details>
+<h3 id="how-this-compares">How this compares</h3>
+<div class="table"><table>
+<tr><th>Case</th><th>Java 28 <code>StructuredTaskScope</code></th><th>Python 3.15 <code>TaskGroup</code></th><th>Dart 3</th><th>Dovy</th></tr>
+<tr><td>Forgetting to await</td><td>Error at <code>close()</code> without <code>join()</code></td><td>Waits at the end of <code>async with</code></td><td>A lint; the future runs on, unowned</td><td>Awaited at the block's end; no scope to forget</td></tr>
+<tr><td>A child outliving its owner</td><td>Run-time <code>StructureViolationException</code></td><td>Prevented by the <code>async with</code> block</td><td>Allowed</td><td>Compile error</td></tr>
+<tr><td>First failure</td><td>Cancels the others (default joiner)</td><td>Cancels the others and the body</td><td>No cancellation (<code>eagerError</code> only stops waiting)</td><td>Cancels the others; the owner fails at its next cancellation point</td></tr>
+<tr><td>Several failures</td><td>Which one is unspecified</td><td><code>ExceptionGroup</code> of all</td><td>The first; others dropped</td><td>The first, the others attached to it</td></tr>
+<tr><td>Cancelled sibling, awaited</td><td><code>Subtask.State.UNAVAILABLE</code></td><td><code>CancelledError</code></td><td>Not cancellable</td><td>The sibling's failure, the real cause</td></tr>
+<tr><td>Early exit</td><td><code>close()</code> cancels</td><td>Waits</td><td>Futures run on</td><td>Waits; <code>task.cancel()</code> to stop early</td></tr>
+<tr><td>Stopping a group early</td><td><code>close()</code></td><td><code>TaskGroup.cancel()</code> (3.15)</td><td>Not possible</td><td><code>task.cancel()</code>, <code>TaskScope.close()</code>, <code>tryParMap</code>, <code>race</code></td></tr>
+<tr><td>Bounded parallelism</td><td>A <code>Semaphore</code> by hand</td><td>A <code>Semaphore</code> by hand</td><td>A pool by hand</td><td><code>parMap(limit = n)</code>, <code>TaskScope(limit = n)</code>, <code>Channel(n)</code></td></tr>
+</table></div>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (2026-12-11).</strong> Implemented in the runtime, both backends and the reference interpreter (<code>run/structured_concurrency.dovy</code>): ownership by call and catch region, fail-fast cancellation of siblings and owner, the cause given when a cancelled sibling is awaited, later failures attached, every exit awaiting, <code>task.cancel()</code> and <code>TaskScope(limit = n)</code>. <code>TaskScope</code> has <code>spawn</code>, <code>after</code>, <code>every</code>, <code>join</code>, <code>close</code>, <code>active</code>, <code>failed</code> and <code>lastFailure</code> (<code>run/scopes.dovy</code>); <code>TaskScope.root</code> lives as long as <code>main</code>, and <code>TaskScope.current</code> is the scope of the innermost <code>within</code>, else the root. A field holding a <code>Task</code>, or a function returning one, is a compile error that points to <code>TaskScope.spawn</code> (<code>errors/tasks.dovy</code>). The compiler warns of a task started as a statement of a loop's body. Not yet: a failure of a task kept only in a collection is raised at the owner's next cancellation point rather than at the collection's end (<a href="25-semantics.html">25.10</a>).</p>
+</details>
+<h2 id="114-cancellation-and-timeouts">11.4 Cancellation and timeouts</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out</code></pre></div>
+<ul>
+<li>Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (<code>sleep</code>, <code>await</code>, <code>waitUntil</code>, and the channel operations and <code>select</code>), its next time-slice yield, and <code>checkCancelled()</code>. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.</li>
+<li>Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end (<a href="#1111-blocking-the-thread">11.11</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the <code>timeout</code>, the catch boundary or the scope that cancelled it has handled it. Code that catches a cancellation by mistake cannot swallow it.</li>
+<li>Cancelling a scope or a call cancels every task in it, and their own tasks in turn, down the tree; it then waits for them all, so cancellation never leaves work running behind it. A <code>timeout</code> around a block that is waiting for its tasks cancels those tasks.</li>
+<li>A cancelled fiber unwinds like a failure, running <code>use</code> cleanups. <strong>Cleanup is not interrupted</strong>: a <code>close()</code> that runs while its fiber unwinds holds a cancellation from outside back until it returns, so a cleanup that waits (for its tasks, a connection's goodbye) finishes. A timeout armed inside the cleanup still fires, so a cleanup cannot hang forever.</li>
+<li><code>task.cancel()</code> cancels one task; awaiting it then fails with <code>cancelled</code>, unless it had already finished.</li>
+<li><code>timeout(d) { ... }</code> cancels the block after <code>d</code> and gives null. A failure inside it that is not its own cancellation goes on unchanged.</li>
+<li><code>Deadline</code> values propagate to child tasks through the context (<a href="#119-context-values">11.9</a>); a nested <code>timeout</code> takes the earlier of its own limit and its caller's.</li>
+</ul>
+</details>
+<h2 id="115-what-may-cross-fibers">11.5 What may cross fibers</h2>
+<p>A type is <strong>shareable</strong> if using it from two fibers at once cannot cause a data race. The compiler derives this; it is never declared.</p>
+<div class="table"><table>
+<tr><th>Type</th><th>Shareable?</th></tr>
+<tr><td>Primitives, <code>String</code>, <code>Duration</code></td><td>Yes</td></tr>
+<tr><td>Values, enums, tuples and collections of shareable types</td><td>Yes. They are copied or moved, so nothing is shared</td></tr>
+<tr><td>An instance of a <code>shared class</code></td><td>Yes</td></tr>
+<tr><td>An instance of a plain <code>class</code>, and anything containing one</td><td>No. It belongs to the fiber that created it</td></tr>
+<tr><td>A function or lambda</td><td>Only if everything it captures is shareable. A value of a function type is shareable when its type is written <code>shared (A) -&gt; R</code>: a lambda written where one is expected may capture only shareable values and no <code>var</code></td></tr>
+</table></div>
+<p>What the compiler checks:</p>
+<ul>
+<li>An <code>async</code> block, <code>spawn</code> and <code>parMap</code> may capture only shareable values.</li>
+<li><code>Channel&lt;T&gt;</code> requires <code>T</code> to be shareable.</li>
+<li>A lambda given where a <code>shared (A) -&gt; R</code> is expected captures only shareable values and no <code>var</code>. A <code>shared</code> function can be used where a plain one is expected, not the reverse. This is how a value that holds functions, such as a router's handlers, is shared between fibers.</li>
+<li>A top-level <code>lazy let</code> and a <code>static lazy let</code> must be shareable (<a href="03-bindings-and-functions.html#32-constants-and-top-level-bindings">3.2</a>).</li>
+<li>Generic code states the requirement as a bound: <code>fun broadcast&lt;T: Share&gt;(item: T)</code>.</li>
+<li>What crosses machines must also be <strong>transferable</strong>, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>).</li>
+</ul>
+<p>The result: no data races in safe code, and no ownership annotations in ordinary code.</p>
+<h2 id="116-shared-class">11.6 <code>shared class</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Counter {
+    var count = 0                        // private
+
+    pub fun increment() {
+        count += 1
+    }
+
+    pub get value: Int = count
+}
+
+let hits = Counter()
+urls.parMap { url -&gt;
+    hits.increment()
+    fetch(url)
+}</code></pre></div>
+<ul>
+<li>A <code>shared class</code> may be used from any number of fibers.</li>
+<li>Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given. <code>Store&lt;Int&gt;</code> may be read from any fiber, while <code>Store&lt;Node&gt;</code> of a plain <code>Node</code> hands that <code>Node</code> to every fiber, so it can be used in the fiber that made it but not kept in a <code>lazy let</code>, captured by a task or sent on a channel (<code>errors/shared_generic.dovy</code>). The prelude's own shared classes, such as <code>ContextKey</code>, keep a plain value to the fiber that gave it and hold any type.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li>Immutable fields are read without locking.</li>
+<li>A method or property that reads or writes a <code>var</code> field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.</li>
+<li>A <code>shared class</code> with no <code>var</code> fields needs no lock at all and is the cheapest way to share read-only data.</li>
+<li>A class annotated <code>@Component</code> or <code>@Controller</code> is a <code>shared class</code> without the keyword (<a href="24-conveniences.html#244-dependency-injection">24.4</a>).</li>
+<li>A <code>var</code> field read or written from outside the class holds the lock for that one access. A compound assignment such as <code>counter.n += 1</code> holds it for the whole read-modify-write. A <code>var</code> field of a shared class cannot be passed as <code>inout</code>. Since its fields are values, which are copied out, or shareable objects with their own protection, no unlocked mutable access can escape a call.</li>
+</ul>
+<p><strong>The lock in detail.</strong></p>
+<ul>
+<li><strong>It belongs to the fiber, not to the OS thread.</strong> A fiber that holds a lock and is preempted or moved to another carrier still holds it.</li>
+<li><strong>Re-entry is by fiber.</strong> A method that calls another method of the same object, directly or through a callback, from the same fiber, re-enters the lock. A task started inside the method is another fiber, so it does not.</li>
+<li><strong>Waiting releases it.</strong> <code>waitUntil { }</code> releases the lock while it waits and takes it back before it returns (<a href="#waiting-for-a-condition">11.8</a>). Nothing else releases it early.</li>
+<li><strong>Failure and cancellation.</strong> A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back. A fiber waiting for the lock is not cancelled there: waiting for a lock is not a cancellation point (<a href="#114-cancellation-and-timeouts">11.4</a>), so a cancelled fiber takes the lock and unwinds at its next cancellation point.</li>
+</ul>
+</details>
+<h3 id="what-the-compiler-proves-about-object-locks">What the compiler proves about object locks</h3>
+<p>Dovy compiles the whole program, so the compiler knows every method that takes an object lock and everything each one calls. It uses that to turn the two classic failures of monitors from run-time surprises into compile errors.</p>
+<p><strong>1. No parking while holding a lock.</strong> The compiler infers, for every function, whether it may park: whether it can reach I/O, <code>sleep</code>, <code>await</code>, the end of a block that started a task, a channel, a <code>waitUntil</code> made while another object's lock is held, or a foreign call marked as blocking. Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through <code>any Trait</code> may park if any implementation may; a call through a function value may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it). A method or a property of a <code>shared class</code> that holds the object's lock and may park is a compile error, with the call path that parks:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Cache(client: HttpClient) {
+    var entries: Map&lt;Url, Page&gt; = [:]
+
+    pub fun get(url: Url): Result&lt;Page&gt; {
+        let hit = entries[url]
+        if hit != null then return Ok(hit)
+        let page = client.fetch(url)?        // error: `get` holds the lock of `Cache` and `fetch` may park
+        entries[url] = page                  //        (fetch → Connection.read → socket I/O)
+        Ok(page)
+    }
+}</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p>The fix is to keep the slow work outside the lock, which a <code>shared class</code> makes natural: an unlocked method that reads, works and then calls a short locked method to store. A method that must wait while holding the lock, for a reason the author has weighed, says so with <code>@ParksLocked</code>, which also appears in its documentation. <code>waitUntil</code> is not parking in this sense, since it releases the lock.</p>
+<p><strong>2. No lock-order deadlocks.</strong> While one object's lock is held, a call that takes another object's lock creates an edge between their classes. The compiler builds that graph over the whole program and rejects a cycle, showing both call paths:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: lock-order cycle: `Ledger` → `Account` → `Ledger`
+  Ledger.post holds Ledger and calls Account.apply (ledger.dovy:14)
+  Account.apply holds Account and calls Ledger.audit (account.dovy:31)</code></pre></div>
+<p>Two instances of the same class form a cycle with themselves (<code>a.transferTo(b)</code> taking <code>a</code>'s lock, then <code>b</code>'s). Code that needs both takes them together, <code>locked(a, b) { ... }</code>, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders.</p>
+<p><strong>Hidden calls count.</strong> The call graph the proofs read includes every call the language makes for the program, not only those written: releasing the last reference to an object runs its <code>close()</code> and drop (<a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>), so assigning a field, ending a scope or a last use under a lock is a call to the <code>close()</code> of every <code>Closeable</code> type the released value can hold; reading a <code>lazy let</code> may run its initializer or wait for another fiber running it; a failed constructor runs the cleanup of the fields already built; a block that started tasks joins them at its end; and annotation wrappers (<code>@Cached</code>, <code>@Transactional</code>) are calls of their own. The optimizer may move a release earlier only within the same lock region: it never moves one from outside a locked method to inside it, or across a lock taken or freed. A type whose <code>close()</code> the compiler cannot see (it comes through <code>any Closeable</code>, a plugin or a foreign callback) counts as parking and as taking an unknown lock.</p>
+<p><strong>Code the build cannot see.</strong> The proofs are compositional: each function's summary (whether it may park, which classes' locks it may take, in what order) is part of its package's metadata, beside its signature, and a library built separately ships the summaries of its public functions. A change to a summary is a change to the library's interface, so <code>dovy release</code> treats a newly parking or newly locking public function as a breaking change (<a href="12-modules-and-packages.html#124-dependencies-versions-and-resolution">12.4</a>). Where a call leads to code with no summary, it is treated as parking and as taking every lock:</p>
+<ul>
+<li>a plugin's methods (<a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">23.9</a>) carry the summaries declared in their plugin interface, which the loader checks against the plugin's own metadata and refuses on a mismatch; an interface that declares none is unknown;</li>
+<li>a call made by reflection (<code>invoke</code> by name, <a href="13-annotations-and-comptime.html#135-reflection">13.5</a>) is unknown;</li>
+<li>a foreign function is unknown unless its binding is marked <code>@NoCallback</code> and not <code>@Blocking</code>; a Dovy function C calls back into runs with its own summary, and C code that called it while a Dovy lock was held is the case above.</li>
+</ul>
+<p>An unknown call is an error under an object lock, with the same message as a call that parks, unless the method is <code>@ParksLocked</code>. <code>@ParksLocked</code> waives the first proof for that method, and the second still holds for the locks the compiler sees, but not for what unknown code may take: so the claim of <a href="29-distributed-execution.html">29.4</a> that no remote call is made under an object lock holds for every method except a <code>@ParksLocked</code> one, where a remote call is allowed and its deadlocks are left to the runtime check below.</p>
+<p><strong><code>@NoSuspend</code>.</strong> The inference of the first proof also answers for any function: marked <code>@NoSuspend</code>, a function must not park, through any call it may make (trait implementations and lambdas included, unknown calls counting as parking, as above), and the error names the path, <code></code> <code>pump</code> is <code>@NoSuspend</code>, but may park: pump → flush → <code>sleep</code> <code></code>. It is for code that must keep its carrier: a loop that holds a spin lock or a thread-local resource, an audio or input callback, a hot path that must not be descheduled. <code>dovy check --effects NAME</code> prints what the functions called <code>NAME</code> may do and through which call: whether each parks, the lock it holds, and the other classes' locks it may take (<a href="18-tooling.html#181-the-dovy-command">18.1</a>) (<code>errors/no_suspend.dovy</code>). <code>@NoAlloc</code> and <code>@NoFail</code> make the same claim for allocation and failure (below).</p>
+<p><strong><code>@NoAlloc</code> and <code>@NoFail</code>.</strong> Marked <code>@NoAlloc</code>, a function must not allocate on Dovy's heap, through any call it may make. Marked <code>@NoFail</code>, it must not fail. Both are proved on the lowered program, after the compiler's own proofs.</p>
+<ul>
+<li>An allocation is a new string, instance, closure or block, a list growing, or a new task.</li>
+<li>A failure is <code>fail</code>, <code>require</code>, <code>assert</code>, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.</li>
+<li>A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.</li>
+<li>A call through a function value counts for both. A C function counts for neither.</li>
+<li>The error names the path: <code></code> <code>mix</code> is <code>@NoFail</code>, but may fail: mix → scale → an integer overflow (main.dovy:12) <code></code>.</li>
+</ul>
+<p>Interrupt handlers and hard real-time loops (<a href="23-targets-and-execution.html">23.8</a>) are the first users.</p>
+<p><strong>What remains dynamic.</strong> The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit <code>Lock</code> objects taken in conflicting orders across <code>any</code> boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a <code>deadlock</code> failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.</p>
+<p><strong>Check, then act</strong> remains a lint, because it is about intent, not safety: each call is atomic, a sequence of calls is not. <code>if counter.value &lt; 10 { counter.increment() }</code> can exceed 10 when two fibers run it. The lint reports two calls on the same <code>shared class</code> instance where the result of the first decides the second, and suggests one method that does both under the lock.</p>
+<p>This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks (<a href="decisions.html#q4">Q4</a>).</p>
+</details>
+<h2 id="117-channels">11.7 Channels</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let jobs = Channel&lt;Job&gt;(capacity = 100)
+
+async {
+    for job in loadJobs() { jobs.send(job) }
+    jobs.close()
+}
+
+for job in jobs {              // ends when the channel is closed and empty
+    run(job)
+}</code></pre></div>
+<div class="table"><table>
+<tr><th>Operation</th><th>Behaviour</th></tr>
+<tr><td><code>send(x)</code></td><td>Parks while the channel is full</td></tr>
+<tr><td><code>receive()</code></td><td><code>T?</code>; parks while empty; null once closed and empty</td></tr>
+<tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park</td></tr>
+<tr><td><code>close()</code></td><td>No more sends; pending items can still be received</td></tr>
+<tr><td><code>capacity</code></td><td>How many items it holds before <code>send</code> parks; 0 for a rendezvous</td></tr>
+</table></div>
+<p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>.</p>
+<p>Waiting on several channels at once:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">select {
+    msg from inbox     -&gt; handle(msg)
+    job from jobs      -&gt; run(job)
+    after 5s           -&gt; print("idle")
+}</code></pre></div>
+<p><code>select</code> takes the first arm that is ready; when several are, the first one written, so the order of the arms is a priority. <code>after</code> gives a timeout arm. Without <code>after</code>, a <code>select</code> whose channels are all closed and drained gives null, so <code>select { ... } ?? break</code> ends a loop. Its value is the value of the arm taken.</p>
+<h2 id="118-classic-shared-memory-concurrency">11.8 Classic shared-memory concurrency</h2>
+<p>Fibers are how work is started. For coordinating access to shared state, Dovy has the full classic toolkit of locks, conditions and atomics, in the <code>sync</code> module. Every primitive works the same way from a fiber and from a platform thread: a fiber that has to wait parks, a thread blocks.</p>
+<h3 id="locks">Locks</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let lock = Lock()                      // re-entrant
+
+lock.with {                            // holds the lock for the block
+    updateLedger()
+}
+
+let done = lock.tryWith(timeout = 50ms) { updateLedger() }     // null if the lock was not obtained
+if done == null then log.warn("ledger busy")</code></pre></div>
+<p><code>with</code> releases the lock on every exit path. <code>use guard = lock.acquire()</code> holds it to the end of the enclosing block.</p>
+<p>A lock that owns the data it protects is safer than a lock next to the data, because the data cannot be reached without it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Inventory {
+    let stock = RwLock&lt;Map&lt;Sku, Int&gt;&gt;([:])          // many readers or one writer
+    let reserved = Atomic&lt;Int&gt;(0)
+
+    pub fun available(sku: Sku): Int = stock.read { it[sku] ?? 0 }
+
+    pub fun restock(sku: Sku, n: Int) {
+        stock.write { map -&gt; map[sku] = (map[sku] ?? 0) + n }
+    }
+}</code></pre></div>
+<p><code>Inventory</code> has no <code>var</code> fields, so it has no object lock of its own. Its methods lock exactly what they touch, for as long as they need. This is the fine-grained alternative to the automatic lock of 11.6.</p>
+<div class="table"><table>
+<tr><th>Type</th><th>Use</th></tr>
+<tr><td>A <code>shared class</code> with <code>var</code> fields</td><td>The simple default: every method holds the object's lock</td></tr>
+<tr><td><code>Lock</code></td><td>A critical section</td></tr>
+<tr><td><code>Mutex&lt;T&gt;</code></td><td>Protecting one value: a lock plus the data it guards</td></tr>
+<tr><td><code>RwLock&lt;T&gt;</code></td><td>Read-mostly data</td></tr>
+<tr><td><code>Condition</code></td><td>Waiting for a state change under a lock</td></tr>
+<tr><td><code>Semaphore(permits)</code></td><td>Limiting concurrent access: <code>sem.with { ... }</code></td></tr>
+<tr><td><code>Atomic&lt;T&gt;</code></td><td>Counters, flags and references without a lock: <code>load</code>, <code>store</code>, <code>add</code>, <code>compareAndSet</code>, <code>update { }</code> (<a href="28-collections-and-streams.html#atomics">28.4</a>)</td></tr>
+<tr><td><code>Once&lt;T&gt;</code></td><td>Computing a value once</td></tr>
+<tr><td><code>Latch(count)</code></td><td>Waiting until N events have happened</td></tr>
+<tr><td><code>Barrier(parties)</code></td><td>Releasing N workers together</td></tr>
+<tr><td><code>Promise&lt;T&gt;</code></td><td>A value set once and awaited by many</td></tr>
+</table></div>
+<h3 id="waiting-for-a-condition">Waiting for a condition</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class BoundedQueue&lt;T: Share&gt;(capacity: Int) {
+    var items: Deque&lt;T&gt; = Deque()
+
+    pub fun put(item: T) {
+        waitUntil { items.count &lt; capacity }       // releases the object's lock while waiting
+        items.addLast(item)
+    }
+
+    pub fun take(): T {
+        waitUntil { items.isNotEmpty }
+        items.removeFirst()
+    }
+}</code></pre></div>
+<p>Inside a <code>shared class</code>, <code>waitUntil { condition }</code> releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered <code>send</code> does once its item is in place, so there is no <code>notify</code> to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. Fibers waiting at the same <code>waitUntil</code> of an object, on a condition that reads only the object (its fields, with literals, operators on numbers, booleans, characters and strings, <code>if</code>, and <code>count</code> or <code>isEmpty</code> of a list, map or set), would all find the same answer: the runtime wakes the first of them, in the order they came, and the next one when that fiber's method returns or waits, so the cost of a change is one wake-up for each such <code>waitUntil</code>, however many fibers wait there. A condition that reads a parameter or a local, or calls anything else, is a condition of the fiber's own, checked by each. A method that starts with such a <code>waitUntil</code> has changed nothing when it waits, and wakes no one. <code>Condition</code> with explicit <code>wait</code>, <code>signal</code> and <code>signalAll</code> is available for use with a <code>Lock</code>.</p>
+<h3 id="concurrent-collections">Concurrent collections</h3>
+<div class="table"><table>
+<tr><th>Type</th><th>Use</th></tr>
+<tr><td><code>ConcurrentMap&lt;K, V&gt;</code>, <code>ConcurrentSet&lt;T&gt;</code></td><td>Hash map and set changed from many fibers; lock-free reads</td></tr>
+<tr><td><code>ConcurrentSortedMap&lt;K, V&gt;</code>, <code>ConcurrentSortedSet&lt;T&gt;</code></td><td>Ordered, lock-free skip list</td></tr>
+<tr><td><code>CopyOnWriteList&lt;T&gt;</code>, <code>CopyOnWriteSet&lt;T&gt;</code></td><td>Read-mostly data such as listeners and routing tables; readers never wait</td></tr>
+<tr><td><code>ConcurrentQueue&lt;T&gt;</code>, <code>SpscQueue&lt;T&gt;</code>, <code>ConcurrentDeque&lt;T&gt;</code>, <code>WorkStealingDeque&lt;T&gt;</code>, <code>ConcurrentPriorityQueue&lt;T&gt;</code></td><td>Lock-free and wait-free queues that never park</td></tr>
+<tr><td><code>Channel&lt;T&gt;</code></td><td>A blocking or rendezvous queue between producers and consumers</td></tr>
+<tr><td><code>Atomic&lt;T&gt;</code>, <code>AtomicArray&lt;T&gt;</code>, <code>Counter</code></td><td>Single values updated without a lock</td></tr>
+</table></div>
+<p>Algorithms, costs and the exact progress guarantee of each operation are in <a href="28-collections-and-streams.html#284-thread-safe-collections">chapter 28.4</a>.</p>
+<h3 id="platform-threads">Platform threads</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let audio = Thread.start(name = "audio", priority = High) {
+    mixer.run()
+}
+audio.join()</code></pre></div>
+<p>A <code>Thread</code> is a dedicated OS thread. It is for the cases fibers do not fit: a library that must be called from one specific thread, real-time work that needs a priority or core affinity, or a loop that must never be descheduled. The same sharing rules apply: the block may capture only shareable values.</p>
+<h3 id="limiting-and-scheduling-work">Limiting and scheduling work</h3>
+<div class="table"><table>
+<tr><th>Need</th><th>Dovy</th></tr>
+<tr><td>A bounded pool of workers</td><td><code>parMap(limit = n)</code>, or a <code>Semaphore(n)</code> around the work</td></tr>
+<tr><td>Submit a task and get its result later</td><td><code>async { }</code>, <code>Task&lt;T&gt;</code></td></tr>
+<tr><td>Run later or repeatedly</td><td><code>scope.after(5s) { }</code>, <code>scope.every(1min) { }</code></td></tr>
+<tr><td>Data-parallel computation</td><td><code>list.parallel()</code></td></tr>
+<tr><td>Per-thread data</td><td><code>ContextKey</code>, inherited by child tasks</td></tr>
+<tr><td>Sleep</td><td><code>sleep(200ms)</code></td></tr>
+<tr><td>Interrupt</td><td>Cancellation; 11.4</td></tr>
+</table></div>
+<h3 id="what-the-model-guarantees">What the model guarantees</h3>
+<ul>
+<li><strong>Safety is checked.</strong> A plain <code>class</code> cannot reach another fiber or thread at all, so "forgot to synchronize" is a compile error, not a production incident. The primitives above are how state becomes shareable.</li>
+<li><strong>No memory-model puzzles.</strong> There are no data races in safe code, so there is no <code>volatile</code>, no double-checked locking idiom and no unsafe publication to reason about.</li>
+<li><strong>Waiting is cheap.</strong> A fiber waiting on a lock, a condition or a semaphore costs a few kilobytes, not an OS thread.</li>
+<li><strong>Deadlock is still possible</strong> with locks, as in any language. The runtime detects a cycle of waiting fibers and reports it with the stack of each (<a href="20-debugging.html#203-fibers-in-the-debugger">chapter 20</a>).</li>
+</ul>
+<h2 id="119-context-values">11.9 Context values</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">lazy let requestId = ContextKey&lt;String&gt;()      // a key has identity, so it is a `lazy let`, not a `const`
+
+requestId.with("req-42") {
+    handle(request)            // anywhere below, including child tasks:
+}
+
+log("request ${requestId.get() ?? "none"}")</code></pre></div>
+<p>A context value is visible to the code inside <code>with</code> and to every task started there. It replaces thread-local variables, and is how deadlines, request identifiers and transactions travel without being passed through every call.</p>
+<p>A context value is Dovy's answer to Java's <code>ScopedValue</code> (JEP 506), the replacement for <code>ThreadLocal</code> designed for virtual threads, and it has the same three properties:</p>
+<ul>
+<li><strong>Bound for a block, never set.</strong> There is no <code>set</code> and no <code>remove</code>: a value exists from the start of <code>with</code> to its end, so it cannot leak into the next request a pooled fiber serves, as a forgotten <code>ThreadLocal.remove()</code> does. Code that needs a different value rebinds it for an inner block; the outer value comes back when the block ends.</li>
+<li><strong>Inherited by the tasks started inside.</strong> A task started in the block sees the values bound when it was started, for its whole life, without copying (Java's <code>InheritableThreadLocal</code> copies a map per thread). Structured tasks (11.3) cannot outlive the block, so a value is never read after its scope in ordinary code.</li>
+<li><strong>Cheap to read.</strong> <code>get</code> walks the fiber's frame chain only on the first read of a key in a frame; later reads hit a one-entry cache per key, so a value read in a hot loop costs a load and a compare.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">lazy let tenant = ContextKey&lt;TenantId&gt;()
+lazy let locale = ContextKey&lt;Locale&gt;(default = Locale.English)   // `get` never returns null
+
+with(tenant to t, locale to req.locale) {     // several keys bound at once
+    serve(req)
+}
+
+tenant.isBound()               // Bool
+tenant.require()               // the value, or fails naming the key: "tenant is not bound here"
+tenant.get() ?? fallback
+locale.get()                   // Locale: a key with a default is never empty
+
+with(locale to Locale.French) { render(page) }   // rebinding for an inner block</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Values are shared, so they must be safe to share:</strong> <code>T</code> is a value type or <code>shared</code> (11.1). A <code>ContextKey&lt;MutableList&lt;String&gt;&gt;</code> does not compile; a counter that tasks update together is an <code>Atomic</code> or a <code>shared class</code>, bound like any value.</li>
+<li><strong><code>@Requires(key)</code> on a function</strong> states that it must run where the key is bound. The compiler checks every call: from a function with the same <code>@Requires</code>, inside <code>with(key to ...)</code>, or it reports the call. <code>@Requires(Principal.key)</code> is how a component says it only runs for a signed-in caller (24.12). Unchecked callers (function values, <code>any Trait</code>) are checked at run time instead.</li>
+<li><strong>Unstructured escapes keep the value.</strong> A task started with <code>detached</code> or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; <code>ContextKey.clearing { ... }</code> starts code with no values bound, for a job that must not inherit a request's identity.</li>
+<li><strong>Across nodes.</strong> Keys made with <code>cluster.travelling</code> go with remote tasks (29.4); others stay on their node and read as unbound there.</li>
+<li><strong>Tests</strong> bind values the same way, and <code>testContext(key to v) { ... }</code> is <code>with</code> under a name that reads well in a test.</li>
+</ul>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th></tr>
+<tr><td><code>ThreadLocal&lt;T&gt;</code> with <code>set</code>/<code>get</code>/<code>remove</code></td><td><code>ContextKey&lt;T&gt;</code> with <code>with</code>/<code>get</code>; no <code>set</code>, so nothing to remove</td></tr>
+<tr><td><code>InheritableThreadLocal&lt;T&gt;</code></td><td>Inheritance is the default, without copies</td></tr>
+<tr><td><code>ScopedValue.where(K, v).run(...)</code></td><td><code>K.with(v) { ... }</code></td></tr>
+<tr><td><code>ScopedValue.where(A, a).where(B, b).run(...)</code></td><td><code>with(A to a, B to b) { ... }</code></td></tr>
+<tr><td><code>isBound()</code>, <code>orElse(x)</code>, <code>get()</code> throwing</td><td><code>isBound()</code>, <code>get() ?? x</code>, <code>require()</code></td></tr>
+<tr><td><code>StructuredTaskScope</code> inheritance</td><td>Every task started in the block (11.3)</td></tr>
+</table></div>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> <code>ContextKey&lt;T&gt;</code> is in the prelude with <code>with</code> and <code>get</code> (<code>run/scopes.dovy</code>). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside <code>with</code>, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The <code>log</code> package's <code>withFields</code> and the <code>trace</code> package's current span are context values. <code>timeout</code> sets a <code>Deadline</code> in the context, the earlier of its own and the outer one, which <code>Deadline.current()</code> reads and remote tasks take to their node (<a href="29-distributed-execution.html#294-remote-tasks">29.4</a>); keys made with <code>cluster.travelling</code> go with them too. Not yet (designed 21 December 2026, roadmap "Context values in full"): binding several keys at once, keys with a default, <code>isBound</code> and <code>require</code>, the check that <code>T</code> is shareable, <code>@Requires(key)</code>, the per-key read cache, <code>ContextKey.clearing</code>, <code>testContext</code>, and transactions carried this way.</p>
+</details>
+<h2 id="1110-parallelism">11.10 Parallelism</h2>
+<p>Fibers run in parallel on all cores by default. CPU-bound work uses the same tools as I/O-bound work: <code>async</code>, <code>parMap</code>, and <code>list.parallel()</code> for data-parallel pipelines (<code>map</code>, <code>filter</code>, <code>reduce</code>, <code>sort</code>). Because values are copied or moved between fibers and shared objects are synchronized, parallel code has the same safety guarantees as sequential code.</p>
+<h2 id="1111-blocking-the-thread">11.11 Blocking the thread</h2>
+<p>Three things can hold an OS thread: a long loop with no calls, a blocking system call the runtime does not know about, and a call into C or Python. The scheduler handles each:</p>
+<ul>
+<li>A check at loop back-edges lets a long loop yield.</li>
+<li>A foreign call that runs long causes the scheduler to start a replacement thread, so other fibers keep running.</li>
+<li><code>blocking { ... }</code> marks a block known to hold a thread, and moves it to a separate pool at once.</li>
+</ul>
+<h2 id="1112-supervision">11.12 Supervision</h2>
+<p><code>Supervisor</code> in the standard library restarts failed long-lived tasks according to a policy (always, with back-off, up to a limit), in the style of Erlang. It is a library built on <code>TaskScope</code>, not a language feature. A supervisor can also place work on other machines and restart it on a live node when its machine is lost (<a href="29-distributed-execution.html#296-failure">29.6</a>).</p>
+<h2 id="1113-across-machines">11.13 Across machines</h2>
+<p>The model of this chapter extends to a cluster of machines running the same program (<a href="29-distributed-execution.html">chapter 29</a>):</p>
+<div class="table"><table>
+<tr><th>On one machine</th><th>Across machines</th></tr>
+<tr><td><code>async { }</code>, <code>parMap</code>, <code>race</code></td><td><code>node.run { }</code>, <code>parMap(on = ...)</code>, <code>race(on = ...)</code>, giving <code>Result&lt;T, RemoteError&gt;</code></td></tr>
+<tr><td><code>scope.spawn { }</code></td><td><code>scope.spawn(on = placement) { }</code>, owned by the same local scope and cancelled with it</td></tr>
+<tr><td>A <code>shared class</code> instance</td><td><code>Remote&lt;T&gt;</code>: the object stays on its home machine, other machines send it calls</td></tr>
+<tr><td><code>Channel&lt;T&gt;</code></td><td>The same <code>Channel&lt;T&gt;</code>, with ends on two machines and backpressure across the network</td></tr>
+<tr><td>Shareable (<code>Share</code>)</td><td>Transferable (<code>Transfer</code>)</td></tr>
+<tr><td>Object locks, proved free of parking and lock-order cycles</td><td>Unchanged and local: a remote call parks, so the parking proof already forbids one under a lock</td></tr>
+<tr><td><code>Supervisor</code></td><td><code>Supervisor(on = placement)</code></td></tr>
+</table></div>
+<p>Code written for fibers moves to a cluster by choosing where work runs and handling the extra failure the types show; nothing else about it changes.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="10-memory.html"><small>Previous</small>10. Memory model</a><a class="next" href="12-modules-and-packages.html"><small>Next</small>12. Modules, packages and projects</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#111-fibers">11.1 Fibers</a></li>
+<li><a href="#112-async-and-await">11.2 async and await</a></li>
+<li><a href="#113-structured-concurrency">11.3 Structured concurrency</a></li>
+<li><a href="#114-cancellation-and-timeouts">11.4 Cancellation and timeouts</a></li>
+<li><a href="#115-what-may-cross-fibers">11.5 What may cross fibers</a></li>
+<li><a href="#116-shared-class">11.6 shared class</a></li>
+<li><a href="#117-channels">11.7 Channels</a></li>
+<li><a href="#118-classic-shared-memory-concurrency">11.8 Classic shared-memory concurrency</a></li>
+<li><a href="#119-context-values">11.9 Context values</a></li>
+<li><a href="#1110-parallelism">11.10 Parallelism</a></li>
+<li><a href="#1111-blocking-the-thread">11.11 Blocking the thread</a></li>
+<li><a href="#1112-supervision">11.12 Supervision</a></li>
+<li><a href="#1113-across-machines">11.13 Across machines</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

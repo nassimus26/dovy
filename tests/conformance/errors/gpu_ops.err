@@ -1,0 +1,58 @@
+error: `normCuda` takes the parameters of the operation `norm` and returns its result
+  --> gpu_ops.dovy:12:5
+   |
+12 | fun normCuda(xs: List<f64>): f64 = 0.0
+   |     ^^^^^^^^
+error: `lost` belongs to `missing`, which is no `@Op` of this file
+  --> gpu_ops.dovy:15:5
+   |
+15 | fun lost(xs: List<f64>, eps: f64): f64 = 0.0
+   |     ^^^^
+error: `on = Npu` names no backend: write `Cpu`, `Cuda`, `Rocm`, `Metal`, `Vulkan` or `WebGpu`
+  --> gpu_ops.dovy:18:5
+   |
+18 | fun normNpu(xs: List<f64>, eps: f64): f64 = 0.0
+   |     ^^^^^^^
+error: `minCapability` goes with `on = Cuda`, written as `sm_90`
+  --> gpu_ops.dovy:21:5
+   |
+21 | fun normMetal(xs: List<f64>, eps: f64): f64 = 0.0
+   |     ^^^^^^^^^
+error: `normGrad`, the derivative of `norm`, takes its parameters and the cotangent of its result, a `f64`, and returns the cotangents of its parameters, a `(List<f64>, f64)`
+  --> gpu_ops.dovy:24:5
+   |
+24 | fun normGrad(xs: List<f64>, eps: f64, dy: f64): List<f64> = xs
+   |     ^^^^^^^^
+error: operation `norm` has one derivative
+  --> gpu_ops.dovy:30:5
+   |
+30 | fun normBackAgain(xs: List<f64>, eps: f64, dy: f64): (List<f64>, f64) = (xs, dy)
+   |     ^^^^^^^^^^^^^
+error: operation `nothing` returns a value
+  --> gpu_ops.dovy:33:5
+   |
+33 | fun nothing() {}
+   |     ^^^^^^^
+error: operation `noArgs` takes at least one parameter
+  --> gpu_ops.dovy:36:5
+   |
+36 | fun noArgs(): Int = 1
+   |     ^^^^^^
+error: a parameter of operation `bump` is a plain value, not named `on`
+  --> gpu_ops.dovy:39:10
+   |
+39 | fun bump(n: inout Int): Int = n
+   |          ^^^^^^^^^^^^
+error: operation `pick` cannot be generic
+  --> gpu_ops.dovy:42:5
+   |
+42 | fun pick<T>(x: T): T = x
+   |     ^^^^
+error: `shuffle` runs only on Cuda, and `normRocm` may run elsewhere
+  --> gpu_ops.dovy:51:46
+   |
+51 | fun normRocm(xs: List<f64>, eps: f64): f64 = shuffle(eps)
+   |                                              ^^^^^^^^^^^^
+   |
+help: call it from a kernel variant, `@Kernel(variantOf = ..., on = "Cuda")`, or a `@BackendOnly(on = "Cuda")` function
+error: could not compile `gpu_ops`: 11 errors

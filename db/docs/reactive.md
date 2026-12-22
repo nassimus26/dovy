@@ -61,7 +61,26 @@ for e in jobs.events() {
 }
 ```
 
-A live SQL query reads one table and filters by a conjunction of `column = value`, `<=`, `>=`, `between` and `in`, the filters the engine decides exactly while it scans. It has no joins, grouping, ordering, limits or locking clauses. Others are refused with SQLSTATE 0A000.
+A live SQL query reads one table and filters by a conjunction of `column = value`, `<=`, `>=`, `between` and `in`, the filters the engine decides exactly while it scans. It has no joins, grouping or locking clauses, and takes `order by` only with `limit` (a live top-n, below). Others are refused with SQLSTATE 0A000.
+
+## Live top-n
+
+With `order by` and `limit` (and an optional `offset`), a live query keeps a window of the result: a leaderboard, the newest ten orders, the five cheapest offers.
+
+```dovy
+let leaders = session.live("select player, points from scores where season = 2026 order by points desc limit 10")?
+for e in leaders.events() {
+    show(leaders.rows())   // the window now, in order
+}
+```
+
+Its snapshot is the window in order. After it, a row that comes into the window is `Added`, one that leaves it is `Removed` (deleted, no longer matching, or pushed out by rows that sort before it), and one that changes inside it is `Changed`; a row that moves out of the window lets the next one in, without reading the table again. Ties are broken by row id, and nulls sort after every value, so they come last ascending and first descending, as in PostgreSQL. `rows()` gives the window as the events so far leave it, in order. In Dovy, `table.liveTop(db, [LiveOrder(column, descending)], limit, offset)` gives the same over a table, and `liveTopOf(rows, ...)` over any live rows. A live top-n keeps every row of the result in memory, ordered, so the filter should keep the result to a size that fits.
+
+## Over a cluster
+
+On a cluster, `session.live`, `session.liveAggregate`, live top-n and `SUBSCRIBE` work as on one database ([Clusters](clusters.md)). The snapshot is read from the leader of every range the table is in, each at its applied index; then the query follows the change feed of every node's local database, keeps the changes of the table and takes each row's change once, in its range's order: a change at or below the index the snapshot read its range at is in the snapshot already, and one at or below the version last taken for that row is another replica's copy of it. The feeds are opened before the snapshot is read, so no commit falls between them, and since every committed entry is applied by a majority of its range's replicas, a change keeps coming while any of them runs; a node that restarts goes on from its last token, and a node that joins is followed from when it is seen. Ranges that split or move under the query go on: a key's version keeps growing through both.
+
+What differs from one database: a change comes in the order of its own row's changes, not with those of other ranges, so two rows written by one transaction across ranges can arrive one after the other (each row's state is always one that committed); a token is the version of the row's range, so a cluster live query starts now and cannot be resumed from a token; and the query keeps one version for each row changed while it runs.
 
 ## The other models
 
@@ -87,7 +106,7 @@ Every watch reads the change feed. A row watch keeps the writes under the table'
 
 ## Not yet
 
-- Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.
-- Live queries with joins and `order by ... limit` (a live top-n); live aggregates folded by change rather than again over the result, and with `having` and `order by`.
+- One token for a whole cluster, so a cluster live query can resume from it, and a transaction's rows across ranges delivered together.
+- Live queries with joins; live aggregates folded by change rather than again over the result, and with `having` and `order by`.
 - Live nearest-neighbour queries of vectors, and live graph patterns (`follow` kept up to date).
-- `SUBSCRIBE` in the extended query protocol and over a cluster, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).
+- `SUBSCRIBE` in the extended query protocol, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).

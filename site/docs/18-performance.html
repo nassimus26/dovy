@@ -15,7 +15,12 @@
 <meta property="og:description" content="Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This guide is about…">
 <meta property="og:url" content="https://dovy.cc/docs/18-performance.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,7 +60,7 @@
       <a href="../ecosystem.html">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +77,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,11 +90,14 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -108,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -301,9 +311,16 @@ c.csv: refused (400000 bytes)
 c.csv: accepted, 400000 bytes in use
 uploads: 0 of 2000000 bytes (peak 1800000)
 refusals 1</div></div>
-<p><code>memory.stats()</code> reports what the allocator holds, by size class, and what each budget uses. The <a href="02-memory-model.html">memory model</a> explains reference counting, copy on write, weak references and the cycle collector.</p>
+<p><code>memory.stats()</code> reports what the allocator holds, by size class, and what each budget uses. <code>runtime.stats()</code> (package <code>runtime</code>) gives the runtime's counters, kept in every build at a cost of about 2% at worst: blocks and bytes allocated and freed by size class, cycle-collector runs and pauses, fibers started and finished, scheduler switches, steals and blocking calls, lock waits, bytes read and written, and the process's CPU time and memory. Read it twice and compare: its counters only grow. The <a href="02-memory-model.html">memory model</a> explains reference counting, copy on write, weak references and the cycle collector.</p>
 <h2 id="a-checklist-before-you-optimize">A checklist before you optimize</h2>
-<p>1. Profile a release build with realistic input; find the one loop that matters. 2. Read <code>--explain</code> for that loop: vectorized? checks left? allocations left? 3. Look for quadratic patterns: <code>+=</code> on strings, <code>indexOf</code> or <code>contains</code> on lists inside loops, <code>insert(0, x)</code>. 4. Turn classes that are only data into values. 5. Split independent work with <code>parMap</code>, in chunks. 6. Only then try <code>--cpu</code>, PGO, <code>Simd</code>, or a lower-level rewrite.</p>
+<ol>
+<li>Profile a release build with realistic input; find the one loop that matters.</li>
+<li>Read <code>--explain</code> for that loop: vectorized? checks left? allocations left?</li>
+<li>Look for quadratic patterns: <code>+=</code> on strings, <code>indexOf</code> or <code>contains</code> on lists inside loops, <code>insert(0, x)</code>.</li>
+<li>Turn classes that are only data into values.</li>
+<li>Split independent work with <code>parMap</code>, in chunks.</li>
+<li>Only then try <code>--cpu</code>, PGO, <code>Simd</code>, or a lower-level rewrite.</li>
+</ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -313,10 +330,10 @@ refusals 1</div></div>
 <p>On this page</p>
 <ul>
 <li><a href="#measure-first-and-measure-release-builds">Measure first, and measure release builds</a></li>
-<li><a href="#what-the-optimizer-did-explain">What the optimizer did: <code>--explain</code></a></li>
+<li><a href="#what-the-optimizer-did-explain">What the optimizer did: --explain</a></li>
 <li><a href="#the-other-build-options">The other build options</a></li>
 <li><a href="#costs-to-know">Costs to know</a></li>
-<li><a href="#trap-building-strings-with">Trap: building strings with <code>+=</code></a></li>
+<li><a href="#trap-building-strings-with">Trap: building strings with +=</a></li>
 <li><a href="#using-every-core">Using every core</a></li>
 <li><a href="#writing-fast-code">Writing fast code</a></li>
 <li><a href="#memory">Memory</a></li>
@@ -329,12 +346,12 @@ refusals 1</div></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

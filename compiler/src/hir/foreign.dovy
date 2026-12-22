@@ -82,7 +82,7 @@ extend Collector {
             let def = program.funcs[f]
             let s = pkgs.scopeOfFile(spot.file)
             let short = def.name.__slice(lastDot(def.name) + 1, def.name.byteCount)
-            let python = s >= 0 and pkgs.scopes[s].pythonModule and not short.startsWith("__py")
+            let python = s >= 0 and (pkgs.scopes[s].pythonModule and not short.startsWith("__py") or pkgs.scopes[s].javaModule and not short.startsWith("__java"))
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
             if hasAnnotation(spot.tree, spot.node, "Export") and not python {

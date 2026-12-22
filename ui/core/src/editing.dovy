@@ -1,0 +1,609 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Editing text (30.9, 30.11): a text field keeps its caret, its selection
+// and the input method's composition with its text, set together. The
+// editing keys (arrows, Home, End, Backspace, Delete, words with Mod or
+// Alt, Shift to select, Mod+A, cut, copy, paste, undo and redo), the
+// pointer (a click places the caret, a drag selects), the input method's
+// composition and multi-line fields (`TextArea`) are handled here. Every
+// position is counted in characters.
+
+/// A range of characters, `start` to `end` excluded; `start == end` is a
+/// caret.
+pub value TextRange(start: Int, end: Int) {
+    pub get isEmpty: Bool = start == end
+}
+
+/// An edit kept for undo: the text and selection before it.
+internal value Undo(text: String, caret: Int, anchor: Int) {}
+
+extend Window {
+    // The field's caret and selection, put back at the end when its text
+    // was changed from outside (by the program writing the state).
+    internal fun synced(p: FieldProps): List<Char> {
+        let t = p.value.peek()
+        let cs = t.chars().toList()
+        if t != p.seen {
+            p.seen = t
+            p.caret = cs.count
+            p.anchor = cs.count
+        }
+        p.caret = clamp(p.caret, 0, cs.count)
+        p.anchor = clamp(p.anchor, 0, cs.count)
+        return cs
+    }
+
+    // Replaces characters `a` to `b` with `text`, the caret after it.
+    internal fun replaceIn(p: FieldProps, a: Int, b: Int, text: String, typing: Bool) {
+        let cs = synced(p)
+        let lo = clamp(min(a, b), 0, cs.count)
+        let hi = clamp(max(a, b), 0, cs.count)
+        if lo == hi and text.isEmpty {
+            return
+        }
+        let old = p.value.peek()
+        // Typing joins the edit before it into one step of undo.
+        if not (typing and p.lastTyping) {
+            p.undo.add(Undo(old, p.caret, p.anchor))
+            if p.undo.count > 100 {
+                p.undo.removeAt(0)
+            }
+        }
+        p.redo = []
+        p.lastTyping = typing
+        var inserted = text
+        if not p.multiline {
+            inserted = text.replace("\n", " ").replace("\r", "")
+        }
+        let next = joinChars(cs, 0, lo) + inserted + joinChars(cs, hi, cs.count)
+        let caret = lo + inserted.charCount()
+        p.seen = next
+        p.caret = caret
+        p.anchor = caret
+        p.value.value = next
+    }
+
+    // Replaces the selection with `text` (typing, pasting, committing).
+    internal fun insertText(e: u32, text: String) {
+        if e == 0 or arena.kind[Int(e)] != K_FIELD or not isEnabled(e) {
+            return
+        }
+        let p = fields.get(arena.props[Int(e)])
+        synced(p)
+        p.composing = ""
+        replaceIn(p, p.anchor, p.caret, text, text.charCount() == 1 and text != " ")
+        repaints += 1
+    }
+
+    // The input method's text being composed, shown at the caret and not
+    // yet in the value; empty when the composition ends.
+    internal fun compose(e: u32, text: String) {
+        if e == 0 or arena.kind[Int(e)] != K_FIELD or not isEnabled(e) {
+            return
+        }
+        let p = fields.get(arena.props[Int(e)])
+        p.composing = text
+        repaints += 1
+    }
+
+    // The editing keys of a focused text field. Returns false for a key
+    // it leaves to commands, Tab and the default buttons.
+    internal fun fieldKey(e: u32, s: Shortcut): Bool {
+        let p = fields.get(arena.props[Int(e)])
+        let cs = synced(p)
+        let k = s.key
+        let m = s.mods
+        // While the input method composes, the keys are its own.
+        if not p.composing.isEmpty {
+            return true
+        }
+        let editable = isEnabled(e)
+        let word = (m.primary or m.alt) and not (m.primary and m.alt)
+        if m.primary and not m.alt {
+            match k {
+                Key.A -> {
+                    p.anchor = 0
+                    p.caret = cs.count
+                    repaints += 1
+                    return true
+                }
+                Key.C -> {
+                    if not p.secure and p.anchor != p.caret {
+                        clipboard.write(joinChars(cs, min(p.anchor, p.caret), max(p.anchor, p.caret)))
+                    }
+                    return true
+                }
+                Key.X -> {
+                    if not p.secure and p.anchor != p.caret and editable {
+                        clipboard.write(joinChars(cs, min(p.anchor, p.caret), max(p.anchor, p.caret)))
+                        replaceIn(p, p.anchor, p.caret, "", false)
+                    }
+                    return true
+                }
+                Key.V -> {
+                    let t = clipboard.read() ?? ""
+                    if editable and not t.isEmpty {
+                        replaceIn(p, p.anchor, p.caret, t, false)
+                    }
+                    return true
+                }
+                Key.Z -> {
+                    if m.shift {
+                        redoIn(p)
+                    } else {
+                        undoIn(p)
+                    }
+                    return true
+                }
+                Key.Y -> {
+                    redoIn(p)
+                    return true
+                }
+                else  -> {}
+            }
+        }
+        let move = { to: Int ->
+            p.caret = clamp(to, 0, cs.count)
+            if not m.shift {
+                p.anchor = p.caret
+            }
+            p.lastTyping = false
+            repaints += 1
+        }
+        // The space bar types a space in a field: shells send it as a key,
+        // since elsewhere it presses buttons and toggles.
+        if k == Key.Space and not m.primary and not m.alt {
+            if editable {
+                insertText(e, " ")
+            }
+            return true
+        }
+        match k {
+            Key.Left      -> {
+                move(self.sideways(e, p, cs, -1, word, m.shift))
+                return true
+            }
+            Key.Right     -> {
+                move(self.sideways(e, p, cs, 1, word, m.shift))
+                return true
+            }
+            Key.Home      -> {
+                move(if m.primary or not p.multiline then 0 else lineStart(cs, p.caret))
+                return true
+            }
+            Key.End       -> {
+                move(if m.primary or not p.multiline then cs.count else lineEnd(cs, p.caret))
+                return true
+            }
+            Key.Up        -> {
+                if not p.multiline {
+                    return false
+                }
+                move(self.verticalMove(e, p, cs, -1))
+                return true
+            }
+            Key.Down      -> {
+                if not p.multiline {
+                    return false
+                }
+                move(self.verticalMove(e, p, cs, 1))
+                return true
+            }
+            Key.Backspace -> {
+                if editable {
+                    if p.anchor != p.caret {
+                        replaceIn(p, p.anchor, p.caret, "", false)
+                    } else if p.caret > 0 {
+                        replaceIn(p, if word then wordStart(cs, p.caret) else p.caret - 1, p.caret, "", false)
+                    }
+                }
+                return true
+            }
+            Key.Delete    -> {
+                if editable {
+                    if p.anchor != p.caret {
+                        replaceIn(p, p.anchor, p.caret, "", false)
+                    } else if p.caret < cs.count {
+                        replaceIn(p, p.caret, if word then wordEnd(cs, p.caret) else p.caret + 1, "", false)
+                    }
+                }
+                return true
+            }
+            Key.Enter     -> {
+                if p.multiline and not m.primary {
+                    if editable {
+                        replaceIn(p, p.anchor, p.caret, "\n", false)
+                    }
+                    return true
+                }
+                let submit = p.onSubmit
+                if submit != null and not m.primary {
+                    inWindow(submit)
+                    return true
+                }
+                return false
+            }
+            else          -> return false
+        }
+    }
+
+    internal fun undoIn(p: FieldProps) {
+        if p.undo.isEmpty {
+            return
+        }
+        let u = p.undo.removeLast() ?? return
+        p.redo.add(Undo(p.value.peek(), p.caret, p.anchor))
+        p.seen = u.text
+        p.caret = u.caret
+        p.anchor = u.anchor
+        p.lastTyping = false
+        p.value.value = u.text
+    }
+
+    internal fun redoIn(p: FieldProps) {
+        if p.redo.isEmpty {
+            return
+        }
+        let u = p.redo.removeLast() ?? return
+        p.undo.add(Undo(p.value.peek(), p.caret, p.anchor))
+        p.seen = u.text
+        p.caret = u.caret
+        p.anchor = u.anchor
+        p.lastTyping = false
+        p.value.value = u.text
+    }
+
+    // The text as shown: dots for a secure field.
+    internal fun shownChars(p: FieldProps, cs: List<Char>): List<Char> {
+        if not p.secure {
+            return cs
+        }
+        var out: List<Char> = []
+        for _ in cs {
+            out.add('\u{2022}')
+        }
+        return out
+    }
+
+    // The lines a multi-line field shows: hard lines wrapped at the
+    // field's width, each with the index of its first character.
+    internal fun fieldLines(p: FieldProps, cs: List<Char>, width: f32): List<(Int, String)> {
+        var out: List<(Int, String)> = []
+        var start = 0
+        var i = 0
+        while i <= cs.count {
+            if i == cs.count or cs[i] == '\n' {
+                let hard = joinChars(cs, start, i)
+                var at = start
+                for line in textLines(hard, 14, width) {
+                    out.add((at, line))
+                    at += line.charCount()
+                    // The space a wrap ate belongs to the line before.
+                    if at < i and cs[at] == ' ' {
+                        at += 1
+                    }
+                }
+                start = i + 1
+            }
+            i += 1
+        }
+        if out.isEmpty {
+            out.add((0, ""))
+        }
+        return out
+    }
+
+    // Where the caret goes for the Left (`dir` -1) or Right (1) arrow: in
+    // text of one direction left to right, one character back or forth
+    // (a word with `word`), a selection collapsing to its side; with
+    // right-to-left text in the line, to the next place on screen in that
+    // direction, words read in the line's direction.
+    internal fun sideways(e: u32, p: FieldProps, cs: List<Char>, dir: Int, word: Bool, shift: Bool): Int {
+        let shown = shownChars(p, cs)
+        var start = 0
+        var line = joinChars(shown, 0, shown.count)
+        if p.multiline {
+            let lines = fieldLines(p, shown, boundsOf(e).w - 24)
+            for (s0, t) in lines {
+                if s0 <= p.caret {
+                    start = s0
+                    line = t
+                }
+            }
+        }
+        let lineChars = line.chars().toList()
+        let bidi = needsShaping(lineChars) and not p.secure
+        let back = if bidi and readsRightToLeft(line) then dir > 0 else dir < 0
+        if word {
+            return if back then wordStart(cs, p.caret) else wordEnd(cs, p.caret)
+        }
+        if not bidi {
+            if p.anchor != p.caret and not shift {
+                return if dir < 0 then min(p.anchor, p.caret) else max(p.anchor, p.caret)
+            }
+            return p.caret + dir
+        }
+        let stops = caretStops(line, 14)
+        if p.anchor != p.caret and not shift and p.anchor >= start and p.anchor - start < stops.count {
+            // The end of the selection on that side of the screen.
+            let a = stops[p.anchor - start]
+            let c = stops[p.caret - start]
+            return if (a < c) == (dir < 0) then p.anchor else p.caret
+        }
+        let at = p.caret - start
+        let next = caretBeside(line, at, dir, 14)
+        if next == at {
+            // At the line's edge: on to the next line in reading order,
+            // or nowhere in a field of one line.
+            if not p.multiline {
+                return p.caret
+            }
+            return clamp(p.caret + (if back then -1 else 1), 0, cs.count)
+        }
+        return start + next
+    }
+
+    // Where the caret goes from `p.caret` one line up (-1) or down (1),
+    // keeping its x.
+    internal fun verticalMove(e: u32, p: FieldProps, cs: List<Char>, dir: Int): Int {
+        let b = boundsOf(e)
+        let lines = fieldLines(p, cs, b.w - 24)
+        var li = 0
+        for (n, (start, _)) in lines.indexed() {
+            if start <= p.caret {
+                li = n
+            }
+        }
+        let (start, text) = lines[li]
+        let x = caretStops(text, 14)[clamp(p.caret - start, 0, text.charCount())]
+        let target = li + dir
+        if target < 0 {
+            return 0
+        }
+        if target >= lines.count {
+            return cs.count
+        }
+        let (s2, t2) = lines[target]
+        return s2 + caretIndexAt(t2, x)
+    }
+
+    // A pointer at (x, y) in a field: the caret there, or the selection
+    // grown to there when `grow`.
+    internal fun fieldPointer(e: u32, x: f32, y: f32, grow: Bool) {
+        let p = fields.get(arena.props[Int(e)])
+        let cs = synced(p)
+        let b = boundsOf(e)
+        let shown = shownChars(p, cs)
+        var at = 0
+        if p.multiline {
+            let lines = fieldLines(p, shown, b.w - 24)
+            let li = clamp(Int(((y - b.y - 10) / 17.5).floor()) + p.scrollLine, 0, lines.count - 1)
+            let (start, text) = lines[li]
+            at = start + caretIndexAt(text, x - b.x - 12)
+        } else {
+            at = caretIndexAt(joinChars(shown, 0, shown.count), x - b.x - 12 + p.scrollX)
+        }
+        p.caret = at
+        if not grow {
+            p.anchor = at
+        }
+        p.lastTyping = false
+        repaints += 1
+    }
+
+    // Where field `e` draws the caret before character `index`, as the
+    // painter below places it (shown characters: a password's dots).
+    internal fun caretRectOf(e: u32, index: Int): Rect {
+        let p = fields.get(arena.props[Int(e)])
+        let cs = synced(p)
+        let b = boundsOf(e)
+        let shown = shownChars(p, cs)
+        let i = clamp(index, 0, shown.count)
+        if p.multiline {
+            let lines = fieldLines(p, shown, b.w - 24)
+            var li = 0
+            for (n, (start, _)) in lines.indexed() {
+                if start <= i {
+                    li = n
+                }
+            }
+            let (start, text) = lines[li]
+            let x = b.x + 12 + caretStops(text, 14)[clamp(i - start, 0, text.charCount())].round()
+            let y = b.y + 10 + f32(li - p.scrollLine) * 17.5
+            return Rect(x, y, 2, 17.5)
+        }
+        let x = b.x + 12 - p.scrollX + caretStops(joinChars(shown, 0, shown.count), 14)[i].round()
+        return Rect(x, b.y + ((b.h - 17.5) / 2).floor(), 2, 17.5)
+    }
+
+    // Keeps the caret of a one-line field inside its box.
+    internal fun scrollToCaret(p: FieldProps, shown: List<Char>, inner: f32) {
+        let x = caretStops(joinChars(shown, 0, shown.count), 14)[p.caret]
+        if x - p.scrollX > inner {
+            p.scrollX = x - inner
+        }
+        if x - p.scrollX < 0 {
+            p.scrollX = x
+        }
+        let all = textWidth(joinChars(shown, 0, shown.count), 14)
+        if all - p.scrollX < inner {
+            p.scrollX = max(0, all - inner)
+        }
+    }
+
+    // A text field drawn: box, selection, text, composition and caret.
+    internal fun paintField(e: u32, b: Rect, ops: inout List<Op>) {
+        let p = fields.get(arena.props[Int(e)])
+        let pal = palette()
+        let radius = themeNow().radius
+        let enabled = isEnabled(e)
+        let focused = focusedEl == e
+        let cs = synced(p)
+        let shown = shownChars(p, cs)
+        ops.add(Op.Round(b, radius, if enabled then pal.paper else pal.surface))
+        ops.add(
+            Op.RoundStroke(
+                b,
+                radius,
+                if focused then pal.accent else if enabled then pal.line else pal.surface,
+                if focused then 2 else 1,
+            ),
+        )
+        ops.add(Op.Clip(Rect(b.x + 2, b.y + 2, b.w - 4, b.h - 4)))
+        let lo = min(p.anchor, p.caret)
+        let hi = max(p.anchor, p.caret)
+        let selection = Color(pal.accent.r, pal.accent.g, pal.accent.b, 64)
+        if p.multiline {
+            let lines = fieldLines(p, shown, b.w - 24)
+            if cs.isEmpty {
+                ops.add(Op.Glyphs(b.x + 12, b.y + 10, p.label, 14, pal.muted))
+            }
+            // Keep the caret's line in view.
+            var caretLine = 0
+            for (n, (start, _)) in lines.indexed() {
+                if start <= p.caret {
+                    caretLine = n
+                }
+            }
+            let visible = max(1, Int(((b.h - 20) / 17.5).floor()))
+            if caretLine < p.scrollLine {
+                p.scrollLine = caretLine
+            }
+            if caretLine >= p.scrollLine + visible {
+                p.scrollLine = caretLine - visible + 1
+            }
+            var y = b.y + 10 - f32(p.scrollLine) * 17.5
+            for (n, (start, text)) in lines.indexed() {
+                let end = start + text.charCount()
+                if focused and hi > start and lo <= end and lo != hi {
+                    let spans = selectionSpans(text, lo - start, hi - start, 14)
+                    for (x0, x1) in spans {
+                        ops.add(Op.Fill(Rect(b.x + 12 + x0, y, max(2, x1 - x0), 17.5), selection))
+                    }
+                    // The line break selected after the text.
+                    if spans.isEmpty {
+                        let x0 = caretStops(text, 14)[text.charCount()]
+                        ops.add(Op.Fill(Rect(b.x + 12 + x0, y, 2, 17.5), selection))
+                    }
+                }
+                ops.add(Op.Glyphs(b.x + 12, y, text, 14, if enabled then pal.ink else pal.muted))
+                if focused and n == caretLine {
+                    let cx = b.x + 12 + caretStops(text, 14)[clamp(p.caret - start, 0, text.charCount())].round()
+                    self.paintComposition(p, cx, y, &ops)
+                }
+                y += 17.5
+            }
+        } else {
+            let inner = b.w - 24
+            if focused {
+                scrollToCaret(p, shown, inner)
+            } else {
+                p.scrollX = 0
+            }
+            let textY = b.y + ((b.h - 17.5) / 2).floor()
+            let x = b.x + 12 - p.scrollX
+            if cs.isEmpty and p.composing.isEmpty {
+                ops.add(Op.Glyphs(b.x + 12, textY, p.label, 14, pal.muted))
+            }
+            if focused and lo != hi {
+                for (x0, x1) in selectionSpans(joinChars(shown, 0, shown.count), lo, hi, 14) {
+                    ops.add(Op.Fill(Rect(x + x0, textY, x1 - x0, 17.5), selection))
+                }
+            }
+            if not cs.isEmpty {
+                // The composition is shown inside the text, at the caret.
+                if focused and not p.composing.isEmpty {
+                    let before = joinChars(shown, 0, p.caret)
+                    ops.add(Op.Glyphs(x, textY, before, 14, pal.ink))
+                    let cx = x + textWidth(before, 14)
+                    let w = textWidth(p.composing, 14)
+                    ops.add(Op.Glyphs(cx + w, textY, joinChars(shown, p.caret, shown.count), 14, pal.ink))
+                } else {
+                    ops.add(
+                        Op.Glyphs(x, textY, joinChars(shown, 0, shown.count), 14, if enabled then pal.ink else pal.muted),
+                    )
+                }
+            }
+            if focused {
+                let cx = x + caretStops(joinChars(shown, 0, shown.count), 14)[p.caret].round()
+                self.paintComposition(p, cx, textY, &ops)
+            }
+        }
+        ops.add(Op.Unclip)
+    }
+
+    // The composition at the caret, underlined, then the caret after it.
+    internal fun paintComposition(p: FieldProps, cx: f32, y: f32, ops: inout List<Op>) {
+        let pal = palette()
+        var x = cx
+        if not p.composing.isEmpty {
+            let w = textWidth(p.composing, 14)
+            ops.add(Op.Glyphs(cx, y, p.composing, 14, pal.ink))
+            ops.add(Op.Fill(Rect(cx, y + 16, w, 1), pal.ink))
+            x = cx + w.round()
+        }
+        if caretOn {
+            ops.add(Op.Fill(Rect(x, y + 1, 1.5, 15.5), pal.accent))
+        }
+    }
+}
+
+// Characters `a` to `b` of `cs` as a string.
+internal fun joinChars(cs: List<Char>, a: Int, b: Int): String {
+    let out = StringBuilder()
+    var i = a
+    while i < b {
+        out.appendChar(cs[i])
+        i += 1
+    }
+    return out.build()
+}
+
+// The caret index in `text` drawn nearest to `x` dp from its start, in
+// lines of either direction.
+internal fun caretIndexAt(text: String, x: f32): Int = caretNear(text, x, 14)
+
+// Letters (any character with a case, or beyond ASCII), digits and `_`.
+internal fun isWordChar(c: Char): Bool =
+    c.isDigit or c == '_' or c.lower() != c.upper() or (Int(c) > 127 and not c.isWhitespace)
+
+// The start of the word before `at`, skipping spaces first.
+internal fun wordStart(cs: List<Char>, at: Int): Int {
+    var i = at
+    while i > 0 and not isWordChar(cs[i - 1]) {
+        i -= 1
+    }
+    while i > 0 and isWordChar(cs[i - 1]) {
+        i -= 1
+    }
+    return i
+}
+
+// The end of the word after `at`, skipping spaces first.
+internal fun wordEnd(cs: List<Char>, at: Int): Int {
+    var i = at
+    while i < cs.count and not isWordChar(cs[i]) {
+        i += 1
+    }
+    while i < cs.count and isWordChar(cs[i]) {
+        i += 1
+    }
+    return i
+}
+
+internal fun lineStart(cs: List<Char>, at: Int): Int {
+    var i = at
+    while i > 0 and cs[i - 1] != '\n' {
+        i -= 1
+    }
+    return i
+}
+
+internal fun lineEnd(cs: List<Char>, at: Int): Int {
+    var i = at
+    while i < cs.count and cs[i] != '\n' {
+        i += 1
+    }
+    return i
+}

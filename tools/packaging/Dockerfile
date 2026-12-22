@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 # The image published as ghcr.io/nassimus26/dovy by release.yml: the `dovy`
-# of a release on Debian, with the C toolchain `dovy build` links with.
+# of a release on Debian, with the C toolchain `dovy build` links with, and clang for release builds.
 #
 #   docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
 #
@@ -17,7 +17,7 @@ LABEL org.opencontainers.image.source="https://github.com/nassimus26/dovy" \
       org.opencontainers.image.url="https://dovy.cc" \
       org.opencontainers.image.version="${VERSION}"
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential ca-certificates git \
+ && apt-get install -y --no-install-recommends build-essential clang ca-certificates git \
  && rm -rf /var/lib/apt/lists/*
 COPY dovy-linux-*.tar.gz /tmp/
 RUN case "$TARGETARCH" in amd64) t=x64 ;; arm64) t=arm64 ;; *) echo "no dovy for $TARGETARCH" >&2; exit 1 ;; esac \

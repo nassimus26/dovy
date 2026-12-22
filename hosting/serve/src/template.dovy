@@ -1,0 +1,685 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import crypto
+import fs
+import script.{Diagnostic}
+
+// Template pages (`.dhtml`, chapter 31.11): HTML with Dovy in marked
+// places, which the server turns into a page script before checking it.
+//
+//   {{ expr }}        the value, escaped for HTML (null writes nothing)
+//   {{{ expr }}}      the value as it is, for HTML the page trusts
+//   {% if c %} ... {% else if d %} ... {% else %} ... {% end %}
+//   {% for x in xs %} ... {% end %}      ({% while c %} too)
+//   {% include "inc/header.dhtml" %}  another template, in place: it sees
+//                     the variables of this one (a path from this file's
+//                     folder, or from the site's with a leading `/`)
+//   {% code %}        any other Dovy: `let`, `var`, calls, `fun`, `import`
+//   {# comment #}     left out
+//
+// A line holding only `{% ... %}` or `{# ... #}` tags leaves no line in the
+// page. `import page` is implied. Each line of the script remembers the
+// template's line it came from, so an error names the template's line.
+
+// A template's page script: its code, the template file and line each of
+// its lines comes from, and the templates it includes.
+pub value TemplateScript(pub code: String, pub lines: List<(String, Int)>, pub includes: List<String> = []) {
+    // `script:LINE` in `text` as the template's file and line.
+    pub fun mapLines(text: String, script: String): String {
+        var out = text
+        var n = lines.count
+        // From the last line, so `x:1` does not match inside `x:12`.
+        while n > 0 {
+            let (file, l) = lines[n - 1]
+            out = out.replace("$script:$n\n", "$file:$l\n").replace("$script:$n)", "$file:$l)").replace("$script:$n:", "$file:$l:")
+            n -= 1
+        }
+        return out
+    }
+}
+
+const MAX_INCLUDE_DEPTH: Int = 16
+
+// The page script of the template `src`, read from the site's file `name`,
+// or why it is not one. `load` reads an included template by its path in
+// the site.
+pub fun templateToDovy(src: String, name: String, load: (String) -> String?): Result<TemplateScript, Diagnostic> = translate(src, name, load, [name])
+
+fun translate(src: String, name: String, load: (String) -> String?, stack: List<String>): Result<TemplateScript, Diagnostic> {
+    let b = src.bytes()
+    let n = b.count
+    fun at(i: Int): Int = if i >= 0 and i < n { Int(b[i]) } else { -1 }
+    fun starts(i: Int, s: String): Bool = i + s.byteCount <= n and src.__slice(i, i + s.byteCount) == s
+    var imports: List<String> = ["import page"]
+    var importLines: List<(String, Int)> = [(name, 1)]
+    var body: List<String> = []
+    var lines: List<(String, Int)> = []
+    var includes: List<String> = []
+    var line = 1
+    fun put(text: String, at: Int) {
+        body.add(text)
+        lines.add((name, at))
+    }
+    var open: List<(String, Int)> = []
+    var i = 0
+    var textStart = 0
+    var textLine = 1
+    fun flushText(end: Int) {
+        if end > textStart {
+            let t = src.__slice(textStart, end)
+            if t != "" {
+                put("page.write(${literal(t)})", textLine)
+            }
+        }
+    }
+    while i < n {
+        let isExpr = starts(i, "{{")
+        let isTag = starts(i, "{%")
+        let isNote = starts(i, "{#")
+        if not (isExpr or isTag or isNote) {
+            if at(i) == 10 {
+                line += 1
+            }
+            i += 1
+            continue
+        }
+        let raw = starts(i, "{{{")
+        let close = if raw { "}}}" } else if isExpr { "}}" } else if isTag { "%}" } else { "#}" }
+        let openLen = if raw { 3 } else { 2 }
+        var j = i + openLen
+        var inner = line
+        while j < n and not starts(j, close) {
+            if at(j) == 10 {
+                inner += 1
+            }
+            j += 1
+        }
+        if j >= n {
+            return Err(Diagnostic(name, line, "`${src.__slice(i, i + openLen)}` is not closed with `$close`"))
+        }
+        let content = src.__slice(i + openLen, j).trim()
+        var end = j + close.byteCount
+        // A tag alone on its line takes the line with it.
+        var start = i
+        if not isExpr {
+            var k = i - 1
+            while k >= textStart and (at(k) == 32 or at(k) == 9) {
+                k -= 1
+            }
+            var m = end
+            while at(m) == 32 or at(m) == 9 or at(m) == 13 {
+                m += 1
+            }
+            if (k < 0 or at(k) == 10) and (at(m) == 10 or m >= n) {
+                start = k + 1
+                end = if m < n { m + 1 } else { m }
+                inner += if m < n { 1 } else { 0 }
+            }
+        }
+        flushText(start)
+        let tagLine = line
+        line = inner
+        if isExpr {
+            if content.isEmpty {
+                return Err(Diagnostic(name, tagLine, "`{{ }}` needs an expression"))
+            }
+            put(if raw { "page.writeValue($content)" } else { "page.writeEscaped($content)" }, tagLine)
+        } else if isTag {
+            // `if`, `for`, `else`, `end`, `import` and `include` are tags
+            // on one line; a tag over several lines is code.
+            let word = if content.contains("\n") { "" } else { content.split(" ")[0] }
+            match word {
+                "if" | "for" | "while" -> {
+                    put("$content {", tagLine)
+                    open.add((word, tagLine))
+                }
+                "else" -> {
+                    if open.isEmpty or open[open.count - 1].0 != "if" {
+                        return Err(Diagnostic(name, tagLine, "`{% $content %}` without an `{% if %}`"))
+                    }
+                    put("} $content {", tagLine)
+                }
+                "end" | "endif" | "endfor" | "endwhile" -> {
+                    if open.isEmpty {
+                        return Err(Diagnostic(name, tagLine, "`{% $content %}` closes nothing"))
+                    }
+                    _ = open.removeLast()
+                    put("}", tagLine)
+                }
+                "import" -> {
+                    if content != "import page" {
+                        if not imports.contains(content) {
+                            imports.add(content)
+                            importLines.add((name, tagLine))
+                        }
+                    }
+                }
+                "include" -> {
+                    let arg = content.__slice(7, content.byteCount).trim()
+                    if arg.byteCount < 2 or not arg.startsWith("\"") or not arg.endsWith("\"") {
+                        return Err(Diagnostic(name, tagLine, "write `{% include \"file.dhtml\" %}`"))
+                    }
+                    let target = includePath(name, arg.__slice(1, arg.byteCount - 1)) ?? return Err(Diagnostic(name, tagLine, "`$arg` is not a file inside the site"))
+                    if stack.contains(target) or stack.count >= MAX_INCLUDE_DEPTH {
+                        return Err(Diagnostic(name, tagLine, "`$target` includes itself"))
+                    }
+                    let text = load(target) ?? return Err(Diagnostic(name, tagLine, "cannot read `$target`"))
+                    var inner = stack
+                    inner.add(target)
+                    let sub = translate(text, target, load, inner)?
+                    includes.add(target)
+                    for f in sub.includes {
+                        if not includes.contains(f) {
+                            includes.add(f)
+                        }
+                    }
+                    // Its imports join this page's; the rest goes in place.
+                    let subCode = sub.code.split("\n")
+                    var k = 0
+                    while k < sub.lines.count {
+                        let c = subCode[k]
+                        if c.startsWith("import ") {
+                            if not imports.contains(c) {
+                                imports.add(c)
+                                importLines.add(sub.lines[k])
+                            }
+                        } else {
+                            body.add(c)
+                            lines.add(sub.lines[k])
+                        }
+                        k += 1
+                    }
+                }
+                else -> {
+                    // Dovy code, on as many lines as it is written.
+                    var l = tagLine
+                    for codeLine in content.lines() {
+                        put(codeLine, l)
+                        l += 1
+                    }
+                }
+            }
+        }
+        i = end
+        textStart = end
+        textLine = line
+    }
+    flushText(n)
+    if not open.isEmpty {
+        let (word, l) = open[open.count - 1]
+        return Err(Diagnostic(name, l, "`{% $word %}` is not closed with `{% end %}`"))
+    }
+    var all = imports
+    all.addAll(body)
+    var origins = importLines
+    origins.addAll(lines)
+    return Ok(TemplateScript(all.join("\n") + "\n", origins, includes))
+}
+
+// The site path of `target` written in the template `from`: from the
+// site's root with a leading `/`, else from `from`'s folder; null when it
+// leaves the site.
+pub fun includePath(from: String, target: String): String? {
+    var parts: List<String> = []
+    if not target.startsWith("/") {
+        let cut = from.split("/")
+        parts.addAll(cut.take(cut.count - 1))
+    }
+    for p in target.split("/") {
+        match p {
+            "" | "." -> {}
+            ".." -> {
+                if parts.isEmpty {
+                    return null
+                }
+                _ = parts.removeLast()
+            }
+            else -> parts.add(p)
+        }
+    }
+    return if parts.isEmpty { null } else { parts.join("/") }
+}
+
+// `s` as a Dovy string literal on one line.
+fun literal(s: String): String {
+    let sb = StringBuilder()
+    sb.append("\"")
+    for c in s.chars() {
+        match c {
+            '\\' -> sb.append("\\\\")
+            '"'  -> sb.append("\\\"")
+            '$'  -> sb.append("\\\$")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            else -> sb.appendChar(c)
+        }
+    }
+    sb.append("\"")
+    return sb.build()
+}
+
+// Templates kept on disk, in the site's `.cache/templates/`: a server run
+// as CGI starts for each request, and reads the page script it made the
+// first time instead of reading the template again. A kept script names
+// the stamp and size of the template and of every file it includes, and
+// is made again when one of them changed.
+const CACHE_DIR: String = ".cache/templates"
+const CACHE_HEAD: String = "dovy-template 1"
+
+fun cacheFile(dir: String, path: String): String = fs.join(fs.join(dir, CACHE_DIR), path.replace("%", "%25").replace("/", "%2F") + ".dovy")
+
+fun stampOf(dir: String, file: String): String = "${fs.modified(fs.join(dir, file)).ok() ?? -1}\t${fs.size(fs.join(dir, file)).ok() ?? -1}"
+
+// The page script kept for the template `path` of the site `dir`, when
+// none of its files changed since.
+pub fun keptTemplate(dir: String, path: String): TemplateScript? {
+    let text = fs.readText(cacheFile(dir, path)).ok() ?? return null
+    let rows = text.split("\n")
+    if rows.count < 3 or rows[0] != CACHE_HEAD {
+        return null
+    }
+    let files = rows[1].toInt() ?? return null
+    var at = 2
+    var includes: List<String> = []
+    for k in 0..<files {
+        if at >= rows.count {
+            return null
+        }
+        let cut = rows[at].split("\t")
+        if cut.count != 3 or "${cut[1]}\t${cut[2]}" != stampOf(dir, cut[0]) {
+            return null
+        }
+        if k == 0 and cut[0] != path {
+            return null
+        }
+        if k > 0 {
+            includes.add(cut[0])
+        }
+        at += 1
+    }
+    if at >= rows.count {
+        return null
+    }
+    let count = rows[at].toInt() ?? return null
+    at += 1
+    var lines: List<(String, Int)> = []
+    for _ in 0..<count {
+        if at >= rows.count {
+            return null
+        }
+        let cut = rows[at].split("\t")
+        if cut.count != 2 {
+            return null
+        }
+        lines.add((cut[0], cut[1].toInt() ?? return null))
+        at += 1
+    }
+    let code = rows.drop(at).join("\n")
+    return TemplateScript(code, lines, includes)
+}
+
+// Keeps the page script of the template `path` for the next run; nothing
+// happens when the site's folder cannot be written.
+pub fun keepTemplate(dir: String, path: String, t: TemplateScript) {
+    var files = [path]
+    files.addAll(t.includes)
+    if files.any({ it.contains("\t") or it.contains("\n") }) {
+        return
+    }
+    let sb = StringBuilder()
+    sb.append("$CACHE_HEAD\n${files.count}\n")
+    for f in files {
+        sb.append("$f\t${stampOf(dir, f)}\n")
+    }
+    sb.append("${t.lines.count}\n")
+    for (f, l) in t.lines {
+        sb.append("$f\t$l\n")
+    }
+    sb.append(t.code)
+    let folder = fs.join(dir, CACHE_DIR)
+    if fs.createDir(folder, parents = true).ok() == null {
+        return
+    }
+    // Written aside then renamed, so a run beside this one never reads half.
+    let target = cacheFile(dir, path)
+    let tmp = "$target.${crypto.random(6).hex()}"
+    if fs.writeText(tmp, sb.build()).ok() == null {
+        return
+    }
+    if fs.rename(tmp, target).ok() == null {
+        _ = fs.remove(tmp)
+    }
+}
+
+// ---- From a page script to a template (`--from-php`) ----
+
+const CONTROL_WORDS: List<String> = ["if", "for", "while", "else", "end", "endif", "endfor", "endwhile", "import", "include"]
+
+// The page script `code` as a template that writes the same page: what it
+// writes as HTML, the values it writes in `{{ }}` (escaped), its `if`,
+// `for` and `while` around them as tags, and the rest of its code in
+// `{% %}`. A line `__include__("x.dhtml")` becomes `{% include "x.dhtml" %}`.
+pub fun dovyToTemplate(code: String): String {
+    let lines = code.split("\n")
+    let out = StringBuilder()
+    var lineStart = true
+    var depth = 0
+    var buf: List<String> = []
+    fun put(text: String) {
+        if text != "" {
+            out.append(text)
+            lineStart = text.endsWith("\n")
+        }
+    }
+    fun tag(content: String) {
+        if lineStart {
+            out.append("    ".repeat(depth))
+            out.append("{% $content %}\n")
+        } else {
+            out.append("{% $content %}")
+        }
+    }
+    fun flush() {
+        while not buf.isEmpty and buf[buf.count - 1].trim() == "" {
+            _ = buf.removeLast()
+        }
+        if buf.isEmpty {
+            return
+        }
+        if buf.all({ it.trim() == "" or it.trim().startsWith("//") }) {
+            for c in buf {
+                let t = c.trim()
+                if t != "" {
+                    let note = t.__slice(2, t.byteCount).trim().replace("#}", "# }")
+                    if lineStart {
+                        out.append("    ".repeat(depth))
+                        out.append("{# $note #}\n")
+                    } else {
+                        out.append("{# $note #}")
+                    }
+                }
+            }
+        } else if buf.count == 1 and not CONTROL_WORDS.contains(buf[0].trim().split(" ")[0]) {
+            tag(buf[0].trim())
+        } else {
+            let body = buf.join("\n")
+            if lineStart {
+                out.append("{%\n$body\n%}\n")
+            } else {
+                out.append("{%\n$body\n%}")
+            }
+        }
+        buf = []
+    }
+    fun unindent(l: String): String {
+        let pad = "    ".repeat(depth)
+        return if pad != "" and l.startsWith(pad) { l.__slice(pad.byteCount, l.byteCount) } else { l }
+    }
+    var i = 0
+    while i < lines.count {
+        let l = lines[i]
+        let t = l.trim()
+        i += 1
+        if t == "" {
+            if not buf.isEmpty {
+                buf.add("")
+            }
+            continue
+        }
+        if t.startsWith("//") {
+            buf.add(unindent(l))
+            continue
+        }
+        if t.startsWith("__include__(\"") and t.endsWith("\")") {
+            flush()
+            tag("include ${t.__slice(12, t.byteCount - 1)}")
+            continue
+        }
+        if depth == 0 and t.startsWith("import ") {
+            flush()
+            if t != "import page" {
+                tag(t)
+            }
+            continue
+        }
+        if t.startsWith("page.write(") and t.endsWith(")") and closes(t, 10) == t.byteCount - 1 {
+            flush()
+            let arg = t.__slice(11, t.byteCount - 1)
+            let parts = literalParts(arg)
+            if parts == null {
+                put(valueTag(arg))
+            } else {
+                for (isExpr, text) in parts {
+                    put(if isExpr { valueTag(text) } else { protect(text) })
+                }
+            }
+            continue
+        }
+        if (t.startsWith("if ") or t.startsWith("for ") or t.startsWith("while ")) and t.endsWith(" {") and braces(t) == 1 {
+            flush()
+            tag(t.__slice(0, t.byteCount - 2))
+            depth += 1
+            continue
+        }
+        if depth > 0 and t == "}" {
+            flush()
+            depth -= 1
+            tag("end")
+            continue
+        }
+        if depth > 0 and t.startsWith("} else") and t.endsWith(" {") and braces(t) == 0 {
+            flush()
+            depth -= 1
+            tag(t.__slice(2, t.byteCount - 2))
+            depth += 1
+            continue
+        }
+        // Code: a block is kept whole, up to its closing brace.
+        buf.add(unindent(l))
+        var open = braces(t)
+        while open > 0 and i < lines.count {
+            buf.add(unindent(lines[i]))
+            open += braces(lines[i])
+            i += 1
+        }
+    }
+    flush()
+    return out.build()
+}
+
+// `{{ value }}` for the expression `e`, without the `page.escape` and
+// string interpolation the escaping makes needless.
+fun valueTag(e: String): String {
+    var x = e.trim()
+    if x.startsWith("page.escape(") and closes(x, 11) == x.byteCount - 1 {
+        x = x.__slice(12, x.byteCount - 1).trim()
+    }
+    let parts = literalParts(x)
+    if parts != null and parts.count == 1 and parts[0].0 {
+        x = parts[0].1
+    }
+    if x.contains("}}") {
+        return "{% page.writeEscaped($x) %}"
+    }
+    return "{{ $x }}"
+}
+
+// HTML text with every `{` that would open a tag written as a value.
+fun protect(text: String): String {
+    let b = text.bytes()
+    let sb = StringBuilder()
+    var run = 0
+    for k in 0..<b.count {
+        if b[k] == 123 and (k + 1 == b.count or b[k + 1] == 123 or b[k + 1] == 37 or b[k + 1] == 35) {
+            sb.append(text.__slice(run, k))
+            sb.append("{{ \"{\" }}")
+            run = k + 1
+        }
+    }
+    sb.append(text.__slice(run, b.count))
+    return sb.build()
+}
+
+// The index of the parenthesis closing the one at `at` in `s`, outside
+// string literals; -1 when there is none.
+fun closes(s: String, at: Int): Int {
+    let b = s.bytes()
+    var d = 0
+    var k = at
+    var inStr = false
+    while k < b.count {
+        let c = b[k]
+        if inStr {
+            if c == 92 {
+                k += 1
+            } else if c == 34 {
+                inStr = false
+            }
+        } else if c == 34 {
+            inStr = true
+        } else if c == 40 {
+            d += 1
+        } else if c == 41 {
+            d -= 1
+            if d == 0 {
+                return k
+            }
+        }
+        k += 1
+    }
+    return -1
+}
+
+// How many more `{` than `}` the line has, outside string literals and
+// comments.
+fun braces(line: String): Int {
+    let b = line.bytes()
+    var n = 0
+    var k = 0
+    var inStr = false
+    while k < b.count {
+        let c = b[k]
+        if inStr {
+            if c == 92 {
+                k += 1
+            } else if c == 34 {
+                inStr = false
+            }
+        } else if c == 34 {
+            inStr = true
+        } else if c == 47 and k + 1 < b.count and b[k + 1] == 47 {
+            return n
+        } else if c == 123 {
+            n += 1
+        } else if c == 125 {
+            n -= 1
+        }
+        k += 1
+    }
+    return n
+}
+
+// A string literal `"..."`, whole, as its pieces: text (false) and the
+// expressions it interpolates (true). Null when `s` is not one literal.
+fun literalParts(s: String): List<(Bool, String)>? {
+    let b = s.bytes()
+    let n = b.count
+    if n < 2 or b[0] != 34 {
+        return null
+    }
+    var parts: List<(Bool, String)> = []
+    let text = StringBuilder()
+    var run = 1
+    var k = 1
+    fun keep(to: Int) {
+        text.append(s.__slice(run, to))
+    }
+    fun cut() {
+        let t = text.build()
+        if t != "" {
+            parts.add((false, t))
+        }
+        text.clear()
+    }
+    while k < n {
+        let c = b[k]
+        if c == 34 {
+            if k != n - 1 {
+                return null
+            }
+            keep(k)
+            cut()
+            return parts
+        }
+        if c == 92 {
+            keep(k)
+            if k + 1 >= n {
+                return null
+            }
+            let e = b[k + 1]
+            match e {
+                110 -> text.append("\n")
+                116 -> text.append("\t")
+                114 -> text.append("\r")
+                92  -> text.append("\\")
+                34  -> text.append("\"")
+                36  -> text.append("\$")
+                else -> return null
+            }
+            k += 2
+            run = k
+            continue
+        }
+        if c == 36 and k + 1 < n and b[k + 1] == 123 {
+            keep(k)
+            cut()
+            // The expression runs to the brace that closes this one.
+            var d = 0
+            var j = k + 1
+            var inStr = false
+            while j < n {
+                let x = b[j]
+                if inStr {
+                    if x == 92 {
+                        j += 1
+                    } else if x == 34 {
+                        inStr = false
+                    }
+                } else if x == 34 {
+                    inStr = true
+                } else if x == 123 {
+                    d += 1
+                } else if x == 125 {
+                    d -= 1
+                    if d == 0 {
+                        break
+                    }
+                }
+                j += 1
+            }
+            if j >= n {
+                return null
+            }
+            parts.add((true, s.__slice(k + 2, j).trim()))
+            k = j + 1
+            run = k
+            continue
+        }
+        if c == 36 and k + 1 < n and (b[k + 1] == 95 or (b[k + 1] >= 65 and b[k + 1] <= 90) or (b[k + 1] >= 97 and b[k + 1] <= 122)) {
+            keep(k)
+            cut()
+            var j = k + 1
+            while j < n and (b[j] == 95 or (b[j] >= 48 and b[j] <= 57) or (b[j] >= 65 and b[j] <= 90) or (b[j] >= 97 and b[j] <= 122)) {
+                j += 1
+            }
+            parts.add((true, s.__slice(k + 1, j)))
+            k = j
+            run = k
+            continue
+        }
+        k += 1
+    }
+    return null
+}

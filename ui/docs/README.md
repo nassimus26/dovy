@@ -2,7 +2,7 @@
 
 The documentation of Dovy-UI, the user-interface toolkit of the Dovy ecosystem, step 5.5 of the [roadmap](../../spec/roadmap.md). The same pages are on the website at [dovy.cc/dovy-ui](https://dovy.cc/dovy-ui/index.html).
 
-Dovy-UI is specified and being built: its core runs headless today, with components, state, layout, focus, finding and acting on any element, and component tests ([Status](status.md)). These pages describe the toolkit as it is designed, from [chapter 30 of the specification](../../spec/30-user-interfaces.md), and each says how much of it is built. It is built in two stages: the desktop and the web first, then iOS and Android.
+Dovy-UI is specified and being built: its core has components, state, layout, focus, finding and acting on any element, component tests with golden images, text from real fonts, full text editing and the standard components (buttons, fields, selects, menus, tooltips, toasts, cards, icons, tables), and a Linux window shows it ([Status](status.md)). The [Tasks example](../examples/tasks/README.md) puts them together in a small application. These pages describe the toolkit as it is designed, from [chapter 30 of the specification](../../spec/30-user-interfaces.md), and each says how much of it is built. It is built in two stages: the desktop and the web first, then iOS and Android.
 
 | Part | Covers | Status |
 |---|---|---|
@@ -19,6 +19,7 @@ Dovy-UI is specified and being built: its core runs headless today, with compone
 | [Testing and tools](testing-and-tools.md) | Component tests, application tests that use the real application like a person, golden images, live reload, previews, the inspector | Written (planned feature) |
 | [API reference](api-reference.md) | The `ui` package as specified | Written (planned feature) |
 | [Status](status.md) | What it needs and the order of work | Written |
+| [Tasks example](../examples/tasks/README.md) | A task tracker: table, form, select, menu, tooltips, toasts | Runs on Linux |
 
 ## Licence
 

@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# ONNX Runtime through its C API, and Dovy's `ml` layers written as ONNX
+# models (roadmap 5.4, the data science libraries): a model runs in a Dovy
+# binary with no Python.
+[package]
+name = "onnxruntime"
+version = "0.1.0"
+description = "ONNX Runtime sessions for any model, with Dovy tensors in and out"
+keywords = ["ml", "onnx", "inference"]
+license = "MIT OR Apache-2.0"
+
+[c-dependencies]
+onnxruntime = { system = "onnxruntime", install = { brew = "onnxruntime", apt = "libonnxruntime-dev", dnf = "onnxruntime-devel" } }

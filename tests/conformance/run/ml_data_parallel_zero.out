@@ -1,0 +1,17 @@
+same losses at every stage: true
+learns: true
+pieces at stages 1, 2, 3: 4, 4, 4
+elements of parameters and buffers: 243
+stage 0, elements each node keeps: [1037, 1037, 1037, 1036]
+stage 1, elements each node keeps: [917, 932, 932, 916]
+stage 2, elements each node keeps: [613, 628, 628, 613]
+stage 3, elements each node keeps: [370, 385, 385, 370]
+same parameters and buffers, to the bit: true
+same optimizer state: true
+losing nodes, same losses: true
+steps taken again: [0, 1, 0, 0, 0, 0]
+workers by step: [4, 3, 3, 2, 4, 4]
+same parameters after losing nodes: true
+resumed at stage 2, same steps: true, true
+steps: 14
+pieces after release: 0

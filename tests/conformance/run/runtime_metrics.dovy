@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `metrics.runtime()` and `Server(metrics = true)` (24.8, 20.10): the
+// runtime's counters under Prometheus' names, beside the program's own.
+
+import metrics
+import http.{Server, Router, Client, Response, HttpError}
+
+// The whole part of the sample of `name` (with its labels) in `text`, or
+// -1.
+fun sample(text: String, name: String): Int {
+    for line in text.split("\n") {
+        if line.startsWith("$name ") {
+            return line.drop(name.charCount() + 1).split(".")[0].toInt() ?? -1
+        }
+    }
+    return -1
+}
+
+class Box(pub n: Int)
+
+fun has(text: String, line: String): Bool = text.split("\n").contains(line)
+
+fun main(): Result<Unit, HttpError> {
+    metrics.counter("orders_total", "Orders taken.").add(3)
+    let before = metrics.render()
+    print("without the runtime: ${not before.contains("dovy_")}")
+
+    metrics.runtime()
+    metrics.runtime()
+    var boxes: List<Box> = []
+    for i in 0..<200 {
+        boxes.add(Box(i))
+    }
+    let text = metrics.render()
+    print("own metrics first: ${text.startsWith("# HELP orders_total Orders taken.\n# TYPE orders_total counter\norders_total 3\n")}")
+    print(has(text, "# TYPE process_cpu_seconds_total counter"))
+    print(has(text, "# TYPE process_resident_memory_bytes gauge"))
+    print(has(text, "# TYPE process_start_time_seconds gauge"))
+    print(has(text, "# TYPE dovy_memory_allocated_blocks_total counter"))
+    print("allocated: ${sample(text, "dovy_memory_allocated_blocks_total") >= 200}")
+    print("live: ${sample(text, "dovy_memory_live_blocks") >= 200}")
+    print("cpu: ${sample(text, "process_cpu_seconds_total") >= 0}")
+    print("started: ${sample(text, "process_start_time_seconds") > 1700000000}")
+    print("carriers: ${sample(text, "dovy_scheduler_carriers") >= 1}")
+    print(has(text, "# TYPE dovy_scheduler_switches_total counter"))
+    print(has(text, "# TYPE dovy_cycle_collector_longest_pause_seconds gauge"))
+    print(has(text, "# TYPE dovy_lock_waits_total counter"))
+    print(has(text, "# TYPE dovy_io_read_bytes_total counter"))
+    print("build info: ${text.contains("dovy_build_info{version=\"")}")
+    print("one HELP per name: ${text.split("\n").filter { it.startsWith("# TYPE dovy_memory_class_allocated_blocks_total ") }.count == 1}")
+    print("the points: ${metrics.global().snapshot().count > 40}")
+    print("boxes: ${boxes.count}")
+
+    // A server with `metrics = true` serves the same at `/metrics`.
+    metrics.global().clear()
+    let router = Router().get("/hello") { _ -> Response.text("hello") }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 1, metrics = true).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 1) }
+    let client = Client()
+    let hello = client.get("http://127.0.0.1:$port/hello")?
+    print(hello.bodyText()?)
+    let scraped = client.get("http://127.0.0.1:$port/metrics")?
+    print("status: ${scraped.status}")
+    print("type: ${scraped.headers.get("Content-Type") ?? ""}")
+    let body = scraped.bodyText()?
+    print("served: ${has(body, "# TYPE process_cpu_seconds_total counter") and sample(body, "dovy_fibers{state=\"other\"}") >= 1}")
+    print("read and written: ${sample(body, "dovy_io_read_bytes_total") > 0 and sample(body, "dovy_io_written_bytes_total") > 0}")
+    client.close()
+    (await serving)?
+    return Ok(Unit)
+}

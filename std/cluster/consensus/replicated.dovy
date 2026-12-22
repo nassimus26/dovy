@@ -14,15 +14,40 @@
 // - `read { s -> ... }` runs on the agreed state: the leader answers
 //   under its lease or after a round a majority acknowledged, once it has
 //   applied everything committed before the read, and sends the state.
+// - `readLocal { s -> ... }` runs on this node's own replica without
+//   sending the state: the leader only names the index to wait for (a
+//   follower read, still linearizable), or with `maxStaleness` not even
+//   that while the replica heard from its leader that recently.
 // - The log is compacted every `compactEvery` commands by snapshotting
-//   the state, which a lagging replica then receives instead.
+//   the state, which a lagging replica then receives, in chunks.
+// - The replicas move with the members: a replica's node lost for
+//   `grace` is replaced by the next node the ranking gives, and a group
+//   declared on fewer nodes than `replicas` grows as nodes join. The
+//   leader records the new set in the log, the new node starts its replica
+//   and catches up, and the group changes its voters by joint consensus.
+//
+// `consensus.replicatedWith` adds the two other parts of 29.9:
+//
+// - Effects as data: the update returns the new state and the effects
+//   the command causes (`Step(state, effects)`). The leader carries them
+//   out after the command commits, each with its `EffectKey` (log index
+//   and place) as idempotency key, and records in the log how far it got;
+//   a new leader redoes the effects after that point, so an effect runs at
+//   least once and a receiver deduplicates by key.
+// - Versions of behaviour (`@Since`): each build states the behaviour it
+//   applies (`behaviour`) and the oldest it can still apply
+//   (`oldestBehaviour`). The group switches to a newer behaviour by an
+//   entry in the log once every replica runs a build that has it; the
+//   update is told, for each entry, the behaviour agreed at its index
+//   (`Applied.behaviour`), so entries before the switch keep the old
+//   behaviour on every build. A build whose oldest behaviour is newer than
+//   the group's refuses to apply rather than diverge: mixed builds are
+//   refused unless the new one keeps the old behaviour.
 //
 // Leases and locks (`lease`, `lock`, `leader`) are replicated states of
 // this kind; see lease.dovy.
 //
-// Not yet: moving the replicas when members come and go, effects as data
-// and `@Since` (29.9), the compiler's check that `update` is
-// deterministic.
+// Not yet: the compiler's check that `update` is deterministic.
 
 import cluster
 import cluster.{Cluster, Node, RemoteError, RemoteErrorKind}
@@ -34,9 +59,126 @@ internal const REPLY_NOT_LEADER = 1
 internal const REPLY_UNKNOWN = 2
 internal const REPLY_REFUSED = 3
 
-// The state on one replica: the last value applied and its index.
-internal shared class ReplicaCell<S>(var state: S) {
+// What the update is told about the entry it applies.
+pub value Applied(
+    // The entry's index in the group's log.
+    pub index: Int,
+    // The behaviour the group agreed on at that index: an update that
+    // changed how a command behaves keeps the old way below its version.
+    pub behaviour: Int,
+)
+
+// What one command does: the new state, and the effects to carry out
+// once it is committed.
+pub value Step<S, E>(pub state: S, pub effects: List<E> = [])
+
+// The idempotency key of an effect: the index of the command that caused
+// it and its place among that command's effects. A new leader may carry
+// out an effect again after a failover: receivers deduplicate by key.
+pub value EffectKey(pub index: Int, pub position: Int) {
+    pub get text: String = "$index.$position"
+}
+
+// How a replicated state is run.
+pub value ReplicatedOptions(
+    pub replicas: Int = 3,
+    pub config: RaftConfig = RaftConfig(),
+    // How long `apply` and `read` try before giving up.
+    pub limit: Duration = Duration(10000000000),
+    pub compactEvery: Int = 1000,
+    // How long a replica's node may be lost before another takes its place.
+    pub grace: Duration = Duration(10000000000),
+    // How often the replicas are checked against the members.
+    pub checkEvery: Duration = Duration(1000000000),
+    // The behaviour this build applies, and the oldest it still can.
+    pub behaviour: Int = 1,
+    pub oldestBehaviour: Int = 0,
+)
+
+// A control entry of the log, told apart from commands by its first bytes.
+internal const CONTROL_MAGIC = "\u{1}DVR!"
+
+internal enum Control {
+    // The replicas, by Raft id.
+    Members(ids: List<Int>, nodes: List<Node>)
+    // The leader carried out every effect of entries up to `index`.
+    EffectsDone(index: Int)
+    // From this entry on, the group applies behaviour `version`.
+    Behaviour(version: Int)
+}
+
+internal fun encodeControl(c: Control): Bytes {
+    let out = ByteBuffer()
+    out.addBytes(CONTROL_MAGIC.bytes())
+    out.addBytes(binary.encode(c))
+    return out.toBytes()
+}
+
+internal fun decodeControl(data: Bytes): Control? {
+    let magic = CONTROL_MAGIC.bytes()
+    if data.count <= magic.count or not data.startsWith(magic) {
+        return null
+    }
+    return binary.decode<Control>(data.slice(magic.count, data.count)).ok()
+}
+
+// A snapshot with more than the state: the replicas, the effects not yet
+// carried out and the behaviour agreed. A plain snapshot is the state
+// alone, as builds before these took it.
+internal const SNAPSHOT_MAGIC = "\u{1}DVS!"
+
+internal value Extra(state: Bytes, ids: List<Int>, nodes: List<Node>, effectsDone: Int, pending: Bytes, behaviour: Int)
+
+// The effects of the command at `index`, not carried out yet.
+internal value PendingEffects<E>(index: Int, effects: List<E>)
+
+// The replicas as this node knows them, by Raft id.
+internal shared class ReplicaBook(var ids: List<Int>, var nodes: List<Node>) {
+    internal fun set(i: List<Int>, n: List<Node>) {
+        ids = i
+        nodes = n
+    }
+
+    internal fun all(): List<Node> = nodes
+
+    internal fun idsNow(): List<Int> = ids
+
+    internal fun nodeOf(id: Int): Node? {
+        for i in 0..<ids.count {
+            if ids[i] == id {
+                return nodes[i]
+            }
+        }
+        return null
+    }
+
+    internal fun idOf(node: String): Int {
+        for i in 0..<ids.count {
+            if nodes[i].id == node {
+                return ids[i]
+            }
+        }
+        return 0
+    }
+
+    internal fun peers(): List<RaftPeer> {
+        var out = List<RaftPeer>()
+        for i in 0..<ids.count {
+            out.add(RaftPeer(ids[i], nodes[i]))
+        }
+        return out
+    }
+}
+
+// The state on one replica: the last value applied and its index, the
+// effects not carried out yet and the behaviour agreed.
+internal shared class ReplicaCell<S, E>(var state: S) {
     var applied = 0
+    var pending = List<PendingEffects<E>>()
+    var effectsDone = 0
+    var behaviour = 1
+    // Set when this build cannot apply the group's behaviour.
+    var broken = ""
 
     internal fun current(): S = state
 
@@ -47,9 +189,46 @@ internal shared class ReplicaCell<S>(var state: S) {
         applied = index
     }
 
+    internal fun addEffects(index: Int, effects: List<E>) {
+        if not effects.isEmpty and index > effectsDone {
+            pending.add(PendingEffects<E>(index, effects))
+        }
+    }
+
+    internal fun done(index: Int) {
+        if index > effectsDone {
+            effectsDone = index
+        }
+        pending = pending.filter { it.index > index }
+    }
+
+    internal fun pendingNow(): List<PendingEffects<E>> = pending
+
+    internal fun doneIndex(): Int = effectsDone
+
+    internal fun restore(s: S, index: Int, p: List<PendingEffects<E>>, d: Int, b: Int) {
+        state = s
+        applied = index
+        pending = p
+        effectsDone = d
+        behaviour = b
+    }
+
+    internal fun agreed(): Int = behaviour
+
+    internal fun setAgreed(v: Int) {
+        behaviour = v
+    }
+
+    internal fun fault(): String = broken
+
+    internal fun breakWith(why: String) {
+        broken = why
+    }
+
     @ParksLocked
     internal fun waitFor(index: Int) {
-        waitUntil { applied >= index }
+        waitUntil { applied >= index or broken != "" }
     }
 }
 
@@ -65,10 +244,38 @@ internal shared class LeaderHint() {
 }
 
 // What this node runs when it is one of the replicas.
-internal shared class LocalReplica<S>(internal service: RaftService, internal cell: ReplicaCell<S>, internal scope: TaskScope) {
+internal shared class LocalReplica<S, E>(internal service: RaftService, internal cell: ReplicaCell<S, E>, internal scope: TaskScope, internal mine: Int) {
     internal fun close() {
         service.close()
         scope.close()
+    }
+}
+
+internal shared class LocalSlot<S, E>() {
+    var local: LocalReplica<S, E>? = null
+
+    internal fun get(): LocalReplica<S, E>? = local
+
+    internal fun set(l: LocalReplica<S, E>?) {
+        local = l
+    }
+}
+
+// When each replica's node was first seen missing, by node id.
+internal shared class Missing() {
+    var since = Map<String, Int>()
+
+    internal fun note(id: String, now: Int): Int {
+        let at = since[id]
+        if at == null {
+            since[id] = now
+            return 0
+        }
+        return now - at
+    }
+
+    internal fun clear(id: String) {
+        _ = since.remove(id)
     }
 }
 
@@ -76,15 +283,22 @@ internal shared class LocalReplica<S>(internal service: RaftService, internal ce
 pub shared class Replicated<S, C>(
     pub on: Cluster,
     pub name: String,
-    // The replicas, in the order of their Raft ids (1, 2, ...).
-    pub replicas: List<Node>,
-    internal local: LocalReplica<S>?,
+    internal book: ReplicaBook,
     internal hint: LeaderHint,
     internal limit: Duration,
     // The encodings, made where the types are known.
     internal encodeCommand: shared (C) -> Bytes,
     internal decodeState: shared (Bytes) -> Result<S, String>,
+    // This node's replica, when it is one: a read of its state and its
+    // applied index, waiting for `index` first.
+    internal localRead: shared (Int, Duration?) -> Bytes?,
+    internal isLocal: shared () -> Bool,
+    internal stop: shared () -> Unit,
+    internal problemOf: shared () -> String,
 ) : Closeable {
+    // The replicas, in the order of their Raft ids.
+    pub get replicas: List<Node> = book.all()
+
     // Applies `command` on every replica, in the agreed order, and returns
     // once the leader has applied it. TimedOut means no answer came in
     // time: the command may still be applied.
@@ -97,6 +311,31 @@ pub shared class Replicated<S, C>(
     // before this call started.
     pub fun read<R>(body: (S) -> R): Result<R, RemoteError> {
         let bytes = ask("read", Bytes.empty())?
+        return decoded(bytes, body)
+    }
+
+    // Runs `body` on this node's replica, as linearizable as `read`
+    // without the state crossing the network: the leader names the index
+    // to wait for. With `maxStaleness`, the replica answers at once while
+    // it heard from its leader within that time and applied all it was
+    // told was committed. A node that is not a replica reads as `read`.
+    pub fun readLocal<R>(maxStaleness: Duration? = null, body: (S) -> R): Result<R, RemoteError> {
+        if not isLocal() {
+            return read(body)
+        }
+        if maxStaleness != null {
+            let fresh = localRead(-1, maxStaleness)
+            if fresh != null {
+                return decoded(fresh, body)
+            }
+        }
+        let at = ask("index", Bytes.empty())?
+        let index = if at.count == 8 { at.readI64(0) } else { 0 }
+        let bytes = localRead(index, null) ?? return read(body)
+        return decoded(bytes, body)
+    }
+
+    fun decoded<R>(bytes: Bytes, body: (S) -> R): Result<R, RemoteError> {
         return match decodeState(bytes) {
             Ok(s) -> Ok(body(s))
             Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, null, "$name: $e"))
@@ -106,20 +345,21 @@ pub shared class Replicated<S, C>(
     // The node that leads the replicas, as last heard; null when unknown.
     pub fun leader(): Node? {
         let id = hint.get()
-        if id > 0 and id <= replicas.count {
-            return replicas[id - 1]
-        }
-        return null
+        return if id > 0 { book.nodeOf(id) } else { null }
     }
 
     // Whether this node is one of the replicas.
-    pub get isReplica: Bool = local != null
+    pub get isReplica: Bool = isLocal()
+
+    // Why this node's replica stopped applying (a build that cannot apply
+    // the group's behaviour); null while it applies.
+    pub fun problem(): String? {
+        let p = problemOf()
+        return if p == "" { null } else { p }
+    }
 
     pub fun close() {
-        let l = local
-        if l != null {
-            l.close()
-        }
+        stop()
     }
 
     // Calls `what` on the leader, trying the replicas in turn until one
@@ -129,12 +369,16 @@ pub shared class Replicated<S, C>(
         var turn = 0
         var last = RemoteError(RemoteErrorKind.Unreachable, null, name)
         while __wallNanos() - started < limit.nanos {
+            let ids = book.idsNow()
+            if ids.isEmpty {
+                return Err(RemoteError(RemoteErrorKind.Unreachable, null, "$name: no replicas"))
+            }
             var id = hint.get()
-            if id == 0 {
-                id = turn % replicas.count + 1
+            if id == 0 or book.nodeOf(id) == null {
+                id = ids[turn % ids.count]
             }
             turn += 1
-            let target = replicas[id - 1]
+            let target = book.nodeOf(id) ?? continue
             match on.call(target, "replicated:$name:$what", payload, limit) {
                 Ok(reply) -> {
                     let code = if reply.count > 0 { Int(reply[0]) } else { REPLY_REFUSED }
@@ -180,23 +424,42 @@ pub fun replicated<S, C>(
     // How long `apply` and `read` try before giving up.
     limit: Duration = Duration(10000000000),
     compactEvery: Int = 1000,
+    // How long a replica's node may be lost before another takes its place.
+    grace: Duration = Duration(10000000000),
     update: shared (S, C) -> S,
 ): Result<Replicated<S, C>, RemoteError> {
+    let options = ReplicatedOptions(replicas, config, limit, compactEvery, grace)
+    let step: shared (S, C, Applied) -> Step<S, Int> = { s, c, a -> Step<S, Int>(update(s, c), []) }
+    let none: shared (Int, EffectKey) -> Unit = { e, k -> }
+    return replicatedWith<S, C, Int>(on, name, initial, options, step, none)
+}
+
+// Declares a replicated state whose update also gives effects, carried
+// out by the leader once committed, and is told the behaviour agreed for
+// each entry (see the top of this file).
+pub fun replicatedWith<S, C, E>(
+    on: Cluster,
+    name: String,
+    initial: S,
+    options: ReplicatedOptions,
+    update: shared (S, C, Applied) -> Step<S, E>,
+    effect: shared (E, EffectKey) -> Unit,
+): Result<Replicated<S, C>, RemoteError> {
     let chosen = rank(on.nodes(), name)
-    let count = if replicas < chosen.count { replicas } else { chosen.count }
+    let count = if options.replicas < chosen.count { options.replicas } else { chosen.count }
     if count == 0 {
         return Err(RemoteError(RemoteErrorKind.Unreachable, null, "$name: no members"))
     }
     let nodes = chosen.take(count)
-    var mine = 0
-    var peers = List<RaftPeer>()
+    var ids = List<Int>()
     for i in 0..<count {
-        peers.add(RaftPeer(i + 1, nodes[i]))
-        if nodes[i].id == on.node.id {
-            mine = i + 1
-        }
+        ids.add(i + 1)
     }
+    let book = ReplicaBook(ids, nodes)
     let hint = LeaderHint()
+    let slot = LocalSlot<S, E>()
+    let missing = Missing()
+    let oldest = if options.oldestBehaviour > 0 { options.oldestBehaviour } else { options.behaviour }
     let encodeCommand: shared (C) -> Bytes = { command -> binary.encode(command) }
     let decodeState: shared (Bytes) -> Result<S, String> = { bytes ->
         match binary.decode<S>(bytes) {
@@ -204,69 +467,359 @@ pub fun replicated<S, C>(
             Err(e) -> Err(e.reason)
         }
     }
-    if mine == 0 {
-        return Ok(Replicated<S, C>(on, name, nodes, null, hint, limit, encodeCommand, decodeState))
-    }
-    let feed = Channel<Committed>(capacity = 256)
-    let service = match RaftService.start(on, mine, peers, [1], feed, config.copy(seed = config.seed + mine), entry = "raft:$name") {
-        Ok(s) -> s
-        Err(e) -> return Err(RemoteError(RemoteErrorKind.Failed, on.node, "$name: ${e.message}"))
-    }
-    let cell = ReplicaCell<S>(initial)
-    let scope = TaskScope()
-    scope.spawn {
-        var since = 0
-        for c in feed {
-            if c.snapshot {
-                match binary.decode<S>(c.data) {
-                    Ok(s) -> cell.set(s, c.index)
-                    Err(_) -> fail("$name: a snapshot that does not decode")
+    // Starts this node's replica as Raft id `mine` of `peers`; `join` when
+    // the group runs already and this node was added to it.
+    let startLocal: shared (Int, List<RaftPeer>, Bool) -> Result<Unit, RemoteError> = { mine, peers, join ->
+        let feed = Channel<Committed>(capacity = 256)
+        let service = match RaftService.start(on, mine, peers, [1], feed, options.config.copy(seed = options.config.seed + mine), join = join, entry = "raft:$name") {
+            Ok(s) -> s
+            Err(e) -> return Err(RemoteError(RemoteErrorKind.Failed, on.node, "$name: ${e.message}"))
+        }
+        let cell = ReplicaCell<S, E>(initial)
+        cell.setAgreed(1)
+        let scope = TaskScope()
+        slot.set(LocalReplica<S, E>(service, cell, scope, mine))
+        scope.spawn {
+            var since = 0
+            for c in feed {
+                if c.snapshot {
+                    restoreSnapshot<S, E>(c, cell, book, service, name)
+                    continue
                 }
-                continue
-            }
-            if c.index <= cell.appliedIndex() {
-                continue
-            }
-            if c.data.count == 0 {
-                cell.set(cell.current(), c.index)
-                continue
-            }
-            let next = match binary.decode<C>(c.data) {
-                Ok(command) -> update(cell.current(), command)
-                Err(_) -> cell.current()
-            }
-            cell.set(next, c.index)
-            since += 1
-            if since >= compactEvery {
-                service.compact(1, c.index, binary.encode(next))
-                since = 0
+                if c.index <= cell.appliedIndex() {
+                    continue
+                }
+                if c.data.count == 0 {
+                    cell.set(cell.current(), c.index)
+                    continue
+                }
+                let control = decodeControl(c.data)
+                if control != null {
+                    match control {
+                        Control.Members(i, n) -> {
+                            book.set(i, n)
+                            service.setPeers(book.peers())
+                        }
+                        Control.EffectsDone(index) -> cell.done(index)
+                        Control.Behaviour(v) -> {
+                            if v > cell.agreed() {
+                                cell.setAgreed(v)
+                            }
+                        }
+                    }
+                    cell.set(cell.current(), c.index)
+                    continue
+                }
+                if cell.agreed() < oldest {
+                    // This build no longer has the group's behaviour: it
+                    // refuses to apply rather than reach another state.
+                    cell.breakWith("this build applies behaviour $oldest and later, and the group still applies ${cell.agreed()}: mixed builds are refused (@Since)")
+                    break
+                }
+                let next = match binary.decode<C>(c.data) {
+                    Ok(command) -> {
+                        let s = update(cell.current(), command, Applied(c.index, cell.agreed()))
+                        cell.addEffects(c.index, s.effects)
+                        s.state
+                    }
+                    Err(_) -> cell.current()
+                }
+                cell.set(next, c.index)
+                since += 1
+                if since >= options.compactEvery {
+                    service.compact(1, c.index, snapshotOf<S, E>(cell, book, nodes))
+                    since = 0
+                }
             }
         }
+        // The leader carries out the effects of committed commands, in
+        // order, and records how far it got.
+        scope.spawn {
+            while true {
+                sleep(Duration(20000000))
+                if service.leader(1) != mine or cell.fault() != "" {
+                    continue
+                }
+                var last = 0
+                for p in cell.pendingNow() {
+                    if p.index > cell.appliedIndex() {
+                        break
+                    }
+                    for (i, e) in p.effects.indexed() {
+                        effect(e, EffectKey(p.index, i))
+                    }
+                    last = p.index
+                }
+                if last > 0 {
+                    _ = service.propose(1, encodeControl(Control.EffectsDone(last)), limit = options.limit)
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+    let mineAtStart = book.idOf(on.node.id)
+    if mineAtStart > 0 {
+        startLocal(mineAtStart, book.peers(), false)?
     }
     on.handle("replicated:$name:apply") { r ->
+        let l = slot.get() ?? return Ok(notLeader(0))
+        if l.cell.fault() != "" {
+            return Ok(refused(l.cell.fault()))
+        }
         match binary.decode<C>(r.payload) {
             Ok(_) -> {}
             Err(e) -> return Ok(refused("a command this build cannot read: ${e.reason}"))
         }
-        let p = service.propose(1, r.payload, limit = limit)
+        // A leader whose build no longer applies the group's behaviour
+        // switches the group first, when every replica can; else refuses.
+        if l.cell.agreed() < oldest and l.service.leader(1) == l.mine {
+            _ = agreeBehaviour(on, name, l.service, l.cell, book, options)
+            if l.cell.agreed() < oldest {
+                return Ok(refused("this build applies behaviour $oldest and later; the group applies ${l.cell.agreed()} until every replica runs such a build (@Since)"))
+            }
+        }
+        let p = l.service.propose(1, r.payload, limit = options.limit)
         if p.unknown {
             return Ok(Bytes([u8(REPLY_UNKNOWN)]))
         }
         if p.error != null {
-            return Ok(notLeader(service.leader(1)))
+            return Ok(notLeader(l.service.leader(1)))
         }
-        cell.waitFor(p.index)
+        l.cell.waitFor(p.index)
         return Ok(Bytes([u8(REPLY_OK)]))
     }
     on.handle("replicated:$name:read") { r ->
-        let index = service.read(1) ?? return Ok(notLeader(service.leader(1)))
-        cell.waitFor(index)
+        let l = slot.get() ?? return Ok(notLeader(0))
+        let index = l.service.read(1) ?? return Ok(notLeader(l.service.leader(1)))
+        l.cell.waitFor(index)
+        if l.cell.fault() != "" {
+            return Ok(refused(l.cell.fault()))
+        }
         let out = ByteBuffer()
         out.add(u8(REPLY_OK))
-        out.addBytes(binary.encode(cell.current()))
+        out.addBytes(binary.encode(l.cell.current()))
         return Ok(out.toBytes())
     }
-    return Ok(Replicated<S, C>(on, name, nodes, LocalReplica<S>(service, cell, scope), hint, limit, encodeCommand, decodeState))
+    // A follower read: only the index to wait for.
+    on.handle("replicated:$name:index") { r ->
+        let l = slot.get() ?? return Ok(notLeader(0))
+        let index = l.service.read(1) ?? return Ok(notLeader(l.service.leader(1)))
+        let out = ByteBuffer()
+        out.add(u8(REPLY_OK))
+        out.addI64(index)
+        return Ok(out.toBytes())
+    }
+    // The replicas as this node knows them, and this build's behaviours.
+    on.handle("replicated:$name:members") { r ->
+        let out = ByteBuffer()
+        out.add(u8(REPLY_OK))
+        out.addBytes(binary.encode(MembersReply(book.idsNow(), book.all(), options.behaviour, oldest)))
+        return Ok(out.toBytes())
+    }
+    let localRead: shared (Int, Duration?) -> Bytes? = { index, stale ->
+        let l = slot.get()
+        if l == null {
+            null
+        } else if l.cell.fault() != "" {
+            null
+        } else if stale != null {
+            let st = l.service.status(1)
+            if st == null or st.leader == 0 or st.quiesced or st.heardTicks * 20000000 > stale.nanos or l.cell.appliedIndex() < st.commit {
+                null
+            } else {
+                binary.encode(l.cell.current())
+            }
+        } else {
+            l.cell.waitFor(index)
+            if l.cell.fault() != "" { null } else { binary.encode(l.cell.current()) }
+        }
+    }
+    let watch = TaskScope()
+    let isLocal: shared () -> Bool = { slot.get() != null }
+    let problemOf: shared () -> String = {
+        let l = slot.get()
+        if l == null { "" } else { l.cell.fault() }
+    }
+    let stop: shared () -> Unit = {
+        watch.close()
+        let l = slot.get()
+        if l != null {
+            l.close()
+        }
+    }
+    // Keeps the replicas in step with the members (see the top).
+    watch.spawn {
+        var checks = 0
+        while not on.isClosed {
+            sleep(options.checkEvery)
+            let l = slot.get()
+            if l == null {
+                // Not a replica: learn the set, and start when added.
+                learnMembers(on, name, book)
+                let mine = book.idOf(on.node.id)
+                if mine > 0 {
+                    _ = startLocal(mine, book.peers(), true)
+                }
+                continue
+            }
+            if book.idOf(on.node.id) == 0 {
+                // Removed from the group (its node was thought lost).
+                l.close()
+                slot.set(null)
+                continue
+            }
+            if l.service.leader(1) != l.mine {
+                // A replica the others took out while its node was away
+                // learns it from them, and stops.
+                checks += 1
+                if checks % 10 == 0 {
+                    learnMembers(on, name, book)
+                }
+                continue
+            }
+            moveReplicas(on, name, l.service, book, missing, options, rank(on.nodes(), name))
+            _ = agreeBehaviour(on, name, l.service, l.cell, book, options)
+        }
+    }
+    return Ok(Replicated<S, C>(on, name, book, hint, options.limit, encodeCommand, decodeState, localRead, isLocal, stop, problemOf))
+}
+
+internal value MembersReply(ids: List<Int>, nodes: List<Node>, behaviour: Int, oldest: Int)
+
+internal fun askMembers(on: Cluster, name: String, node: Node): MembersReply? {
+    let reply = on.call(node, "replicated:$name:members", Bytes.empty(), Duration(2000000000)).ok() ?? return null
+    if reply.count < 1 or Int(reply[0]) != REPLY_OK {
+        return null
+    }
+    return binary.decode<MembersReply>(reply.slice(1, reply.count)).ok()
+}
+
+// Asks the replicas this node knows of for the current set.
+internal fun learnMembers(on: Cluster, name: String, book: ReplicaBook) {
+    for n in book.all() {
+        if n.id == on.node.id {
+            continue
+        }
+        let m = askMembers(on, name, n) ?? continue
+        if not m.ids.isEmpty {
+            book.set(m.ids, m.nodes)
+        }
+        return
+    }
+}
+
+// On the leader: a replica whose node was lost for `grace` is replaced by
+// the next node of the ranking, and a group short of replicas takes the
+// next live node. The set goes in the log first, so the new node learns
+// it and starts its replica, then the voters change by joint consensus.
+internal fun moveReplicas(on: Cluster, name: String, service: RaftService, book: ReplicaBook, missing: Missing, options: ReplicatedOptions, ranked: List<Node>) {
+    let live = on.nodes().map { it.id }
+    let now = __monotonicNanos()
+    var ids = book.idsNow()
+    var nodes = book.all()
+    var lost = -1
+    for i in 0..<nodes.count {
+        if nodes[i].id == on.node.id {
+            continue
+        }
+        if live.contains(nodes[i].id) {
+            missing.clear(nodes[i].id)
+            continue
+        }
+        if missing.note(nodes[i].id, now) >= options.grace.nanos {
+            lost = i
+            break
+        }
+    }
+    let short = nodes.count < options.replicas
+    if lost < 0 and not short {
+        return
+    }
+    let spare = ranked.find { n -> not nodes.any({ it.id == n.id }) } ?? return
+    var top = 0
+    for id in ids {
+        if id > top {
+            top = id
+        }
+    }
+    var newIds = List<Int>()
+    var newNodes = List<Node>()
+    for i in 0..<ids.count {
+        if i != lost {
+            newIds.add(ids[i])
+            newNodes.add(nodes[i])
+        }
+    }
+    newIds.add(top + 1)
+    newNodes.add(spare)
+    let p = service.propose(1, encodeControl(Control.Members(newIds, newNodes)), limit = options.limit)
+    if p.error != null or p.unknown {
+        return
+    }
+    // Give the new node a moment to learn the set and start its replica;
+    // the change waits for it to catch up as a member of the new config.
+    let changed = service.changeMembers(1, newIds)
+    if changed.error == null and lost >= 0 {
+        missing.clear(nodes[lost].id)
+    }
+}
+
+// On the leader: once every replica runs a build that applies a newer
+// behaviour, switch the group to the newest they all have.
+// The index of the switch once applied here, 0 when there was none.
+internal fun agreeBehaviour<S, E>(on: Cluster, name: String, service: RaftService, cell: ReplicaCell<S, E>, book: ReplicaBook, options: ReplicatedOptions): Int {
+    var lowest = options.behaviour
+    for n in book.all() {
+        if n.id == on.node.id {
+            continue
+        }
+        let m = askMembers(on, name, n) ?? return 0
+        if m.behaviour < lowest {
+            lowest = m.behaviour
+        }
+    }
+    if lowest <= cell.agreed() {
+        return 0
+    }
+    let p = service.propose(1, encodeControl(Control.Behaviour(lowest)), limit = options.limit)
+    if p.error != null or p.unknown {
+        return 0
+    }
+    cell.waitFor(p.index)
+    return p.index
+}
+
+// The snapshot of a replica: the state alone while there is nothing
+// else, so builds before effects and moving replicas read it too.
+internal fun snapshotOf<S, E>(cell: ReplicaCell<S, E>, book: ReplicaBook, first: List<Node>): Bytes {
+    let state = binary.encode(cell.current())
+    let firstIds = (1..first.count).toList()
+    let plain = cell.pendingNow().isEmpty and cell.agreed() == 1 and cell.doneIndex() == 0 and book.idsNow() == firstIds and book.all().map({ it.id }) == first.map({ it.id })
+    if plain {
+        return state
+    }
+    let out = ByteBuffer()
+    out.addBytes(SNAPSHOT_MAGIC.bytes())
+    out.addBytes(binary.encode(Extra(state, book.idsNow(), book.all(), cell.doneIndex(), binary.encode(cell.pendingNow()), cell.agreed())))
+    return out.toBytes()
+}
+
+internal fun restoreSnapshot<S, E>(c: Committed, cell: ReplicaCell<S, E>, book: ReplicaBook, service: RaftService, name: String) {
+    let magic = SNAPSHOT_MAGIC.bytes()
+    if c.data.count > magic.count and c.data.startsWith(magic) {
+        let x = binary.decode<Extra>(c.data.slice(magic.count, c.data.count)).ok() ?? fail("$name: a snapshot that does not decode")
+        let s = binary.decode<S>(x.state).ok() ?? fail("$name: a snapshot that does not decode")
+        let none: List<PendingEffects<E>> = []
+        let pending = binary.decode<List<PendingEffects<E>>>(x.pending).ok() ?? none
+        cell.restore(s, c.index, pending, x.effectsDone, x.behaviour)
+        book.set(x.ids, x.nodes)
+        service.setPeers(book.peers())
+        return
+    }
+    match binary.decode<S>(c.data) {
+        Ok(s) -> cell.set(s, c.index)
+        Err(_) -> fail("$name: a snapshot that does not decode")
+    }
 }
 
 internal fun notLeader(leader: Int): Bytes {

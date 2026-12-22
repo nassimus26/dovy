@@ -26,7 +26,7 @@ internal fun soon(ready: () -> Bool, tries: Int = 400): Bool {
 
 internal value Ring(nodes: List<Cluster>, servers: List<CacheServer>)
 
-internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s, logs: String? = null, snapshotEvery: Int = 100000) : Ring {
+internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s, logs: String? = null, snapshotEvery: Int = 100000, fsync: String = "always", sentinel: String? = null) : Ring {
     let first = cluster.join(ClusterConfig(name = "$name-1", labels = cacheLabels(1))).ok() ?? fail("node 1")
     let seed = "127.0.0.1:${first.node.port}"
     var nodes = [first]
@@ -41,7 +41,7 @@ internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Du
     }
     var servers = List<CacheServer>()
     for i in 0..<count {
-        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, logs = if logs != null { "$logs/node-${i + 1}" } else { null }, lostAfter = lostAfter, snapshotEvery = snapshotEvery), RaftConfig(seed = i + 1)) {
+        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, logs = if logs != null { "$logs/node-${i + 1}" } else { null }, lostAfter = lostAfter, snapshotEvery = snapshotEvery, fsync = fsync, sentinelMaster = sentinel), RaftConfig(seed = i + 1)) {
             Ok(s) -> s
             Err(e) -> fail(e.detail)
         }
@@ -339,8 +339,9 @@ test "a cluster restarted from its Raft logs keeps its keys" {
     assert soon({ settledEverywhere(r0) and l1.slots.groupOf(hot) == to })
     assert c.call(["RPUSH", "{q}list", "c"]) == "(integer) 3"
     closeRing(r)
-    // Every node stops; the cluster starts again from the logs alone.
-    let r2 = ring("cache-restart-again", logs = dir)
+    // Every node stops; the cluster starts again from the logs alone (now
+    // synced once a second: a stop syncs what is left).
+    let r2 = ring("cache-restart-again", logs = dir, fsync = "everysec")
     let c2 = Follower(r2)
     for i in 0..<50 {
         assert c2.call(["GET", "key$i"]) == "\"v$i\""
@@ -443,6 +444,124 @@ test "after READONLY a replica answers reads of its slots, and sends writes to t
     closeRing(r)
 }
 
+// A replica-only node joining the running ring `r`.
+internal fun growReader(r: Ring, name: String) : Ring {
+    let i = r.nodes.count
+    let seed = "127.0.0.1:${r.nodes[0].node.port}"
+    let on = cluster.join(ClusterConfig(name = "$name-${i + 1}", seeds = [seed], labels = cacheLabels(i + 1, true))).ok() ?? fail("node ${i + 1}")
+    var nodes = r.nodes
+    nodes.add(on)
+    let all = nodes
+    assert soon({ all.all({ it.nodes().count == i + 1 }) })
+    var peers = List<RaftPeer>()
+    for k in 0..i {
+        peers.add(RaftPeer(k + 1, nodes[k].node, isReaderNode(nodes[k].node)))
+    }
+    let s = match CacheServer.startCluster(on, i + 1, peers, CacheOptions(port = 0, replicaOnly = true), RaftConfig(seed = i + 1)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    var servers = r.servers
+    servers.add(s)
+    return Ring(nodes, servers)
+}
+
+test "replica-only nodes each read one group, answer reads after READONLY, and are listed as its replicas" {
+    var r = ring("cache-readers", lostAfter = 2s)
+    let f0 = Follower(r)
+    for i in 0..<60 {
+        assert f0.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    for _ in 0..<3 {
+        r = growReader(r, "cache-readers")
+    }
+    let l1 = r.servers[0].link ?? fail("link")
+    // Each of the three groups is read by one of nodes 4, 5 and 6.
+    assert soon({ l1.slots.groups().all({ l1.slots.readersOf(it).count == 1 }) }, tries = 1600)
+    var readBy: Set<Int> = Set()
+    for g in l1.slots.groups() {
+        for n in l1.slots.readersOf(g) {
+            readBy.add(n)
+        }
+        // Readers never vote or lead.
+        assert not l1.slots.replicasOf(g).contains(l1.slots.readersOf(g)[0])
+    }
+    assert readBy.count == 3
+    let ss = r.servers
+    for k in 3..<6 {
+        let l = ss[k].link ?? fail("link")
+        assert soon({ l.slots.ready() and l.slots.isReader(l.id) })
+    }
+    // A replica-only node answers reads of its group after READONLY, and
+    // sends the rest to the leaders.
+    let reader = Client(TcpStream.connect("127.0.0.1", r.servers[3].port).ok() ?? fail("connect"))
+    let l4 = r.servers[3].link ?? fail("link")
+    var mine = ""
+    var other = ""
+    for i in 0..<60 {
+        let g = l4.slots.groupOf(keySlot("key$i".bytes()))
+        if l4.slots.readersOf(g).contains(4) {
+            mine = "key$i"
+        } else {
+            other = "key$i"
+        }
+    }
+    assert mine != "" and other != ""
+    assert reader.call(["GET", mine]).startsWith("(error) MOVED")
+    assert reader.call(["SET", mine, "x"]).startsWith("(error) MOVED")
+    assert reader.call(["READONLY"]) == "OK"
+    assert soon({ reader.call(["GET", mine]) == "\"v${mine.drop(3)}\"" })
+    assert reader.call(["GET", other]).startsWith("(error) MOVED")
+    assert reader.call(["SET", mine, "x"]).startsWith("(error) MOVED")
+    // New writes reach it.
+    assert f0.call(["SET", mine, "again"]) == "OK"
+    assert soon({ reader.call(["GET", mine]) == "\"again\"" })
+    // CLUSTER SLOTS lists each range's leader and its reader, as a Redis
+    // primary and its replica; CLUSTER NODES calls the reader a replica.
+    let slotsReply = reader.call(["CLUSTER", "SLOTS"])
+    for k in 3..<6 {
+        assert slotsReply.contains("\"${r.servers[k].port}\"") or slotsReply.contains("${r.servers[k].port}")
+    }
+    assert reader.call(["CLUSTER", "NODES"]).contains("myself,slave ")
+    // A reader lost for good reads nothing any more.
+    stopNode(r, 5)
+    assert soon({ not l1.slots.isReader(6) }, tries = 1600)
+    assert soon({ not (l1.service.status(100)?.membership?.learners ?? []).contains(6) and not (l1.service.status(101)?.membership?.learners ?? []).contains(6) and not (l1.service.status(102)?.membership?.learners ?? []).contains(6) }, tries = 1600)
+    closeRing(Ring(r.nodes.filter { it !== r.nodes[5] }, r.servers.filter { it !== r.servers[5] }))
+}
+
+test "with a Sentinel name, the cluster is one primary and its replicas, found and failed over through SENTINEL" {
+    let r = ring("cache-sentinel", sentinel = "orders")
+    let l1 = r.servers[0].link ?? fail("link")
+    assert l1.slots.groups().count == 1
+    let g = l1.slots.groups()[0]
+    let ask = Client(TcpStream.connect("127.0.0.1", r.servers[0].port).ok() ?? fail("connect"))
+    assert ask.call(["SENTINEL", "GET-MASTER-ADDR-BY-NAME", "nope"]).contains("nil")
+    let leader = l1.leaderOf(g)
+    let port = r.servers[leader - 1].port
+    assert ask.call(["SENTINEL", "GET-MASTER-ADDR-BY-NAME", "orders"]).contains("\"$port\"")
+    assert ask.call(["SENTINEL", "REPLICAS", "orders"]).contains("slave")
+    assert ask.call(["SENTINEL", "CKQUORUM", "orders"]).startsWith("OK 3 usable")
+    // On the primary, keys of several slots go together, as on one server.
+    let primary = Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect"))
+    assert primary.call(["MSET", "a", "1", "b", "2", "c", "3"]) == "OK"
+    assert primary.call(["MGET", "a", "b", "c"]).contains("\"3\"")
+    assert primary.call(["ROLE"]).contains("master")
+    // A node that joins adds no group: the slots stay together.
+    let r4 = grow(r, "cache-sentinel", 3)
+    assert soon({ (r4.servers[3].link?.slots?.ready() ?? false) })
+    sleep(1500ms)
+    assert l1.slots.groups().count == 1
+    // A manual failover moves the primary, and subscribers hear of it.
+    let other = (leader % 3) + 1
+    let watcher = Client(TcpStream.connect("127.0.0.1", r.servers[other - 1].port).ok() ?? fail("connect"))
+    assert watcher.call(["SUBSCRIBE", "+switch-master"]).contains("subscribe")
+    assert ask.call(["SENTINEL", "FAILOVER", "orders"]) == "OK"
+    assert soon({ l1.leaderOf(g) != 0 and l1.leaderOf(g) != leader })
+    assert showReply(watcher.next()).contains("orders 127.0.0.1 $port")
+    closeRing(r4)
+}
+
 internal fun removeTree(path: String) {
     for name in fs.list(path).ok() ?? [] {
         let p = "$path/$name"
@@ -511,10 +630,113 @@ test "@Cached keeps its results in the cluster, shared by every process that use
     assert slowSquare(12) == 144
     assert computed.count() == 4
     assert other.connections() <= 3
-    cache.dropStore("ring")
+    // Invalidating moves the function to a new generation in the cluster:
+    // every process stops reading the old result, which expires.
+    cache.invalidate(slowSquare)
     assert slowSquare(12) == 144
     assert computed.count() == 5
+    assert slowSquare(12) == 144
+    assert computed.count() == 5
+    assert rate("EUR", "USD").ok() == 1.25
+    assert computed.count() == 5
+    assert soon({ d.call(["DBSIZE"]) == "(integer) 4" })
+    cache.dropStore("ring")
+    assert slowSquare(12) == 144
+    assert computed.count() == 6
     disconnect(other)
     _ = c
     closeRing(r)
+}
+
+test "PUBLISH reaches every node's subscribers; shard channels and SETSLOT follow the slot" {
+    let r = ring("cache-pubsub")
+    // A subscriber on each node hears a message published on any node, in
+    // the order it was published; the count is this node's receivers.
+    var subs: List<Client> = []
+    for s in r.servers {
+        let sub = Client(TcpStream.connect("127.0.0.1", s.port).ok() ?? fail("connect"))
+        assert sub.call(["SUBSCRIBE", "news"]).contains("news")
+        subs.add(sub)
+    }
+    let p = Client(TcpStream.connect("127.0.0.1", r.servers[1].port).ok() ?? fail("connect"))
+    assert p.call(["PUBLISH", "news", "one"]) == "(integer) 1"
+    assert p.call(["PUBLISH", "news", "two"]) == "(integer) 1"
+    for sub in subs {
+        assert showReply(sub.next()).contains("one")
+        assert showReply(sub.next()).contains("two")
+    }
+    // Inside MULTI, a PUBLISH answers in its place and goes out after.
+    assert p.call(["MULTI"]) == "OK"
+    assert p.call(["PUBLISH", "news", "three"]) == "QUEUED"
+    assert p.call(["EXEC"]).contains("(integer) 1")
+    for sub in subs {
+        assert showReply(sub.next()).contains("three")
+    }
+
+    // A shard channel belongs to its slot's leader: elsewhere MOVED.
+    let slot = keySlot("orders".bytes())
+    let link = r.servers[0].link ?? fail("no link")
+    let owner = link.leaderOf(link.slots.groupOf(slot))
+    let ownerAt = owner - 1
+    let other = (ownerAt + 1) % 3
+    let away = Client(TcpStream.connect("127.0.0.1", r.servers[other].port).ok() ?? fail("connect"))
+    assert away.call(["SSUBSCRIBE", "orders"]).startsWith("(error) MOVED $slot ")
+    assert away.call(["SPUBLISH", "orders", "x"]).startsWith("(error) MOVED $slot ")
+    assert away.call(["SSUBSCRIBE", "orders", "users"]).startsWith("(error) CROSSSLOT")
+    let ssub = Client(TcpStream.connect("127.0.0.1", r.servers[ownerAt].port).ok() ?? fail("connect"))
+    assert ssub.call(["SSUBSCRIBE", "orders"]).contains("orders")
+    let sp = Client(TcpStream.connect("127.0.0.1", r.servers[ownerAt].port).ok() ?? fail("connect"))
+    assert sp.call(["SPUBLISH", "orders", "first"]) == "(integer) 1"
+    assert showReply(ssub.next()).contains("first")
+
+    // CLUSTER SETSLOT, as redis-cli --cluster drives a reshard: the slot
+    // moves to a group the named node leads, with its keys, and the call
+    // returns once clients are sent there.
+    let f = Follower(r)
+    assert f.call(["SET", "{orders}:n", "7"]) == "OK"
+    let target = nodeName(other + 1)
+    let src = Client(TcpStream.connect("127.0.0.1", r.servers[ownerAt].port).ok() ?? fail("connect"))
+    let dst = Client(TcpStream.connect("127.0.0.1", r.servers[other].port).ok() ?? fail("connect"))
+    assert dst.call(["CLUSTER", "SETSLOT", "$slot", "IMPORTING", target]) == "OK"
+    assert src.call(["CLUSTER", "SETSLOT", "$slot", "MIGRATING", target]) == "OK"
+    assert dst.call(["CLUSTER", "SETSLOT", "$slot", "NODE", target]) == "OK"
+    assert src.call(["CLUSTER", "SETSLOT", "$slot", "NODE", target]) == "OK"
+    assert src.call(["GET", "{orders}:n"]).startsWith("(error) MOVED $slot ")
+    assert dst.call(["GET", "{orders}:n"]) == "\"7\""
+    assert src.call(["CLUSTER", "SETSLOT", "$slot", "NODE", "0000000000000000000000000000000000000009"]).contains("don't know about node")
+    assert src.call(["CLUSTER", "SETSLOT", "99999", "STABLE"]).contains("out of range")
+    closeRing(r)
+}
+
+test "a node that stops hands its groups to the others first; its figures are served for Prometheus" {
+    let r = ring("cache-handoff")
+    let c = Follower(r)
+    for i in 0..<20 {
+        assert c.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    let text = prometheusText(r.servers[0])
+    assert text.contains("dovy_cache_up 1\n")
+    assert text.contains("dovy_cache_cluster_state 1\n")
+    assert text.contains("dovy_cache_cluster_nodes 3\n")
+    assert text.contains("# TYPE dovy_cache_cluster_group_leader gauge")
+    assert text.contains("dovy_cache_cluster_group_keys{group=\"")
+    let l = r.servers[0].link ?? fail("link")
+    assert soon({ l.slots.groups().any({ l.leaderOf(it) == 1 }) })
+    assert l.handOff(10s) == 0
+    for g in l.slots.groups() {
+        assert l.leaderOf(g) != 1
+    }
+    r.servers[0].shutdown()
+    r.nodes[0].close()
+    // The others serve every slot at once: no group waits for an election.
+    let other = Client(TcpStream.connect("127.0.0.1", r.servers[1].port).ok() ?? fail("connect"))
+    assert other.call(["CLUSTER", "INFO"]).contains("cluster_state:ok")
+    let f = Follower(Ring(r.nodes.drop(1), r.servers.drop(1)))
+    for i in 0..<20 {
+        assert f.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    for i in 1..<3 {
+        r.servers[i].close()
+        r.nodes[i].close()
+    }
 }

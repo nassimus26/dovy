@@ -116,8 +116,7 @@ pub fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
 /// baseline if clang cannot be asked.
 pub fn cpu_features(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
     let arm = matches!(triple.architecture, target_lexicon::Architecture::Aarch64(_));
-    let baseline: Vec<String> =
-        if arm { vec!["neon".into(), "fma".into()] } else { vec!["sse".into(), "sse2".into()] };
+    let baseline: Vec<String> = if arm { vec!["neon".into(), "fma".into()] } else { vec!["sse".into(), "sse2".into()] };
     let Ok(clang) = find_clang() else { return baseline };
     let mut command = Command::new(clang);
     command.args(["-target", &super::llvm_triple(triple), "-E", "-dM", "-x", "c"]).args(cpu_flag(cpu, triple));
@@ -313,6 +312,11 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let list = options.primary().then_some(&tables[..]);
         let coff = triple.operating_system == target_lexicon::OperatingSystem::Windows;
         let table = table(program, &info, darwin, coff, &options.table_symbol(), list);
+        // The table in an object of its own, joined to the code's: the
+        // code is compiled once, not again with the table.
+        if let Some(bytes) = joined(&clang, &target, &first, &bytes, &table, &info, &dir, triple) {
+            return Ok(bytes);
+        }
         if direct {
             // The table goes in as module-level assembly, which the
             // assembler reads alone; the code is compiled from the same IR
@@ -354,6 +358,54 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let _ = std::fs::remove_dir_all(&dir);
     }
     result
+}
+
+/// The object `first` with the trace table `table` added as an object of
+/// its own, joined to it by a relocatable link, or `None` when that cannot
+/// be done here, and the table goes in by compiling the code again with
+/// it. Compiling a large part's code takes most of a release build (two
+/// thirds of it when done twice), and the code is the same either way.
+/// The table's object names the functions by symbol, so every function it
+/// names must be a global symbol of `first` (a clone LLVM made, such as
+/// `f.constprop.0`, is local to it). Only for ELF objects of the machine
+/// the build runs on, linked by `cc -r` (`DOVY_LINKER`), as mixed builds
+/// combine their objects; `DOVY_TABLE_JOIN=0` turns it off.
+#[allow(clippy::too_many_arguments)]
+fn joined(
+    clang: &std::path::Path,
+    target: &str,
+    first: &std::path::Path,
+    first_bytes: &[u8],
+    table: &str,
+    info: &super::dwarf::Info,
+    dir: &std::path::Path,
+    triple: &Triple,
+) -> Option<Vec<u8>> {
+    use object::{Object, ObjectSymbol};
+    if std::env::var_os("DOVY_TABLE_JOIN").is_some_and(|v| v == "0") {
+        return None;
+    }
+    if triple.binary_format != target_lexicon::BinaryFormat::Elf || *triple != Triple::host() {
+        return None;
+    }
+    let file = object::File::parse(first_bytes).ok()?;
+    let globals: std::collections::HashSet<&str> =
+        file.symbols().filter(|s| s.is_global() && s.is_definition()).filter_map(|s| s.name().ok()).collect();
+    if !info.codes.iter().all(|c| globals.contains(c.symbol.as_str())) {
+        return None;
+    }
+    let source = dir.join("table.s");
+    let object = dir.join("table.o");
+    let out = dir.join("joined.o");
+    std::fs::write(&source, table).ok()?;
+    run(Command::new(clang).args(["-target", target, "-c"]).arg(&source).arg("-o").arg(&object)).ok()?;
+    let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
+    let status =
+        Command::new(linker).args(["-nostdlib", "-r"]).arg(first).arg(&object).arg("-o").arg(&out).output().ok()?;
+    if !status.status.success() {
+        return None;
+    }
+    std::fs::read(&out).ok()
 }
 
 fn scratch_dir(name: &str) -> Result<PathBuf, Error> {

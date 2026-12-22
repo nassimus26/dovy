@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-22",
+  "machine": "x86_64, 4 CPUs, no GPU (Vulkan on lavapipe, a software device), Xvfb",
+  "measures": {
+    "first_frame_ms": 55.961862,
+    "first_frame_vulkan_ms": 57.77785,
+    "baseline_first_frame_ms": 61.34912,
+    "scroll_cpu_p50_ms": 7.855207,
+    "scroll_cpu_p99_ms": 10.582443,
+    "empty_cpu_mb": 16.43359375,
+    "screens_cpu_change_pct": 0.1278227524499361,
+    "lazy_cpu_extra_mb": -1.05859375,
+    "scroll_vulkan_p50_ms": 3.997061,
+    "scroll_vulkan_p99_ms": 7.667596,
+    "empty_vulkan_mb": 126.66796875,
+    "screens_vulkan_change_pct": 0.017402906285349653,
+    "lazy_vulkan_extra_mb": -1.71875,
+    "baseline_x11_mb": 3.26171875,
+    "baseline_vulkan_mb": 82.79296875,
+    "toolkit_cpu_mb": 13.171875,
+    "toolkit_vulkan_mb": 43.875,
+    "element_rows_bytes": 155.94973344006922,
+    "element_texts_bytes": 153.74850037704093,
+    "tasks_mb": 10.560248,
+    "tasks_stripped_mb": 8.09284
+  }
+}

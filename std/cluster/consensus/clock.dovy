@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Measured clock drift (29.9, the clock model). Leases count time on
+// each node's monotonic clock and assume that no two nodes' clocks run at
+// rates more than `maxDrift` apart (500 parts per million by default).
+// Each node checks that: twice a second it sends every member its
+// monotonic clock, and for each peer it follows how the difference
+// between the two clocks moves. Network delay only ever makes a sample
+// late, so the largest difference seen in a window of five seconds is the
+// one least disturbed; the drift is how fast that largest difference
+// moves between an early window and the latest one, once they are at
+// least `span` apart.
+//
+// A node whose rate is more than half the bound away from most of the
+// peers it measured is the one that drifts: it stops holding leases
+// (`consensus.lease` hands its token back and Raft leaders under it
+// answer reads through a round of messages, not their lease) and reports
+// `clock-drift` until it is back in range.
+
+import cluster
+import cluster.{Cluster, Node, Request}
+import encoding.binary
+
+// What a node knows of its clock against its peers'.
+pub value ClockStatus(
+    // false while this node drifts from most of its peers by more than
+    // half of `maxDriftPpm`: it holds no lease meanwhile.
+    pub ok: Bool,
+    // "clock-drift" while not ok, else "".
+    pub problem: String,
+    // Each measured peer's rate against this node's, in parts per million
+    // (positive: the peer's clock runs faster).
+    pub drifts: Map<String, Int>,
+    pub maxDriftPpm: Int,
+)
+
+// One window of samples: its middle on this node's clock, and the
+// largest difference (peer's clock minus this node's) seen in it.
+internal value Window(at: Int, offset: Int)
+
+internal class PeerClock() {
+    internal var windows = List<Window>()
+    internal var open: Window? = null
+    internal var openedAt = 0
+
+    internal fun add(local: Int, remote: Int, windowNanos: Int) {
+        let offset = remote - local
+        let w = open
+        if w != null {
+            // A restarted peer's clock starts again: begin anew.
+            let jump = offset - w.offset
+            if jump > 1000000000 or jump < -1000000000 {
+                windows = List<Window>()
+                open = null
+            }
+        }
+        let current = open
+        if current == null {
+            open = Window(local, offset)
+            openedAt = local
+            return
+        }
+        if local - openedAt >= windowNanos {
+            windows.add(Window((openedAt + local) / 2, current.offset))
+            // Ten minutes of windows at most; the oldest kept is the anchor.
+            if windows.count > 120 {
+                windows = windows.drop(windows.count - 120)
+            }
+            open = Window(local, offset)
+            openedAt = local
+            return
+        }
+        if offset > current.offset {
+            open = Window(current.at, offset)
+        }
+    }
+
+    // The drift in parts per million, once windows `span` apart exist.
+    internal fun ppm(span: Int): Int? {
+        if windows.count < 2 {
+            return null
+        }
+        let first = windows[0]
+        let last = windows[windows.count - 1]
+        let elapsed = last.at - first.at
+        if elapsed < span {
+            return null
+        }
+        return (last.offset - first.offset) * 1000000 / elapsed
+    }
+}
+
+// The measurements of one node, shared by everything that reads them.
+pub shared class ClockWatch(pub maxDriftPpm: Int, internal windowNanos: Int, internal spanNanos: Int) {
+    var peers = Map<String, PeerClock>()
+
+    internal fun sample(peer: String, local: Int, remote: Int) {
+        var p = peers[peer]
+        if p == null {
+            let made = PeerClock()
+            peers[peer] = made
+            p = made
+        }
+        p?.add(local, remote, windowNanos)
+    }
+
+    // Forgets peers no longer members.
+    internal fun keepOnly(ids: List<String>) {
+        for id in peers.keys {
+            if not ids.contains(id) {
+                _ = peers.remove(id)
+            }
+        }
+    }
+
+    pub fun status(): ClockStatus {
+        var drifts = Map<String, Int>()
+        var measured = 0
+        var far = 0
+        for (id, p) in peers.entries {
+            let d = p.ppm(spanNanos) ?? continue
+            drifts[id] = d
+            measured += 1
+            if d * 2 > maxDriftPpm or -d * 2 > maxDriftPpm {
+                far += 1
+            }
+        }
+        let ok = measured == 0 or far * 2 <= measured
+        return ClockStatus(ok, if ok { "" } else { "clock-drift" }, drifts, maxDriftPpm)
+    }
+
+    // Whether this node may hold leases now.
+    pub fun ok(): Bool = status().ok
+}
+
+// The clock watches started, by node id, with the cluster each samples
+// for. A watch outlives its cluster in this map: a node started again in
+// the same process (a restart, or the next run of a simulation) under the
+// same id gets a new watch, since the old one's handler and sampling loop
+// ended with the old cluster.
+internal shared class ClockWatches() {
+    var byNode = Map<String, (Cluster, ClockWatch)>()
+
+    internal fun get(id: String): ClockWatch? {
+        let (on, w) = byNode[id] ?? return null
+        return if on.isClosed { null } else { w }
+    }
+
+    internal fun put(id: String, on: Cluster, w: ClockWatch) {
+        byNode[id] = (on, w)
+    }
+}
+
+lazy let clockWatches: ClockWatches = ClockWatches()
+
+// The clock watch of node `on`, started the first time it is asked for:
+// it samples every member twice a second. `span` is how far apart the
+// windows compared must be before a drift is reported.
+pub fun clockWatch(on: Cluster, maxDriftPpm: Int = 500, span: Duration = Duration(30000000000)): ClockWatch {
+    let me = on.node.id
+    let known = clockWatches.get(me)
+    if known != null {
+        return known
+    }
+    let watch = ClockWatch(maxDriftPpm, 5000000000, span.nanos)
+    clockWatches.put(me, on, watch)
+    on.handle("consensus:clock") { r ->
+        if r.payload.count == 8 {
+            watch.sample(r.from.id, __monotonicNanos(), r.payload.readI64(0))
+        }
+        return Ok(Bytes.empty())
+    }
+    on.background {
+        while not on.isClosed {
+            let members = on.nodes()
+            var ids = List<String>()
+            for n in members {
+                if n.id == me {
+                    continue
+                }
+                ids.add(n.id)
+                let out = ByteBuffer()
+                out.addI64(__monotonicNanos())
+                _ = on.post(n, "consensus:clock", out.toBytes())
+            }
+            watch.keepOnly(ids)
+            sleep(Duration(500000000))
+        }
+    }
+    return watch
+}
+
+// What node `on` knows of its clock against its peers'.
+pub fun clockStatus(on: Cluster): ClockStatus = clockWatch(on).status()

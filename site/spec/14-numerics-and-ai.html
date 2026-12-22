@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14. Numerics, mathematics and AI · Dovy specification</title>
+<meta name="description" content="Everything in this chapter is Locked. Section 14.8 is the only research topic; everything else is part of 1.0. The performance targets these features must meet, and the benchmark gates that check them on every release, are in chapter 27.">
+<link rel="canonical" href="https://dovy.cc/spec/14-numerics-and-ai.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/14-numerics-and-ai.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 14. Numerics, mathematics and AI">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="14. Numerics, mathematics and AI · Dovy specification">
+<meta property="og:description" content="Everything in this chapter is Locked. Section 14.8 is the only research topic; everything else is part of 1.0. The performance targets these features must meet, and the benchmark gates that check them on every release, are in chapter 27.">
+<meta property="og:url" content="https://dovy.cc/spec/14-numerics-and-ai.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "14. Numerics, mathematics and AI",
+  "description": "Everything in this chapter is Locked. Section 14.8 is the only research topic; everything else is part of 1.0. The performance targets these features must meet, and the benchmark gates that check them on every release, are in chapter 27.",
+  "url": "https://dovy.cc/spec/14-numerics-and-ai.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "14. Numerics, mathematics and AI", "item": "https://dovy.cc/spec/14-numerics-and-ai.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html" aria-current="page">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>14. Numerics, mathematics and AI</h1>
+<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>. Section 14.8 is the only research topic; everything else is part of 1.0. The performance targets these features must meet, and the benchmark gates that check them on every release, are in <a href="27-performance.html">chapter 27</a>.</p>
+</header>
+<h2 id="141-goals">14.1 Goals</h2>
+<ul>
+<li>Mathematical code should read like the mathematics.</li>
+<li>Existing scientific and machine-learning libraries must be usable from the first release, with their own operators and slicing.</li>
+<li>Plain loops over numbers must be fast, so that code does not have to be bent into library calls to perform, as it does in interpreted languages.</li>
+<li>Dovy must be the fastest practical language for mathematics and AI: vectors, tensors, GPU kernels and automatic differentiation are native, readable and first class, and existing GPU and ML libraries run through it at their full speed.</li>
+</ul>
+<h2 id="142-operator-overloading">14.2 Operator overloading</h2>
+<p>Operator overloading is part of the language. The long-running debate about it is settled here in favour of mathematics: <code>a + b * c</code> on matrices, money, vectors, complex numbers and big integers reads better than <code>a.add(b.multiply(c))</code>, and is less error-prone.</p>
+<p>The safeguards against abuse:</p>
+<ul>
+<li>An operator exists on a type only through its standard trait, so its meaning is documented in one place.</li>
+<li>The set of symbols is fixed, and so is precedence. Nobody can invent <code>&lt;=&gt;&gt;</code> or make <code>+</code> bind tighter than <code>*</code>.</li>
+<li><code>==</code> and <code>&lt;</code> return <code>Bool</code> for every type that implements <code>Eq</code> and <code>Ord</code>. Only types that opt into element-wise comparison differ, and they cannot be used where <code>Eq</code> is required.</li>
+</ul>
+<div class="table"><table>
+<tr><th>Mathematics</th><th>Dovy</th><th>Trait</th></tr>
+<tr><td>a + b, a − b, −a</td><td><code>a + b</code>, <code>a - b</code>, <code>-a</code></td><td><code>Add</code>, <code>Sub</code>, <code>Neg</code></td></tr>
+<tr><td>a · b (element-wise or scalar), a / b</td><td><code>a * b</code>, <code>a / b</code></td><td><code>Mul</code>, <code>Div</code></td></tr>
+<tr><td>AB (matrix product)</td><td><code>a @ b</code></td><td><code>MatMul</code></td></tr>
+<tr><td>xⁿ</td><td><code>x ** n</code></td><td><code>Pow</code></td></tr>
+<tr><td>a mod n</td><td><code>a % n</code></td><td><code>Rem</code></td></tr>
+<tr><td>aᵢⱼ</td><td><code>a[i, j]</code></td><td><code>Index</code></td></tr>
+<tr><td>a &lt; b element-wise</td><td><code>a &lt; b</code></td><td><code>Compare</code></td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Complex(re: f64, im: f64) : Add, Sub, Mul, Div, Neg {
+    fun add(o: Complex) = Complex(re + o.re, im + o.im)
+    fun mul(o: Complex) = Complex(re * o.re - im * o.im, re * o.im + im * o.re)
+    // ...
+    pub get abs: f64 = sqrt(re ** 2 + im ** 2)
+}
+
+let z = (a + b) * c / -d</code></pre></div>
+<h3 id="mixed-operands-and-scalars-on-the-left">Mixed operands and scalars on the left</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">extend Matrix : Mul&lt;f64, Matrix&gt; { fun mul(k: f64) = scaled(k) }       // m * 2.0
+extend f64 : Mul&lt;Matrix, Matrix&gt; { fun mul(m: Matrix) = m.scaled(self) } // 2.0 * m</code></pre></div>
+<p>A numeric literal adapts to the type the operator needs, so <code>2 * m</code> works for a matrix of <code>f64</code> without writing <code>2.0</code>.</p>
+<h3 id="in-place-updates">In-place updates</h3>
+<p><code>a += b</code> calls <code>addAssign</code> when the type implements <code>AddAssign</code>, which lets a tensor update its buffer. Otherwise it means <code>a = a + b</code>, which the compiler still performs in place when <code>a</code>'s storage is not shared.</p>
+<h3 id="element-wise-comparison">Element-wise comparison</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let mask = scores &gt; 0.5               // Tensor&lt;Bool&gt;
+let kept = scores[mask]
+if (a == b).all() { ... }             // whole-tensor equality is a method</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> <code>@</code> and <code>@=</code> are implemented through the prelude's <code>MatMul</code> trait, with several right operands as for the other operators (4.7); numbers have no <code>@</code>, and on <code>dyn</code> values it calls Python's <code>__matmul__</code> (<code>run/matmul_operator.dovy</code>). <code>Compare</code> and element-wise comparisons of tensors are not compiled yet.</p>
+</details>
+<h2 id="143-indexing-and-slicing">14.3 Indexing and slicing</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">m[i, j]                   // one element
+m[i]                      // row i
+m[.., j]                  // column j
+t[0..&lt;3, .., 2]           // rows 0 to 2, every column, plane 2
+t[1.., ..&lt;5]              // open-ended ranges
+t[(0..&lt;10).step(2)]       // every second element
+t[mask]                   // boolean mask
+t[[0, 3, 4]]              // a list of indices
+t[i, j] = 0.0             // assignment through IndexSet
+t[.., 0] = column         // assigning a slice</code></pre></div>
+<p>An index list in brackets is passed to <code>Index.get</code> as a tuple. Each element may be an integer, a range, the full range <code>..</code>, a mask or a list, according to what the type's <code>Index</code> implementations accept.</p>
+<h2 id="144-numeric-types">14.4 Numeric types</h2>
+<div class="table"><table>
+<tr><th>Type</th><th>Where</th><th>Purpose</th></tr>
+<tr><td><code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>, <code>f32</code>, <code>f64</code></td><td>Built in</td><td>Machine numbers</td></tr>
+<tr><td><code>f16</code>, <code>bf16</code></td><td>Built in</td><td>Half-precision floats (IEEE 754 binary16 and bfloat16), for storage, vectors and mixed-precision training; arithmetic as in <a href="25-semantics.html#259-floating-point">25.9</a></td></tr>
+<tr><td><code>f8e4m3</code>, <code>f8e5m2</code></td><td><code>tensor</code></td><td>8-bit floats (OCP FP8), storage types for tensors and kernels; converted to a wider type for arithmetic</td></tr>
+<tr><td><code>BigInt</code></td><td><code>math</code></td><td>Unbounded integers</td></tr>
+<tr><td><code>Decimal</code></td><td><code>math</code></td><td>Exact decimal arithmetic, for money</td></tr>
+<tr><td><code>Rational</code></td><td><code>math</code></td><td>Exact fractions</td></tr>
+<tr><td><code>Complex&lt;T&gt;</code></td><td><code>math</code></td><td>Complex numbers over <code>f32</code> or <code>f64</code></td></tr>
+<tr><td><code>Array&lt;T, N&gt;</code></td><td>Built in</td><td>Fixed-size inline array</td></tr>
+<tr><td><code>Simd&lt;T, N&gt;</code>, <code>Mask&lt;N&gt;</code></td><td><code>math.simd</code></td><td>Portable vector registers, stable from the first release; <a href="27-performance.html#275-simd-portable-vectors-first-class-from-the-first-release">27.5</a></td></tr>
+<tr><td><code>Random</code></td><td><code>math</code></td><td>Seeded pseudo-random numbers, the same on every machine</td></tr>
+<tr><td><code>Tensor&lt;T&gt;</code></td><td><code>tensor</code></td><td>N-dimensional arrays; 14.7</td></tr>
+</table></div>
+<ul>
+<li><code>BigInt</code> and <code>Decimal</code> are written in Dovy in the <code>math</code> package (<code>std/math/</code>).<ul><li><code>BigInt</code> has the arithmetic operators (with an <code>Int</code> on either side), ordering, <code>divRem</code> (rounding toward zero, as on <code>Int</code>), <code>pow</code>, <code>gcd</code>, <code>abs</code>, <code>toInt()</code> (null when it does not fit) and <code>BigInt.parse</code>.</li><li><code>Decimal</code> is <code>coefficient × 10^-scale</code>, kept without trailing zeros so that <code>1.50 == 1.5</code>. Sums, differences and products are exact. <code>/</code> keeps 34 significant digits, rounded half to even. <code>divide(other, digits, rounding)</code>, <code>round(digits, rounding)</code> and <code>format(digits)</code> choose the precision.</li><li>Status: done in every build. The number theory of the next point is done too, with Karatsuba multiplication and Knuth division. Not yet: <code>String.toDecimal</code> (use <code>Decimal.parse</code>), Toom-3, the number-theoretic transform and Newton division.</li></ul></li>
+<li><strong><code>BigInt</code> for number theory.</strong> <code>modPow(exponent, modulus)</code>, <code>modInverse(modulus)</code> (null when there is none), <code>isProbablePrime()</code> (Baillie-PSW, then <code>rounds</code> of Miller-Rabin when asked), <code>sqrt()</code>, <code>bitLength</code>, <code>toBytes()</code> and <code>BigInt.fromBytes(bytes)</code> in big-endian order, and <code>BigInt.product(list)</code>, which multiplies by a balanced tree. Multiplication moves from the schoolbook method to Karatsuba (from 32 limbs of nine digits) and a number-theoretic transform (from 384 limbs, modulo three primes, up to 2^21 limbs of product; longer products are split by Karatsuba) as operands grow, operands of very different sizes are multiplied piece by piece, and division uses Knuth's algorithm, then Newton's method over that multiplication, so numbers of millions of bits stay practical. <code>BigInt</code> does not run in constant time: it is for arithmetic on public numbers, and secret keys stay in <code>crypto</code>.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Random numbers.</strong> <code>math.Random(seed)</code> is xoshiro256** with its state filled from the seed by SplitMix64, so a seed gives the same numbers on every machine and in every build: <code>next()</code> (64 bits as <code>u64</code>), <code>long()</code>, <code>below(n)</code> (every value of <code>0..&lt;n</code> as likely, by rejection), <code>between(from, until)</code>, <code>double()</code> (53 bits in [0, 1)), <code>doubleBetween</code>, <code>bool(chance)</code>, <code>gaussian(mean, deviation)</code> (Box-Muller), <code>bytes(count)</code>, <code>pick(items)</code> (null when empty), <code>shuffled(items)</code> (Fisher-Yates) and <code>sample(items, count)</code>. <code>Random()</code> draws its seed from the system's secure source without linking <code>crypto</code>, or under <code>test.random(seed)</code> from the test's sequence (19.7), and <code>startSeed</code> gives the seed back so a run can be repeated. It is not for secrets: <code>crypto.random</code> is. Tested by <code>run/math_random.dovy</code> against the reference algorithm, in every build and the reference interpreter. Not yet: <code>list.shuffled()</code> with the prelude's own generator, and other distributions (exponential, Poisson).</li>
+<li>The usual functions are methods of the float types in the prelude, so they need no import: <code>exp</code>, <code>exp2</code>, <code>expm1</code>, <code>log</code> (natural), <code>log2</code>, <code>log10</code>, <code>log1p</code>, <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>asin</code>, <code>acos</code>, <code>atan</code>, <code>sinh</code>, <code>cosh</code>, <code>tanh</code>, <code>asinh</code>, <code>acosh</code>, <code>atanh</code>, <code>cbrt</code>, <code>sqrt</code>, <code>floor</code>, <code>ceil</code>, <code>round</code> (halves away from zero), <code>trunc</code>, <code>abs</code>, <code>pow(exponent)</code> (also <code>x ** y</code>), <code>atan2(x)</code> (<code>y.atan2(x)</code>, the angle of the point <code>(x, y)</code>) and <code>hypot(other)</code>, <code>gamma()</code>, <code>lnGamma()</code> (the logarithm of <code>|gamma()|</code>), <code>erf()</code> and <code>erfc()</code>, with the getters <code>isNaN</code>, <code>isInfinite</code> and <code>isFinite</code>. They are the C math library's functions, declared once in the prelude (<code>@Foreign</code>), so a program that declares one of them itself shares the same C function, and they give the same results compiled, in the reference interpreter and at compile time (<code>const HALF_PI = 1.0.atan2(0.0)</code>), where the compiler calls the same library. <code>math</code> provides the constants (<code>PI</code>, <code>TAU</code>, <code>E</code>, <code>SQRT2</code>, <code>LN2</code>, <code>LN10</code>) and the aliases <code>π</code> and <code>τ</code>.</li>
+<li>Status: <code>x.sqrt()</code> is one instruction on every target, on <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>: correctly rounded, NaN for a negative number, a half computed in <code>f32</code> and rounded once. The other functions, <code>**</code> on floats and <code>math</code>'s constants are implemented on <code>f64</code> and <code>f32</code>, and on <code>f16</code> and <code>bf16</code> computed in <code>f32</code> and rounded once (<code>run/float_math.dovy</code>); every float type implements <code>Pow</code>, so <code>a ** b</code> in generic code bounded by <code>Pow</code> calls <code>pow</code> (<code>run/generic_pow.dovy</code>).</li>
+<li><code>Float</code> follows IEEE 754. <code>NaN</code> is not equal to itself; <code>x.isNaN</code> tests for it. The comparison operators follow IEEE 754 in direct and in generic code alike, and sorting uses the IEEE total order, so a list with NaNs still sorts; the full rules are in <a href="25-semantics.html#259-floating-point">25.9</a>.</li>
+<li>Generic numeric code is written against the <code>Number</code>, <code>Integer</code> and <code>Real</code> traits: <code>fun mean&lt;T: Real&gt;(xs: List&lt;T&gt;): T</code>.</li>
+</ul>
+</details>
+<h2 id="145-fast-loops">14.5 Fast loops</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dot(a: List&lt;f64&gt;, b: List&lt;f64&gt;): f64 {
+    require(a.count == b.count)
+    var sum = 0.0
+    for i in 0..&lt;a.count {
+        sum += a[i] * b[i]
+    }
+    sum
+}</code></pre></div>
+<p>In a release build this compiles to a vectorized loop over two contiguous buffers, with the bounds checks removed by the <code>require</code>. A <code>List&lt;Point&gt;</code> or <code>List&lt;Complex&gt;</code> is equally flat. There is no boxing and no interpreter, so there is no reason to vectorize by hand.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (vectorization).</strong> The benchmark suite has an <code>autovec</code> suite of plain loops against the same loops in C (27.2).</p>
+<ul>
+<li>A loop that uses a list only through <code>get</code>, <code>set</code> and <code>count</code> checks the list once, before the loop. <code>saxpy</code> runs at 1.02x its C reference, down from 3.4x.</li>
+<li>Sums of integers vectorize and keep the overflow check exact. They run in blocks, and a block that might overflow runs again with checked additions, failing at the same element. <code>int-sum</code> went from 1.61x to 1.15x C.</li>
+<li>This covers <code>sum += term</code>, <code>xs.sum()</code>, <code>xs.sumOf { ... }</code> and sums over index ranges of up to four lists.</li>
+<li>Maximum, minimum and bitwise reductions vectorize too.</li>
+</ul>
+<p>Not yet: sums with a condition, sums of floats (which must be added in order) and products.</p>
+<p><code>list.parallel().map { ... }</code> and <code>parMap</code> spread a computation over all cores with the safety rules of <a href="11-concurrency.html">chapter 11</a>.</p>
+</details>
+<h2 id="146-using-numpy-and-pytorch">14.6 Using NumPy and PyTorch</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "numpy" as np
+import py "torch" as torch
+
+fun normalize(x: np.NDArray&lt;f64&gt;): np.NDArray&lt;f64&gt; {
+    let centered = x - x.mean(axis = 0)
+    centered / (centered.std(axis = 0) + 1e-8)
+}
+
+let a = np.array([[1.0, 2.0], [3.0, 4.0]])
+let b = a @ a.T + 2 * np.eye(2)
+let col = b[.., 0]
+
+let model = torch.nn.Linear(784, 10)
+let loss = torch.nn.functional.cross_entropy(model(batch), labels)
+loss.backward()</code></pre></div>
+<ul>
+<li><strong>Operators forward to Python.</strong> <code>+</code>, <code>@</code>, <code>**</code>, comparisons, indexing and slicing on a Python object call <code>__add__</code>, <code>__matmul__</code>, <code>__pow__</code>, <code>__lt__</code> and <code>__getitem__</code>. A Dovy range becomes a Python <code>slice</code>, <code>..</code> becomes <code>:</code>, and several indices become a tuple.</li>
+<li><strong>Typed where stubs exist.</strong> When a Python package ships type stubs, Dovy generates typed bindings from them, so <code>x.mean(axis = 0)</code> is checked and completed in the editor. Without stubs, values are <code>dyn</code>.</li>
+<li><strong>No copies.</strong> A <code>List&lt;f64&gt;</code>, an <code>Array</code> or a Dovy <code>Tensor</code> is passed to NumPy as a view of the same memory through the buffer protocol, and to PyTorch through DLPack. The view is read-only unless the argument is <code>inout</code>, and an array returned from Python stays a Python handle until it is converted. Who owns the memory, and when a copy is made after all, is in <a href="15-interop.html#views-of-the-same-memory">15.9</a>.</li>
+</ul>
+<ul>
+<li><strong>Keyword arguments</strong> map to named arguments.</li>
+<li><strong>Python exceptions</strong> become <code>Err(PyError)</code> at the boundary.</li>
+<li><strong>The interpreter lock.</strong> Calls into Python take the interpreter lock on a dedicated thread; the other fibers keep running. With free-threaded Python builds, calls run in parallel.</li>
+</ul>
+<p>Details of the bridge are in <a href="15-interop.html">chapter 15</a>.</p>
+<h2 id="147-native-tensors">14.7 Native tensors</h2>
+<p><code>Tensor&lt;T&gt;</code> is part of 1.0. It is a value type with copy-on-write storage, strided views, broadcasting and the operators above, and it lives on a device: the CPU or a GPU.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor}
+import gpu.{Device}
+
+let gpu = Device.best()?
+let x = Tensor.randn([64, 784], on = gpu)
+let w = Tensor.randn([784, 10], on = gpu)
+let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fused kernel</code></pre></div>
+<ul>
+<li>Chains of element-wise operations and reductions are fused into one loop or one GPU kernel, with no temporaries.</li>
+<li><code>RaggedTensor&lt;T&gt;</code> holds a batch of rows of different lengths (sequences, token lists, variable-size samples) as one buffer and one list of row offsets, without padding. Element-wise operations, reductions per row, matrix products against a dense tensor and attention accept it directly, and <code>ragged.padded(to = n)</code> and <code>Tensor.ragged(rows)</code> convert.</li>
+<li>Matrix products, convolutions and attention call the fastest library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN, rocBLAS and MIOpen, Metal Performance Shaders, oneDNN.</li>
+<li>Tensors share memory with NumPy and PyTorch through the buffer protocol and DLPack, on the CPU and the GPU.</li>
+</ul>
+<p>Details are in <a href="27-performance.html#276-tensors">27.6</a>.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (<code>tensor</code>).</strong> The <code>tensor</code> package has <code>Tensor&lt;T&gt;</code> for <code>f32</code>, <code>f64</code>, <code>Int</code>, <code>f16</code> and <code>bf16</code> on the CPU.</p>
+<ul>
+<li>Row-major storage, shared copy-on-write. Views (<code>t</code>, <code>transposed</code>, <code>slice</code>, <code>row</code>, <code>reshaped</code>) copy nothing.</li>
+<li>NumPy's broadcasting for <code>+ - * /</code>, with <code>exp</code>, <code>log</code>, <code>tanh</code>, <code>sqrt</code>, <code>relu</code>, <code>softmax</code>, <code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code> and <code>argmax</code>, along an axis or over everything.</li>
+<li><code>@</code> for vectors, matrices and stacks of matrices. A 512 x 512 <code>f32</code> product takes about 40 ms on one core.</li>
+<li>16-bit types round as PyTorch does and accumulate in <code>f32</code>.</li>
+<li><code>.npy</code> files are read and written, including reading rows on demand.</li>
+<li><code>RaggedTensor&lt;T&gt;</code> for rows of different lengths.</li>
+<li>Tensors can be shared between fibers.</li>
+</ul>
+<p>Not yet: GPUs, fusion, indexing with <code>[]</code>, element-wise comparisons and masks, BLAS for large products, and sharing memory with NumPy and PyTorch.</p>
+</details>
+<h2 id="148-shapes-in-types-research">14.8 Shapes in types *(research)*</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun forward(x: Tensor&lt;f32, [B, 784]&gt;, w: Tensor&lt;f32, [784, 10]&gt;): Tensor&lt;f32, [B, 10]&gt; = x @ w</code></pre></div>
+<p>With shapes as compile-time parameters, a mismatched matrix product is a compile error instead of a failure an hour into training. The design is open; it must not make simple code harder to write. Until it is settled, shapes are checked at run time when a tensor operation starts, and the compiler checks them already wherever they are constants.</p>
+<h2 id="149-gpu-kernels-and-automatic-differentiation">14.9 GPU kernels and automatic differentiation</h2>
+<p>Both are part of 1.0.</p>
+<ul>
+<li><strong>GPU kernels.</strong> A function marked <code>@Kernel</code> is written in ordinary Dovy and compiled for CUDA, ROCm, Metal, Vulkan and WebGPU by the same compiler. Existing GPU libraries are bound through the C interop and their device buffers are used directly. See <a href="27-performance.html#277-gpu-programming">27.7</a>.</li>
+<li><strong>Automatic differentiation.</strong> <code>@Differentiable</code> on a function makes the compiler generate its derivative as a source transformation, optimized with the rest of the code. <code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code> and <code>jvp</code> are in <code>math.diff</code>, and the <code>ml</code> package provides layers, optimizers and training on top. See <a href="27-performance.html#278-automatic-differentiation">27.8</a>.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (<code>ml</code>).</strong> The <code>ml</code> package trains networks on the CPU over <code>Tensor&lt;f32&gt;</code>.</p>
+<ul>
+<li>Layers: <code>Linear</code>, <code>ReLU</code>, <code>Tanh</code>, <code>GELU</code>, <code>SiLU</code>, <code>Sequential</code>, <code>Embedding</code> (with <code>padding</code>, a row kept at zero), <code>PositionalEmbedding</code>, <code>Residual</code>, <code>LayerNorm</code>, <code>GroupNorm</code>, <code>Dropout</code>, <code>Conv1d</code>, <code>Conv2d</code>, <code>ConvTranspose2d</code>, <code>PixelShuffle</code>, <code>BatchNorm2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>GlobalAvgPool</code>, <code>Flatten</code> and <code>MultiHeadAttention</code>. Shapes, weight layouts and parameter names follow PyTorch.</li>
+<li>Recurrent layers: <code>GRU</code> and <code>LSTM</code> (batch first, <code>layers</code> stacked, run back through time) and their steps <code>GRUCell</code> and <code>LSTMCell</code>, with PyTorch's gate order. <code>run(x)</code> gives the outputs and the last state; <code>runApply</code> its pullback.</li>
+<li>Attention over separate queries, keys and values: <code>attention.attend(q, k, v, mask)</code> and <code>attendApply</code> (whose pullback gives the three gradients), the mask added to the scores; <code>causalMask(n)</code> and <code>paddingMask(lengths, steps)</code> make the usual ones. <code>TransformerEncoderLayer</code> and <code>TransformerDecoderLayer</code> follow PyTorch's blocks (post-norm, or <code>normFirst = true</code>); the decoder takes two inputs, so it runs with <code>decode(target, memory)</code> and <code>decodeApply</code> (<code>run/ml_layers_more.dovy</code>).</li>
+<li>Initialization: <code>xavierUniform</code>, <code>xavierNormal</code>, <code>kaimingUniform</code>, <code>kaimingNormal</code>, <code>orthogonal</code>, <code>uniformInit</code>, <code>normalInit</code> and <code>constantInit</code> fill a <code>Parameter</code> in place, from a seed.</li>
+<li>Losses: <code>mse</code>, <code>crossEntropy</code> and <code>binaryCrossEntropy</code>.</li>
+<li>Optimizers: <code>SGD</code> (with momentum) and <code>Adam</code> (with weight decay), plus <code>clipGradients</code> and <code>cosineRate</code>.</li>
+<li>Checkpoints are safetensors files, so PyTorch and Hugging Face can read them.</li>
+<li>Data: <code>Batches</code> (shuffled from a seed, prefetched on a fiber) and <code>FileBatches</code> for <code>.npy</code> files larger than memory.</li>
+<li>Mixed precision: <code>F16</code> and <code>BF16</code> checkpoints, <code>LossScaler</code>, and <code>model.autocast(Precision.Bf16)</code>.</li>
+<li>Multi-task training: <code>gradients</code> and <code>projectConflicts</code> (PCGrad).</li>
+<li>Parallel training over the machine's cores with <code>dataParallel</code>, and across machines with remote tasks (29.10). Both give the same result as one model on the whole batch.</li>
+<li>A two-block transformer, a convolutional classifier and a small language model train in the tests.</li>
+</ul>
+<p>Each layer writes its own backward pass until compiled derivatives (27.8) replace them behind the same layers.</p>
+<p><code>forward</code> and <code>backward</code> keep only a layer's last call. <code>layer.apply(x)</code> gives the output with that call's own pullback (<code>(y, back)</code>, <code>back(dy)</code> is <code>dx</code> and adds the parameters' gradients), so a layer can be applied several times before any call is run back, in any order: a step of a recurrence, an encoder shared by two inputs. <code>Tape</code> chains calls whose inputs are the previous outputs: <code>tape.apply(layer, x)</code>, <code>tape.record(pullback)</code> for any other step, <code>tape.addGrad(step, g)</code> for a loss on an intermediate output, then <code>tape.backward(dy)</code>. The package's layers keep exactly what their call needs; a layer of yours without its own <code>apply</code> runs <code>forward</code> on the call's input again before <code>backward</code>, exact when <code>forward</code> is deterministic (<code>run/ml_pullbacks.dovy</code>).</p>
+<p>Not yet: half-precision storage of activations, fast convolution and attention kernels, and the rest of PyTorch's layers (14.10).</p>
+<p>PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.</p>
+</details>
+<h2 id="1410-the-layer-library-pytorchs-breadth">14.10 The layer library: PyTorch's breadth</h2>
+<p><code>ml</code> aims at the breadth of <code>torch.nn</code>, <code>torch.nn.functional</code> and <code>torch.optim</code>, under PyTorch's names and argument order, so a PyTorch model ports layer by layer and its checkpoint loads under the same parameter names. Each layer is ordinary Dovy over <code>Tensor&lt;T&gt;</code>: it runs on every device (CPU, CUDA, ROCm, Metal, Vulkan, WebGPU) through the portable kernels, and takes the vendor's fastest implementation where one exists (27.7, *Backend-specific operations*), with the same results within the tolerance of the precision.</p>
+<p><strong>Has today.</strong> <code>Linear</code>, <code>Conv1d</code>, <code>Conv2d</code>, <code>Conv3d</code>, <code>ConvTranspose1d</code>, <code>ConvTranspose2d</code>, <code>ConvTranspose3d</code> (with <code>dilation</code>, <code>groups</code> (depthwise), <code>padding = SAME</code>, the padding modes <code>Reflect</code>, <code>Replicate</code> and <code>Circular</code>, <code>useBias = false</code> and <code>outputPadding</code>; <code>run/ml_conv_options</code>), <code>Unfold</code>, <code>Fold</code>, <code>BatchNorm1d</code>, <code>BatchNorm2d</code>, <code>BatchNorm3d</code>, <code>SyncBatchNorm2d</code>, <code>InstanceNorm1d/2d/3d</code>, <code>LayerNorm</code>, <code>GroupNorm</code>, <code>RMSNorm</code>, <code>LocalResponseNorm</code> (<code>run/ml_norms</code>), <code>MaxPool1d/2d/3d</code>, <code>AvgPool1d/2d/3d</code> (with <code>padding</code>, <code>dilation</code>, <code>ceilMode</code>, <code>countIncludePad</code> and <code>divisorOverride</code>), <code>AdaptiveAvgPool1d/2d/3d</code>, <code>AdaptiveMaxPool1d/2d/3d</code>, <code>LPPool1d/2d</code>, <code>MaxUnpool1d/2d/3d</code>, <code>Upsample</code> and <code>interpolate</code> (nearest, linear, bilinear, bicubic, trilinear, <code>alignCorners</code>), <code>PixelUnshuffle</code>, <code>ZeroPad2d</code>, <code>ConstantPad2d</code>, <code>ReflectionPad1d/2d/3d</code>, <code>ReplicationPad1d/2d/3d</code>, <code>CircularPad2d</code> and <code>pad</code> (<code>run/ml_pooling</code>), <code>GlobalAvgPool</code>, <code>Flatten</code>, <code>PixelShuffle</code>, <code>Embedding</code> (with <code>maxNorm</code>, <code>scaleGradByFreq</code> and <code>sparse</code> gradients for <code>SparseAdam</code>), <code>EmbeddingBag</code>, <code>oneHot</code> (<code>run/ml_embeddings</code>), <code>PositionalEmbedding</code>, <code>MultiHeadAttention</code>, <code>scaledDotProductAttention</code> with grouped-query and multi-query heads, <code>RotaryEmbedding</code>, <code>alibiBias</code>, <code>slidingWindowMask</code>, <code>KVCache</code> and <code>GroupedQueryAttention</code> (<code>run/ml_attention_fused</code>), <code>TransformerEncoderLayer</code>, <code>TransformerDecoderLayer</code>, <code>RNN</code>, <code>GRU</code>, <code>LSTM</code> (each <code>bidirectional</code>, over <code>PackedSequence</code>s of different lengths: <code>packPadded</code>, <code>padPacked</code>, <code>packSequence</code>, <code>padSequence</code>; <code>run/ml_recurrent</code>), <code>RNNCell</code>, <code>GRUCell</code>, <code>LSTMCell</code>, <code>Dropout</code>, <code>ReLU</code>, <code>Tanh</code>, <code>GELU</code>, <code>SiLU</code>, <code>Sigmoid</code>, <code>Residual</code>, <code>Sequential</code>; the model tools <code>Identity</code>, <code>Bilinear</code>, <code>ModuleList</code>, <code>ModuleDict</code>, <code>freeze</code> and <code>trainable</code>, <code>Hooked</code>, <code>AveragedModel</code> (moving average and stochastic weight averaging) with <code>SWALR</code>, and pruning (<code>l1Unstructured</code>, <code>lnStructured</code>, <code>globalUnstructured</code>, <code>randomUnstructured</code>; <code>run/ml_model_tools</code>); quantization (<code>QuantizedTensor</code> per tensor, per channel and per group with PyTorch's min-max parameters, <code>QuantizedLinear</code> on int8 and int4 weights, <code>fakeQuantize</code>, <code>FakeQuantize</code> and <code>QATLinear</code> for quantization-aware training, FP8 E4M3 and E5M2 rounding and scaled products emulated in <code>f32</code>, <code>unpackInt4</code> for GPTQ and AWQ weights; <code>run/ml_quantization</code>); the functions <code>normalize</code>, <code>cosineSimilarity</code>, <code>pairwiseDistance</code>, <code>gumbelSoftmax</code>, <code>affineGrid</code>, <code>gridSample</code>, <code>dropout1d</code>, <code>dropout2d</code> and <code>dropout3d</code>, each with its pullback, and <code>functionalCall</code>, which runs a model on parameters given by name (<code>run/ml_functional_more</code>); the activations <code>LeakyReLU</code>, <code>PReLU</code>, <code>ELU</code>, <code>SELU</code>, <code>CELU</code>, <code>ReLU6</code>, <code>Hardtanh</code>, <code>Hardswish</code>, <code>Hardsigmoid</code>, <code>Mish</code>, <code>Softplus</code>, <code>Softsign</code>, <code>Tanhshrink</code>, <code>LogSigmoid</code>, <code>Softmax</code>, <code>LogSoftmax</code>, <code>Softmin</code>, <code>GLU</code>, <code>SwiGLU</code> and <code>GeGLU</code> (<code>a * silu(b)</code> and <code>a * gelu(b)</code> of the halves along <code>dim</code>), with the functions of the same names (<code>leakyRelu</code>, <code>logSoftmax</code>, <code>glu</code>...; <code>run/ml_activations</code>); tensor and sequence parallel layers (<code>ColumnLinear</code>, <code>RowLinear</code>, <code>ShardedAttention</code>); losses <code>mse</code>, <code>crossEntropy</code> (class weights, <code>ignoreIndex</code>, <code>labelSmoothing</code>), <code>binaryCrossEntropy</code>, <code>huber</code>, <code>l1</code>, <code>smoothL1</code>, <code>nll</code>, <code>kl</code>, <code>binaryCrossEntropyWithLogits</code> (<code>weight</code>, <code>posWeight</code>), <code>ctc</code>, <code>cosineEmbedding</code>, <code>marginRanking</code>, <code>tripletMargin</code>, <code>hingeEmbedding</code>, <code>multiLabelSoftMargin</code>, <code>poissonNll</code>, <code>gaussianNll</code>, <code>focal</code> and <code>dice</code>, with a <code>Reduction</code> (<code>Mean</code>, <code>Sum</code>, <code>BatchMean</code>) and the gradient of each input (<code>run/ml_losses</code>); <code>SGD</code>, <code>Adam</code>, <code>AdamW</code>, <code>RMSprop</code>, <code>Adagrad</code>, <code>Adadelta</code>, <code>Adamax</code>, <code>NAdam</code>, <code>RAdam</code>, <code>Lion</code>, <code>LAMB</code> and <code>LBFGS</code> (stepping with a closure), each checkpointing its state; <code>clipGradients</code>, <code>cosineRate</code>; the rate schedules <code>StepLR</code>, <code>MultiStepLR</code>, <code>ExponentialLR</code>, <code>CosineAnnealingLR</code>, <code>CosineAnnealingWarmRestarts</code>, <code>LinearLR</code>, <code>ConstantLR</code>, <code>PolynomialLR</code>, <code>LambdaLR</code>, <code>CyclicLR</code>, <code>OneCycleLR</code> (as <code>Schedule</code> objects over an optimizer's <code>Rated</code> rate) and <code>ReduceLROnPlateau</code> (<code>run/ml_optim</code>).</p>
+<details class="deep"><summary>More details</summary>
+<p><strong>To add, by family.</strong></p>
+<div class="table"><table>
+<tr><th>Family</th><th>Layers and functions</th></tr>
+<tr><td>Convolution</td><td>Per-dimension kernels, strides and paddings (<code>(3, 1)</code>), and the fast unfolded path for the options above</td></tr>
+<tr><td>Pooling and resizing</td><td>Fractional max pooling, <code>interpolate</code>'s <code>area</code> and <code>nearest-exact</code> modes, <code>antialias</code>, and per-dimension kernels</td></tr>
+<tr><td>Normalization</td><td>Weight and spectral normalization</td></tr>
+<tr><td>Attention and transformers</td><td>A fused kernel behind <code>scaledDotProductAttention</code> (it runs as two batched products around a softmax today), block-sparse masks, <code>Transformer</code>, <code>TransformerEncoder</code>, <code>TransformerDecoder</code>, mixture of experts (<code>MoE</code> with top-k routing and expert parallelism)</td></tr>
+<tr><td>Recurrent</td><td><code>dropout</code> between layers, and <code>LSTM</code>'s <code>proj_size</code></td></tr>
+<tr><td>Embeddings and sparse</td><td>Sparse gradients for <code>SGD</code> and <code>Adagrad</code></td></tr>
+<tr><td>Optimizers</td><td>A strong-Wolfe line search for <code>LBFGS</code>, parameter groups with their own rate and decay, a fused update across all parameters (one kernel) and an 8-bit optimizer state</td></tr>
+<tr><td>Rate schedules</td><td>Chained schedules (<code>SequentialLR</code>, <code>ChainedScheduler</code>), and <code>OneCycleLR</code> and <code>CyclicLR</code> cycling momentum</td></tr>
+<tr><td>Model tools</td><td><code>model.to(device)</code>, and hooks that replace a layer's input or output</td></tr>
+<tr><td>Quantization</td><td>FP8 matrix products on the device's FP8 units, reading GPTQ and AWQ checkpoint files directly</td></tr>
+<tr><td>Functional</td><td>the layers that hold weights as functions taking them (<code>conv2d(x, weight, bias)</code>, <code>batchNorm(x, mean, var)</code>), 3-D <code>affineGrid</code> and <code>gridSample</code>, bicubic sampling</td></tr>
+</table></div>
+<p>Each entry comes with its backward pass (or <code>@Differentiable</code> code from which the compiler derives it), a test against PyTorch's output on the same inputs and weights, a checkpoint test under PyTorch's names, and a line in the PyTorch migration table. <code>dovy port</code> (14.6) maps each <code>torch.nn</code> class to its <code>ml</code> name.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Planned, roadmap step 5.4, *Layer library at PyTorch's breadth*.</p>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="13-annotations-and-comptime.html"><small>Previous</small>13. Annotations and compile-time code</a><a class="next" href="15-interop.html"><small>Next</small>15. Interoperability</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#141-goals">14.1 Goals</a></li>
+<li><a href="#142-operator-overloading">14.2 Operator overloading</a></li>
+<li><a href="#143-indexing-and-slicing">14.3 Indexing and slicing</a></li>
+<li><a href="#144-numeric-types">14.4 Numeric types</a></li>
+<li><a href="#145-fast-loops">14.5 Fast loops</a></li>
+<li><a href="#146-using-numpy-and-pytorch">14.6 Using NumPy and PyTorch</a></li>
+<li><a href="#147-native-tensors">14.7 Native tensors</a></li>
+<li><a href="#148-shapes-in-types-research">14.8 Shapes in types *(research)*</a></li>
+<li><a href="#149-gpu-kernels-and-automatic-differentiation">14.9 GPU kernels and automatic differentiation</a></li>
+<li><a href="#1410-the-layer-library-pytorchs-breadth">14.10 The layer library: PyTorch's breadth</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

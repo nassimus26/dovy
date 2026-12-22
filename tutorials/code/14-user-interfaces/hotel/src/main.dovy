@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "User interfaces with Dovy-UI" (tutorials/14-user-interfaces.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: hotel/src/main.dovy
+import ui.*
+import fs
+
+@View
+fun Counter(start: Int = 0) {
+    let count = state(start)
+    Row(gap = 8.dp, align = Align.Center) {
+        Button("−", enabled = count.value > 0) { count.value -= 1 }
+        Text("${count.value}", style = Type.Title)
+        Button("+") { count.value += 1 }
+    }
+}
+
+test "the counter counts, and never below zero" {
+    let screen = render(width = 240, height = 80) { Counter() }
+    expect(screen.find(byLabel("−"))).toBeDisabled()
+    screen.find(byLabel("+")).click()
+    screen.find(byLabel("+")).click()
+    expect(screen.find(byText("2"))).toFindOne()
+    screen.find(byLabel("−")).click()
+    expect(screen.find(byText("1"))).toFindOne()
+    expect(screen.find(byType<Counter>())).toFindOne()
+}
+
+fun main(): Result<Unit> {
+    let screen = render(width = 240, height = 80) { Counter(start = 3) }
+    fs.writeBytes("counter.png", screen.image().png())?
+    print("wrote counter.png")
+    return Ok(())
+}

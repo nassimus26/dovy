@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Retry(on = [...])` (chapter 24.7): with kinds named, a function is
+// retried while its error's `kindName` is one of them, transient or not,
+// and an error of another kind returns at once, even a transient one.
+// The standard library's errors name the variant of their `kind`.
+
+import resilience.{Retry}
+import sync.{Counter}
+import sql.{DbError, DbErrorKind}
+
+enum Busy : Error {
+    Locked
+    Overloaded
+
+    get message = "busy"
+    override get isTransient = true
+    override get kindName = match self {
+        Locked -> "Locked"
+        Overloaded -> "Overloaded"
+    }
+}
+
+lazy let tries: Counter = Counter()
+
+@Retry(times = 4, delay = 1ms, on = ["Locked"])
+fun lockedTwice(): Result<Int, Busy> {
+    tries.add(1)
+    if tries.sum() < 3 {
+        return Err(Busy.Locked)
+    }
+    return Ok(tries.sum())
+}
+
+@Retry(times = 4, delay = 1ms, on = ["Locked"])
+fun overloaded(): Result<Int, Busy> {
+    tries.add(1)
+    return Err(Busy.Overloaded)
+}
+
+fun main() {
+    print(lockedTwice())
+    tries.add(-tries.sum())
+    print(overloaded().ok() == null)
+    print(tries.sum())
+    print(DbError(DbErrorKind.Conflict, "x").kindName)
+}

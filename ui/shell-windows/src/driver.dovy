@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A driver for application tests (30.12): the pointer and the keyboard
+// moved through `SendInput`, so the input reaches the window as a
+// person's does, through Windows' own queue.
+
+/// Moves the pointer and presses keys for application tests.
+@When(os = "windows")
+pub class Driver(internal var app: AppWindow) {
+    /// Clicks at `x`, `y` in pixels of the window's client area.
+    pub fun click(x: Int, y: Int) {
+        unsafe {
+            SetForegroundWindow(app.hwnd)
+            let pt = calloc(1, 8) ?? fail("out of memory")
+            putI32(pt, 0, i32(x))
+            putI32(pt, 4, i32(y))
+            ClientToScreen(app.hwnd, pt)
+            SetCursorPos(i32(i32At(pt, 0)), i32(i32At(pt, 4)))
+            free(pt)
+        }
+        mouse(MOUSEEVENTF_LEFTDOWN)
+        mouse(MOUSEEVENTF_LEFTUP)
+    }
+
+    /// A secondary click at `x`, `y` in pixels of the client area.
+    pub fun rightClick(x: Int, y: Int) {
+        self.moveTo(x, y)
+        mouse(MOUSEEVENTF_RIGHTDOWN)
+        mouse(MOUSEEVENTF_RIGHTUP)
+    }
+
+    internal fun moveTo(x: Int, y: Int) {
+        unsafe {
+            SetForegroundWindow(app.hwnd)
+            let pt = calloc(1, 8) ?? fail("out of memory")
+            putI32(pt, 0, i32(x))
+            putI32(pt, 4, i32(y))
+            ClientToScreen(app.hwnd, pt)
+            SetCursorPos(i32(i32At(pt, 0)), i32(i32At(pt, 4)))
+            free(pt)
+        }
+    }
+
+    /// Drops `files` on the window at `x`, `y` in pixels of the client
+    /// area, as Explorer does: a `DROPFILES` block posted with
+    /// `WM_DROPFILES`.
+    pub fun dropFiles(files: List<String>, x: Int, y: Int) {
+        var units: List<u16> = []
+        for f in files {
+            for u in utf16(f) {
+                units.add(u)
+            }
+            units.add(0)
+        }
+        units.add(0)
+        unsafe {
+            let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, u64(20 + units.count * 2))
+            let p = GlobalLock(mem) ?? fail("out of memory")
+            putU32(p, 0, 20)
+            putI32(p, 4, i32(x))
+            putI32(p, 8, i32(y))
+            putU32(p, 12, 0)
+            putU32(p, 16, 1)
+            for (i, u) in units.indexed() {
+                putU16(p, 20 + i * 2, u)
+            }
+            GlobalUnlock(mem)
+            PostMessageW(app.hwnd, WM_DROPFILES, mem, 0)
+        }
+    }
+
+    /// Types `text` as Unicode key presses.
+    pub fun type(text: String) {
+        for u in utf16(text) {
+            key(0, u, KEYEVENTF_UNICODE)
+            key(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
+        }
+    }
+
+    /// Presses Control with the letter of virtual-key code `vk` (0x41 is A).
+    pub fun control(vk: Int) {
+        key(0x11, 0, 0)
+        key(u16(vk), 0, 0)
+        key(u16(vk), 0, KEYEVENTF_KEYUP)
+        key(0x11, 0, KEYEVENTF_KEYUP)
+    }
+
+    /// Presses and lets go of the key of virtual-key code `vk`.
+    pub fun press(vk: Int) {
+        key(u16(vk), 0, 0)
+        key(u16(vk), 0, KEYEVENTF_KEYUP)
+    }
+
+    /// Nothing to give back: kept for the same API as the Linux driver.
+    pub fun close() {}
+}
+
+@When(os = "windows")
+internal fun mouse(flags: u32) {
+    unsafe {
+        let p = calloc(1, 40) ?? fail("out of memory")
+        putU32(p, 0, INPUT_MOUSE)
+        putU32(p, 20, flags)
+        SendInput(1, p, 40)
+        free(p)
+    }
+}
+
+@When(os = "windows")
+internal fun key(vk: u16, scan: u16, flags: u32) {
+    unsafe {
+        let p = calloc(1, 40) ?? fail("out of memory")
+        putU32(p, 0, INPUT_KEYBOARD)
+        putU16(p, 8, vk)
+        putU16(p, 10, scan)
+        putU32(p, 12, flags)
+        SendInput(1, p, 40)
+        free(p)
+    }
+}
+
+/// A driver for `app`'s window.
+@When(os = "windows")
+pub fun driver(app: AppWindow): Driver = Driver(app)

@@ -85,6 +85,64 @@ A failing `==` between two large values also prints a diff: line by line for str
 
 One keyword covers what other frameworks need dozens of matcher functions for.
 
+### Fluent assertions: `assertThat`
+
+`assert` covers a single condition. For the checks AssertJ makes readable in Java (what a collection contains and in which order, every element satisfying a rule, two objects compared field by field except some, several failures reported at once), test code also has `assertThat`, Dovy's AssertJ. It is in the prelude of test code, so it needs no import and no dependency, and a normal build never compiles it (19.1).
+
+```kotlin dovy
+assertThat(order.lines)
+    .hasSize(3)
+    .extracting { it.sku }
+    .containsExactly("A-1", "B-2", "C-3")
+
+assertThat(users)
+    .filteredOn { it.active }
+    .allSatisfy { assertThat(it.email).endsWith("@example.com") }
+
+assertThat(saved).isEqualTo(expected, ignoring = ["id", "createdAt"])
+
+assertThat { repo.find(UserId(9)) }
+    .fails<NotFound>()
+    .hasMessageContaining("9")
+
+softly {
+    assertThat(invoice.total).isEqualTo(Money(150))
+    assertThat(invoice.currency).isEqualTo("EUR")
+    assertThat(invoice.lines).isNotEmpty()
+}   // reports every failed check, not only the first
+```
+
+- **One subject per kind of value**, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor: numbers (`isBetween`, `isCloseTo(x, within = 0.01)`, `isPositive`), strings (`startsWith`, `contains`, `matches(regex)`, `isEqualToIgnoringCase`, `isBlank`), collections and streams (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `doesNotContain`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` narrowing to the value), `Result` (`isOk`, `isErr<E>()` narrowing to the value or the error), blocks (`fails<E>()`, `failsWith(pattern)`, `completesWithin(d)`), time (`isBefore`, `isAfter`, `isCloseTo(t, within = 1.s)`), files and paths (`exists`, `hasContent`), tensors (`hasShape`, `isCloseTo`), and JSON (`isEqualToJson`, ignoring order or fields).
+- **Recursive comparison:** `usingRecursiveComparison()` compares two objects field by field, walking into every nested object, value, list, set, map and optional field, as AssertJ's does:
+
+  ```kotlin dovy
+  assertThat(actual)
+      .usingRecursiveComparison()
+      .ignoringFields("id", "customer.createdAt")
+      .ignoringFieldsOfTypes<Instant>()
+      .ignoringFieldsMatching(Regex(".*Cache"))
+      .ignoringCollectionOrder()
+      .withTolerance<f64>(0.001)
+      .withTolerance<Instant>(1.s)
+      .withComparatorForFields(caseInsensitive, "email")
+      .comparingOnlyFields("customer", "lines")
+      .isEqualTo(expected)
+  ```
+
+  - The two sides may be different types (a DTO against an entity): fields are matched by name, and `strictTypeChecking()` requires the same types.
+  - Cycles are followed once.
+  - `@Hidden` fields are compared but never printed.
+  - A failure lists every differing field by its path (`customer.address.city`, `lines[2].price`) with both values, and the fields present on one side only.
+  - `isNotEqualTo` and `allSatisfy` accept the same configuration. A project sets a default once, in a `@BeforeAll` or in `dovy.toml` (`[test.recursive-comparison] ignore-types = ["Instant"]`).
+- **Other comparisons:** `isEqualTo(x, ignoring = [...])` as a short form, `usingComparator` for a whole value, and `assert`'s `==`, which prints the same field-by-field diff without the options.
+- **Messages:** every failure shows the subject's expression, its value, what was expected and a diff; `.describedAs("the invoice of $id")` adds context.
+- **Soft assertions:** `softly { }` collects every failed check of its block and fails once with all of them; `@Softly` on a test does the same for the whole test.
+- **Custom assertions:** an extension function on `Subject<Invoice>` adds `assertThat(invoice).isPaid()` with the same messages and chaining, so a project grows its own vocabulary as AssertJ's custom assertions do.
+- **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(16.kib)`, `allocatesNothing()`, `completesWithin(200.us)` (release builds).
+- **Migration:** tests migrated from Java ([19.13](#1913-migrated-tests)) keep their AssertJ, Hamcrest and Truth checks, translated call for call into `assertThat`.
+
+**Status:** in progress, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts, the diffs, `assertNear`, `assertFails` and `assertSnapshot` are done. Done in both compilers, in the prelude's `assertions.dovy`: `assertThat` and `Subject<T>`, its checks as extensions by type (`Eq` and `Ord` values, `Int`, `f64`, `Bool`, `String`, nullable values, `List`, `Map`, `Result`, and blocks: `assertThat { ... }` runs the block in `fails`, `failsWith` and `succeeds`), `extracting`, `filteredOn`, `first`, `element`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `satisfies`, `matches`, `describedAs`; `usingRecursiveComparison()` over nested values, classes, tuples, lists, sets, maps and nullable fields with `ignoringFields`, `ignoringFieldsOfTypes(names)`, `comparingOnlyFields`, `ignoringCollectionOrder`, `withTolerance(x)` and `isNotEqualTo`, its failure listing each differing path; `softly { }`, per fiber; custom checks as extensions of `Subject<T>` (`run/assert_that.dovy`). A subject made by a check (`extracting`, `first`) compares by text in a recursive comparison. Not yet: subjects for time, files and paths, tensors and JSON; different types matched by field name and `strictTypeChecking()`; `ignoringFieldsMatching`, tolerances and comparators by type and field; `@Hidden` fields left out of messages; `@Softly`; `fails<E>()` by type; defaults in `dovy.toml`; `isEqualTo(x, ignoring = ...)`; the performance checks; the subject's expression in messages; AssertJ, Hamcrest and Truth translated in migrated tests.
+
 ## 19.4 Fallible tests
 
 A test body may use `?`. An `Err` that reaches the end fails the test and prints the error with its cause chain.
@@ -188,15 +246,26 @@ The standard library reads time, randomness, the file system, the network, the e
 |---|---|---|
 | `test.clock` | `Instant.now()`, `sleep`, timers, `timeout`, `@Every`, `@Cron`, `@Cached` expiry | `test.clock.advance(5min)` |
 | `test.random(seed)` | Every seeded generator and `Uuid.v4()`; `crypto.random` only when asked | `test.random(seed = 42)` |
-| `test.fs` | `File`, `Path` and directory operations, in memory | `test.fs.write("app.toml", text)` |
-| `test.http` | Outgoing HTTP from `http` and typed clients | `test.http.on(Get, "https://api.example.com/rates").returns(200, json)` |
+| `test.disk` | `File`, `Path` and directory operations, on a simulated disk in memory | `test.disk.write("app.toml", text)` |
+| `test.http` | Outgoing HTTP from `http` and typed clients | `test.http.on("GET", "https://api.example.com/rates").returns(200, json)` |
 | `test.network` | DNS, TCP and UDP; unmatched connections fail | `test.network.refuse("db.internal:5432")` |
 | `test.env` | `os.env` and configuration sources | `test.env.set("PORT", "9090")` |
 | `test.database()` | A real empty database with the migrations applied, rolled back after the test ([24.10](24-conveniences.md#2410-testing-these-features)) | `use db = test.database()` |
 
-A test that needs the real thing asks for it: `test.realClock()`, `test.realFs(root = tmp)`. Outgoing network access is refused by default in tests, so a test can never call a production service by accident.
+A test that needs the real thing asks for it: `test.realClock()`, `test.realDisk()`, `test.network.allow("api.example.com:443")`. Outgoing network access is refused by default in tests, so a test can never call a production service by accident.
 
-**Status (clock):** the clock exists as `TestClock` in the prelude: `clock.run { }` sets it as a context value, so the block and every task started in it read it, and `clock.advance(d)` moves it one deadline at a time, letting the fibers woken at each deadline run until they wait again (no fiber has touched the clock for a millisecond of real time) before moving on. `sleep`, `timeout`, `Instant.now()`, log records, span start times and the clocks of `cache`, `resilience` and `schedule` read it; a `timeout` arms its runtime timer far ahead and the clock fires it, from whichever fiber moves the clock, when it reaches the limit (`run/test_clock.dovy`, in every build and the reference interpreter). Not yet: `test.clock` given fresh to each test by `dovy test`, `test.realClock()`, the deadlines of `select`, and the other fakes of the table.
+**Status (test fakes).** `test` is a binding of the prelude. `dovy test` gives each test fresh fakes:
+
+- `test.clock` is a `TestClock`. `sleep`, `timeout`, `Instant.now()`, logs, spans and the clocks of `cache`, `resilience` and `schedule` read it. `clock.advance(d)` moves it and runs the fibers it wakes.
+- `test.database()` is an empty in-memory database with the project's migrations applied. `test.conflict(db)` makes the next write fail with a conflict (24.6).
+- `test.env` hides the process's environment variables for that test.
+- `test.random(seed)` makes `math.Random`, UUIDs and, if asked, `crypto.random` repeatable.
+- `test.network` refuses connections to other machines until `allow(...)`.
+- `test.http.on(method, url).returns(...)` answers HTTP requests without a connection, and records them.
+- `test.disk` is a simulated disk (19.9).
+- `ContextKey.setForTest` lets any package give a test a fake of its own.
+
+Not yet: the deadlines of `select` under `test.clock`.
 
 ## 19.8 Property tests and fuzzing
 
@@ -214,10 +283,17 @@ test "sorting is idempotent" for list in arbitrary<List<Int>>() {
 
 - `async`, `await`, channels and `shared class` work in tests as anywhere else, and every fiber a test starts belongs to the test: it is cancelled and awaited when the test ends, and its failure fails the test.
 - `test.clock` is virtual: `sleep(1h)` returns at once and timers fire in order, so time-dependent code is tested without waiting.
-- `test.fs` is a simulated file system that `fs` uses inside the test, on one node or each node of `test.cluster` ([29.11](29-distributed-execution.md#2911-observability-debugging-and-testing)). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by `fs.syncDir` undone, read errors, a full disk, and slow devices. `test.fs.crash()` drops everything not synced, so recovery code is tested against what a real crash leaves.
+- `test.disk` is a simulated file system that `fs` uses inside the test, on one node or each node of `test.cluster` ([29.11](29-distributed-execution.md#2911-observability-debugging-and-testing)). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by `fs.syncDir` undone, read errors, a full disk, and slow devices. `test.fs.crash()` drops everything not synced, so recovery code is tested against what a real crash leaves.
 - `dovy test --race` runs with a scheduler that explores different interleavings, and reports deadlocks and failures with the schedule that produced them, which `--schedule` replays.
 
-**Status (2026-12-11).** `deterministic(seed, explore) { ... }` in the prelude runs its block, and every task it starts, as a deterministic simulation: on a carrier of its own that never steals or is stolen from and is never preempted, on a virtual clock that jumps to the next deadline whenever no fiber of the simulation is ready, so `sleep`, `timeout`, `Instant.now()` and every timer read virtual time and hours pass at once; with `explore`, the seed picks which ready fiber runs next, so the same seed replays an interleaving exactly and other seeds try others (`run/deterministic_simulation.dovy`). The reference interpreter runs it on its own virtual time, with the seed as its schedule. `dovy test --race[=N]` runs each test under N schedules (20 by default) and reports the first failing one with its seed, and `dovy test --schedule SEED` replays it. A simulated cluster run inside it replays to the nanosecond (`run/cluster_deterministic.dovy`), also while other tests run in the same process: a fiber of a simulation that finds a lock held by a fiber outside it (a context key's values, an object both reach) waits for it on its own carrier instead of letting the simulation's other fibers run meanwhile. A simulation cancelled by a time limit is torn down in full: a dying object's `close()` finishes its waits before the cancellation goes on, while the timeouts it arms itself still fire. Not yet: deadlocks inside a simulation are reported by the test's time limit rather than at once, and real I/O inside one is not refused.
+**Status (2026-12-11).** `deterministic(seed, explore) { ... }` is in the prelude.
+
+- The block and its tasks run on one carrier, never preempted, on a virtual clock. Hours of `sleep` pass at once.
+- With `explore`, the seed picks which ready fiber runs next, so the same seed replays an interleaving exactly.
+- `dovy test --race[=N]` runs each test under N schedules (20 by default) and reports the first failing seed. `dovy test --schedule SEED` replays it.
+- Simulated clusters replay to the nanosecond.
+
+Not yet: deadlocks inside a simulation are reported by the test's time limit rather than at once, and real I/O inside one is not refused.
 
 ## 19.10 Snapshot tests
 
@@ -232,7 +308,7 @@ bench "parsing a large document" {
 }
 ```
 
-`dovy bench` runs each benchmark until the timing is stable and reports the mean, the spread, allocations per run, and the change against a saved baseline. Benchmarks always run in release mode.
+`dovy bench` runs each benchmark until the timing is stable and reports the mean, the spread, allocations per run, and the change against a saved baseline. Benchmarks always run in release mode. Parameters, modes, comparisons and regression checks are in [19.14](#1914-performance-and-profiling-tests).
 
 ## 19.12 Running tests
 
@@ -260,7 +336,10 @@ bench "parsing a large document" {
 - **`--release`** builds the tests and the program with the release backend, so `@When(profile = "release")` holds; the runner and its objects are in `target/test/release`, and the reports stay in `target/test`.
 - **`--changed`** reads the uncommitted changes from Git (`git status`: modified, added, renamed and untracked files), so the project must be in a Git repository. A test is affected when a changed Dovy file of the build is in the test's package or in a package that package imports, directly or through other packages; the files of path dependencies count like the project's own. Any other changed file under the project's directory (the manifest, the lock file, embedded data, schemas, a deleted source file) affects every test, except Markdown files and what is under `target/`. The tests left out count as filtered out, and a line on standard error says what was found (`--changed: 2 changed files in the build`). It combines with filters and tags.
 
-- **`--target NAME`** builds the tests and the program for another target ([23.4](23-targets-and-execution.md#234-cross-compilation)), so `Target.os()`, `@When(os = ...)` and the sizes of C types are the target's, and runs the runner there. A target with this machine's system and processor runs directly (`linux-x64-musl` on `linux-x64`; Intel macOS programs on Apple silicon). Any other runs through a *runner program*, which gets the path of the test runner as its last argument and passes on its output and exit status. It is, in this order: the words of the environment variable `DOVY_TEST_RUNNER`; the target's `runner` in `dovy.toml`, a string split at blanks or a list of the program and its arguments; an emulator `dovy` knows and finds on the `PATH`, which is `qemu-aarch64` or `qemu-x86_64` (or their `-static` builds) for Linux on the other processor, pointed with `-L` at `/usr/aarch64-linux-gnu` or `/usr/x86_64-linux-gnu` when the directory is there, and `wine64` or `wine` for Windows programs of this machine's processor. Without one the run stops before building anything and says how to name one. The runner, its objects and the reports (`junit.xml`, `lcov.info`) of another target are in `target/test/NAME`, and the tests run in the project's directory as always. A runner program can also copy the tests to a device and run them there, as long as it passes the results back on its standard output.
+- **`--target NAME`** builds the tests for another target ([23.4](23-targets-and-execution.md#234-cross-compilation)) and runs them there.
+  - A target with this machine's system and processor runs directly (`linux-x64-musl` on `linux-x64`, Intel macOS programs on Apple silicon).
+  - Any other runs through a *runner program*, which gets the test runner's path as its last argument. It is, in order: `DOVY_TEST_RUNNER`; the target's `runner` in `dovy.toml`; or an emulator on the `PATH` (`qemu-aarch64` or `qemu-x86_64` for Linux, `wine64` or `wine` for Windows). Without one, the run stops before building and says how to name one.
+  - Reports (`junit.xml`, `lcov.info`) go in `target/test/NAME`. A runner can also copy the tests to a device, as long as it passes the results back on its standard output.
 
   ```toml
   [target.linux-arm64]
@@ -294,6 +373,87 @@ bench "parsing a large document" {
 ## 19.13 Migrated tests
 
 `dovy migrate` translates JUnit, pytest and PHPUnit tests into `test` blocks: `@Test` methods become tests, `@BeforeEach` becomes a setup function, parameterized tests become table tests, and Mockito and `unittest.mock` usage becomes `mock<T>()`, `spy` and `stub`. Tests that reached private members through reflection become plain accesses, since test code sees every member. The original tests, run unchanged against the migrated program, decide whether a migration is accepted ([16.1](16-migration.md#161-the-promise)); the translated tests must agree with them, and are the project's tests from then on.
+
+## 19.14 Performance and profiling tests
+
+What JMH gives a Java project for benchmarks, and what a Java team builds by hand around it (allocation counters, heap checks, a profiler started from a test), is part of `dovy test` and `dovy bench`. The numbers come from the runtime's own counters ([20.10](20-debugging.md#2010-runtime-metrics-and-monitoring)), so a test needs no agent and no setup.
+
+### Benchmarks
+
+`bench` blocks ([19.11](#1911-benchmarks)) have what JMH has:
+
+```kotlin dovy
+@Param("size", [100, 10_000, 1_000_000])
+bench "sorting" { size: Int ->
+    let items = randomList(size, seed = 1)
+    measure(warmup = 1.s, time = 3.s) { consume(items.sorted()) }
+}
+
+bench "map lookups" {
+    let m = HashMap<String, Int>.of(...)
+    measure("HashMap") { consume(m["key-500"]) }
+    measure("TreeMap") { consume(tree["key-500"]) }   // compared in one table
+}
+```
+
+- Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in `dovy.toml`; `consume` keeps a result from being optimized away, as JMH's `Blackhole` does; `setup` and `cleanup` per trial or per iteration.
+- Modes: mean time per operation, throughput, single-shot time (cold start), and sampled latency with percentiles.
+- `@Param` runs a benchmark once per value; several `measure` blocks in one benchmark are compared in one table.
+- Each result reports time per operation with its spread, and per operation: bytes and objects allocated, cycle-collector time, peak live bytes, lock waits.
+- `dovy bench` saves a baseline per machine in `target/bench/`; `--compare <baseline or branch>` shows the change with its confidence interval, and `[bench] regress = "5%"` fails `dovy bench --check` in CI when a benchmark regresses by more than that, beyond noise.
+
+### Performance assertions in tests
+
+A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run. Times depend on the machine, so time limits are checked only in release builds (`dovy test --release`, or `@Release` on the test) and are reported as skipped in dev builds.
+
+```kotlin dovy
+test "parsing stays fast and lean" {
+    let text = embed("testdata/order.json")
+    let r = measure(runs = 200) { Json.parse(text) }
+    assert(r.median < 200.us)
+    assert(r.p99 < 1.ms)
+    assert(r.allocatedBytesPerRun <= 16.kib)
+}
+
+test "the hot path does not allocate" {
+    let buf = Buffer(4096)
+    assertNoAllocation { encoder.writeInto(buf, order) }
+}
+
+test "a thousand requests leak nothing" {
+    let d = memoryDelta { repeat(1000) { app.handle(request) } }
+    assert(d.liveBytes < 1.kib)            // after a cycle collection
+    assert(d.fibers == 0)                  // every task finished
+}
+
+test "no lock waits under load" {
+    let r = measure(fibers = 64, runs = 10_000) { cache.get(key) }
+    assert(r.lockWaitTime < 1.ms)
+}
+```
+
+- `measure` returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; `fibers = n` runs the block from that many fibers at once.
+- `assertNoAllocation`, `assertMaxAllocations(n)`, `memoryDelta` and `@NoAlloc` ([23.8](23-targets-and-execution.md)) check allocation; `assertFasterThan(baseline = "name", by = 10.pct)` checks a time against a saved baseline rather than a fixed figure, which holds across machines.
+- A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran.
+
+### Profiling in tests
+
+```kotlin dovy
+@Profile(cpu = true, memory = true)
+test "checkout under load" { load(1000) { app.checkout(cart) } }
+
+test "parsing time goes to the lexer, not to allocation" {
+    let rec = profile(cpu = true) { repeat(500) { Json.parse(text) } }
+    assert(rec.share("json.Lexer") > 50.pct)
+    assert(rec.share("memory.alloc") < 10.pct)
+}
+```
+
+- `@Profile` records a test with the profilers of [20.9](20-debugging.md#209-profiling); the recording and its flame graph are written to `target/test/profiles/<test>.dovyrec` and `.html`, and the test report links them.
+- `profile { }` records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.
+- `dovy test --profile` records every test, and a failing test's report always links the profile of the run that failed.
+
+**Status:** in progress, roadmap step 7.3, item 11. Done, in both compilers: `bench` blocks, compiled like tests and left out by `dovy test`; `dovy bench [filter] [--dev] [--no-run]`, which builds them in release mode, runs them one after the other and prints a table per benchmark with a row per `measure` (runs, median, mean and spread, p99, allocations and bytes per run). `measure`, `consume`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta` and `costOf` are the `perf` package's (`import perf.{measure, ...}`), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build (`run/perf_measure.dovy`). `measure(label, runs, warmup)` gives a `Measurement` with `median`, `mean`, `spread`, `min`, `max`, `p90`, `p99`, `percentile(p)`, `allocationsPerRun`, `allocatedBytesPerRun`, `lockWaits`, `lockWaitTime`, `cycleTime` and `summary()`. Not yet: `@Param`, `measure(warmup = 1.s, time = 3.s)`, modes, forks, `setup` and `cleanup`, peak live bytes per run, baselines with `--compare` and `[bench] regress` for `--check`, `assertFasterThan`, `measure(fibers = n)`, time limits checked only in release builds, the allocation sites of a failing assertion, and profiling in tests. The compiler's own benchmark gates (`dovy bench-gate`, [27.9](27-performance.md#279-benchmark-gates)) are separate.
 
 ---
 

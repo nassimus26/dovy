@@ -1,0 +1,4 @@
+committed: [audit reserved 1, audit tried 1, mail 1]
+rolled back: [audit tried 2]
+no transaction: [mail 3]
+1

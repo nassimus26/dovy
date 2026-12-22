@@ -567,6 +567,40 @@ test "a live SQL query gives its rows, then each change of its result" {
     db.close()
 }
 
+test "a live SQL top-n keeps the first rows in order" {
+    let db = open("live-top")
+    let s = Session(db)
+    ok(s, "create table scores (id integer, player text, points integer)")
+    ok(s, "insert into scores values (1, 'ana', 50), (2, 'bo', 70), (3, 'cy', 60), (4, 'di', 10)")
+    let live = match s.live("select player, points from scores where points >= 20 order by points desc limit 2") {
+        Ok(l) -> l
+        Err(e) -> fail(e.detail)
+    }
+    match nextLive(live) {
+        LiveEvent.Snapshot(rows, _) -> {
+            assert rows.map { it.values[0] } == [Datum.S("bo"), Datum.S("cy")]
+        }
+        else -> fail("expected the snapshot")
+    }
+    // ana passes cy: cy leaves the window, ana comes in.
+    ok(s, "update scores set points = 65 where id = 1")
+    var seen = List<String>()
+    for _ in 0..<2 {
+        match nextLive(live) {
+            LiveEvent.Added(_, _) -> seen.add("+")
+            LiveEvent.Removed(_, _) -> seen.add("-")
+            else -> seen.add("?")
+        }
+    }
+    assert seen.contains("-") and seen.count == 2
+    assert live.rows().map { it.values[0] } == [Datum.S("bo"), Datum.S("ana")]
+    live.close()
+    assert s.live("select id from scores order by points").isErr()
+    assert s.live("select id from scores limit 3").isErr()
+    assert s.live("select id from scores order by points limit -1").isErr()
+    db.close()
+}
+
 internal fun nextLive(live: LiveSql): LiveEvent = match live.next() ?? fail("ended") {
     Ok(e) -> e
     Err(e) -> fail(e.message)

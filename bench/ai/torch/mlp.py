@@ -6,7 +6,7 @@ import os
 import torch
 from torch import nn
 
-from common import load, train, report
+from common import load, train, report, inference
 
 steps = int(os.environ.get("AI_STEPS", "192"))
 x, y = load("mlp-x"), load("mlp-y").long()
@@ -31,4 +31,5 @@ def step(i):
 times, loss = train(steps, batch, step)
 with torch.no_grad():
     accuracy = (model(tx).argmax(1) == ty).float().mean().item()
+inference(model, tx)
 report(times, batch, loss, accuracy)

@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts in a running program, stage 2 (chapter 31.10): the full engine
+// checks a script with the compiler's front end and runs its MIR in the
+// worker (`dovy script-worker`), so a script has the whole language
+// (classes, traits, `any`, tuples, generics) and the messages of `dovy
+// check`. `Engine.Auto` keeps stage 1 for what it accepts.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, RunState, Engine}
+
+fun deal(id: String, amount: Int, stage: String): ScriptValue =
+    ScriptValue.record("Deal", ["id": ScriptValue.text(id), "owner": ScriptValue.text("ada"), "amount": ScriptValue.int(amount), "stage": ScriptValue.variant("Stage", stage)])
+
+fun main() {
+    let api = ScriptApi("crm", version = 2)
+        .record("Deal", ["id: String", "owner: String", "amount: Int", "stage: Stage"])
+        .enumType("Stage", ["Lead", "Negotiation", "Won"])
+        .function("tag", ["id: String", "label: String"]) { call ->
+            call.run.values["tag:${call.string(0)?}"] = ScriptValue.text(call.string(1)?)
+            Ok(ScriptValue.Null)
+        }
+        .function("rate", ["stage: Stage"], result = "f64") { call ->
+            Ok(ScriptValue.float(if call.args[0].show() == "Won" then 1.0 else 0.25))
+        }
+        .function("owners", [], result = "List<String>") { call -> Ok(ScriptValue.list([ScriptValue.text("ada"), ScriptValue.text("bob")])) }
+        .function("refuse", ["why: String"]) { call -> Err("refused: ${call.string(0)?}") }
+    let host = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 300ms, memory = 4000000, tasks = 2, depth = 60, output = 400))
+
+    print("-- the whole language")
+    let rule = host.compile("big-deals.dovy", """
+        // script: crm 2
+        import crm
+
+        trait Scorer {
+            fun score(d: Deal): Int
+        }
+
+        class BySize(limit: Int) : Scorer {
+            pub fun score(d: Deal): Int = if d.amount > limit then 2 else 1
+        }
+
+        enum Verdict {
+            Keep
+            Escalate(reason: String)
+        }
+
+        fun largest<T: Ord>(xs: List<T>): T? = xs.max()
+
+        pub fun onDealChanged(deal: Deal): Int {
+            let s: any Scorer = BySize(50_000)
+            let (score, rate) = (s.score(deal), crm.rate(deal.stage))
+            let v = if score == 2 and rate < 0.5 then Verdict.Escalate("big") else Verdict.Keep
+            match v {
+                Escalate(why) -> crm.tag(deal.id, why)
+                Keep -> {}
+            }
+            return score
+        }
+
+        fun stats(xs: List<Int>): Map<String, Int> = ["max": largest(xs) ?? 0, "n": xs.count]
+        fun everyone(): List<String> = crm.owners().map { it.upper() }
+        fun bump(d: Deal): Deal = d.copy(amount = d.amount + 1, stage = Stage.Won)
+        fun half(n: Int): Result<Int, String> = if n % 2 == 0 then Ok(n / 2) else Err("\${n} is odd")
+        fun maybe(n: Int): String? = if n > 0 then "yes" else null
+        fun ratio(a: Int, b: Int): f64 = f64(a) / f64(b)
+        fun boom(): Int = [1][3]
+        fun spin() {
+            while true {
+            }
+        }
+        fun down(n: Int): Int = down(n + 1)
+        fun shout() {
+            for i in 0..<100 {
+                print("spam spam spam spam spam spam")
+            }
+        }
+        fun hoard(): Int {
+            var t = "x"
+            while true {
+                t = t + t
+            }
+            return t.byteCount
+        }
+        fun crowd(): Int {
+            var tasks: List<Task<Int>> = []
+            for i in 0..<3 {
+                tasks.add(async { i })
+            }
+            var n = 0
+            for t in tasks {
+                n += await t
+            }
+            return n
+        }
+        fun ask(): Int {
+            crm.refuse("no")
+            return 1
+        }
+        """)
+    match rule {
+        Ok(s) -> {
+            print(s.engine)
+            let run = RunState()
+            print(s.call("onDealChanged", [deal("d1", 80000, "Negotiation")], run))
+            print(s.call("onDealChanged", [deal("d2", 10, "Lead")], run))
+            print(run.values)
+            print(s.call("stats", [ScriptValue.list([ScriptValue.int(3), ScriptValue.int(9)])]))
+            print(s.call("everyone"))
+            print(s.call("bump", [deal("d3", 5, "Lead")]))
+            print(s.call("half", [ScriptValue.int(8)]))
+            print(s.call("half", [ScriptValue.int(7)]))
+            print(s.call("maybe", [ScriptValue.int(1)]))
+            print(s.call("maybe", [ScriptValue.int(0)]))
+            print(s.call("ratio", [ScriptValue.int(1), ScriptValue.int(4)]))
+            print(s.arity("onDealChanged"))
+            print(s.has("largest"))
+            print("-- failures and limits")
+            let none: List<ScriptValue> = []
+            for (name, args) in [
+                ("boom", none),
+                ("spin", none),
+                ("down", [ScriptValue.int(0)]),
+                ("shout", none),
+                ("hoard", none),
+                ("crowd", none),
+                ("ask", none),
+                ("onDealChanged", [ScriptValue.int(3)]),
+                ("onDealChanged", none),
+                ("missing", none),
+            ] {
+                match s.call(name, args) {
+                    Ok(v) -> print("$name gave $v?!")
+                    Err(e) -> print("$name: ${e.kind}: ${e.text} ${e.trace.map { "${it.function}@${it.line}" }}")
+                }
+            }
+        }
+        Err(e) -> print(e.message)
+    }
+
+    print("-- stage 1 when it accepts the script")
+    for src in ["fun twice(n: Int): Int = n * 2", "class C(pub n: Int)\nfun twice(n: Int): Int = C(n).n * 2"] {
+        match host.compile("auto.dovy", src) {
+            Ok(s) -> print("${s.engine} ${s.call("twice", [ScriptValue.int(21)])}")
+            Err(e) -> print(e.message)
+        }
+    }
+
+    print("-- checked before it runs")
+    let full = ScriptHost(api = api, allow = Allow(packages = ["math"]), engine = Engine.Full)
+    for src in [
+        "import os\nprint(1)",
+        "import c \"stdio.h\"\nprint(1)",
+        "import json\nprint(1)",
+        "print(totl)\nfun total(): Int = 1",
+        "fun f(): Int = \"one\"",
+        "import crm\nfun f() {\n    crm.delete(\"a\")\n}",
+        "// script: crm 3\nprint(1)",
+    ] {
+        match full.compile("bad.dovy", src) {
+            Ok(_) -> print("loaded?!")
+            Err(e) -> print(e.message)
+        }
+    }
+
+    print("-- top level and formulas")
+    let top = full.compile("top.dovy", "let xs = [1, 2, 3]\nprint(\"sum \${xs.sum()}\")\n")
+    match top {
+        Ok(s) -> print(s.run())
+        Err(e) -> print(e.message)
+    }
+    print(full.eval("base * (1.0 + margin)", ["base": ScriptValue.float(100.0), "margin": ScriptValue.float(0.25)]))
+    print(full.eval("a * b", ["a": ScriptValue.int(2), "b": ScriptValue.float(3.0)]))
+    match ScriptHost(api = ScriptApi("loose").record("R", ["a"]), engine = Engine.Full).compile("x.dovy", "print(1)") {
+        Ok(s) -> print(s.engine)
+        Err(e) -> print(e.message)
+    }
+}

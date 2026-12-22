@@ -589,7 +589,7 @@ internal fun mapperClasses(tree: Tree, files: List<Tree>): MapperClasses {
         for h in w.helpers {
             written.add(h)
         }
-        out.append("\n// Generated for `@Mapper` on `$name` (chapter 24.11).\npub class ${name}Impl() : $name {\n${written.join("\n")}}\n")
+        out.append("\n// Generated for `@Mapper` on `$name` (chapter 24.11), a component of `wire` (24.4).\n@Component\npub class ${name}Impl() : $name {\n${written.join("\n")}}\n")
     }
     return MapperClasses(out.build(), errors)
 }

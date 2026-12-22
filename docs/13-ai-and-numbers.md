@@ -68,9 +68,31 @@ Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 ```
 
+**Fused element-wise functions.** `x * w + bias` on tensors makes a new tensor for each operation. Mark a function `@Fused` and its body runs as one loop over the elements, with no tensor in between. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
+
+```kotlin dovy
+import tensor.{Tensor, vector}
+
+@Fused
+fun gate(x: Tensor<f64>, w: Tensor<f64>, bias: f64): Tensor<f64> {
+    let z = x * w + bias
+    return z.relu() + z.neg().exp() / 4
+}
+
+fun main() {
+    let x = vector([1.0, -2.0, 0.5])
+    let w = vector([2.0, 0.25, -1.0])
+    print(gate(x, w, 0.5).toList())
+}
+```
+
+```text
+[2.5205212496559746, 0.25, 0.25]
+```
+
 ## Neural networks: the ml package
 
-`ml` has layers (`Linear`, `Conv2d`, pooling, `BatchNorm2d`, `LayerNorm`, `Embedding`, `MultiHeadAttention`, positional embeddings, `Residual`, `Dropout`, activations), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
+`ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `Conv3d` and the transposed convolutions, with dilation, groups, `padding = SAME` and the padding modes, `Unfold`, `Fold`, `PixelShuffle`, `PixelUnshuffle`, max, average, adaptive and power-average pooling in one to three dimensions, `MaxUnpool`, `Upsample` and `interpolate`, the padding layers, `BatchNorm1d/2d/3d`, `InstanceNorm1d/2d/3d`, `LayerNorm`, `GroupNorm`, `RMSNorm`, `LocalResponseNorm`, `Embedding` with `maxNorm` and sparse gradients for `SparseAdam`, `EmbeddingBag`, `MultiHeadAttention` with masks and cross-attention, `scaledDotProductAttention` with grouped-query heads, `GroupedQueryAttention` with rotary positions, sliding windows and a `KVCache` for generation, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `RNN`, `GRU` and `LSTM` with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, `Residual`, `Dropout`, the model tools `ModuleList`, `ModuleDict`, `Bilinear`, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions `normalize`, `cosineSimilarity`, `gridSample` and their kin, and the activations of `torch.nn` under their PyTorch names and arguments: `LeakyReLU(negativeSlope)`, `PReLU`, `ELU`, `SELU`, `Mish`, `Softplus`, `Hardswish`, `Softmax(dim)`, `LogSoftmax(dim)`, `GLU(dim)`, `SwiGLU`, `GeGLU` and the rest, each also a function, `leakyRelu(x)`, `logSoftmax(x, dim)`), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy` with class weights and label smoothing, `l1`, `smoothL1`, `nll`, `kl`, `binaryCrossEntropyWithLogits`, `ctc`, the margin losses, `focal`, `dice` and the rest of `torch.nn`'s, each giving the gradients of its inputs), optimizers (`SGD` with momentum, `Adam`, `AdamW`, `RMSprop`, `NAdam`, `RAdam`, `Lion`, `LAMB`, `LBFGS` and the rest of `torch.optim`, with its rate schedules: `StepLR`, `CosineAnnealingLR`, `OneCycleLR`, `ReduceLROnPlateau` and others), mixed precision with a loss scaler, and data loaders over files.
 
 ```kotlin dovy
 import tensor.{Tensor, tensor}
@@ -122,6 +144,32 @@ true
 4
 ```
 
+`forward` and `backward` keep a layer's last call only. To apply one layer several times before running back, as a step of a recurrence does, `apply` returns each call's output with its own pullback, and a `Tape` runs a chain of them back:
+
+```kotlin dovy
+import ml.{Linear, Tanh, Sequential, Tape, mse}
+import tensor.{Tensor, tensor}
+
+fun main() {
+    let step = Sequential([Linear(2, 2, seed = 1), Tanh()])
+    let x: Tensor<f32> = tensor([0.5, -1.0], [1, 2])
+    let tape = Tape()
+    var h = x
+    for i in 0..<4 {
+        h = tape.apply(step, h)
+    }
+    let loss = mse(h, tensor([0.0, 1.0], [1, 2]))
+    let dx = tape.backward(loss.grad)
+    print(dx.shape)
+    print(step.parameters()[0].grad.shape)
+}
+```
+
+```text
+[1, 2]
+[2, 2]
+```
+
 Weights saved by PyTorch load into a Dovy model with `ml.loadTorch(model, "model.safetensors")`, which maps PyTorch's parameter names to the layers'. Names that do not line up one to one are mapped too: `nn.MultiheadAttention` packs query, key and value into one `in_proj_weight`, which `loadTorch` splits:
 
 ```kotlin dovy
@@ -167,7 +215,27 @@ true
 
 ## Gradients the compiler writes
 
-`@Differentiable` asks the compiler to write the reverse-mode derivative of a function, as Dovy code generated at compile time. `grad(f)` gives the gradient with respect to each parameter, `valueAndGrad(f)` the value too, and `vjp(f)` the pullback for tensor results. Derivatives run through `if` expressions, `var`s and `for` loops, and through tensor operations: broadcasting, matrix products, reductions, `softmax`, activations, reshapes and slices, rows read by index (`row`, `rows`), single elements (`at`), one element per row (`picked`, as a hand-written cross-entropy needs), `concatenated`, and writes at indices: rows added or replaced (`rowsAdded`, `rowsReplaced`, as an embedding table's updates need), single elements placed or replaced (`placedAt`, `replacedAt`) and sums by segment (`addedRows`). They also go through tensors spread over a cluster's devices: a `ShardedTensor` or `PerDevice` parameter gets a gradient on the same devices, and the collectives (`allGather`, `reduceScatter`, `allReduce`, `broadcast`) are differentiated as their transposes, written `x.allGather().must()` inside the function. Package `ml` gives its layers and losses as `@Differentiable` functions as well (`linear`, `gelu`, `sigmoid`, `layerNorm`, `attention`, `mseLoss`, `crossEntropyLoss`), so a model written with them gets its gradients from `grad` with no backward pass of its own; importing such a function brings its derivatives along. `@Derivative(of = f)` on a function `g` that returns `f`'s value and its pullback supplies `f`'s derivative by hand, which is how `ml.conv2d` and `ml.maxPool2d` are differentiated; an `Int` parameter, such as a stride, is a constant with no gradient. `jacobian(f)` gives every partial derivative of a function of one parameter, and the optimizers' `stepWith(grads)` applies compiled gradients to `Parameter`s. `jvp(f)` is forward mode: given the parameters and a tangent for each, it returns the value and the derivative along that direction in one pass, which is cheaper than a gradient when a function has many outputs and few inputs. `grad(f, wrt = (0, 1))` (and `valueAndGrad` and `vjp` with `wrt`) gives the gradients of the parameters at those positions only, and the backward pass then computes nothing for the others, so inputs and frozen weights cost no time there. The pullback keeps only the forward values its derivatives read, and the shapes of the others, so the rest of the forward pass's memory is freed as soon as it ends. `valueAndStep(loss, optimizer, wrt = (0, 1))(w.value, b.value, x, y)` goes one step further: it runs a whole training step, handing each weight's gradient to the optimizer (`ml.SGD` or `ml.Adam`) as soon as the backward pass has finished it, so the gradients of the whole model are never held at once, and returns the loss. Marking a block `@Checkpoint` (beside `@Differentiable`) trades compute for memory: a call to it keeps only its result, and the backward pass runs the block again to get its gradients. The optimizers update weights in place: `w.scaledAdd(1.0, grad, -rate)` writes `w + grad * -rate` into `w`'s own memory when nothing else holds it, and copies first when something does. `@MemoryBudget(bytes = 50_000_000)` on a training function lets the compiler decide instead: it measures what each block it calls keeps for the backward pass and how long each takes, keeps the blocks that would be the slowest to run again for each byte they hold, as many as fit the budget, and runs the rest again in the backward pass. Both work on blocks called in a loop or in a branch too, such as the layers of a model applied one after the other. The backward pass the compiler writes also adds each contribution into a gradient in place, and goes back through `relu`, `tanh` and `sqrt` in one pass each (`dy.reluBackward(x)` and its siblings, which you can call yourself), so it makes far fewer temporary tensors.
+`@Differentiable` asks the compiler to write the reverse-mode derivative of a function, as Dovy code generated at compile time.
+
+| Call | Gives |
+|---|---|
+| `grad(f)` | The gradient with respect to each parameter; `grad(f, wrt = (0, 1))` only for those positions, so frozen weights cost nothing |
+| `valueAndGrad(f)` | The value and the gradient |
+| `vjp(f)` | The pullback, for tensor results |
+| `jvp(f)` | Forward mode: the value and the derivative along one direction, cheaper when there are few inputs |
+| `jacobian(f)` | Every partial derivative of a function of one parameter |
+| `valueAndStep(loss, optimizer)` | A whole training step: each gradient goes to the optimizer as soon as it is ready, so they are never all held at once |
+
+**What it differentiates.** Branches, `var`s, `for` and `while` loops with `break` and `continue` (a branch may hold a loop, declare `var`s and `break` from inside further `if`s), and tensor operations: broadcasting, matrix products (batched ones too, as in attention over heads), reductions, `softmax`, activations (`relu`, `tanh`, `gelu`, and `geluExact` through `erf`), the elementary functions of each element (`exp`, `log`, `log1p`, `sqrt`, `sin`, `cos`, `asinh`, `abs`), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through `abs`, `clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)` and `select(mask, a, b)` (`torch.where`; `where` is a keyword), with the subgradients PyTorch uses; a mask such as `x.above(0.0)` is a constant. On scalars, `x.erf()`, `x.abs()`, `x.exp()`, `x.asinh()`, `x.log1p()` and the other elementary functions work as methods, and `min`, `max` and `clamp` as functions. A scalar may stand on either side of a tensor operator (`f32(1) - x`), and a tensor made from constants (`zeros<f32>([b, n])`) may be built inside the function. `ml.huber` and `ml.huberLoss` give the Huber loss, and `ml.GELU(exact = true)` the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package `ml`'s layers and losses (`linear`, `gelu`, `layerNorm`, `attention`, `crossEntropyLoss`...) are `@Differentiable` too, so a model built from them needs no backward pass of its own.
+
+**Writing a derivative by hand.** `@Derivative(of = f)` on a function that returns `f`'s value and its pullback supplies the derivative, as `ml.conv2d` does.
+
+**Memory.**
+
+- The pullback keeps only the forward values its derivatives read; the rest is freed when the forward pass ends.
+- `@Checkpoint` on a block keeps only its result and recomputes the rest in the backward pass.
+- `@MemoryBudget(bytes = 50_000_000)` on a training function lets the compiler choose what to keep: the blocks slowest to recompute, as many as fit the budget.
+- Optimizers (`ml.SGD`, `ml.Adam`) update weights in place, and gradients are summed and cleared in place, so a training step allocates no new tensors for parameters, gradients or optimizer state.
 
 ```kotlin dovy
 import math.diff
@@ -265,6 +333,66 @@ first loss above 1: true
 after 300 steps below 0.001: true
 [2, 3] [3, 3]
 [3] [3] [3]
+```
+
+A model's parameters can be grouped in a `value` whose fields are scalars, tensors or other such values. The gradient of a value parameter is then a value of the same type, field for field, and a value (or one of its value fields, or a constructor call) passes whole to another `@Differentiable` function:
+
+```kotlin dovy
+import math.diff.{grad}
+import tensor.{Tensor, tensor, vector}
+
+value Dense(weight: Tensor<f64>, bias: Tensor<f64>)
+
+value Net(hidden: Dense, out: Dense)
+
+@Differentiable
+fun dense(d: Dense, x: Tensor<f64>): Tensor<f64> = x @ d.weight + d.bias
+
+@Differentiable
+fun netLoss(n: Net, x: Tensor<f64>): f64 = dense(n.out, dense(n.hidden, x).tanh()).sum().item()
+
+fun main() {
+    let net = Net(
+        Dense(tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), vector([0.0, 0.1])),
+        Dense(tensor([0.3, -0.6], [2, 1]), vector([0.05])),
+    )
+    let g = grad(netLoss, wrt = (0))(net, tensor([1.0, -2.0], [1, 2]))
+    print(g.hidden.weight.shape)
+    print(g.out.bias.toList())
+}
+```
+
+```text
+[2, 2]
+[1]
+```
+
+The other transforms take values too: `jvp(netLoss)(net, x, dnet, dx)` takes a tangent of type `Net`, `jacobian` of a function of one value gives a value whose fields are the jacobians by each field, and `valueAndStep(netLoss, opt, wrt = (0))` hands the optimizer the value's tensors in the order of its fields.
+
+A network of any depth takes its layers' weights as a `List<Tensor>`. Its gradient is a list of the same length. In the body, such a list is looped over (`for w in ws`), read by index (`ws[i]`) or passed whole to another `@Differentiable` function:
+
+```kotlin dovy
+import math.diff.{grad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun deep(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 {
+    var h = x
+    for w in ws {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+fun main() {
+    let ws = [tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), tensor([0.3, -0.6, 0.2, 0.4], [2, 2]), tensor([0.1, 0.2], [2, 1])]
+    let g = grad(deep, wrt = 0)(ws, tensor([1.0, -2.0], [1, 2]))
+    print("${g.count} ${g[2].shape}")
+}
+```
+
+```text
+3 [2, 1]
 ```
 
 `ml`'s own layers are `@Differentiable` functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with `linear`, `gelu` and `crossEntropyLoss`, and a small convolutional one whose `conv2d` and `maxPool2d` get their derivatives from `@Derivative`:
@@ -584,7 +712,7 @@ true
 
 ## Parallel and distributed training
 
-`dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster.
+`dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster, and `ml.cluster.DataParallel` is the trainer built on it: every node's share runs at once, the rows of a node lost during a step run again on the others, a node that joins takes a share from the next step, and `save` and `resume` checkpoint the run ([Parallel and distributed](../ai/docs/parallel-and-distributed.md)).
 
 ```kotlin dovy preview
 import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
@@ -797,6 +925,35 @@ null
 true
 0.125
 ```
+
+## Random numbers
+
+`math.Random` gives numbers for simulations, sampling, games and tests. Given a seed, it gives the same numbers on every machine and in every build (it is xoshiro256**, a fixed algorithm); without one it draws a seed from the system and keeps it in `startSeed`, so a run that went wrong can be repeated. It is never for secrets: keys and tokens come from `crypto.random`.
+
+```kotlin dovy
+import math.{Random}
+
+fun main() {
+    let dice = Random(seed = 7)
+    print([dice.between(1, 7), dice.between(1, 7), dice.between(1, 7)])
+    print(dice.shuffled(["ada", "bob", "cy"]))
+    print(dice.pick(List<String>()))
+    let again = Random(seed = 7)
+    print(again.between(1, 7))
+    let any = Random()
+    print(Random(seed = any.startSeed).long() == any.long())
+}
+```
+
+```text
+[1, 3, 1]
+[cy, ada, bob]
+null
+1
+true
+```
+
+`below(n)` and `between(from, until)` give every whole number of the range as often, `double()` a number in [0, 1), `bool(chance)`, `gaussian(mean, deviation)`, `sample(items, count)` and `bytes(count)` the rest. In a test, `test.random(seed)` seeds every `Random()` made without a seed ([Testing](14-testing.md)).
 
 ## Python libraries
 

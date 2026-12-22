@@ -45,6 +45,9 @@ pub enum Error {
     Fault(String),
     /// It ran longer than its step limit.
     TooLong,
+    /// A script run reached one of the limits of its `ScriptRun`: `time`,
+    /// `depth` or `output`.
+    Limit(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -53,6 +56,7 @@ impl std::fmt::Display for Error {
             Error::Unsupported(what) => write!(f, "not supported by the interpreter yet: {what}"),
             Error::Fault(what) => write!(f, "undefined behaviour in the MIR: {what}"),
             Error::TooLong => write!(f, "the program ran past the interpreter's step limit"),
+            Error::Limit(what) => write!(f, "the script reached its {what} limit"),
         }
     }
 }
@@ -71,6 +75,33 @@ pub struct Options<'a> {
     /// scheduler picks among the ready fibers, and preempts, at random,
     /// the same way for the same seed.
     pub schedule_seed: Option<u64>,
+    /// Limits and the host channel of a script run (chapter 31): see
+    /// `ScriptRun`. `None` for a program.
+    pub script: Option<ScriptRun>,
+}
+
+/// What a script host (`dovy script-worker`, chapter 31.10) adds to a run.
+#[derive(Clone)]
+pub struct ScriptRun {
+    /// A printed line that starts with these bytes is not output: the rest
+    /// goes to `host`, and its answer is the next line `readLine()` gives.
+    pub marker: Vec<u8>,
+    pub host: std::sync::Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>,
+    /// The run stops with `Error::Limit("time")` past this instant,
+    /// checked every 1,024 statements, so a loop without calls stops too.
+    pub deadline: Option<std::time::Instant>,
+    /// Calls that may be under way at once, else `Error::Limit("depth")`.
+    pub depth: usize,
+    /// Bytes the run may print, else `Error::Limit("output")`.
+    pub output: usize,
+    /// The function to run instead of `fun main`, by its Dovy name.
+    pub entry: Option<String>,
+    /// Bytes of heap the run may hold at once, else `Error::Limit("memory")`;
+    /// 0 for no limit.
+    pub memory: usize,
+    /// Tasks that may run at once beside the run's own, else
+    /// `Error::Limit("tasks")`; 0 for no limit.
+    pub tasks: usize,
 }
 
 /// Where `readLine()` reads from.
@@ -111,8 +142,20 @@ fn run_here(program: &Program, options: &Options<'_>) -> Result<Outcome, Error> 
 
 fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
     let program = m.p;
-    let entry = program.entry.ok_or_else(|| Error::Unsupported("a program without `fun main`".into()))?;
-    let result = m.call(entry, &[], None);
+    let named = options.script.as_ref().and_then(|s| s.entry.as_deref());
+    let entry = match named {
+        Some(name) => program
+            .functions
+            .iter()
+            .position(|f| f.name == name || f.name.ends_with(&format!(".{name}")))
+            .map(|i| FuncId(i as u32))
+            .ok_or_else(|| Error::Unsupported(format!("no function `{name}` in the program")))?,
+        None => program.entry.ok_or_else(|| Error::Unsupported("a program without `fun main`".into()))?,
+    };
+    let mut result = m.call(entry, &[], None);
+    if m.over_memory {
+        result = Err(Raise::Error(Error::Limit("memory")));
+    }
     match result {
         Ok(_) => {}
         Err(Raise::Failure(f)) => {
@@ -258,6 +301,11 @@ struct Machine<'p> {
     globals: Vec<u64>,
     /// Blocks allocated and not freed.
     live: usize,
+    /// Bytes of the heap blocks allocated and not freed.
+    heap: usize,
+    /// Whether an allocation went past the script's memory limit: it got an
+    /// empty block, and the statement under way stops with the limit.
+    over_memory: bool,
     out: Outcome,
     stdin: Vec<u8>,
     stdin_at: usize,
@@ -273,6 +321,7 @@ struct Machine<'p> {
     fs_status: i64,
     steps: u64,
     limit: u64,
+    script: Option<ScriptRun>,
     stack: Vec<Frame>,
     /// The cycle collector's candidate roots, and what a trace found.
     roots: Vec<u64>,
@@ -318,6 +367,8 @@ impl<'p> Machine<'p> {
             type_infos: Vec::new(),
             globals: Vec::new(),
             live: 0,
+            heap: 0,
+            over_memory: false,
             out: Outcome::default(),
             stdin: match options.stdin {
                 Input::Bytes(b) => b.to_vec(),
@@ -332,6 +383,7 @@ impl<'p> Machine<'p> {
             fs_status: 0,
             steps: 0,
             limit: options.steps,
+            script: options.script.clone(),
             stack: Vec::new(),
             roots: Vec::new(),
             collecting: false,
@@ -396,6 +448,15 @@ impl<'p> Machine<'p> {
     // ------------------------------------------------------------ memory
 
     fn block(&mut self, size: usize, kind: Kind) -> u64 {
+        let mut size = size;
+        if kind == Kind::Heap {
+            let limit = self.script.as_ref().map_or(0, |s| s.memory);
+            if limit > 0 && self.heap + size > limit {
+                self.over_memory = true;
+                size = 0;
+            }
+            self.heap += size;
+        }
         let block = Some(Block { bytes: vec![0; size], kind });
         let id = if self.freed.len() > QUARANTINE {
             let id = self.freed.pop_front().expect("a freed block") as usize;
@@ -415,8 +476,9 @@ impl<'p> Machine<'p> {
         let id = (a >> 32) as usize;
         match self.blocks.get_mut(id) {
             Some(slot @ Some(_)) if a & 0xFFFF_FFFF == 0 => {
-                if slot.as_ref().is_some_and(|b| b.kind == Kind::Heap) {
+                if let Some(b) = slot.as_ref().filter(|b| b.kind == Kind::Heap) {
                     self.live -= 1;
+                    self.heap = self.heap.saturating_sub(b.bytes.len());
                 }
                 *slot = None;
                 self.freed.push_back(id as u32);
@@ -876,6 +938,11 @@ impl<'p> Machine<'p> {
         if self.stack.len() > 100_000 {
             return unsupported("recursion deeper than 100000 calls");
         }
+        if let Some(sr) = &self.script
+            && self.stack.len() >= sr.depth
+        {
+            return Err(Raise::Error(Error::Limit("depth")));
+        }
         let mut locals = Vec::with_capacity(f.locals.len());
         for ty in &f.locals {
             let n = self.p.size_of(*ty).max(1) as usize;
@@ -926,15 +993,35 @@ impl<'p> Machine<'p> {
         loop {
             let b = &f.blocks[block];
             let mut next = None;
+            // A loop of blocks with no statements still counts.
+            if b.stmts.is_empty() && self.script.is_some() {
+                self.steps += 1;
+                if self.steps & 1023 == 0
+                    && let Some(d) = self.script.as_ref().and_then(|s| s.deadline)
+                    && std::time::Instant::now() > d
+                {
+                    return Err(Raise::Error(Error::Limit("time")));
+                }
+            }
             for s in &b.stmts {
                 self.steps += 1;
                 if self.steps > self.limit {
                     return Err(Raise::Error(Error::TooLong));
                 }
+                if self.steps & 1023 == 0
+                    && let Some(d) = self.script.as_ref().and_then(|s| s.deadline)
+                    && std::time::Instant::now() > d
+                {
+                    return Err(Raise::Error(Error::Limit("time")));
+                }
                 if let Some(top) = self.stack.last_mut() {
                     top.at = s.loc;
                 }
-                match self.stmt(f, locals, s) {
+                let done = self.stmt(f, locals, s);
+                if self.over_memory {
+                    return Err(Raise::Error(Error::Limit("memory")));
+                }
+                match done {
                     Ok(()) => {}
                     Err(Raise::Failure(fail)) => match s.unwind {
                         Some(h) => {
@@ -1086,6 +1173,20 @@ impl<'p> Machine<'p> {
                     Callee::Runtime(r) => self.runtime(*r, &values)?,
                     // The C math library's functions the prelude declares
                     // (14.4): computed here as a compiled program would.
+                    // The runtime's worker count, which `tensor` and `ml`
+                    // split work by (their results do not depend on it):
+                    // the interpreter runs one carrier.
+                    Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_worker_count" => Some(1),
+                    // The kernel of a `@Fused` function (27.6) is not
+                    // linked here: the function runs its loop.
+                    Callee::Foreign(id)
+                        if {
+                            let s = &self.p.foreigns[id.0 as usize].symbol;
+                            s.starts_with("dovy_fused_") && s.ends_with("_ready")
+                        } =>
+                    {
+                        Some(0)
+                    }
                     Callee::Foreign(id) => {
                         let c = &self.p.foreigns[id.0 as usize];
                         let float = |t: MTy| matches!(t, MTy::F64 | MTy::F32);
@@ -1130,6 +1231,11 @@ impl<'p> Machine<'p> {
             Rvalue::Offset(a, b, k) => {
                 let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
                 Ok(a.wrapping_add(b.wrapping_mul(u64::from(*k))))
+            }
+            Rvalue::Select(_, c, a, b) => {
+                let c = self.operand(f, locals, c)?;
+                let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
+                Ok(if c & 0xff != 0 { a } else { b })
             }
             Rvalue::Fma(num, a, b, c) => {
                 let (a, b, c) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?, self.operand(f, locals, c)?);
@@ -1288,6 +1394,18 @@ impl<'p> Machine<'p> {
             }
             R::Print => {
                 let mut t = self.str_bytes(arg(0)?)?;
+                if let Some(sr) = &self.script {
+                    if let Some(rest) = t.strip_prefix(sr.marker.as_slice()) {
+                        let host = sr.host.clone();
+                        let mut answer = host(rest);
+                        answer.push(b'\n');
+                        self.stdin.extend_from_slice(&answer);
+                        return Ok(None);
+                    }
+                    if self.out.stdout.len() + t.len() + 1 > sr.output {
+                        return Err(Raise::Error(Error::Limit("output")));
+                    }
+                }
                 t.push(b'\n');
                 self.out.stdout.extend_from_slice(&t);
                 None
@@ -1602,6 +1720,8 @@ impl<'p> Machine<'p> {
                 None
             }
             R::HashMix => Some(hash_mix(arg(0)?, arg(1)?)),
+            // A hint, with nothing to fetch ahead here.
+            R::Prefetch => None,
             R::HashStr => {
                 let bytes = self.str_bytes(arg(0)?)?;
                 let k = hash_keys();
@@ -1756,7 +1876,7 @@ impl<'p> Machine<'p> {
                     self.new_str(arg(0)?, b"0")?;
                     return Ok(None);
                 }
-                if (40..1000).contains(&op) {
+                if (40..1000).contains(&op) && op != 56 {
                     return unsupported("sockets");
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
@@ -2811,6 +2931,30 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         28 => run_process(a, b),
         // The target: the interpreter runs the program where it is.
         29 => (0, host_target().as_bytes().to_vec()),
+        // `runtime.stats()`: the interpreter keeps none of the runtime's
+        // counters; it says what it was built as, and one carrier.
+        80 => (
+            0,
+            format!(
+                "build.version {}\nbuild.target {}\nscheduler.carriers 1",
+                env!("CARGO_PKG_VERSION"),
+                host_target()
+            )
+            .into_bytes(),
+        ),
+        // `perf.measure`'s costs: the interpreter keeps no allocator
+        // counters, so every count is 0.
+        81 => (0, vec!["0".repeat(20); 11].join(" ").into_bytes()),
+        // Entropy for an unseeded generator: the standard library's
+        // randomly keyed hasher, over the time.
+        56 => {
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
+            );
+            (0, (h.finish() >> 1).to_string().into_bytes())
+        }
         30 => (0, std::thread::available_parallelism().map_or(1, |n| n.get()).to_string().into_bytes()),
         // The interpreter runs the program: its own path stands for it.
         26 => match std::env::current_exe() {

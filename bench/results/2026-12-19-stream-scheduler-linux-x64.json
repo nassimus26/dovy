@@ -1,0 +1,137 @@
+{
+ "date": "2026-12-19",
+ "machine": "x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz)",
+ "what": "Dovy-Stream before and after the runtime scheduler change of 2026-12-19 (idle carriers: burst spins only while they pay, socket polls at most every 5 us and one at a time, free-list spills backing off). Same broker objects linked with the two runtimes. bench/stream/run.sh with Kafka 4.4.0's perf tools, 8 partitions, median of 3 runs; raw in bench/stream/raw/dovy-{1,3}-sched-{before,after}-*.txt",
+ "results": {
+  "dovy-1-sched-before": {
+   "c100": {
+    "rate": 1269035.533
+   },
+   "lat": {
+    "p50": 1.0,
+    "p99": 51.0,
+    "rate": 4998.333889
+   },
+   "p100-all": {
+    "p50": 205.0,
+    "p99": 353.0,
+    "rate": 685166.152792
+   },
+   "p100-one": {
+    "p50": 243.0,
+    "p99": 544.0,
+    "rate": 708717.221828
+   },
+   "p1k-all": {
+    "p50": 316.0,
+    "p99": 716.0,
+    "rate": 85251.491901
+   }
+  },
+  "dovy-1-sched-after": {
+   "c100": {
+    "rate": 1133786.8481
+   },
+   "lat": {
+    "p50": 1.0,
+    "p99": 30.0,
+    "rate": 4998.0008
+   },
+   "p100-all": {
+    "p50": 296.0,
+    "p99": 456.0,
+    "rate": 655522.779417
+   },
+   "p100-one": {
+    "p50": 266.0,
+    "p99": 391.0,
+    "rate": 616142.945163
+   },
+   "p1k-all": {
+    "p50": 348.0,
+    "p99": 734.0,
+    "rate": 81672.655995
+   }
+  },
+  "dovy-3-sched-before": {
+   "c100": {
+    "rate": 982800.9828
+   },
+   "lat": {
+    "p50": 54.0,
+    "p99": 452.0,
+    "rate": 4985.210542
+   },
+   "p100-all": {
+    "p50": 1236.0,
+    "p99": 2049.0,
+    "rate": 180082.838106
+   },
+   "p100-one": {
+    "p50": 1257.0,
+    "p99": 1888.0,
+    "rate": 178141.979157
+   },
+   "p1k-all": {
+    "p50": 1069.0,
+    "p99": 16695.0,
+    "rate": 14331.16455
+   }
+  },
+  "dovy-3-sched-after": {
+   "c100": {
+    "rate": 1465201.4652
+   },
+   "lat": {
+    "p50": 2.0,
+    "p99": 190.0,
+    "rate": 4997.501249
+   },
+   "p100-all": {
+    "p50": 652.0,
+    "p99": 1065.0,
+    "rate": 299715.270493
+   },
+   "p100-one": {
+    "p50": 501.0,
+    "p99": 1069.0,
+    "rate": 330250.990753
+   },
+   "p1k-all": {
+    "p50": 651.0,
+    "p99": 1822.0,
+    "rate": 40364.898684
+   }
+  }
+ },
+ "profile_3_nodes_p100_all": {
+  "note": "perf record -F 499 for 8 s across the three nodes during a 4,000,000-record p100-all run; quick runs, one each",
+  "before": {
+   "records_per_sec": 247970,
+   "cores_used": 2.5,
+   "spin_share": 0.53,
+   "spill_walk_share": 0.24,
+   "epoll_wait_per_sec": 780000
+  },
+  "after": {
+   "records_per_sec": 424493,
+   "cores_used": 1.25,
+   "spin_share": 0.05
+  }
+ },
+ "ai_models_step_ms_median_of_5": {
+  "note": "bench/ai Dovy programs, the same objects linked with both runtimes, runs alternated",
+  "lm": {
+   "before": 33.35,
+   "after": 34.83
+  },
+  "mlp": {
+   "before": 3.31,
+   "after": 3.36
+  },
+  "cnn": {
+   "before": 14.82,
+   "after": 14.22
+  }
+ }
+}

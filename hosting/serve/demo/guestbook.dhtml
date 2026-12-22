@@ -1,0 +1,80 @@
+{# The guestbook: an HTML page that Dovy fills in. Values in {{ }} are
+   escaped, so what visitors write is shown as text, never run. #}
+{% import fs %}
+{% import json %}
+{% import time %}
+{%
+let started = time.nowMillis()
+let title = "Guestbook"
+const BOOK: String = "data/guestbook.json"
+
+fun entries(): List<Map<String, String>> {
+    let text = fs.readText(BOOK).ok() ?? return []
+    let parsed = json.parse(text).ok() ?? return []
+    var out: List<Map<String, String>> = []
+    for e in parsed {
+        out.add(e)
+    }
+    return out
+}
+
+var problem = ""
+if page.method() == "POST" {
+    let who = (page.form("name") ?? "").trim()
+    let what = (page.form("message") ?? "").trim()
+    if not page.checkCsrf() {
+        problem = "The form expired. Please send it again."
+    } else if who.isBlank or what.isBlank {
+        problem = "Write a name and a message."
+    } else {
+        var all = entries()
+        all.add(["name": who.take(40), "message": what.take(300)])
+        _ = fs.writeText(BOOK, json.encode(all.drop(max(0, all.count - 50))))
+        let signed = (page.session("signed") ?? 0) + 1
+        page.setSession("signed", signed)
+        page.flash("note", "Thank you, ${who.take(40)}. You signed $signed ${if signed == 1 { "time" } else { "times" }} in this visit.")
+        page.log("guestbook signed by ${who.take(40)}")
+        page.redirect("guestbook.php")
+        return
+    }
+}
+let note = page.takeFlash("note")
+let book = entries().reversed()
+%}
+{% include "_header.dhtml" %}
+      <h1>Guestbook</h1>
+      <p class="section-lead">A live page, written in Dovy, running on ordinary shared hosting (OVH), the kind of plan PHP sites use.</p>
+      <div class="demo-box">
+        <p><b>What you are looking at.</b> The address ends in <code>.php</code>, but there is no PHP here: a site moved from PHP keeps its links, and <code>dovy-serve</code> answers them with the Dovy page <code>guestbook.dhtml</code>. That page is plain HTML with marks where Dovy writes values.</p>
+        <p><b>Try to break it.</b> Sign with <code>&lt;script&gt;alert(1)&lt;/script&gt;</code> as your message: it shows up as text, because every <code>&#123;{ value }}</code> is escaped. The form carries a token against forged requests, your visit is a session, and the thank-you note survives the redirect.</p>
+      </div>
+{% if note != null %}
+      <p class="demo-note">{{ note }}</p>
+{% end %}
+{% if problem != "" %}
+      <p class="demo-error">{{ problem }}</p>
+{% end %}
+      <form class="demo-form" method="post" action="guestbook.php">
+        {{{ page.csrfField() }}}
+        <input name="name" placeholder="Your name" maxlength="40" required>
+        <input name="message" placeholder="Your message" maxlength="300" required>
+        <button>Sign</button>
+      </form>
+{% if book.isEmpty %}
+      <p>Nobody has signed yet. Be the first.</p>
+{% else %}
+      <ul class="demo-book">
+{% for e in book %}
+        <li><b>{{ e["name"] }}</b>: {{ e["message"] }}</li>
+{% end %}
+      </ul>
+{% end %}
+      <h2>The page behind it</h2>
+      <p>This is how the list above is written in <code>guestbook.dhtml</code>. A PHP page would need <code>htmlspecialchars</code> on each value; forgetting one is how sites get hacked. Here there is nothing to forget.</p>
+<pre><code>&lt;ul class="demo-book"&gt;
+&#123;% for e in book %}
+  &lt;li&gt;&lt;b&gt;&#123;{ e["name"] }}&lt;/b&gt;: &#123;{ e["message"] }}&lt;/li&gt;
+&#123;% end %}
+&lt;/ul&gt;</code></pre>
+      <p><a href="/docs/27-moving-from-php.html">Moving a PHP site to Dovy</a> · <a href="/demo/">Demo home</a> · <a href="https://github.com/nassimus26/dovy/blob/main/hosting/serve/demo/guestbook.dhtml">Full source</a></p>
+{% include "_footer.dhtml" %}

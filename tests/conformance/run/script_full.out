@@ -1,0 +1,43 @@
+-- the whole language
+Full
+Ok(2)
+Ok(1)
+[tag:d1: big]
+Ok([max: 9, n: 2])
+Ok([ADA, BOB])
+Ok(Deal(id=d3, owner=ada, amount=6, stage=Won))
+Ok(Ok(4))
+Ok(Err(7 is odd))
+Ok(yes)
+Ok(null)
+Ok(0.25)
+1
+false
+-- failures and limits
+boom: Failure: index out of range [boom@36]
+spin: Limit(kind=Time): the script ran past its time limit (300ms) []
+down: Limit(kind=Depth): the script's calls nested deeper than its limit (60) []
+shout: Limit(kind=Output): the script printed more than its output limit (400 bytes) []
+hoard: Limit(kind=Memory): the script used more than its memory limit (4000000 bytes) []
+crowd: Limit(kind=Tasks): the script started more tasks at once than its limit (2) []
+ask: Failure: `crm.refuse` failed: refused: no [ask@66]
+onDealChanged: Failure: argument 1 of `onDealChanged` is not a `Deal` []
+onDealChanged: Failure: `onDealChanged` takes 1 argument, not 0 []
+missing: Failure: the script has no function `missing` the host can call []
+-- stage 1 when it accepts the script
+Compact Ok(42)
+Full Ok(42)
+-- checked before it runs
+bad.dovy:1: error: a script cannot import `os`
+bad.dovy:1: error: a script cannot import code of another language
+bad.dovy:1: error: the host does not allow `json` (help: the host lists what scripts may import in `Allow(packages = [...])`)
+bad.dovy:1: error: cannot find `totl` (help: did you mean `total`?)
+bad.dovy:1: error: expected `Int`, found `String`
+bad.dovy:3: error: `crm` has no member `delete`
+bad.dovy:1: error: the script is written for `crm` version 3; this host serves version 2
+-- top level and formulas
+sum 6
+Ok(null)
+Ok(125)
+Err(ScriptFailure(kind=Failure, text=<eval>:1: error: `*` cannot combine `Int` and `f64` (help: numbers are never converted implicitly; convert one, as in `f64(x)` or `Int(x)`), trace=[]))
+x.dovy:0: error: the full engine needs the types of the host's API: `R` names its field `a` without its type

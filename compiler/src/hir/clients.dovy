@@ -296,7 +296,7 @@ internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles
     var file = 0
     for tree in files {
         file += 1
-        if not tree.text.contains("@HttpClient") and not tree.text.contains("@Repository") and not tree.text.contains("@GraphQLClient") and not tree.text.contains("@Replicated") and not tree.text.contains("@Published") and not tree.text.contains("@Mapper") {
+        if not tree.text.contains("@HttpClient") and not tree.text.contains("@Repository") and not tree.text.contains("@GraphQLClient") and not tree.text.contains("@Replicated") and not tree.text.contains("@Published") and not tree.text.contains("@Mapper") and not tree.text.contains("@ScriptApi") and not tree.text.contains("@PluginInterface") {
             out.files.add(tree)
             continue
         }
@@ -321,7 +321,7 @@ internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles
             out.errors.add(e)
             out.errorFiles.add(file - 1)
         }
-        let extra = clientClasses(tree) + graphqlClientClasses(tree) + repos.classes + replicated.text + mappers.text
+        let extra = clientClasses(tree) + graphqlClientClasses(tree) + repos.classes + replicated.text + mappers.text + scriptGenerated(tree)
         if extra == "" {
             out.files.add(tree)
             continue
@@ -332,6 +332,8 @@ internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles
     }
     let sink = DiffErrors()
     out.files = withDerivatives(out.files, sink)
+    // `@Fused` functions call their kernel (chapter 27.6).
+    out.files = withKernels(out.files, sink)
     for e in sink.errors {
         out.errors.add(e)
     }

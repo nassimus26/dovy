@@ -1,16 +1,16 @@
 # Status
 
-Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 48% done (checked on 2026-12-16). Everything marked done is on `main` with its tests passing.
+Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 81% done (checked on 2026-12-22). Everything marked done is on `main` with its tests passing.
 
 | Item | Done | Weight |
 |---|---|---|
-| Native tensors on the CPU (views, broadcasting, reductions, `softmax`, `.npy`), packed matrix products on every core, vector `exp`, `tanh` and GELU, ragged tensors; MLIR backend and fusion left | 18% | 24% |
-| The `gpu` package: `@Kernel` for CUDA and Metal, Dovy's own kernels, vendor libraries where faster | 0%, planned | 20% |
-| Automatic differentiation as a compiled transform and the `ml` package: layers, losses, optimizers, mixed precision, data loading on fibers, safetensors, per-task gradients, data-parallel training over cores and machines | Mostly done | 26% |
-| Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 92% | 8% |
+| Native tensors on the CPU (views, broadcasting, reductions, `softmax`, `.npy`), packed matrix products on every core, vector `exp`, `tanh` and GELU, ragged tensors; `@Fused` element-wise functions compiled through MLIR (`dovy.tensor` graph, `linalg`, `mlir-opt`) into one kernel; vector math in kernels, horizontal fusion and linear algebra through MLIR left | 30% | 24% |
+| The `gpu` package: `@Kernel` compiled to PTX and Metal source, launched through the CUDA driver or run on the CPU with the same checks, with the mathematical functions of `f32` and `f64` inside kernels within stated tolerances, the block's shared memory and barrier, and Dovy's own matrix-product, softmax and layer-normalization kernels (done); the MLIR path, the Metal launch, attention kernels and vendor libraries where faster left | 50% | 20% |
+| Automatic differentiation as a compiled transform and the `ml` package: layers, losses, optimizers, mixed precision, data loading on fibers, safetensors, per-task gradients, data-parallel training over cores and machines | Done | 26% |
+| Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 95% | 8% |
 | Migration from Python: profiling, the porting kit, `compat.py`, the PyTorch mapping, `dovy migrate --from python` | Done | 2% |
 | Classical machine learning: the native `learn` package (done, checked against scikit-learn), its porting pair and benchmark, and the typed `python.sklearn` binding | Done | 7% |
-| Benchmark against PyTorch on the reference models: run and published on the CPU, with the largest batch that fits; CUDA and Metal left | 50% | 6% |
+| Benchmark against PyTorch on the reference models: run and published on the CPU against PyTorch and JAX, training and inference, with the largest batch that fits; CUDA and Metal left | 55% | 6% |
 | genta rewritten in Dovy, its results matched and its step time measured against PyTorch | 0%, planned | 7% |
 
 The weights are the roadmap's; the roadmap is the authority when the two differ.

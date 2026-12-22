@@ -1,0 +1,11 @@
+error: an exposed value is a `let` with a name and a written type: `let month: Int = ...`
+  --> view_expose.dovy:16:9
+   |
+16 |         let month = 3
+   |         ^^^^^^^^^^^^^
+error: an `expose` block holds only functions and `let` values (30.2)
+  --> view_expose.dovy:23:9
+   |
+23 |         print(n)
+   |         ^^^^^^^^
+error: could not compile `view_expose`: 2 errors

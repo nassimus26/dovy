@@ -16,6 +16,7 @@
 #![no_std]
 
 mod blocks;
+mod counters;
 mod cover;
 mod crypto;
 mod cycles;
@@ -44,8 +45,10 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// by name so that the same runtime archive serves both.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    sys::tune_allocator();
     start_counting();
     stats::init();
+    counters::init();
     hash_init();
     ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
@@ -922,6 +925,20 @@ fn new_list(size: usize, cap: usize, info: *const TypeInfo, atomic: u64) -> *mut
 fn out_of_memory() -> ! {
     sys::write_stderr(b"error: out of memory\n");
     sys::exit(FAILURE_STATUS)
+}
+
+/// `Ptr.prefetch`: fetch the cache line at `p` ahead of its reads, where
+/// the processor has an instruction for it. A hint: it never faults.
+/// Optimized code emits the instruction inline instead of calling this.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_prefetch(p: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch never faults, whatever the address.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
 }
 
 // ---------------------------------------------------------------- hashing

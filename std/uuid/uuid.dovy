@@ -10,20 +10,25 @@
 import crypto
 import time.{Instant}
 
+// Random bytes for a UUID: the test's seeded sequence under
+// `test.random(seed)`, else the system's secure source.
+fun randomBytes(count: Int): Bytes = __randomOfTest(count, false) ?? crypto.random(count)
+
 /// A UUID: 128 bits, `high` the first 64 of them and `low` the rest.
 /// UUIDs compare as their bytes do, so version 7 ones sort by time.
 pub value Uuid(pub high: Int, pub low: Int) : Ord {
     /// A random UUID (version 4): 122 bits from the system's secure
-    /// random source.
-    pub static fun v4(): Uuid = stamped(crypto.random(16), 4)
+    /// random source, or in a test that took `test.random(seed)` from its
+    /// seeded sequence.
+    pub static fun v4(): Uuid = stamped(randomBytes(16), 4)
 
     /// A UUID ordered by time (version 7): the Unix time in milliseconds,
     /// then random bits. Those made by this program in the same
     /// millisecond count up, so they sort in the order they were made.
     pub static fun v7(): Uuid {
         let ms = Instant.now().nanos / 1000000
-        let (at, count) = v7Clock.next(ms, crypto.random(2).readU16(0) & 0x3FF)
-        let r = crypto.random(10)
+        let (at, count) = v7Clock.next(ms, randomBytes(2).readU16(0) & 0x3FF)
+        let r = randomBytes(10)
         let out = ByteBuffer()
         var k = 5
         while k >= 0 {

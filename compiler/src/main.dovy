@@ -24,11 +24,11 @@ import mir.{cover, optimize, readMir, Report, showReport, verify, verifyFunction
 import syntax.{parse, parseSnippet, Tree, Kind}
 
 // The prelude every program sees, as the compiler written in Rust puts
-// it together from its three files.
+// it together from its four files.
 fun preludeText(dir: String): String {
     var out = StringBuilder()
     var first = true
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
         if not first {
             out.append("\n")
         }
@@ -95,7 +95,7 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sq
             }
             let features = if parts.count > 5 and parts[5] != "" then parts[5].split(",") else []
             let off = if parts.count > 6 and parts[6] != "" then parts[6].split(",") else []
-            layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes, features, off))
+            layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes, features, off, parts[3] == "2"))
         } else if line.startsWith("embed ") {
             let parts = line.drop(6).split("\t")
             if parts.count > 2 {
@@ -293,6 +293,9 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "db" {
         return dbCommand(args)
     }
+    if args.count >= 1 and args[0] == "serve" {
+        return serveCommand(args)
+    }
     if args.count >= 1 and args[0] == "jupyter" {
         return jupyterCommand(args)
     }
@@ -317,6 +320,9 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "test" {
         return testCommand(args)
     }
+    if args.count >= 1 and args[0] == "bench" {
+        return benchCommand(args)
+    }
     if args.count >= 1 and args[0] == "config" {
         return configCommand(args)
     }
@@ -334,6 +340,12 @@ fun commandOf(args: List<String>): Int {
     }
     if args.count >= 1 and args[0] == "check" {
         return checkCommand(args)
+    }
+    if args.count >= 1 and args[0] == "expand" {
+        return expandCommand(args)
+    }
+    if args.count >= 1 and args[0] == "explain" {
+        return explainCommand(args)
     }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
@@ -426,11 +438,17 @@ fun commandOf(args: List<String>): Int {
         // The project's files, without the prelude added last.
         var files = unit.files
         files.removeLast()
-        match schemaDiff(files, unit.layout.migrations) {
-            Ok(lines) -> {
+        match schemaDiff(files, unit.layout.migrations, "") {
+            Ok(d) -> {
                 var out = StringBuilder()
-                for l in lines {
+                for l in d.up {
                     out.append("$l\n")
+                }
+                if not d.down.isEmpty {
+                    out.append("-- down\n")
+                    for l in d.down {
+                        out.append("$l\n")
+                    }
                 }
                 show(out.build())
             }

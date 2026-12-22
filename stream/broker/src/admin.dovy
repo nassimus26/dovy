@@ -26,6 +26,11 @@ internal fun coordinates(b: Broker): Bool {
 internal fun describeCluster(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     let req = readDescribeClusterRequest(r, v)
+    if not permitsCluster(b, h, OP_DESCRIBE) {
+        let w = Writer()
+        writeDescribeClusterResponse(w, v, DescribeClusterResponse(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.", endpointType = req.endpointType, clusterId = b.options.clusterId, controllerId = -1, brokers = [], clusterAuthorizedOperations = -2147483648))
+        return w.toBytes()
+    }
     let link = b.link()
     let me = BrokerAddress(b.nodeId(), b.host, b.port)
     var brokers = link?.liveBrokers() ?? [me]
@@ -69,6 +74,9 @@ internal fun listTransactions(b: Broker, h: Header, r: Reader): Bytes {
             }
             let pattern = req.transactionalIdPattern
             if pattern != null and not pattern.isEmpty and not matchesPattern(s.id, pattern) {
+                continue
+            }
+            if not permits(b, h, RES_TRANSACTIONAL_ID, s.id, OP_DESCRIBE) {
                 continue
             }
             states.add(ListTransactionsResponseTransactionState(s.id, s.producerId, name))
@@ -125,6 +133,10 @@ internal fun describeTransactions(b: Broker, h: Header, r: Reader): Bytes {
     let mine = coordinates(b)
     var states = List<DescribeTransactionsResponseTransactionState>()
     for id in req.transactionalIds {
+        if not permits(b, h, RES_TRANSACTIONAL_ID, id, OP_DESCRIBE) {
+            states.add(DescribeTransactionsResponseTransactionState(errorCode = ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED, transactionalId = id))
+            continue
+        }
         if not mine {
             states.add(DescribeTransactionsResponseTransactionState(errorCode = ERR_NOT_COORDINATOR, transactionalId = id))
             continue
@@ -168,7 +180,12 @@ internal fun describeProducers(b: Broker, h: Header, r: Reader): Bytes {
     for t in req.topics {
         let topic = b.topics.get(t.name)
         var parts = List<DescribeProducersResponsePartitionResponse>()
+        let readable = permits(b, h, RES_TOPIC, t.name, OP_READ)
         for index in t.partitionIndexes {
+            if not readable {
+                parts.add(DescribeProducersResponsePartitionResponse(partitionIndex = index, errorCode = ERR_TOPIC_AUTHORIZATION_FAILED))
+                continue
+            }
             let part = topic?.partitions?.getOrNull(index)
             if part == null {
                 parts.add(DescribeProducersResponsePartitionResponse(partitionIndex = index, errorCode = ERR_UNKNOWN_TOPIC_OR_PARTITION))

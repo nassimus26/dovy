@@ -207,6 +207,14 @@ pub shared class Store(databases: Int = 16) {
     var slowerThan = 10000
     var slowMax = 128
 
+    // In a cluster, the databases of the groups this node leads, which
+    // INFO counts.
+    var countedDbs: List<Int> = []
+
+    pub fun setCounted(list: List<Int>) {
+        countedDbs = list
+    }
+
     pub fun clusterMode() {
         inCluster = true
     }
@@ -433,11 +441,226 @@ pub shared class Store(databases: Int = 16) {
         if remember {
             rememberRead(client, a, r)
         }
-        if tracking or notifyFlags != 0 {
+        if tracking or feeding or notifyFlags != 0 {
             invalidateExpired()
         }
         caller = 0
         return r
+    }
+
+    // Replication to stock Redis replicas (PSYNC). What each replica is
+    // sent next, by connection id; the database the stream last selected;
+    // how many bytes the stream has carried (master_repl_offset); and
+    // what each replica acknowledged (REPLCONF ACK).
+    var feeds: Map<Int, List<Bytes>> = [:]
+    var feeding = false
+    var feedDb = -1
+    var feedOffset = 0
+    var feedAcks: Map<Int, Int> = [:]
+    var feedAddrs: Map<Int, String> = [:]
+    // The bytes of each replica's snapshot: it counts them in its offset, the stream does not.
+    var feedSnapshots: Map<Int, Int> = [:]
+    pub let replId: String = sha1Hex("dovy-cache-${nowMillis()}-${__monotonicNanos()}".bytes())
+
+    // A replica of connection `id` starts: what it is sent first, in the
+    // form of commands (every key as commands that make it again); from
+    // now on it gets every write's effect.
+    pub fun startFeed(id: Int, addr: String): (Bytes, Int) {
+        let now = nowMillis()
+        let out = ByteBuffer()
+        for d in dbs {
+            let ks = d.keys(now)
+            if ks.isEmpty {
+                continue
+            }
+            out.addBytes(requestOf(["SELECT".bytes(), "${d.id}".bytes()]))
+            for k in ks {
+                keyCommands(out, d.id, k, now, false)
+            }
+        }
+        // The replica then follows the stream's own database.
+        out.addBytes(requestOf(["SELECT".bytes(), "${if feedDb < 0 { 0 } else { feedDb }}".bytes()]))
+        feeds[id] = []
+        feedAddrs[id] = addr
+        feedAcks[id] = feedOffset
+        feedSnapshots[id] = out.count
+        feeding = true
+        for db in dbs {
+            db.setNoteGone(true)
+        }
+        return (out.toBytes(), feedOffset)
+    }
+
+    // What replica `id` is sent next; null once it is stopped.
+    pub fun takeFeed(id: Int): Bytes? {
+        let parts = feeds[id] ?? return null
+        if parts.count == 0 {
+            return Bytes.empty()
+        }
+        feeds[id] = []
+        if parts.count == 1 {
+            return parts[0]
+        }
+        let out = ByteBuffer()
+        for p in parts {
+            out.addBytes(p)
+        }
+        return out.toBytes()
+    }
+
+    pub fun ackFeed(id: Int, offset: Int) {
+        if feeds[id] != null {
+            feedAcks[id] = offset - (feedSnapshots[id] ?? 0)
+        }
+    }
+
+    pub fun stopFeed(id: Int) {
+        feeds.remove(id)
+        feedAcks.remove(id)
+        feedAddrs.remove(id)
+        feedSnapshots.remove(id)
+        feeding = feeds.count > 0
+        if not feeding {
+            trackingChanged()
+        }
+    }
+
+    // The replicas: address, acknowledged offset; and the stream's offset.
+    pub fun replicaStates(): (List<(String, Int)>, Int) {
+        var out: List<(String, Int)> = []
+        for (id, addr) in feedAddrs {
+            out.add((addr, feedAcks[id] ?? 0))
+        }
+        return (out, feedOffset)
+    }
+
+    // How many replicas acknowledged offset `at` or more.
+    pub fun ackedAt(at: Int): Int = feedAcks.values.filter { it >= at }.count
+
+    // Asks every replica for its offset (REPLCONF GETACK), as WAIT does.
+    pub fun askAcks() {
+        if feeding {
+            feedSend(["REPLCONF".bytes(), "GETACK".bytes(), "*".bytes()])
+        }
+    }
+
+    pub get replOffset: Int = feedOffset
+
+    pub fun pingFeed() {
+        if feeding {
+            feedSend(["PING".bytes()])
+        }
+    }
+
+    fun feedSend(words: List<Bytes>) {
+        feedRaw(requestOf(words))
+    }
+
+    fun feedRaw(b: Bytes) {
+        feedOffset += b.count
+        for id in feeds.keys {
+            var q = feeds[id] ?? continue
+            q.add(b)
+            feeds[id] = q
+        }
+    }
+
+    fun feedSelect(db: Int) {
+        if db != feedDb {
+            feedDb = db
+            feedSend(["SELECT".bytes(), "$db".bytes()])
+        }
+    }
+
+    // A write's effect for the replicas: the command itself when it does
+    // the same on a replica (no random draw, no time of its own), else
+    // each key it names as it now stands.
+    fun feedWrite(db: Int, a: List<Bytes>, name: String, keys: List<Bytes>, now: Int) {
+        if sameOnReplica(name, a) {
+            feedSelect(db)
+            feedSend(a)
+            return
+        }
+        for k in keys {
+            let out = ByteBuffer()
+            keyCommands(out, db, k, now, true)
+            feedSelect(db)
+            feedRaw(out.toBytes())
+        }
+    }
+
+    // Commands that make key `k` of database `db` what it is now (a DEL
+    // when it is gone), inside MULTI/EXEC when `atomic`.
+    fun keyCommands(out: ByteBuffer, db: Int, k: Bytes, now: Int, atomic: Bool) {
+        let d = dbs[db]
+        let o = d.peek(k, now)
+        if o == null {
+            out.addBytes(requestOf(["DEL".bytes(), k]))
+            return
+        }
+        if atomic {
+            out.addBytes(requestOf(["MULTI".bytes()]))
+        }
+        out.addBytes(requestOf(["DEL".bytes(), k]))
+        match o {
+            Str(b) -> out.addBytes(requestOf(["SET".bytes(), k, if isHll(b) { redisDenseHll(b) } else { b }]))
+            Lst(l) -> chunked(out, ["RPUSH".bytes(), k], l.all(), 1)
+            St(st) -> chunked(out, ["SADD".bytes(), k], st.members(), 1)
+            Z(z) -> {
+                var flat: List<Bytes> = []
+                for e in z.range(0, z.count - 1) {
+                    flat.add(formatDouble(e.score).bytes())
+                    flat.add(e.member)
+                }
+                chunked(out, ["ZADD".bytes(), k], flat, 2)
+            }
+            Hash(h) -> {
+                var flat: List<Bytes> = []
+                for (f, v) in h.entries() {
+                    flat.add(f)
+                    flat.add(v)
+                }
+                chunked(out, ["HSET".bytes(), k], flat, 2)
+                for (f, _, at) in h.entriesWithTtl() {
+                    if at > 0 {
+                        out.addBytes(requestOf(["HPEXPIREAT".bytes(), k, "$at".bytes(), "FIELDS".bytes(), "1".bytes(), f]))
+                    }
+                }
+            }
+            Strm(x) -> streamCommands(out, k, x)
+        }
+        let at = d.expiryOf(k, now)
+        if at > 0 {
+            out.addBytes(requestOf(["PEXPIREAT".bytes(), k, "$at".bytes()]))
+        }
+        if atomic {
+            out.addBytes(requestOf(["EXEC".bytes()]))
+        }
+    }
+
+    // A stream as Redis rewrites one: its entries, its last ID and
+    // counters, its groups with their consumers and pending entries.
+    fun streamCommands(out: ByteBuffer, k: Bytes, x: StreamObj) {
+        let entries = x.allEntries()
+        if entries.isEmpty {
+            // XADD needs an entry: add one and trim it, as Redis does.
+            out.addBytes(requestOf(["XADD".bytes(), k, "MAXLEN".bytes(), "0".bytes(), x.lastId.show().bytes(), "x".bytes(), "y".bytes()]))
+        }
+        for (id, fields) in entries {
+            var c = ["XADD".bytes(), k, id.show().bytes()]
+            c.addAll(fields)
+            out.addBytes(requestOf(c))
+        }
+        out.addBytes(requestOf(["XSETID".bytes(), k, x.lastId.show().bytes(), "ENTRIESADDED".bytes(), "${x.entriesAdded}".bytes(), "MAXDELETEDID".bytes(), x.maxDeletedId.show().bytes()]))
+        for (name, g) in x.groups() {
+            out.addBytes(requestOf(["XGROUP".bytes(), "CREATE".bytes(), k, name, g.last.show().bytes(), "ENTRIESREAD".bytes(), "${g.read}".bytes()]))
+            for (consumer, _, _) in g.consumerList() {
+                out.addBytes(requestOf(["XGROUP".bytes(), "CREATECONSUMER".bytes(), k, name, consumer]))
+            }
+            for (id, p) in g.allPending() {
+                out.addBytes(requestOf(["XCLAIM".bytes(), k, name, p.consumer, "0".bytes(), id.show().bytes(), "TIME".bytes(), "${p.delivered}".bytes(), "RETRYCOUNT".bytes(), "${p.deliveries}".bytes(), "JUSTID".bytes(), "FORCE".bytes()]))
+            }
+        }
     }
 
     // The connections that track keys, the keys each read (by name, in
@@ -465,7 +688,7 @@ pub shared class Store(databases: Int = 16) {
         tracking = trackers.count > 0
         outbox.trackers.store(trackers.count)
         for d in dbs {
-            d.setNoteGone(tracking or notifyFlags & NOTIFY_EXPIRED != 0)
+            d.setNoteGone(tracking or feeding or notifyFlags & NOTIFY_EXPIRED != 0)
         }
         if not tracking {
             trackedKeys = [:]
@@ -536,6 +759,12 @@ pub shared class Store(databases: Int = 16) {
             if gone.count > 0 {
                 if tracking {
                     invalidate(gone)
+                }
+                if feeding {
+                    feedSelect(d.id)
+                    for k in gone {
+                        feedSend(["DEL".bytes(), k])
+                    }
                 }
                 for k in gone {
                     notify(d.id, NOTIFY_EXPIRED, "expired", k)
@@ -670,9 +899,40 @@ pub shared class Store(databases: Int = 16) {
     var errorStats: Map<String, Int> = [:]
     var errorReplies = 0
 
-    fun countCommand(name: String, call: Int, usec: Int, rejected: Int, failed: Int) {
-        let st = commandStats[name] ?? CommandStat(0, 0, 0, 0)
-        commandStats[name] = CommandStat(st.calls + call, st.usec + usec, st.rejected + rejected, st.failed + failed)
+    // Counted by the command's number, in a list: no hashing of its name on
+    // every call. `statOrder` keeps the order commands were first seen.
+    var statsByNumber: List<CommandStat> = []
+    var statOrder: List<CommandSpec> = []
+
+    fun countCommand(spec: CommandSpec, call: Int, usec: Int, rejected: Int, failed: Int) {
+        let n = spec.number
+        if n < 0 {
+            let st = commandStats[spec.name] ?? CommandStat(0, 0, 0, 0)
+            commandStats[spec.name] = CommandStat(st.calls + call, st.usec + usec, st.rejected + rejected, st.failed + failed)
+            return
+        }
+        while statsByNumber.count <= n {
+            statsByNumber.add(CommandStat(-1, 0, 0, 0))
+        }
+        let st = statsByNumber[n]
+        if st.calls < 0 {
+            statOrder.add(spec)
+            statsByNumber[n] = CommandStat(call, usec, rejected, failed)
+        } else {
+            statsByNumber[n] = CommandStat(st.calls + call, st.usec + usec, st.rejected + rejected, st.failed + failed)
+        }
+    }
+
+    // Every command's statistics, in the order the commands were first seen.
+    fun allCommandStats(): List<(String, CommandStat)> {
+        var out: List<(String, CommandStat)> = []
+        for spec in statOrder {
+            out.add((spec.name, statsByNumber[spec.number]))
+        }
+        for (name, st) in commandStats {
+            out.add((name, st))
+        }
+        return out
     }
 
     fun countError(r: Reply) {
@@ -699,7 +959,7 @@ pub shared class Store(databases: Int = 16) {
         let name = spec.name
         if not arityOk(spec, a.count) {
             let r = wrongArity(name)
-            countCommand(name, 0, 0, 1, 0)
+            countCommand(spec, 0, 0, 1, 0)
             countError(r)
             return r
         }
@@ -708,7 +968,7 @@ pub shared class Store(databases: Int = 16) {
         }
         if spec.denyoom and maxMemory > 0 and not freeMemory(now) {
             let r = Reply.Error("OOM command not allowed when used memory > 'maxmemory'.")
-            countCommand(name, 0, 0, 1, 0)
+            countCommand(spec, 0, 0, 1, 0)
             countError(r)
             return r
         }
@@ -720,11 +980,11 @@ pub shared class Store(databases: Int = 16) {
             countError(reply)
         }
         let micros = (__monotonicNanos() - t0) / 1000
-        if not waiting and not spec.has("skip_slowlog") {
+        if not waiting and not spec.skipSlowlog {
             noteSlow(a, micros)
         }
         if not waiting or not rerun {
-            countCommand(name, if rerun { 0 } else { 1 }, (__monotonicNanos() - t0) / 1000, 0, if failed { 1 } else { 0 })
+            countCommand(spec, if rerun { 0 } else { 1 }, micros, 0, if failed { 1 } else { 0 })
         }
         return reply
     }
@@ -735,7 +995,7 @@ pub shared class Store(databases: Int = 16) {
         let cx = Cx(dbs[db], now, proto, limits)
         let watching = notifyFlags != 0 and not quiet and (spec.isWrite or notifyFlags & NOTIFY_KEY_MISS != 0)
         let named = if watching { keysOf(spec, a) } else { [] }
-        let before = named.map { dbs[db].find(it, now) >= 0 }
+        let before = if watching { named.map { dbs[db].find(it, now) >= 0 } } else { [] }
         let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now, engine)
         if watching {
             if spec.isWrite {
@@ -755,9 +1015,12 @@ pub shared class Store(databases: Int = 16) {
         if spec.isWrite {
             let keys = keysOf(spec, a)
             let d = dbs[db]
-            for k in keys {
-                let o = d.refreshed(k) ?? continue
-                promote(o, limits)
+            // Commands that store whole strings sized them as they stored them.
+            if not spec.storesStrings {
+                for k in keys {
+                    let o = d.refreshed(k) ?? continue
+                    promote(o, limits)
+                }
             }
             // SORT writes only with STORE, to its last key.
             let changed = if name == "sort" { keys.drop(1) } else { keys }
@@ -769,13 +1032,19 @@ pub shared class Store(databases: Int = 16) {
             if not isError(reply) and not idle and changed.count > 0 {
                 touchedKeys(db, changed)
             }
+            if feeding and not isError(reply) and not idle {
+                feedWrite(db, a, name, keys, now)
+            }
+        } else if feeding and spec.has("may_replicate") and not isError(reply) {
+            // Scripts: the keys they name, as they now stand.
+            feedWrite(db, a, name, keysOf(spec, a), now)
         }
-        countHits(name, reply)
+        countHits(spec, reply)
         return reply
     }
 
-    fun countHits(name: String, reply: Reply) {
-        if name == "get" or name == "hget" or name == "getex" or name == "getdel" {
+    fun countHits(spec: CommandSpec, reply: Reply) {
+        if spec.countsHits {
             match reply {
                 Nil -> {
                     misses += 1
@@ -837,6 +1106,10 @@ pub shared class Store(databases: Int = 16) {
             let (db, k, _) = best ?? return false
             _ = dbs[db].evict(k)
             notify(db, NOTIFY_EVICTED, "evicted", k)
+            if feeding {
+                feedSelect(db)
+                feedSend(["DEL".bytes(), k])
+            }
             touchedKeys(db, [k])
             evicted += 1
             guard += 1
@@ -1151,7 +1424,15 @@ pub shared class Store(databases: Int = 16) {
         "lolwut" -> Reply.Verbatim("txt", "Dovy-Cache ver. $DOVY_CACHE_VERSION, answering as Redis ver. 7.4.0\n")
         // Replication is a cluster's Raft groups, never REPLICAOF: a node
         // is always a master to the protocol.
-        "role" -> Reply.Array([bulkText("master"), Reply.Integer(0), Reply.Array([])])
+        "role" -> {
+            let (replicas, offset) = replicaStates()
+            var list: List<Reply> = []
+            for (addr, acked) in replicas {
+                let parts = addr.split(":")
+                list.add(Reply.Array([bulkText(parts[0]), bulkText(parts.last ?? "0"), bulkText("$acked")]))
+            }
+            Reply.Array([bulkText("master"), Reply.Integer(offset), Reply.Array(list)])
+        }
         "replicaof" | "slaveof" -> {
             if word(a[1]) == "NO" and word(a[2]) == "ONE" {
                 OK
@@ -1271,6 +1552,8 @@ pub shared class Store(databases: Int = 16) {
             }
             "RESETSTAT" -> {
                 commandStats = [:]
+                statsByNumber = []
+                statOrder = []
                 errorStats = [:]
                 errorReplies = 0
                 commands = 0
@@ -1356,6 +1639,9 @@ pub shared class Store(databases: Int = 16) {
     fun debugCommand(db: Int, a: List<Bytes>, now: Int): Reply {
         match word(a[1]) {
             "SLEEP" -> return OK
+            // DEBUG ERROR text: the text as an error reply, as clients'
+            // tests use it to see how errors are mapped.
+            "ERROR" -> return if a.count == 3 { Reply.Error(text(a[2])) } else { syntaxError() }
             "SET-ACTIVE-EXPIRE" -> return OK
             "JMAP" -> return OK
             "QUICKLIST-PACKED-THRESHOLD" -> return OK
@@ -1704,6 +1990,12 @@ pub shared class Store(databases: Int = 16) {
     }
 
     // `INFO [section...]`
+    // `INFO everything` and a database's key count, for Prometheus's
+    // scrapes, which are not commands and are not counted as ones.
+    internal fun infoQuietly(): String = info(["INFO".bytes(), "everything".bytes()], nowMillis())
+
+    internal fun keyCount(db: Int): Int = if db >= 0 and db < dbs.count { dbs[db].count } else { 0 }
+
     fun info(a: List<Bytes>, now: Int): String {
         let wanted = a.drop(1).map { text(it).lower() }
         let all = wanted.count == 0 or wanted.contains("all") or wanted.contains("everything") or wanted.contains("default")
@@ -1728,13 +2020,38 @@ pub shared class Store(databases: Int = 16) {
             expired += d.expiredKeys
         }
         section("stats", "total_connections_received:$connections\r\ntotal_commands_processed:$commands\r\nexpired_keys:$expired\r\nevicted_keys:$evicted\r\nkeyspace_hits:$hits\r\nkeyspace_misses:$misses\r\ntotal_error_replies:$errorReplies\r\ntracking_total_keys:${trackedKeys.count}\r\ntracking_total_items:$trackedTotal\r\ntracking_total_prefixes:${trackers.values.fold(0) { n, t -> n + t.prefixes.count }}\r\n")
-        section("replication", "role:master\r\nconnected_slaves:0\r\n")
+        let (replicas, replOffset) = replicaStates()
+        let repl = StringBuilder()
+        repl.append("role:master\r\nconnected_slaves:${replicas.count}\r\n")
+        var nth = 0
+        for (addr, acked) in replicas {
+            let parts = addr.split(":")
+            repl.append("slave$nth:ip=${parts[0]},port=${parts.last ?? "0"},state=online,offset=$acked,lag=0\r\n")
+            nth += 1
+        }
+        repl.append("master_replid:$replId\r\nmaster_repl_offset:$replOffset\r\n")
+        section("replication", repl.build())
         section("cpu", "used_cpu_sys:0.0\r\nused_cpu_user:0.0\r\n")
         section("cluster", "cluster_enabled:${if inCluster { 1 } else { 0 }}\r\n")
         let ks = StringBuilder()
-        for d in dbs {
-            if d.count > 0 {
-                ks.append("db${d.id}:keys=${d.count},expires=${d.volatileCount},avg_ttl=0\r\n")
+        if inCluster {
+            // A cluster node shows the keys of the groups it leads, as db0.
+            var keys = 0
+            var expires = 0
+            for i in countedDbs {
+                if i < dbs.count {
+                    keys += dbs[i].count
+                    expires += dbs[i].volatileCount
+                }
+            }
+            if keys > 0 {
+                ks.append("db0:keys=$keys,expires=$expires,avg_ttl=0\r\n")
+            }
+        } else {
+            for d in dbs {
+                if d.count > 0 {
+                    ks.append("db${d.id}:keys=${d.count},expires=${d.volatileCount},avg_ttl=0\r\n")
+                }
             }
         }
         section("keyspace", ks.build())
@@ -1742,7 +2059,7 @@ pub shared class Store(databases: Int = 16) {
         let more = wanted.contains("all") or wanted.contains("everything")
         if more or wanted.contains("commandstats") {
             let cs = StringBuilder()
-            for (name, st) in commandStats {
+            for (name, st) in allCommandStats() {
                 let calls = st.calls
                 let usec = st.usec
                 let rejected = st.rejected
@@ -1783,6 +2100,36 @@ pub fun commandInfo(c: CommandSpec): Reply {
         Reply.SetReply(aclCategoriesOf(c.name).map { Reply.Simple(it) }),
         Reply.SetReply([]),
         Reply.Array((keySpecIndex[c.name] ?? []).map { keySpecReply(it) }),
+        Reply.Array((aclCatalog.subs[c.name] ?? []).map { subcommandInfo(c, it) }),
+    ])
+}
+
+// A subcommand as COMMAND lists it inside its container, with the key
+// positions its key specs give.
+fun subcommandInfo(c: CommandSpec, sub: String): Reply {
+    let full = if sub.contains("|") { sub } else { "${c.name}|$sub" }
+    let specs = keySpecIndex[full] ?? []
+    var first = 0
+    var last = 0
+    var step = 0
+    if specs.count == 1 {
+        let k = specs[0]
+        if k.keyword.isEmpty and k.kind == 0 {
+            first = k.start
+            last = if k.a >= 0 { k.start + k.a } else { k.a }
+            step = k.step
+        }
+    }
+    return Reply.Array([
+        bulkText(full),
+        Reply.Integer(-2),
+        Reply.SetReply(c.flags.split(",").filter { not it.isEmpty }.map { Reply.Simple(it) }),
+        Reply.Integer(first),
+        Reply.Integer(last),
+        Reply.Integer(step),
+        Reply.SetReply(aclCategoriesOf(full).map { Reply.Simple(it) }),
+        Reply.SetReply([]),
+        Reply.Array(specs.map { keySpecReply(it) }),
         Reply.Array([]),
     ])
 }
@@ -1991,4 +2338,51 @@ internal fun slowArgs(a: List<Bytes>): List<Bytes> {
         }
     }
     return out
+}
+
+
+// A command as RESP, as the replication stream carries it.
+fun requestOf(words: List<Bytes>): Bytes {
+    let out = ByteBuffer()
+    out.addText("*${words.count}\r\n")
+    for w in words {
+        out.addText("\$${w.count}\r\n")
+        out.addBytes(w)
+        out.addText("\r\n")
+    }
+    return out.toBytes()
+}
+
+// `head` followed by `items`, in commands of at most 128 items, `per` items
+// at a time (field and value, score and member).
+fun chunked(out: ByteBuffer, head: List<Bytes>, items: List<Bytes>, per: Int) {
+    var i = 0
+    while i < items.count {
+        var c = head
+        var n = 0
+        while i < items.count and n < 128 * per {
+            c.add(items[i])
+            i += 1
+            n += 1
+        }
+        out.addBytes(requestOf(c))
+    }
+}
+
+// Whether a write does on a Redis replica what it did here: no random
+// draw, no time of its own, nothing only Dovy-Cache knows.
+fun sameOnReplica(name: String, a: List<Bytes>): Bool {
+    match name {
+        "set" -> {
+            for w in a.drop(3) {
+                let u = word(w)
+                if u == "EX" or u == "PX" {
+                    return false
+                }
+            }
+            return true
+        }
+        "setnx" | "mset" | "msetnx" | "append" | "incr" | "decr" | "incrby" | "decrby" | "setrange" | "setbit" | "bitop" | "del" | "unlink" | "hset" | "hsetnx" | "hmset" | "hdel" | "hincrby" | "lpush" | "rpush" | "lpushx" | "rpushx" | "lpop" | "rpop" | "lset" | "lrem" | "ltrim" | "linsert" | "lmove" | "rpoplpush" | "lmpop" | "sadd" | "srem" | "smove" | "sinterstore" | "sunionstore" | "sdiffstore" | "zadd" | "zrem" | "zincrby" | "zremrangebyscore" | "zremrangebyrank" | "zremrangebylex" | "zunionstore" | "zinterstore" | "zdiffstore" | "zrangestore" | "zpopmin" | "zpopmax" | "zmpop" | "rename" | "renamenx" | "persist" | "expireat" | "pexpireat" | "pfadd" | "pfmerge" | "flushall" | "flushdb" | "swapdb" | "move" | "copy" | "getdel" | "xdel" | "xack" | "geoadd" -> return true
+        else -> return false
+    }
 }

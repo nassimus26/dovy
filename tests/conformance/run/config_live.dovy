@@ -54,7 +54,9 @@ fun main() {
     followed.onChange { old, new -> print("followed: ${old.size} -> ${new.size}") }
     followed.follow(scope, every = 10ms)
     sleep(30ms)
-    write("$dir/app.toml", "size = 4444\n")
+    // Replaced whole, so the follower never reads a half-written file.
+    write("$dir/app.toml.new", "size = 4444\n")
+    let _ = fs.rename("$dir/app.toml.new", "$dir/app.toml")
     var waited = 0
     while followed.current.size != 4444 and waited < 1500 {
         sleep(10ms)

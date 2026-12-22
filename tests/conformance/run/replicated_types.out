@@ -1,5 +1,12 @@
-create publication customers version 1 (key id) as select id, name, email, city, active from accounts
-create publication shippable version 2 (key id) as select o.id, c.name, o.total, o.placed_at from orders o join customers c on c.id = o.customer_id
+create or replace publication customers version 1 (key id) to billing, shipping as select id, name, email, city, active from accounts
+[billing, shipping]
+create or replace publication shippable version 2 (key id) as select o.id, c.name, o.total, o.placed_at from orders o join customers c on c.id = o.customer_id
+0
+create or replace publication spenders version 1 (key id) to billing as select c.id, c.name, sum(o.total) as spent
+from customers c join orders o on o.customer_id = c.id
+where o.paid
+group by c.id, c.name
+create or replace publication active version 1 (key id) to shipping as select id, name from customers where active
 create or replace subscription customers_from_accounts from 'postgresql://billing@accounts-db:5432/accounts' publication customers version 1 into customers (key id) as select id, name, lower(email) as email, city from customers where active and city is not null with (password_from = 'env:ACCOUNTS')
 create or replace subscription parcels_from_orders from 'postgresql://o''neil@orders-db/orders' publication shippable version 2 into parcels (key id) as select id, upper(name) as recipient, total, placed_at as placedAt from shippable
 customers_from_accounts keeps customers, at most 5000 ms behind

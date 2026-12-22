@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster.DataParallel` (29.10): a model trained on the nodes of a
+// simulated cluster, all shares of a step at once. A worker crashes and
+// its rows run again on the others; it comes back and takes a share
+// again; the run is checkpointed and resumed by a new trainer with a new
+// model. Every step's loss matches one model trained on the whole batch.
+// The workers keep the run and add their gradients up between themselves
+// (a reduce-scatter, then an all-gather), so none reach the caller,
+// whose model `pull` (and `save`) brings up to date.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, Tanh, Adam, mse, WorkerResult}
+import ml.cluster.{DataParallel, Job, runJob}
+import fs
+import os
+
+fun makeNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([12, 3], seed = 7)
+    let y = x.sum(1, keep = true).map({ v -> v * f32(0.5) })
+
+    let net = makeNet()
+    let trainer = DataParallel(main, net, Adam(net.parameters(), rate = f32(0.05)))
+    let alone = makeNet()
+    let single = Adam(alone.parameters(), rate = f32(0.05))
+    var same = true
+    var first = f32(0)
+    var last = f32(0)
+    var counts: List<Int> = []
+    var retried = 0
+    var gathered = 0
+    for step in 0..<16 {
+        if step == 5 {
+            sim.crash(3)
+        }
+        if step == 10 {
+            sim.restart(3).ok() ?? fail("restart")
+            waitFor(sim, 4)
+        }
+        let loss = trainer.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("step ${step}")
+        counts.add(trainer.lastWorkers.count)
+        retried += trainer.lastRetried
+        gathered += trainer.lastGathered
+        let l = mse(alone.forward(x), y)
+        alone.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+        if step == 0 {
+            first = loss
+        }
+        last = loss
+    }
+    print("same as one model: ${same}")
+    print("learns: ${last < first}")
+    print("workers at the start, after the crash, after the restart: ${counts[0]}, ${counts[8]}, ${counts[15]}")
+    print("crashed node's rows run again: ${retried > 0}")
+    print("gradients sent to the caller: ${gathered}, nodes keeping the run: ${trainer.holders.count}")
+    trainer.pull().ok() ?? fail("pull")
+    print("the caller's model after pull: ${close(mse(net.forward(x), y).value, mse(alone.forward(x), y).value)}")
+
+    // A checkpoint, resumed by a new trainer on a new model.
+    let path = "${os.tempDir()}/dp-checkpoint.safetensors"
+    trainer.save(path).ok() ?? fail("save")
+    let other = makeNet()
+    let resumed = DataParallel(main, other, Adam(other.parameters(), rate = f32(0.5)))
+    resumed.resume(path).ok() ?? fail("resume")
+    print("steps after resume: ${resumed.steps}")
+    var agree = true
+    for step in 0..<4 {
+        let a = trainer.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("a")
+        let b = resumed.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("b")
+        agree = agree and a == b
+    }
+    print("resumed run takes the same steps: ${agree}")
+    let wrong = DataParallel(main, Sequential([Linear(3, 4, seed = 1)]), Adam(net.parameters()))
+    print("a checkpoint of another model: ${wrong.resume(path).ok() == null}")
+    fs.remove(path).ok()
+    sim.close()
+}

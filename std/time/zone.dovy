@@ -412,8 +412,8 @@ pub class TimeZone(pub id: String) {
     // The zone the system is set to: the `TZ` environment variable, or
     // the zone `/etc/localtime` links to; UTC when neither names one.
     pub static fun system(): TimeZone {
-        var tz = __fs(21, "TZ", "")
-        if __fsStatus() == 0 and not tz.isEmpty {
+        var tz = __envVar("TZ") ?? ""
+        if not tz.isEmpty {
             if tz.startsWith(":") {
                 tz = tz.drop(1)
             }

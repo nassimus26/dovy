@@ -1,0 +1,824 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `script` package (chapter 31): Dovy source loaded by a running
+// program, checked before it runs against the host's API and the
+// capabilities the host grants, and run in a sandbox with limits on time,
+// memory, output and call depth.
+//
+//     let api = ScriptApi("crm", version = 2)
+//         .record("Deal", ["id", "name", "owner", "amount"])
+//         .function("tag", ["id: String", "label: String"]) { call -> ... }
+//     let host = ScriptHost(api = api, allow = Allow(packages = ["math", "text"]))
+//     let rules = host.load("rules/big-deals.dovy")?
+//     rules.call("onDealChanged", [deal])?
+
+import fs
+
+// A function the host gives scripts. `params` are written as in Dovy
+// (`"id: String"`); arguments are checked against them on every call.
+pub value HostFunction(
+    pub name: String,
+    pub params: List<String>,
+    pub result: String,
+    internal types: List<TypeRef>,
+    internal call: shared (HostCall) -> Result<ScriptValue, String>,
+)
+
+// What the host lets scripts call, by the name they import it with.
+pub value ScriptApi(
+    pub name: String,
+    pub version: Int = 1,
+    internal functions: Map<String, HostFunction> = [:],
+    internal types: Map<String, TypeDecl> = [:],
+) {
+    // Adds a function. `call` gets the checked arguments; an `Err` fails
+    // the script's call with the message.
+    pub fun function(
+        name: String,
+        params: List<String>,
+        result: String = "Unit",
+        call: shared (HostCall) -> Result<ScriptValue, String>,
+    ): ScriptApi {
+        var fns = functions
+        var types: List<TypeRef> = []
+        for p in params {
+            let colon = p.indexOf(":")
+            let typeText =
+                if colon == null { "Any" } else { p.__slice(colon.byte + 1, p.byteCount).trim() }
+            types.add(parseTypeText(typeText))
+        }
+        fns[name] = HostFunction(name, params, result, types, call)
+        return self.copy(functions = fns)
+    }
+
+    // Declares a value type scripts may read, build and match: `Deal(...)`.
+    pub fun record(name: String, fields: List<String>): ScriptApi {
+        var ts = types
+        ts[name] = TypeDecl(name, false, fields, [])
+        return self.copy(types = ts)
+    }
+
+    // Declares an enum: cases without values (`"Won"`, used as `Stage.Won`)
+    // or with them (`"Circle(r: f64)"`, used as `Shape.Circle(2.0)`).
+    pub fun enumType(name: String, cases: List<String>): ScriptApi {
+        var ts = types
+        ts[name] = TypeDecl(name, true, [], cases.map { caseDeclOf(it) })
+        return self.copy(types = ts)
+    }
+
+    // A host value as the script value of `type` (written as in Dovy),
+    // records and enums of this API included: what the functions that
+    // `@ScriptApi` generates give their results with (31.3).
+    pub fun encode<T>(x: T, type: String): ScriptValue = encodeFor(self, x, type)
+
+    // The declarations file of this API for script writers and editors
+    // (31.7), Dovy that `dovy check` reads through a folder's
+    // `script.toml`: its records and enums, and the API as a trait of the
+    // name scripts import, one method per function.
+    pub fun declarations(): String {
+        let sb = StringBuilder()
+        sb.append("// The `$name` API, version $version, for scripts (chapter 31.7).\n")
+        sb.append("// script: $name $version\n\n")
+        for (_, t) in types {
+            if t.isEnum {
+                sb.append("pub enum ${t.name} { ${t.cases.map { it.show() }.join(", ")} }\n")
+            } else {
+                sb.append("pub value ${t.name}(${t.fields.map { "pub $it" }.join(", ")})\n")
+            }
+        }
+        if not types.isEmpty {
+            sb.append("\n")
+        }
+        sb.append("pub trait $name {\n")
+        for (_, f) in functions {
+            let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${f.result}" }
+            sb.append("    fun ${f.name}(${f.params.join(", ")})$r\n")
+        }
+        sb.append("}\n")
+        return sb.build()
+    }
+
+    // Writes `declarations()` to `<name>-v<version>.dovyi` in `dir`, with a
+    // `script.toml` naming it and the packages of `allow` when the folder
+    // has none: the path of the file written.
+    pub fun writeDovyi(dir: String, allow: Allow = Allow()): Result<String, String> {
+        let file = "$name-v$version.dovyi"
+        let path = fs.join(dir, file)
+        match fs.writeText(path, declarations()) {
+            Ok(_) -> {}
+            Err(e) -> return Err(e.message)
+        }
+        let manifest = fs.join(dir, "script.toml")
+        if not fs.exists(manifest) {
+            let packages = allow.packages.map { "\"$it\"" }.join(", ")
+            match fs.writeText(manifest, "[script]\napi = \"$file\"\nallow = [$packages]\n") {
+                Ok(_) -> {}
+                Err(e) -> return Err(e.message)
+            }
+        }
+        return Ok(path)
+    }
+}
+
+// A folder a script may read, or read and write, relative to the host's root.
+pub value FileGrant(pub path: String, pub write: Bool = false)
+
+pub fun read(path: String): FileGrant = FileGrant(path, false)
+
+pub fun write(path: String): FileGrant = FileGrant(path, true)
+
+// The standard library packages a script may import, all pure.
+pub const SCRIPT_PACKAGES: List<String> = ["math", "text", "json", "time", "fs"]
+
+// What scripts may reach beyond the host's API (31.5). Everything else is
+// refused when the script is loaded.
+pub value Allow(
+    pub packages: List<String> = [],
+    // Without the clock, `time` gives the same instant and `math.random`
+    // the same numbers on every run.
+    pub clock: Bool = true,
+    pub files: List<FileGrant> = [],
+    // The hosts scripts may reach through `http`, `"name"` (ports 80 and
+    // 443) or `"name:port"`, with the host's `fetcher` (31.5).
+    pub connect: List<String> = [],
+)
+
+// The limits of each call into a script (31.5).
+pub value Limits(
+    pub time: Duration = 1s,
+    // Bytes the call may allocate.
+    pub memory: Int = 64 * 1024 * 1024,
+    pub tasks: Int = 8,
+    pub depth: Int = 200,
+    // Bytes the call may print.
+    pub output: Int = 8 * 1024 * 1024,
+)
+
+// Everything a running script is checked and limited by.
+internal value HostConfig(
+    internal apis: Map<String, ScriptApi>,
+    internal types: Map<String, TypeDecl>,
+    internal allow: Allow,
+    internal limits: Limits,
+    internal root: String,
+)
+
+// Why a script was not loaded: every problem of the check, as `dovy check`
+// prints them.
+pub value ScriptError(pub script: String, pub problems: List<Diagnostic>) : Error {
+    pub get message: String = problems.map { it.show() }.join("\n")
+}
+
+// A loaded, checked script, ready to be called from any fiber. It keeps
+// no state between calls: each call starts from its declarations.
+pub value Script(
+    pub name: String,
+    // A hash of its source (FNV-1a, 64 bits), the version logs name.
+    pub hash: String,
+    pub version: Int,
+    internal program: Program,
+    internal config: HostConfig,
+    // The files it imports by path, relative to the host's root, which a
+    // host that reloads scripts watches too.
+    pub files: List<String> = [],
+    // Set when the full engine (stage 2) loaded it.
+    internal full: FullScript? = null,
+) {
+    // The engine that runs it: `Engine.Compact` or `Engine.Full`.
+    pub get engine: Engine = if full != null then Engine.Full else Engine.Compact
+
+    // The function `name`, its signature checked against `F`, a function
+    // type such as `(Deal) -> Unit`: `Err` when the script has no such
+    // function or its parameters or result differ (31.4).
+    pub fun function<F>(name: String): Result<TypedFunction, ScriptError> = typedFunction(self, name, F.name)
+
+    // Calls the script's function `name`.
+    pub fun call(
+        name: String,
+        args: List<ScriptValue> = [],
+        run: RunState = RunState(),
+    ): Result<ScriptValue, ScriptFailure> {
+        let f = full
+        if f != null {
+            return fullCall(self, f, name, args, run)
+        }
+        let it = Interp(program, config, run)
+        return it.callNamed(name, args)
+    }
+
+    // Runs the script's top-level statements, with `inputs` (the names the
+    // script was compiled with) set to these values.
+    pub fun run(
+        inputs: List<ScriptValue> = [],
+        run: RunState = RunState(),
+    ): Result<ScriptValue, ScriptFailure> {
+        let f = full
+        if f != null {
+            if not inputs.isEmpty {
+                return Err(ScriptFailure(FailureKind.Failure, "a script of the full engine takes no inputs"))
+            }
+            return fullCall(self, f, "", [], run)
+        }
+        let it = Interp(program, config, run)
+        if inputs.count != program.main.slot {
+            return Err(
+                ScriptFailure(
+                    FailureKind.Failure,
+                    "the script takes ${program.main.slot} inputs, not ${inputs.count}",
+                ),
+            )
+        }
+        return it.runMain(inputs)
+    }
+
+    // Whether a call of `name` runs in the host's process (31.10): the
+    // full engine's in-process interpreter covers it.
+    pub fun runsInProcess(name: String): Bool = full?.fast?.entries?.containsKey(name) ?? false
+
+    // Whether the script declares the function `name`.
+    pub fun has(name: String): Bool {
+        let f = full
+        if f != null {
+            return f.functions.containsKey(name)
+        }
+        return program.funcs.containsKey(name)
+    }
+
+    // The names of the functions the script declares.
+    pub get functions: List<String> {
+        let f = full
+        if f != null {
+            return f.functions.keys
+        }
+        return program.funcs.keys
+    }
+
+    // How many parameters the function `name` takes, or null.
+    pub fun arity(name: String): Int? {
+        let f = full
+        if f != null {
+            let fn = f.functions[name] ?? return null
+            return fn.params.count
+        }
+        return program.funcs[name]?.slot
+    }
+}
+
+// Loads scripts for one host: its API, what it allows and the limits of
+// each call. Checked scripts are kept by the hash of their source, so
+// loading the same source again costs a hash.
+pub value ScriptHost(
+    pub api: ScriptApi? = null,
+    pub apis: List<ScriptApi> = [],
+    pub allow: Allow = Allow(),
+    pub limits: Limits = Limits(),
+    // The folder file grants are relative to; "" for the working directory.
+    pub root: String = "",
+    // Whether scripts are kept once checked.
+    pub cache: Bool = true,
+    // Which interpreter runs the scripts (31.10).
+    pub engine: Engine = Engine.Auto,
+    // The `dovy` command of the full engine; "" for `DOVY_SCRIPT_WORKER`,
+    // else `dovy` from the `PATH`.
+    pub dovy: String = "",
+    // A folder the full engine keeps checked scripts in between runs, so
+    // a script loaded again by a later run skips the check; "" for none.
+    pub diskCache: String = "",
+    // Whether the full engine runs in the host's process the functions
+    // its in-process interpreter covers (`Int` and `Bool` arithmetic,
+    // branches and calls), instead of in the worker.
+    pub inProcess: Bool = true,
+    // What makes the requests of scripts granted the network.
+    pub fetcher: Fetcher? = null,
+    internal store: ScriptStore = ScriptStore(),
+    internal worker: ScriptWorker = ScriptWorker(),
+    internal token: Channel<Int> = workerToken(),
+) {
+    internal fun config(): HostConfig {
+        var all: Map<String, ScriptApi> = [:]
+        var types: Map<String, TypeDecl> = [:]
+        var list = apis
+        let one = api
+        if one != null {
+            list.add(one)
+        }
+        let net = netApi(allow.connect, fetcher, limits.memory)
+        let named = list.map { it.name }
+        if net != null and not named.contains(NET_API) {
+            list.add(net)
+        }
+        for a in list {
+            all[a.name] = a
+            for (n, t) in a.types {
+                types[n] = t
+            }
+        }
+        return HostConfig(all, types, allow, limits, root)
+    }
+
+    // Loads the script at `path` as an implementation of `I`, written
+    // `any Trait` for a `@PluginInterface` trait: `Err` when a method of the
+    // trait has no function of its name and signature in the script. A
+    // failure of the script inside a method fails the method (31.4).
+    pub fun loadAs<I>(path: String): Result<I, ScriptError> = scriptAs<I>(load(path))
+
+    // `loadAs` for a script given as text.
+    pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> = scriptAs<I>(compile(name, source))
+
+    // Loads and checks the script at `path`.
+    pub fun load(path: String): Result<Script, ScriptError> {
+        let src = match fs.readText(path) {
+            Ok(s)  -> s
+            Err(e) -> return Err(ScriptError(path, [Diagnostic(path, 0, e.message)]))
+        }
+        return compile(path, src)
+    }
+
+    // Loads and checks a script from a string; `name` appears in its
+    // diagnostics and traces. `inputs` are names the top level reads,
+    // given to `run`.
+    pub fun compile(
+        name: String,
+        source: String,
+        inputs: List<String> = [],
+    ): Result<Script, ScriptError> {
+        let cfg = config()
+        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
+        let hash = sourceHash(source)
+        if cache {
+            let kept = store.get(key)
+            if kept != null {
+                return Ok(kept.copy(name = name))
+            }
+        }
+        if engine is Full {
+            let s = fullCompile(self, cfg, name, source, hash)?
+            if cache {
+                store.put(key, s)
+            }
+            return Ok(s)
+        }
+        let compact = compactCompile(cfg, name, source, inputs, hash)
+        var refused = false
+        match compact {
+            Err(e) -> {
+                for d in e.problems {
+                    if d.message.contains("not available in scripts") or d.message.contains("expected") {
+                        refused = true
+                    }
+                }
+            }
+            Ok(_) -> {}
+        }
+        if refused and engine is Auto and inputs.isEmpty and untypedApi(cfg) == null {
+            // What stage 1 refuses, the full engine may take.
+            if true {
+                let s = fullCompile(self, cfg, name, source, hash)?
+                if cache {
+                    store.put(key, s)
+                }
+                return Ok(s)
+            }
+        }
+        let script = compact?
+        if cache and script.files.isEmpty {
+            store.put(key, script)
+        }
+        return Ok(script)
+    }
+
+    internal fun compactCompile(
+        cfg: HostConfig,
+        name: String,
+        source: String,
+        inputs: List<String>,
+        hash: String,
+    ): Result<Script, ScriptError> {
+        let parsed = match parseProgram(name, source, inputs) {
+            Ok(p)   -> p
+            Err(ds) -> return Err(ScriptError(name, ds))
+        }
+        let merger = FileImports(cfg.root)
+        let prog = merger.merge(parsed, name)
+        if not merger.diags.isEmpty {
+            return Err(ScriptError(name, merger.diags))
+        }
+        var version = 0
+        for (_, a) in cfg.apis {
+            let asked = declaredApiVersion(source, a.name)
+            if asked != null and asked != a.version {
+                return Err(
+                    ScriptError(
+                        name,
+                        [
+                            Diagnostic(
+                                name,
+                                1,
+                                "the script is written for `${a.name}` version $asked; this host serves version ${a.version}",
+                            ),
+                        ],
+                    ),
+                )
+            }
+            version = a.version
+        }
+        let problems = checkProgram(prog, cfg)
+        if not problems.isEmpty {
+            return Err(ScriptError(name, problems))
+        }
+        return Ok(Script(name, hash, version, compileProgram(prog), cfg, merger.seen))
+    }
+
+    // The problems of a script, without loading it: for an editor inside
+    // the application.
+    pub fun check(source: String, name: String = "script", inputs: List<String> = []): List<Diagnostic> {
+        let cfg = config()
+        return match parseProgram(name, source, inputs) {
+            Ok(p)   -> checkProgram(p, cfg)
+            Err(ds) -> ds
+        }
+    }
+
+    // One expression, with named inputs: `host.eval("base * (1 + margin)",
+    // ["base": ScriptValue.float(100.0), "margin": ScriptValue.float(0.2)])`.
+    pub fun eval(expression: String, vars: Map<String, ScriptValue> = [:], run: RunState = RunState()): Result<ScriptValue, ScriptFailure> {
+        var names: List<String> = []
+        var values: List<ScriptValue> = []
+        for (k, v) in vars {
+            names.add(k)
+            values.add(v)
+        }
+        if engine is Full {
+            return fullEval(expression, names, values, run)
+        }
+        let script = match compile("<eval>", "return ($expression)", names) {
+            Ok(s)  -> s
+            Err(e) -> return Err(ScriptFailure(FailureKind.Failure, e.message))
+        }
+        return script.run(values, run)
+    }
+
+    // A formula in the full engine: a function of its inputs, called once.
+    internal fun fullEval(
+        expression: String,
+        names: List<String>,
+        values: List<ScriptValue>,
+        run: RunState,
+    ): Result<ScriptValue, ScriptFailure> {
+        var params: List<String> = []
+        for i in 0..<names.count {
+            let t = scalarType(values[i]) ?? return Err(ScriptFailure(FailureKind.Failure, "the full engine takes numbers, strings and booleans as inputs of a formula; `${names[i]}` is a ${values[i].typeName}"))
+            params.add("${names[i]}: $t")
+        }
+        let script = match compile("<eval>", "fun __eval(${params.join(", ")}) = ($expression)\n") {
+            Ok(s)  -> s
+            Err(e) -> return Err(ScriptFailure(FailureKind.Failure, e.message))
+        }
+        return script.call("__eval", values, run)
+    }
+
+    // How many checked scripts are kept.
+    pub fun stats(): ScriptStats = store.stats()
+
+    // Watches a folder of scripts (31.6); see `ScriptFolder`.
+    pub fun watch(dir: String, inputs: List<String> = []): Result<ScriptFolder, ScriptError> {
+        if not fs.isDirectory(dir) {
+            return Err(ScriptError(dir, [Diagnostic(dir, 0, "`$dir` is not a folder")]))
+        }
+        let folder = ScriptFolder(self, dir, inputs)
+        _ = folder.refresh()
+        return Ok(folder)
+    }
+}
+
+pub value ScriptStats(pub kept: Int, pub hits: Int, pub misses: Int)
+
+// Checked scripts, by hash, shared by every fiber of the host. Bounded:
+// past `capacity` the oldest is dropped.
+pub shared class ScriptStore(capacity: Int = 1024) {
+    var kept: Map<String, Script> = [:]
+    var hits = 0
+    var misses = 0
+
+    pub fun get(hash: String): Script? {
+        let s = kept[hash]
+        if s == null {
+            misses += 1
+        } else {
+            hits += 1
+        }
+        return s
+    }
+
+    pub fun put(hash: String, s: Script) {
+        if kept.count >= capacity {
+            var first: String? = null
+            for (k, _) in kept {
+                first = k
+                break
+            }
+            let f = first
+            if f != null {
+                _ = kept.remove(f)
+            }
+        }
+        kept[hash] = s
+    }
+
+    pub fun stats(): ScriptStats = ScriptStats(kept.count, hits, misses)
+}
+
+// The key a checked script is kept under: everything its check depends on,
+// the source included, so two sources never share a key.
+fun sourceKey(source: String, inputs: List<String>, cfg: HostConfig): String {
+    let sb = StringBuilder()
+    sb.append(INTERPRETER_VERSION)
+    sb.append("\u{0}")
+    sb.append(inputs.join(","))
+    sb.append("\u{0}")
+    for (n, a) in cfg.apis {
+        sb.append("$n:${a.version}:${a.functions.keys.join(",")};")
+    }
+    sb.append(cfg.allow.packages.join(","))
+    sb.append(if cfg.allow.clock { "c" } else { "n" })
+    for g in cfg.allow.files {
+        sb.append("|${g.path}:${g.write}")
+    }
+    sb.append("|${cfg.allow.connect.join(",")}")
+    sb.append("|${cfg.root}\u{0}")
+    sb.append(source)
+    return sb.build()
+}
+
+// FNV-1a over the source, in hex: the version a trace or a log names.
+pub fun sourceHash(source: String): String {
+    var h = -3750763034362895579
+    for b in source.bytes() {
+        h = (h ^ Int(b)).wrappingMul(1099511628211)
+    }
+    let sb = StringBuilder()
+    for i in 0..<16 {
+        let d = (h >> (60 - 4 * i)) & 15
+        sb.append("0123456789abcdef".__slice(d, d + 1))
+    }
+    return sb.build()
+}
+
+// Changes with every change to how scripts are read or run, so a kept
+// script is checked again by a new interpreter.
+pub const INTERPRETER_VERSION: String = "dovy-script 1"
+
+// What a folder's refresh did.
+pub value ReloadChange(pub loaded: List<String>, pub rejected: List<ScriptError>, pub removed: List<String>)
+
+// A folder of scripts, checked again when a file changes (31.6). A file
+// whose new version fails its check keeps its old version, so a typo in a
+// rule never takes the rule away. It may be shared by every fiber: the
+// files are read and checked outside its lock.
+pub value ScriptFolder(pub host: ScriptHost, pub dir: String, pub inputs: List<String> = [], internal state: FolderState = FolderState()) {
+    // Looks at every `.dovy` file of the folder and its subfolders, and
+    // loads what is new or changed since the last look.
+    pub fun refresh(): ReloadChange {
+        var loaded: List<String> = []
+        var rejected: List<ScriptError> = []
+        var seen: Set<String> = Set()
+        for path in dovyFiles(dir) {
+            seen.add(path)
+            let stamp = fs.modified(path).ok() ?? 0
+            if state.stamp(path) == stamp {
+                continue
+            }
+            let src = fs.readText(path).ok()
+            let result = if src == null { host.load(path) } else { host.compile(path, src, inputs) }
+            match result {
+                Ok(s)  -> {
+                    state.loaded(path, stamp, s)
+                    loaded.add(path)
+                }
+                Err(e) -> {
+                    state.rejected(path, stamp, e)
+                    rejected.add(e)
+                }
+            }
+        }
+        let removed = state.keepOnly(seen)
+        return ReloadChange(loaded, rejected, removed)
+    }
+
+    // The checked version of the script at `path`, if it has one.
+    pub fun get(path: String): Script? = state.get(path)
+
+    pub fun all(): List<Script> = state.all()
+
+    // The problems of the files whose last version was rejected.
+    pub fun problems(): List<ScriptError> = state.problems()
+}
+
+// What a `ScriptFolder` holds, behind its lock.
+pub shared class FolderState() {
+    var scripts: Map<String, Script> = [:]
+    var stamps: Map<String, Int> = [:]
+    var errors: Map<String, ScriptError> = [:]
+
+    pub fun stamp(path: String): Int? = stamps[path]
+
+    pub fun loaded(path: String, stamp: Int, s: Script) {
+        stamps[path] = stamp
+        scripts[path] = s
+        _ = errors.remove(path)
+    }
+
+    pub fun rejected(path: String, stamp: Int, e: ScriptError) {
+        stamps[path] = stamp
+        errors[path] = e
+    }
+
+    // Forgets the files that are gone; their paths.
+    pub fun keepOnly(seen: Set<String>): List<String> {
+        var removed: List<String> = []
+        for (p, _) in stamps {
+            if not seen.contains(p) {
+                removed.add(p)
+            }
+        }
+        for p in removed {
+            _ = stamps.remove(p)
+            _ = scripts.remove(p)
+            _ = errors.remove(p)
+        }
+        return removed
+    }
+
+    pub fun get(path: String): Script? = scripts[path]
+
+    pub fun all(): List<Script> = scripts.values
+
+    pub fun problems(): List<ScriptError> = errors.values
+}
+
+// Every `.dovy` file under `dir`, in order.
+fun dovyFiles(dir: String): List<String> {
+    var out: List<String> = []
+    let names = fs.list(dir).ok() ?? return out
+    for n in names.sorted() {
+        if n.startsWith(".") {
+            continue
+        }
+        let p = fs.join(dir, n)
+        if fs.isLink(p) {
+            continue
+        }
+        if fs.isDirectory(p) {
+            out.addAll(dovyFiles(p))
+        } else if n.endsWith(".dovy") {
+            out.add(p)
+        }
+    }
+    return out
+}
+
+// A type written in a host function's parameter (`"List<Deal>?"`).
+// A case as `enumType` takes it: `Won` or `Circle(r: f64, label: String)`.
+internal fun caseDeclOf(text: String): CaseDecl {
+    let open = text.indexOf("(") ?? return CaseDecl(text.trim(), [])
+    var inner = text.__slice(open.byte + 1, text.byteCount).trim()
+    if inner.endsWith(")") {
+        inner = inner.__slice(0, inner.byteCount - 1)
+    }
+    var fields: List<String> = []
+    var types: List<String> = []
+    var depth = 0
+    var start = 0
+    for i in 0..inner.byteCount {
+        let b = if i < inner.byteCount { inner.__byte(i) } else { 0x2C }
+        if b == 0x3C or b == 0x28 {
+            depth += 1
+        } else if b == 0x3E or b == 0x29 {
+            depth -= 1
+        } else if b == 0x2C and depth == 0 {
+            let part = inner.__slice(start, i).trim()
+            if part != "" {
+                fields.add(nameOf(part))
+                types.add(typeOf(part))
+            }
+            start = i + 1
+        }
+    }
+    return CaseDecl(text.__slice(0, open.byte).trim(), fields, types)
+}
+
+internal fun parseTypeText(text: String): TypeRef {
+    let lx = Lexer(text, "<type>", 1)
+    let toks = lx.run()
+    let ps = Parser("<type>", toks, [])
+    ps.skipNl.add(true)
+    let t = ps.parseType()
+    return if ps.diags.isEmpty { t } else { TypeRef("Any") }
+}
+
+// `import "parts/layout.dovy"`: the declarations of other files under the
+// host's root join the script's. A path is relative to the importing
+// file's folder, or to the root when it starts with `/`; it never climbs
+// out of the root. Imported files hold declarations only: functions,
+// constants, values and enums.
+internal class FileImports(root: String) {
+    internal var seen: List<String> = []
+    internal var diags: List<Diagnostic> = []
+
+    internal fun merge(prog: Program, from: String): Program {
+        var p = prog
+        for imp in prog.files {
+            let rel = resolveImport(from, imp.name) ?? {
+                diags.add(Diagnostic(from, imp.line, "`${imp.name}` is not a `.dovy` file inside the site"))
+                continue
+            }
+            if seen.contains(rel) or rel == from {
+                continue
+            }
+            seen.add(rel)
+            let full = if root == "" { rel } else { fs.join(root, rel) }
+            if fs.isLink(full) {
+                diags.add(Diagnostic(from, imp.line, "`$rel` is a link, which an import does not follow"))
+                continue
+            }
+            let src = match fs.readText(full) {
+                Ok(t)  -> t
+                Err(_) -> {
+                    diags.add(Diagnostic(from, imp.line, "cannot read `$rel`"))
+                    continue
+                }
+            }
+            let other = match parseProgram(rel, src, []) {
+                Ok(o)   -> o
+                Err(ds) -> {
+                    diags.addAll(ds)
+                    continue
+                }
+            }
+            if not other.main.kids[0].kids.isEmpty {
+                diags.add(Diagnostic(rel, other.main.kids[0].kids[0].line, "`$rel` is imported, so it holds only declarations (functions, constants, values, enums): put this statement in a function"))
+                continue
+            }
+            let merged = merge(other, rel)
+            var funcs = p.funcs
+            for (n, d) in merged.funcs {
+                if funcs.containsKey(n) {
+                    diags.add(Diagnostic(from, imp.line, "`$n` is declared both here and in `$rel`"))
+                }
+                funcs[n] = d
+            }
+            var consts = p.consts
+            for (n, d) in merged.consts {
+                if consts.containsKey(n) {
+                    diags.add(Diagnostic(from, imp.line, "`$n` is declared both here and in `$rel`"))
+                }
+                consts[n] = d
+            }
+            var types = p.types
+            for (n, t) in merged.types {
+                if types.containsKey(n) {
+                    diags.add(Diagnostic(from, imp.line, "`$n` is declared both here and in `$rel`"))
+                }
+                types[n] = t
+            }
+            var imports = p.imports
+            imports.addAll(merged.imports)
+            var uses = p.uses
+            for u in merged.uses {
+                uses.add(if u.file == "" { u.copy(file = rel) } else { u })
+            }
+            p = p.copy(funcs = funcs, consts = consts, types = types, imports = imports, uses = uses)
+        }
+        return p
+    }
+}
+
+// The path of an import, relative to the root, or null when it is not a
+// `.dovy` file inside it.
+internal fun resolveImport(from: String, path: String): String? {
+    if not path.endsWith(".dovy") or path.contains("\\") or path.contains("\u{0}") {
+        return null
+    }
+    var parts: List<String> = []
+    if not path.startsWith("/") {
+        let at = from.split("/")
+        for i in 0..<(at.count - 1) {
+            parts.add(at[i])
+        }
+    }
+    for part in path.split("/") {
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.isEmpty {
+                return null
+            }
+            _ = parts.removeLast()
+            continue
+        }
+        parts.add(part)
+    }
+    return if parts.isEmpty { null } else { parts.join("/") }
+}

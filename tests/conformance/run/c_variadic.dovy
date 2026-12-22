@@ -37,6 +37,8 @@ fun main() {
         let n = stdio.snprintf(null, 0, "%d-%s".toC(), i32(42), "xyz".toC())
         print(n)
         stdio.printf("from C: %d %s\n".toC(), i32(7), "ok".toC())
+        // A call among the fixed arguments does not end the variable ones.
+        stdio.printf("%d %d\n".toC(), i32(max(9, 2)), i32(min(10, 12)))
         stdio.fflush(null)
     }
     print("after")
