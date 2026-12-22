@@ -1525,6 +1525,11 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
         while SHARED_HELPERS.load(Ordering::SeqCst) != 0 {
             core::hint::spin_loop();
         }
+        // The burst lasts from the loop's end too: after a loop longer
+        // than a burst the carriers that ran its parts would be a short
+        // spin from sleep, and the next loop, some tens of microseconds
+        // later, would wake them one system call each.
+        BURST_UNTIL.store(sys::now() + BURST_NANOS, Ordering::Relaxed);
     }
 }
 
@@ -2730,6 +2735,11 @@ fn spin(w: *mut Worker) {
         let mut found_task = false;
         let mut helped = false;
         let mut polled = start;
+        // When the look started: again after parts of a parallel loop
+        // run here, which may take longer than the whole budget and
+        // would otherwise send the carrier to sleep as the loop ends.
+        let mut from = start;
+        let mut parts = false;
         'spin: loop {
             for _ in 0..64 {
                 // Racy reads of the queues, only as a hint: what is found
@@ -2747,6 +2757,7 @@ fn spin(w: *mut Worker) {
                 // the queues; the spin goes on after them.
                 if !SHARED_LOOP.load(Ordering::Relaxed).is_null() && (*w).sim.is_null() && !(*w).pinned && help_job(w) {
                     helped = true;
+                    parts = true;
                 }
                 core::hint::spin_loop();
             }
@@ -2770,7 +2781,20 @@ fn spin(w: *mut Worker) {
                     deliver_to(&events[..n], w);
                 }
             }
-            if now.saturating_sub(start) > budget {
+            if parts {
+                parts = false;
+                from = now;
+            }
+            // In a burst the look lasts to the burst's end as it is
+            // now (a parallel loop moves it on as it ends), a burst's
+            // length from `from` at most: tasks started all the time
+            // do not keep a carrier that gets none of them looking.
+            let until = if bursting {
+                (from + own).max(BURST_UNTIL.load(Ordering::Relaxed).min(from + BURST_NANOS))
+            } else {
+                from + budget
+            };
+            if now > until {
                 break;
             }
         }

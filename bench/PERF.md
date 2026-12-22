@@ -1631,3 +1631,44 @@ definition, NaN, infinities, masks, `rows`); conformance `ml_`, `tensor`,
 `autodiff`, `cluster_mesh`, `learn`, `simd` in dev builds; ten of the
 programs that use softmax built with `--cpu native`, same output on 1, 3
 and 4 threads.
+
+## 22 December: carriers stay awake between parallel loops
+
+The decoder's step on four threads, with counters in `dovy_rt_parallel`
+(not kept): 291 parallel loops and 5,092 parts a step; before about 105
+of the loops the carriers were asleep, and waking them took the main
+thread 4.6 ms a step (a lock and one system call each), after which it
+ran the first parts alone and waited 10 to 20 ms a step for the parts
+the late carriers still held. Two causes in `spin`:
+
+- the burst (the millisecond in which carriers keep looking for work)
+  started when a loop started: after a loop longer than that, the
+  carriers were a 50 µs spin from sleep when it ended;
+- a carrier's budget was counted from the start of its spin, parts of a
+  loop included: a carrier that had run parts for longer than its budget
+  stopped looking as soon as the loop ended.
+
+Now a parallel loop sets the burst again as it ends, a spin counts from
+the last part it ran, and in a burst it looks to the burst's end as it
+is now, one burst's length from there at most (so that tasks started all
+the time do not keep a carrier that gets none of them looking: the
+server case the burst accounting was written for is unchanged). Loops
+that find carriers asleep: 105 to about 20 a step; time waking them 4.6
+to 0.7 ms.
+
+| ms a step, four threads, minimum of alternated runs | before | after |
+|---|---|---|
+| decoder | 131.4 | 124.1 |
+| decoder, with the counters (minimum, median of 6) | 102.9, 128.0 | 96.4, 122.6 |
+| GRU | 29.0 | 28.0 |
+| larger transformer | 562.6 | 508.8 |
+| small transformer, perceptron, classifier, image | 6.4, 0.9, 2.3, 25.6 | 6.2, 0.9, 2.4, 24.8 |
+
+Tried, not kept: four parts a carrier for a product instead of two
+(`PARTS_EACH`): the same times. What is left of the wait is the end of
+each loop, where the main thread has finished its parts and the others
+have not: about half a part a loop.
+
+Tests: the whole dev conformance suite passed (942 s). A program of
+eight tasks allocating at once and the channel benchmark use no more
+processor time than before.
