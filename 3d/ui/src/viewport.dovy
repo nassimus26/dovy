@@ -26,7 +26,7 @@
 
 import math.{π}
 import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, sceneToLinear}
-import dovy3d.{Mesh, Camera, Vec3, Mat4, Rgba, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
+import dovy3d.{Mesh, Camera, Vec3, Mat4, Rgba, Texture, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
 import dovy3d
 
 /// Where a viewport's camera is: orbiting `target` at `distance`, `yaw`
@@ -303,6 +303,13 @@ internal fun sceneOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxT
     return [Op.Scene(b, scene)]
 }
 
+// A texture's image as Dovy-UI's.
+internal fun textureImage(t: Texture?): Image? {
+    let img = t?.image ?? return null
+    let rgba = if img.channels == 4 then img else img.converted(4)
+    return Image.fromRgba(rgba.width, rgba.height, rgba.data)
+}
+
 // A matrix as the scene's floats, by columns.
 internal fun floats(m: Mat4): List<f32> = m.m.map { f32(it) }
 
@@ -328,6 +335,14 @@ internal fun sceneMeshes(mesh: Mesh, options: RenderOptions, key: String): List<
                 normals.add(f32(n.x))
                 normals.add(f32(n.y))
                 normals.add(f32(n.z))
+            }
+        }
+        // Texture coordinates from the image's top, as the scene reads them.
+        var uvs: List<f32> = []
+        if mesh.hasUvs {
+            for t in mesh.uvs {
+                uvs.add(f32(t.x))
+                uvs.add(f32(1 - t.y))
             }
         }
         var colors: List<f32> = []
@@ -356,7 +371,7 @@ internal fun sceneMeshes(mesh: Mesh, options: RenderOptions, key: String): List<
             let m = if several then mesh.materials[k] else mesh.material
             let e = linear(m.emissive)
             out.add(SceneMesh(
-                "$key/$k", positions, indices, normals = normals, colors = colors,
+                "$key/$k", positions, indices, normals = normals, uvs = uvs, colors = colors, texture = textureImage(m.baseColorTexture),
                 baseColor = linear(m.baseColor).map { f32(it) }, metallic = f32(m.metallic), roughness = f32(m.roughness),
                 emissive = [f32(e[0]), f32(e[1]), f32(e[2])],
             ))

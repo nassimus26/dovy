@@ -135,3 +135,52 @@ test "the scene pipeline keeps a mesh's buffers while its key stays, and drops t
     r.close()
     gpu.close()
 }
+
+test "a textured mesh is painted on Vulkan as the reference rasterizer paints it" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    // An 8×8 checker of orange and teal, half transparent in one corner.
+    var px: List<u8> = []
+    for y in 0..<8 {
+        for x in 0..<8 {
+            let on = ((x / 2) + (y / 2)) % 2 == 0
+            px.add(if on then 240 else 20)
+            px.add(if on then 140 else 160)
+            px.add(if on then 20 else 170)
+            px.add(if x < 2 and y < 2 then 128 else 255)
+        }
+    }
+    let tex = Image.fromRgba(8, 8, px)
+    let view = viewOf(0.5, 0.4, 3.2)
+    let quad = SceneMesh(
+        "tq", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3],
+        uvs = [0, 2, 2, 2, 2, 0, 0, 0],
+        modelView = view, normalMatrix = view, baseColor = [1, 1, 1, 1], texture = tex,
+    )
+    let s = Scene3D([quad], perspective(0.8, 1, 0.1, 50), lights = [SceneLight([0, 0, 1], [1, 1, 1])], shading = SceneShading.Lambert, background = Color(30, 30, 30, 255))
+    let ops = [Op.Scene(Rect(0, 0, 96, 96), s)]
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = Target.open(gpu, 96, 96).ok() ?? fail("no target")
+    r.draw(t, ops, 1).ok() ?? fail("draw failed")
+    let onGpu = t.read().ok() ?? fail("read failed")
+    let reference = Image.drawing(96, 96, ops)
+    let a = onGpu.rgba()
+    let b = reference.rgba()
+    var differ = 0
+    var worst = 0
+    var i = 0
+    while i < a.count {
+        for k in 0..<4 {
+            let d = Int(a[i + k]) - Int(b[i + k])
+            let ad = if d < 0 then -d else d
+            worst = max(worst, ad)
+            if ad > 3 {
+                differ += 1
+            }
+        }
+        i += 4
+    }
+    assert differ * 200 <= a.count, "$differ channels differ by more than 3 (largest $worst)"
+    t.close()
+    r.close()
+    gpu.close()
+}

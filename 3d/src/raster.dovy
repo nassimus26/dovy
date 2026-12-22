@@ -66,14 +66,15 @@ pub value RenderOptions(
 internal value ViewLight(dir: Vec3, rgb: Vec3) {}
 
 // A vertex on its way through the pipeline: clip position, view position,
-// view normal, linear colour with alpha.
-internal value RVert(clip: Vec4, pos: Vec3, n: Vec3, col: Vec4) {}
+// view normal, linear colour with alpha, texture coordinate.
+internal value RVert(clip: Vec4, pos: Vec3, n: Vec3, col: Vec4, uv: Vec2 = Vec2.ZERO) {}
 
 internal fun lerpVert(a: RVert, b: RVert, t: f64): RVert = RVert(
     Vec4(a.clip.x + (b.clip.x - a.clip.x) * t, a.clip.y + (b.clip.y - a.clip.y) * t, a.clip.z + (b.clip.z - a.clip.z) * t, a.clip.w + (b.clip.w - a.clip.w) * t),
     a.pos.lerp(b.pos, t),
     a.n.lerp(b.n, t),
     Vec4(a.col.x + (b.col.x - a.col.x) * t, a.col.y + (b.col.y - a.col.y) * t, a.col.z + (b.col.z - a.col.z) * t, a.col.w + (b.col.w - a.col.w) * t),
+    Vec2(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t),
 )
 
 // The polygon left of a triangle in front of the near plane (z >= -w):
@@ -215,7 +216,8 @@ internal class Frame(
     }
 
     // Fills a triangle of the pipeline, already in front of the near plane.
-    internal fun triangle(v0: RVert, v1: RVert, v2: RVert, m: Material, flat: Vec3?) {
+    internal fun triangle(v0: RVert, v1: RVert, v2: RVert, m: Material, flat: Vec3?, textured: Bool = false) {
+        let tex = if textured then m.baseColorTexture else null
         let s0 = screen(v0.clip)
         let s1 = screen(v1.clip)
         let s2 = screen(v2.clip)
@@ -261,12 +263,16 @@ internal class Frame(
                 let p0 = q0 / qs
                 let p1 = q1 / qs
                 let p2 = q2 / qs
-                let col = Vec4(
+                var col = Vec4(
                     v0.col.x * p0 + v1.col.x * p1 + v2.col.x * p2,
                     v0.col.y * p0 + v1.col.y * p1 + v2.col.y * p2,
                     v0.col.z * p0 + v1.col.z * p1 + v2.col.z * p2,
                     v0.col.w * p0 + v1.col.w * p1 + v2.col.w * p2,
                 )
+                if tex != null {
+                    let t = tex.sample(Vec2(v0.uv.x * p0 + v1.uv.x * p1 + v2.uv.x * p2, v0.uv.y * p0 + v1.uv.y * p1 + v2.uv.y * p2))
+                    col = Vec4(col.x * t.x, col.y * t.y, col.z * t.z, col.w * t.w)
+                }
                 let n0 = flat ?? (v0.n * p0 + v1.n * p1 + v2.n * p2).normalized()
                 let n = n0 * side
                 let viewDir = if ortho then Vec3.Z else (-(v0.pos * p0 + v1.pos * p1 + v2.pos * p2)).normalized()
@@ -368,7 +374,8 @@ internal fun pipelineVertices(mesh: Mesh, camera: Camera, opts: RenderOptions, a
             let l = linearRgb(c)
             col = Vec4(l.x, l.y, l.z, f64(c.a) / 255)
         }
-        out.add(RVert(mvp.clip(p), mv.point(p), n, col))
+        let uv = if mesh.hasUvs then mesh.uvs[i] else Vec2.ZERO
+        out.add(RVert(mvp.clip(p), mv.point(p), n, col, uv))
     }
     return out
 }
@@ -386,6 +393,7 @@ pub fun render(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOption
     let solid = options.mode == DrawMode.Solid or options.mode == DrawMode.SolidWireframe
     let flat = not (options.smooth and mesh.hasNormals)
     let several = mesh.materials.count > 1 and not mesh.faceMaterials.isEmpty
+    let textured = mesh.hasUvs
     if solid {
         for (fi, f) in mesh.faces.indexed() {
             let m = if several then mesh.materialOf(fi) else mesh.material
@@ -405,7 +413,7 @@ pub fun render(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOption
             }
             let poly = clipNear([a, b, c])
             for k in 1..<max(1, poly.count - 1) {
-                frame.triangle(poly[0], poly[k], poly[k + 1], m, fn)
+                frame.triangle(poly[0], poly[k], poly[k + 1], m, fn, textured)
             }
         }
     }

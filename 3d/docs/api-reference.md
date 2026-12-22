@@ -15,7 +15,9 @@ Every public declaration of the `dovy3d` and `dovy3dui` packages. Lengths are `f
 | `fun radians(degrees): f64` | |
 | `value Rgba(r, g, b, a = 255)` | `WHITE`, `BLACK`, `GREY`; `of(r, g, b, a)` from 0–1 components; `unitComponents(): Vec4`, `hex()` |
 | `value Face(a, b, c)` | Vertex indices, counter-clockwise from the front |
-| `value Material(name, baseColor, metallic, roughness, emissive)` | glTF's PBR metallic-roughness |
+| `value Material(name, baseColor, metallic, roughness, emissive, baseColorTexture: Texture? = null)` | glTF's PBR metallic-roughness |
+| `value Texture(name, image: image.Image? = null)` | `sample(uv): Vec4` (linear, bilinear, repeated; origin bottom left), `digest()` |
+| `fun withTextureFiles(mesh): Mesh` | Textures renamed to the unique `.png` file names the writers use |
 | `value Box3(min, max)` | `EMPTY`; `isEmpty`, `center`, `size`, `diagonal`; `including(p)`, `union(b)`, `contains(p)`, `corners()`, `transformed(m)` |
 | `value Sphere(center, radius)` | `contains(p, eps)` |
 | `value MeshError(detail) : Error` | `message` is `dovy3d: DETAIL` |

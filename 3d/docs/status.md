@@ -8,13 +8,13 @@ Dovy-3D is row 7.6 of the [roadmap](../../spec/roadmap.md): about 85% done.
 | PLY binary and ASCII, read and written, trimesh's layout | Done | `ply_test.dovy`, `trimesh_test.dovy` |
 | OBJ with MTL, glTF 2.0 and GLB, STL | Done | `formats_test.dovy`, `trimesh_test.dovy` |
 | CPU rasterizer: depth buffer, Lambert and PBR, wireframe and points, supersampling | Done | `raster_test.dovy`, goldens of a cube and a sphere |
+| Textures: MTL `map_Kd`, PLY `TextureFile`, glTF images read and written; sampled by the CPU rasterizer and by the GPU scene path | Done; checked against trimesh both ways | `textures_test.dovy`, golden of a textured cube, `ui/vulkan/src/scene_test.dovy` |
 | `Viewport3D`: orbit, pan and zoom by mouse, touch and keys | Done | `3d/ui/src/viewport_test.dovy` |
 | The viewport on a GPU window: `Op.Scene`, drawn by Vulkan's scene pipeline with a depth buffer and per-pixel shading | Done; Vulkan checked on lavapipe; Metal and Direct3D 12 draw the reference rasterizer's image | `3d/ui/src/gpu_test.dovy`, `ui/vulkan/src/scene_test.dovy`, `ui/core/src/scene_test.dovy` |
 | Model viewer | Runs on Linux (X11, Vulkan or CPU) | `3d/examples/viewer` |
 
 Left:
 
-- Textures: images referenced by MTL and glTF materials, read, written and sampled.
 - A scene pipeline in ui/metal and ui/d3d12 (they draw the reference rasterizer's image of a scene for now).
 - The viewport checked on a Mac's Metal renderer and on Windows.
 

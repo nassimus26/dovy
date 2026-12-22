@@ -109,11 +109,19 @@
 <tr><th>Format</th><th>Extensions</th><th>Read</th><th>Written</th></tr>
 <tr><td>PLY</td><td><code>.ply</code></td><td>ASCII, binary little-endian and big-endian; any element and property layout; colours as bytes or floats; texture coordinates as <code>s</code>/<code>t</code>, <code>u</code>/<code>v</code> or <code>texture_u</code>/<code>texture_v</code>; faces as <code>vertex_indices</code> or <code>vertex_index</code>, polygons cut into fans; other elements skipped</td><td>trimesh's layout: <code>float x y z</code>, <code>nx ny nz</code>, <code>uchar red green blue alpha</code>, <code>float s t</code>, <code>list uchar int vertex_indices</code>, binary little-endian by default or ASCII</td></tr>
 <tr><td>OBJ</td><td><code>.obj</code> with <code>.mtl</code></td><td><code>v</code> (with the common <code>v x y z r g b</code> colour extension), <code>vt</code>, <code>vn</code>, faces in every form with negative indices, polygons as fans, <code>usemtl</code>, <code>mtllib</code> read from beside the file</td><td>positions, colours, texture coordinates, normals, one <code>usemtl</code> group per material, and its MTL</td></tr>
-<tr><td>MTL</td><td><code>.mtl</code></td><td><code>Kd</code>, <code>d</code> and <code>Tr</code>, <code>Ke</code>, <code>Pm</code> and <code>Pr</code> (the PBR extension), <code>Ns</code> mapped to roughness</td><td><code>Kd</code>, <code>d</code>, <code>Ke</code>, <code>Pm</code>, <code>Pr</code>, <code>Ns</code></td></tr>
+<tr><td>MTL</td><td><code>.mtl</code></td><td><code>Kd</code>, <code>d</code> and <code>Tr</code>, <code>Ke</code>, <code>Pm</code> and <code>Pr</code> (the PBR extension), <code>Ns</code> mapped to roughness, <code>map_Kd</code></td><td><code>Kd</code>, <code>d</code>, <code>Ke</code>, <code>Pm</code>, <code>Pr</code>, <code>Ns</code>, <code>map_Kd</code></td></tr>
 <tr><td>glTF 2.0</td><td><code>.gltf</code>, <code>.glb</code></td><td>every mesh of the default scene with node transforms (matrices or translation, rotation, scale) applied; triangles, strips and fans; every accessor type, normalized integers and strides; <code>POSITION</code>, <code>NORMAL</code>, <code>TEXCOORD_0</code>, <code>COLOR_0</code>; PBR metallic-roughness factors; buffers embedded, in a GLB's binary chunk, as data URIs or (for <code>.gltf</code>) in files beside it</td><td>one mesh, one primitive per material, <code>POSITION</code> with its bounds, <code>NORMAL</code>, <code>TEXCOORD_0</code>, <code>COLOR_0</code>, 32-bit indices, materials with their base colour, metallic, roughness and emission; GLB with its binary chunk, <code>.gltf</code> with the buffer as a data URI</td></tr>
 <tr><td>STL</td><td><code>.stl</code></td><td>binary and ASCII, vertices welded</td><td>binary, or ASCII</td></tr>
 </table></div>
-<p>Textures are not read or written yet: texture coordinates are kept, image references are not.</p>
+<h2 id="textures">Textures</h2>
+<p>A material's <code>baseColorTexture</code> is a <code>Texture(name, image)</code>: the image (PNG or JPEG when read) and the file name it is stored under. Each format keeps it its own way:</p>
+<div class="table"><table>
+<tr><th>Format</th><th>Read</th><th>Written</th></tr>
+<tr><td>OBJ and MTL</td><td><code>map_Kd</code> (options before the file name skipped), the image read from beside the file; <code>Kd</code> is set aside, as most viewers do</td><td><code>map_Kd NAME.png</code>, the image written beside the file</td></tr>
+<tr><td>PLY</td><td>trimesh's <code>comment TextureFile NAME</code>, the image read from beside the file, under a white base colour</td><td>the same comment for the first material's texture, the image beside the file</td></tr>
+<tr><td>glTF, GLB</td><td><code>baseColorTexture</code> through <code>textures</code> and <code>images</code>: an image in a buffer view, a data URI, or a file beside the document</td><td>the image as PNG in the buffer (GLB's binary chunk, the <code>.gltf</code> data URI), so the file stands alone</td></tr>
+</table></div>
+<p>Texture coordinates have their origin at the image's bottom-left corner, as in OBJ and PLY and as trimesh keeps them; glTF counts v from the top, so its readers and writers flip it. Writers store textures under plain names ending in <code>.png</code> and unique within the mesh (<code>withTextureFiles(mesh)</code> gives the names they will use). A reader that cannot reach an image keeps the texture's name with no image, and a renderer then draws the base colour alone. Files with textures written by Dovy-3D were read back by trimesh with their images and texture coordinates, and trimesh's files by Dovy-3D.</p>
 <h2 id="checked-against-trimesh">Checked against trimesh</h2>
 <p>The tests read files written by Python's trimesh (an icosphere as binary and ASCII PLY, a coloured box as GLB, in <code>3d/testdata</code>), and the files Dovy-3D writes were read back by trimesh with the same vertices, faces, area and materials. Each format also has round-trip tests: a mesh written and read back is the mesh written, to <code>f32</code> precision for the binary formats.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{readPly, writePly, PlyFormat, encodeObj}
@@ -131,6 +139,7 @@ fs.writeText("scan.mtl", files.mtl)?</code></pre></div>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#textures">Textures</a></li>
 <li><a href="#checked-against-trimesh">Checked against trimesh</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
