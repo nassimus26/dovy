@@ -143,6 +143,10 @@ extend Window {
     }
 }
 
+// A function a patch replaces: its name in the program, the slots it is
+// called through, its new code, and the new code's own slot.
+internal value HotMove(old: String, slots: List<Ptr<u8>>, to: Ptr<u8>, own: Ptr<u8>?)
+
 // Loads the library at `lib`, patch `n`, then makes each first function of
 // `pairs` call the second, found in it.
 internal fun loadPatch(win: Window, lib: String, n: Int, pairs: List<(String, String)>): Result<Unit, String> {
@@ -151,26 +155,27 @@ internal fun loadPatch(win: Window, lib: String, n: Int, pairs: List<(String, St
         Err(why) -> return Err("cannot load the patch: $why")
     }
     // Every address first, so a missing one changes nothing.
-    var moves: List<(String, List<Ptr<u8>>, Ptr<u8>, Ptr<u8>?)> = []
+    var moves: List<HotMove> = []
     for (old, new) in pairs {
         let slots = win.hotSlots[old] ?? {
             let s = hotSymbol(null, "$old\$slot") ?? return Err("`$old` is not in the program")
             [s]
         }
         let to = hotSymbol(handle, new) ?? return Err("`$new` is not in the patch")
-        moves.add((old, slots, to, hotSymbol(handle, "$new\$slot")))
+        moves.add(HotMove(old, slots, to, hotSymbol(handle, "$new\$slot")))
     }
-    for (old, slots, to, own) in moves {
-        for s in slots {
-            unsafe { s.cast<Ptr<u8>?>().write(to) }
+    for m in moves {
+        for s in m.slots {
+            unsafe { s.cast<Ptr<u8>?>().write(m.to) }
         }
         // A later patch of the same function also redirects this one, which
         // the patch's own functions call by name.
-        var next = slots
+        var next = m.slots
+        let own = m.own
         if own != null {
             next.add(own)
         }
-        win.hotSlots[old] = next
+        win.hotSlots[m.old] = next
     }
     addTraceTable(handle, n)
     return Ok(())
