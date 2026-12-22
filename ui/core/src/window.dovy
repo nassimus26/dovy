@@ -663,6 +663,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let before = cursorPrev
         tracker.readers.add(sc)
         runCounts[sc.name] = (runCounts[sc.name] ?? 0) + 1
+        sc.runs += 1
         let body = sc.body ?? fail("a component without a body")
         self.runBody(sc, body)
         // A component given `modifier` or `ref` puts them on its root: the
@@ -916,6 +917,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun frameInside() {
         start()
         frames += 1
+        arena.clock = frames + repaints
         syncDevice()
         // Events.
         let q = queue

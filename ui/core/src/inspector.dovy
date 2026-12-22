@@ -33,6 +33,15 @@ pub value InspectNode(
     enabled: Bool,
     focused: Bool,
     visible: Bool,
+    /// For the root of a component: how many times its body ran (its
+    /// first run included); 0 for other elements.
+    runs: Int = 0,
+    /// For the root of a component: its `state(...)` values, as JSON where
+    /// they are plain values, else their type; empty for other elements.
+    states: List<String> = [],
+    /// How many frames painted this element since it was made: every frame
+    /// the window painted while it was shown.
+    redraws: Int = 0,
 ) {
     /// One line: indentation, type, component, label or text, box.
     pub fun line(): String {
@@ -42,7 +51,11 @@ pub value InspectNode(
         }
         out.append(type)
         if component != "" {
-            out.append(" <$component>")
+            out.append(" <$component runs=$runs")
+            if not states.isEmpty {
+                out.append(" states=[${states.join(", ")}]")
+            }
+            out.append(">")
         }
         let words = label ?? text
         if words != null {
@@ -133,8 +146,38 @@ extend Window {
             isEnabled(e),
             focusedEl == e,
             not isHidden(e),
+            self.inspectRuns(e),
+            self.inspectStates(e),
+            self.inspectRedraws(e),
         )
     }
+
+    // The scope element `e` is the root of, if any.
+    internal fun rootScopeOf(e: u32): Scope? {
+        let sc = scopes[Int(arena.scope[Int(e)])] ?? return null
+        if arena.parent[Int(e)] != sc.parentEl or sc.name == "" {
+            return null
+        }
+        return sc
+    }
+
+    internal fun inspectRuns(e: u32): Int = rootScopeOf(e)?.runs ?? 0
+
+    internal fun inspectStates(e: u32): List<String> {
+        let sc = rootScopeOf(e) ?? return []
+        var out: List<String> = []
+        for slot in sc.slots {
+            if slot.isState() {
+                let t = slot.reloadText()
+                out.add(if t != null then t.1 else "…")
+            }
+        }
+        return out
+    }
+
+    // The frames painted while `e` was shown: the window's painted frames
+    // since the element was made.
+    internal fun inspectRedraws(e: u32): Int = if isHidden(e) then 0 else max(0, self.paintCount - arena.born[Int(e)] + 1)
 
     // Every element in tree order, with its depth.
     internal fun inspectTree(): List<InspectNode> {
@@ -350,7 +393,13 @@ extend Window {
             out.append(",\"component\":${jsonText(n.component)},\"role\":${jsonText(n.role.name)}")
             out.append(",\"label\":${jsonOrNull(n.label)},\"text\":${jsonOrNull(n.text)}")
             out.append(",\"bounds\":[${dim(b.x)},${dim(b.y)},${dim(b.w)},${dim(b.h)}]")
-            out.append(",\"enabled\":${n.enabled},\"focused\":${n.focused},\"visible\":${n.visible}}")
+            out.append(",\"enabled\":${n.enabled},\"focused\":${n.focused},\"visible\":${n.visible}")
+            out.append(",\"runs\":${n.runs},\"redraws\":${n.redraws},\"states\":[")
+            for (i, v) in n.states.indexed() {
+                out.append(if i > 0 then "," else "")
+                out.append(jsonText(v))
+            }
+            out.append("]}")
         }
         out.append("]")
         return out.build()

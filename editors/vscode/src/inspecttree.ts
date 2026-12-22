@@ -19,6 +19,12 @@ export interface InspectEntry {
   enabled: boolean;
   focused: boolean;
   visible: boolean;
+  /** For a component's root: how many times its body ran. */
+  runs?: number;
+  /** Frames painted while the element was shown. */
+  redraws?: number;
+  /** For a component's root: its states' values, as JSON. */
+  states?: string[];
 }
 
 /** An element with the elements under it. */
@@ -78,6 +84,15 @@ export function details(e: InspectEntry): string {
   }
   if (!e.visible) {
     parts.push("hidden");
+  }
+  if (e.runs) {
+    parts.push(`runs ${e.runs}`);
+  }
+  if (e.states && e.states.length > 0) {
+    parts.push(`states ${e.states.join(", ")}`);
+  }
+  if (e.redraws) {
+    parts.push(`redraws ${e.redraws}`);
   }
   return parts.join("  ");
 }
