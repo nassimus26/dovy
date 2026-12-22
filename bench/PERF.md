@@ -2541,3 +2541,51 @@ lanes); a transposed `b` with 2 rows (`x @ w.t`, a layer's forward at
 batch 2) is 2.4 times OpenBLAS's time on four threads; every operation
 still allocates its result, its shape and its steps (about 0.4
 microseconds).
+
+## 22 December: a recurrent step's gates in one pass
+
+After the entry above, the profile of the GRU of `seq_train` still
+showed, for each of its 160 steps, 6 copies of gates (columns of
+`[24, 312]`), 17 element-wise results on the way forward and about 20
+on the way back, and `h @ W_hh.t` packing the same transposed weights
+again at every step.
+
+- `gruGates` and `gruGatesBackward`, `lstmGates` and
+  `lstmGatesBackward` (`std/tensor`): the gates of a step from the two
+  parts of its products, and the way back, each in one pass over the
+  rows, with the vector `tanh` the tensors use. Element for element the
+  results of the formulas written with tensors
+  (`tests/conformance/run/tensor_gru_gates`), so `ml_recurrent` prints
+  what it printed. `GRUCell`, `LSTMCell`, `GRU` and `LSTM` go through
+  them.
+- A sequence lays `W_hh` out transposed once (`contiguous()`), and its
+  steps' products read it where it is: 43 to 29 microseconds a product
+  in the profile.
+- The last units of a row, fewer than a vector, take the vector that
+  ends the row (104 units: 6 vectors and 1, not 6 and 8 units each
+  through a vector of their own).
+
+`[24, 160, 104]` forward and back, best of 12, milliseconds (the host
+is noisy: three rounds, interleaved):
+
+| | before | after |
+|---|---|---|
+| GRU, 4 threads | 27.7 to 31.6 | 23.5 to 27.8 |
+| GRU, 1 thread | 37.7 | 23.0 |
+| LSTM, 4 threads | 35.1 to 48.1 | 24.4 to 26.0 |
+| LSTM, 1 thread | 46.3 | 40.2 |
+| GRU step of `seq_train` | 31.7 to 38.6 | 23.4 to 27.2 |
+
+Same sums of the outputs and gradients, same loss.
+
+What a GRU step costs now, by the profiler (per training step of 160
+steps, 22 ms in tensor operations): the two products of 24 rows 9.2 ms
+(27 GMAC/s where the same product alone runs at 40: their operands and
+results come from memory the step has not touched for 160 steps), the
+gates 2.6 ms and their way back 2.7 ms (4 microseconds alone, 17 in
+the step, for the same reason), the three products over the whole
+sequence 5.5 ms.
+
+Left: each step's results live until the way back, 25 MB a training
+step that goes round the second cache; the gates could keep 4 of the 7
+blocks they keep. `tanh` has a division in it (22 ns for 16 lanes).
