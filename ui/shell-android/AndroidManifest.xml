@@ -16,4 +16,10 @@
             </intent-filter>
         </activity>
     </application>
+    <!-- The application's own check on a device: `adb shell am instrument -w
+         <package>/cc.dovy.ui.DovyInstrumentation`; apk.sh names the package. -->
+    <instrumentation
+        android:name="cc.dovy.ui.DovyInstrumentation"
+        android:targetPackage="cc.dovy.hello"
+        android:label="Dovy-UI check" />
 </manifest>

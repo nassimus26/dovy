@@ -3190,9 +3190,8 @@ that compares their dumps.
    `errors/cpp_import` (header copied beside each), selfhost_unit's `bind/cpp`
    fixture. Not tested: macOS, Windows, cross builds (the PCH and target flags
    should work but are unverified).
-   Left (recommended order): C++ `std::shared_ptr`, enums, inheritance,
-   explicit template instances, callbacks (`std::function`); `dovy bind cpp`;
-   a Java callback calling its library again (untested: the carrier is inside
+   Left (recommended order; the C++ items but callbacks done in (k)):
+   callbacks (`std::function`); a Java callback calling its library again (untested: the carrier is inside
    a C call); Maven Central's portal upload (a bundle POST, not PUTs);
    macOS/Windows runs of the Java library.
    (j) Windows and Kotlin (22 Dec): `[lib.java] targets = ["windows-x64-gnu"]`
@@ -3209,6 +3208,32 @@ that compares their dumps.
    the Mac lane with the .xcframework. Kotlin runs: the Gradle plugin's
    KotlinInterfaceTest (needs DOVY=<path to dovy>, else 2 of 4 skip) calls the
    library from Kotlin, callbacks included; all 10 plugin tests pass.
+   (k) C++ bindings, second part (22 Dec; mobile/C++ row 35% -> 50%, Phase 8
+   14% -> 16%, overall +0.3 units: 99.5 on top of main's 99.2), both compilers, same text:
+   every handle is now a heap `std::shared_ptr<T>*` (`dovy_cpp_hold`, which
+   reports a null pointer given back; a message the shim reports itself
+   starts with U+0001 and `cppbridge.__check` gives it without "the C++ code
+   threw"). Enums: `@Layout(C) pub enum X: c.Int`, crossing as `Int(x.raw)`
+   and back through `X.fromRaw(i32(r)) ?? fail(...)`. `std::shared_ptr` taken
+   by value or const ref, and given back. Explicit template instances
+   (`ClassTemplateSpecializationDecl` at the top level, `FunctionDecl` with
+   `TemplateArgument` inside a `FunctionTemplateDecl`) named by an alias or
+   `BoxInt`/`twiceDouble` (`instance_name`; clang spells `std::string` as
+   `std::basic_string<char>`, normalized). Inheritance: a class that others
+   derive from has `pub trait XLike { fun asX(): X }`; derived classes
+   implement every ancestor's trait, get `asX()` (an upcast shim
+   `dovy_cpp_<pkg>_up<i>_<j>` making a new shared_ptr of the base) and the
+   ancestors' methods not hidden, forwarding to `asX().m(...)`, so C++'s
+   virtual dispatch runs; parameters of such a class take `any XLike`. Each
+   class has `internal static fun __of(h)` (`pub(read)` keeps even sibling
+   classes from the constructor). `dovy bind cpp HEADER [--as N] [-o DIR]
+   [-I DIR]` writes `<N>.dovy` and `<N>.shims.cpp` (default
+   `bindings/<stem>/`) through a temporary cache. Tests: conformance
+   `run/cpp_types`, `errors/cpp_types`, the selfhost_unit fixture
+   `bind/cpptypes` and `dovyc_binds_a_cpp_header_as_dovy_does`. Left:
+   callbacks (`std::function`), downcasts, write-through references and
+   pointers, a diamond base (an ambiguous upcast would not compile in the
+   shim), cross builds and macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3602,6 +3627,25 @@ that compares their dumps.
    (hostcheck/test_aab_check.py, 6 tests). bundletool and aapt2 come from
    dl.google.com too (maven.google.com redirects there), so apk.sh -b is
    untried here.
+   INSTRUMENTED-TEST HARNESS (22 Dec): `cc.dovy.ui.DovyInstrumentation`
+   (plain android.app.Instrumentation: androidx.test comes from Google's
+   Maven, whose downloads redirect to the blocked dl.google.com) in every
+   app's manifest (`<instrumentation>`, targetPackage set by apk.sh, or
+   `${applicationId}` in the Gradle sample; the plugin copies the class).
+   `am instrument -w [-e renderer cpu] [-e timeout N] <pkg>/cc.dovy.ui.DovyInstrumentation`
+   starts DovyActivity with DOVY_UI_TEST=1, sends the app home and back on
+   "waiting for the background", and finishes on "passed"/"failed" (result
+   key `dovy-ui-test`; RESULT_OK only when passed). It reads the lines
+   through `DovyActivity.lineListener`, called by the log copier, because
+   the check's exitNow ends the process 300 ms after its verdict.
+   `DOVY_UI_INSTRUMENT=1 emulator-check.sh` uses it. Never run (no device
+   here). `java-check.sh [android.jar]` compiles all the shell's Java
+   against android.jar, or against Robolectric's android-all 16 from Maven
+   Central (200 MB, cached in ~/.cache/dovy, SHA-1 checked; it includes
+   hidden APIs); test `the_android_shell_compiles_against_the_framework`
+   (skips unless DOVY_ANDROID_JAR or the cached jar). Emulator: still
+   impossible here (no /dev/kvm; the emulator and system images come from
+   dl.google.com).
    Also left: the iOS toolchain in the Dovy compiler (it never got one
    either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test

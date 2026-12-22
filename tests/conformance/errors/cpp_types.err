@@ -1,0 +1,25 @@
+error: the C++ header "cpp_types.hpp" has no `never`
+  --> cpp_types.dovy:11:19
+   |
+11 |         print(zoo.never(1))
+   |                   ^^^^^
+   |
+help: the header declares it, but it is not bound yet: a template: instantiate it explicitly in the header (chapter 15.6)
+error: `Animal` has no member `create`
+  --> cpp_types.dovy:12:28
+   |
+12 |         let a = zoo.Animal.create()
+   |                            ^^^^^^
+error: expected `any AnimalLike`, found `BoxInt`
+  --> cpp_types.dovy:13:24
+   |
+13 |         print(zoo.hear(zoo.BoxInt.create(1)))
+   |                        ^^^^^^^^^^^^^^^^^^^^
+   |
+help: `BoxInt` does not implement `AnimalLike`; list it after `:` where `BoxInt` is declared
+error: expected `Cat`, found `Lion`
+  --> cpp_types.dovy:14:26
+   |
+14 |         let c: zoo.Cat = zoo.Lion.create()
+   |                          ^^^^^^^^^^^^^^^^^
+error: could not compile `cpp_types`: 4 errors
