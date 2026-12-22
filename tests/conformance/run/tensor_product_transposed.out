@@ -1,0 +1,9 @@
+f32: 16 of 16
+f64 50x260x200: true
+Int 50x260x200: true
+f16 50x260x200: true
+batch 50x260x200: true
+f64 37x64x420: true
+Int 37x64x420: true
+f16 37x64x420: true
+batch 37x64x420: true
