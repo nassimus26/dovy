@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import cpp` (chapter 15.6): a C++ enum is a `@Layout(C)` enum; a class
+// others derive from has a trait, `AnimalLike`, which they implement and
+// which its parameters take, and they have its methods, called through
+// C++'s virtual dispatch; a `std::shared_ptr` is shared with C++, and an
+// explicit instance of a template is bound under its alias or as
+// `BoxInt`, `twiceDouble`.
+
+import cpp "cpp_types.hpp" as zoo
+
+fun why<T>(body: () -> T): String {
+    match catchFailure(body) {
+        Ok(v) -> return "no failure: $v"
+        Err(f) -> return f.message
+    }
+}
+
+fun main() {
+    unsafe {
+        let c = zoo.Cat.create()
+        print(c.describe())
+        print("${c.lives()} ${c.diet()} ${zoo.eats(c.diet())}")
+        let l = zoo.Lion.create()
+        print("${l.describe()} ${l.lives()} ${l.size()}")
+        print("${zoo.hear(c)} ${zoo.hear(l)}")
+        let a: zoo.Animal = l.asAnimal()
+        print("${a.sound()} ${a.diet()}")
+        let pets: List<any zoo.AnimalLike> = [c, l, l.asCat()]
+        for p in pets {
+            print(zoo.hear(p))
+        }
+        let big = zoo.adopt(true)
+        print("${big.describe()} ${zoo.owners(big)}")
+        print(why({ zoo.nobody() }))
+        print("${zoo.eats(zoo.Diet.Plants)} ${zoo.Diet.Meat.raw} ${zoo.Size.Large.raw}")
+        print(why({ zoo.strange() }))
+        let b = zoo.BoxInt.create(4)
+        b.set(b.get() + 1)
+        print(b.get())
+        let label = zoo.Label.create("tag")
+        print(label.get())
+        print("${zoo.twiceInt(21)} ${zoo.twiceDouble(1.25)}")
+    }
+}
