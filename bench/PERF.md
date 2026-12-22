@@ -2070,3 +2070,28 @@ Tried on the same products, not kept, no gain:
 
 New test `tensor_product_transposed`: the same numbers as the operand copied
 row by row first, for `f32`, `f64`, `Int`, `f16` and batches.
+
+## 22 December (night): `k = 2048` products, two more tries; release build times
+
+Not kept, one thread, against the same products as above:
+
+- `KC` of 384 alone looked better in 8 runs on every product with `k` of
+  2048; in 20 runs it is level (best 37.7 against 38.4, 39.1 against 39.6,
+  39.0 against 38.2, 44.4 against 44.7 ms). On the larger transformer, the
+  small one and the decoder, one and four threads, 11 alternating pairs each,
+  it wins 34 of 66: nothing. `KC` stays 256.
+- Never packing `a` (`PACK_A_PANELS` past any width): 57 against 40 ms, and
+  115 against 41 when `a` is transposed.
+
+So on one thread the plain products stay about 14% behind PyTorch's (best of
+20: 38.4 against 33.7 for 2048x2048 @ 2048x512), and the cause is not found.
+In the caches the tile is level or better (192x256 @ 256x512: 138 GFLOP/s
+against 128), so it is in how the operands reach it.
+
+Release builds, `--cpu native`, empty cache, in turn, 3 each, on the slow
+host (c3f7de58, then 2679f141, which has the chained failure handlers):
+
+| Program | Before, s | After, s | Size before | Size after |
+|---|---|---|---|---|
+| `seq/seq_train` | 63.6, 69.5, 73.1 | 34.1, 39.2, 40.8 | 6.46 MB | 5.97 MB |
+| `dovy/lm` | 59.5, 65.3, 70.5 | 47.3, 51.8, 52.6 | 7.90 MB | 7.39 MB |
