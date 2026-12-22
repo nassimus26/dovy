@@ -189,10 +189,11 @@ if command -v lftp >/dev/null 2>&1; then
     fi
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
-        mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
-        mirror --reverse --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
-        mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
-        mirror --reverse --verbose --exclude-glob .DS_Store '$stage/releases' '$dir/releases';
+        set xfer:use-temp-file yes; set xfer:temp-file-name .in.*;
+        mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
+        mirror --reverse --overwrite --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
+        mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
+        mirror --reverse --overwrite --verbose --exclude-glob .DS_Store '$stage/releases' '$dir/releases';
         bye"
 else
     # OpenSSH sftp uploads and overwrites, but does not remove files the
