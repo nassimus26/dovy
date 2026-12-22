@@ -1,0 +1,19 @@
+rows of 1: true true true
+rows of 3: true true true
+rows of 15: true true true
+rows of 16: true true true
+rows of 17: true true true
+rows of 31: true true true
+rows of 32: true true true
+rows of 33: true true true
+rows of 40: true true true
+rows of 100: true true true
+nan: [NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN]
+nan at the end: [NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN]
+-infinity: [7, 20, 54, 0, 7, 20, 54, 148, 7, 20, 54, 148, 7, 20, 54, 148, 7, 20, 54, 148]
+-1e9 at the end: [7, 20, 54, 148, 7, 20, 54, 148, 7, 20, 54, 148, 7, 20, 54, 148, 7, 20, 54, 0]
+-200: [7, 18, 0, 135, 7, 18, 50, 135, 7, 18, 50, 135, 7, 18, 50, 135, 7, 18, 50, 135]
+first rows: [1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 378, 622, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+[6, 7, 8, 0, 1, 2, 9, 10, 11, 6, 7, 8]
+[1, 4, 7, 10]
+[0, 3]
