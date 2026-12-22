@@ -160,7 +160,9 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: release_index.py STAGE")
     stage = sys.argv[1]
-    count = int(os.environ.get("DOVY_MIRROR_RELEASES", "1") or "0")
+    # 0 by default: dovy.cc's hosting plan holds about 100 MB, and one release's archives (about 110 MB) filled it on
+    # 2026-12-22, which made the host refuse every upload. The index then points at GitHub's downloads.
+    count = int(os.environ.get("DOVY_MIRROR_RELEASES", "0") or "0")
     releases = json.loads(get(API, "application/vnd.github+json"))
     index = build(releases, count, stage)
     os.makedirs(os.path.join(stage, "releases"), exist_ok=True)
