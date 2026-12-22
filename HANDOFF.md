@@ -1841,9 +1841,29 @@ that compares their dumps.
      hotWatched; shell-linux pump calls it, waits at most 200 ms). Only
      for units with package `ui` (dovyc's watch has no hot mode, and the
      selfhost_unit watch comparison needs plain programs unchanged).
-     Linux x86-64 only: 14-byte `jmp [rip]` fits as functions are
-     16-aligned. Next: aarch64 (16-byte ldr x16/br x16, check alignment),
-     macOS/Windows shells calling takePatches. DOVY_HOT=0 turns it off.
+     Since the second pass: no code is written. Every function of a hot
+     exe (and of a patch) has an exported 8-byte slot `<sym>$slot` and
+     starts by calling what it holds when non-null (Cranelift, FnGen::run);
+     hotpatch.dovy writes the patch's address into the slots
+     (Window.hotSlots keeps, per replaced function, the exe's slot and each
+     earlier patch's, all rewritten by a later patch). So Linux any arch
+     and macOS (dlsym RTLD_DEFAULT=-2, patch linked with -undefined
+     dynamic_lookup) are on in hot::supported(); macOS NOT run on a Mac.
+     The program writes `0 ready` to <exe>.ui-hot-done at its first
+     takePatches; without it the watch restarts at once (no 3 s wait), so
+     a shell that never calls takePatches costs nothing. MAC LANE: call
+     `ui.takePatches()` in ui/shell-macos's pump and cap the wait at
+     200 ms while `ui.hotWatched` (as shell-linux does). WINDOWS: off; the
+     loader side is written (LoadLibraryA/GetProcAddress in hotpatch.dovy)
+     but the exe needs --export-all-symbols + an import library and the
+     patch DLL linked against it (data references through __imp_);
+     check under wine. DOVY_HOT=0 turns it off.
+     BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
+     buffer of its own (putRows wraps the frame bytes in an XImage per
+     call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
+     a11yAddress skips it with no DBUS_SESSION_BUS_ADDRESS and no
+     $XDG_RUNTIME_DIR/bus). Empty window 17.3 -> 13.7 MB. METAL GOLDEN
+     TEST: needs a Mac (ui/metal is the Mac lane's), not done here.
      PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
      (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
      13/15 met. Linux shell: first frame on the CPU, GPU opens at the next
