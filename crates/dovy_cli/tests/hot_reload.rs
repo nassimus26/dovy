@@ -72,7 +72,31 @@ fn until(rx: &mpsc::Receiver<String>, what: &str, seen: &mut Vec<String>, from: 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn a_changed_function_is_loaded_into_the_running_program() {
-    let dir = std::env::temp_dir().join(format!("dovy-hot-{}", std::process::id()));
+    scenario(PROGRAM, None, &[]);
+}
+
+/// The same under Wine, for a Windows program linked by MinGW's
+/// conventions: when this `dovy` carries the Windows runtime
+/// (`DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu`) and Wine is installed.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn a_changed_function_is_loaded_into_a_windows_program_under_wine() {
+    let wine = "/usr/lib/wine/wine64";
+    if !option_env!("DOVY_RUNTIME_TARGETS").unwrap_or("").contains("windows-gnu") || !std::path::Path::new(wine).is_file() {
+        eprintln!("skipped: needs the Windows runtime in this dovy and {wine}");
+        return;
+    }
+    let program = PROGRAM
+        .replace("@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int", "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32");
+    let prefix = std::env::temp_dir().join(format!("dovy-hot-wine-{}", std::process::id()));
+    // Wine 9 aborts at start when TMPDIR is set.
+    let runner = format!("env -u TMPDIR WINEDEBUG=-all WINEPREFIX={} {wine}", prefix.display());
+    scenario(&program, Some("windows-x64-gnu"), &[("DOVY_TEST_RUNNER", runner.as_str())]);
+    let _ = std::fs::remove_dir_all(&prefix);
+}
+
+fn scenario(program: &str, target: Option<&str>, env: &[(&str, &str)]) {
+    let dir = std::env::temp_dir().join(format!("dovy-hot-{}-{}", std::process::id(), target.unwrap_or("host")));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let ui = root().join("ui/core");
@@ -82,9 +106,14 @@ fn a_changed_function_is_loaded_into_the_running_program() {
     )
     .unwrap();
     let main = dir.join("src/main.dovy");
-    std::fs::write(&main, PROGRAM).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(["run", "--watch"])
+    std::fs::write(&main, program).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    cmd.args(["run", "--watch"]);
+    if let Some(t) = target {
+        cmd.args(["--target", t]);
+    }
+    cmd.envs(env.iter().copied());
+    let mut child = cmd
         .current_dir(&dir)
         .env("DOVY_STD", root().join("std"))
         .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
@@ -100,14 +129,14 @@ fn a_changed_function_is_loaded_into_the_running_program() {
 
     // The body of a function: loaded in place, the components run again.
     let from = seen.len();
-    std::fs::write(&main, PROGRAM.replace("\"first\"", "\"second\"")).unwrap();
+    std::fs::write(&main, program.replace("\"first\"", "\"second\"")).unwrap();
     let reloaded = until(&rx, "reloaded", &mut seen, from);
     assert!(reloaded.contains("1 function replaced"), "{reloaded}");
     let second = until(&rx, "shown second", &mut seen, from);
     assert_eq!(second.rsplit(' ').next().unwrap(), pid, "the same process: {}", seen.join("\n"));
 
     // A new function, called from a changed one.
-    let third = PROGRAM.replace("fun label(): String = \"first\"", "fun label(): String = word()\n\nfun word(): String = \"third\"");
+    let third = program.replace("fun label(): String = \"first\"", "fun label(): String = word()\n\nfun word(): String = \"third\"");
     let from = seen.len();
     std::fs::write(&main, &third).unwrap();
     let again = until(&rx, "shown third", &mut seen, from);

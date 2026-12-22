@@ -1851,13 +1851,51 @@ that compares their dumps.
      dynamic_lookup) are on in hot::supported(); macOS NOT run on a Mac.
      The program writes `0 ready` to <exe>.ui-hot-done at its first
      takePatches; without it the watch restarts at once (no 3 s wait), so
-     a shell that never calls takePatches costs nothing. MAC LANE: call
-     `ui.takePatches()` in ui/shell-macos's pump and cap the wait at
-     200 ms while `ui.hotWatched` (as shell-linux does). WINDOWS: off; the
-     loader side is written (LoadLibraryA/GetProcAddress in hotpatch.dovy)
-     but the exe needs --export-all-symbols + an import library and the
-     patch DLL linked against it (data references through __imp_);
-     check under wine. DOVY_HOT=0 turns it off.
+     a shell that never calls takePatches costs nothing. ui/shell-macos's
+     pump now calls `ui.takePatches()` and waitForInput caps its wait at
+     200 ms while `ui.hotWatched` (22 Dec, written from the UI lane at the
+     coordinator's request, as shell-linux does): it type-checks and the
+     shell's Linux tests pass, but it is UNVERIFIED ON A MAC. MAC LANE: run
+     `dovy run --watch` on a Dovy-UI program there, change a function
+     body, and check `reloaded: 1 function replaced` with the same pid;
+     crates/dovy_cli/tests/hot_reload.rs runs on macOS as it is. WINDOWS (windows-*-gnu
+     only): exe linked with -Wl,--export-all-symbols; hot.rs
+     link_windows_patch reads the running exe's exports and the patch
+     object's undefined names (object crate), writes a .def with
+     LIBRARY "<live exe name, hot.run1.exe>", llvm-dlltool makes the
+     implib, clang/lld links the DLL (data via pseudo-relocs). The watch
+     runs cross programs under test::runner_program (DOVY_TEST_RUNNER),
+     paths given as Z:\... under wine (watchrun for_program). Test:
+     DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx
+     cargo test --release -p dovy_cli --test hot_reload (the wine test
+     skips without that env). MSVC-linked programs: off (link.exe has no
+     data auto-import; would need __imp_ loads in codegen + a /DEF).
+     Fixed on the way: watchrun's run copy on Windows was named hot.exe
+     itself (set_extension replaced .runN), so a restart deleted the
+     new build. DOVY_HOT=0 turns it off.
+     WAYLAND FRACTIONAL SCALE + OWN TITLE BAR (22 Dec): wayland.dovy binds
+     wp_fractional_scale_manager_v1 + wp_viewporter; preferred_scale/120
+     sets app.scale unless fixed (scale arg or DOVY_UI_SCALE); present
+     sets the viewport destination (sizeSurface) instead of
+     buffer_scale. Pointer coordinates are no longer divided by scale
+     (surface-local = dp; the old division was wrong at scale 2). No
+     zxdg_decoration_manager -> ui.drawTitleBar (core titlebar.dovy,
+     WindowAction, Icons.Maximize added) and Wayland.windowAction;
+     Backend.Auto no longer falls back to XWayland for that. Tests:
+     sway headless (`WLR_BACKENDS=headless WLR_RENDERER=pixman sway`,
+     scale set by swaymsg in the test) and weston --backend=headless.
+     X11 EMBEDDING (22 Dec, shell-linux embed.dovy): openWindow(parent=)
+     / DOVY_UI_PARENT creates the X window under that parent (Wayland
+     skipped then); AppWindow.embedNative(xid, id) reparents a foreign
+     window and placeNatives() (after present in pump) moves/maps it over
+     byId(id)'s bounds, unmaps when gone. Not done: XEmbed protocol
+     messages (focus handoff), Windows/macOS embedding.
+     BOOK GAPS QUEUE (22 Dec, from the Dovy books vs 0.4.0): (1) done in
+     dovy: inject::profile() = --profile, DOVY_PROFILE, [inject] profile,
+     then `dev` for run/test (set_command_profile); the fingerprint
+     includes it; run/watch pass it to the program as DOVY_PROFILE
+     (tests/cache.rs a_change_of_profile_builds_again). dovyc still builds
+     its graph with no profile (hir/inject.dovy bindings(null)).
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi

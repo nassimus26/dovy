@@ -266,7 +266,7 @@ fn member(args: &TestArgs, offline: bool, m: &Path) -> ExitCode {
 /// itself: `DOVY_TEST_RUNNER`, then `[target.NAME] runner` of the
 /// manifest, then an emulator known for the pair of machines and found
 /// on the `PATH`.
-fn runner_program(runners: &[(String, Vec<String>)]) -> Result<Vec<String>, String> {
+pub(crate) fn runner_program(runners: &[(String, Vec<String>)]) -> Result<Vec<String>, String> {
     use crate::targets;
     if !targets::cross() {
         return Ok(Vec::new());

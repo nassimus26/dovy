@@ -11,7 +11,7 @@
 // to one dispatcher, which finds the window it belongs to through a context
 // key set around each dispatch.
 
-import ui.{InputEvent, KeyMods, FrameWork}
+import ui.{InputEvent, KeyMods, FrameWork, WindowAction}
 import time.{Instant}
 
 // libwayland-client.
@@ -156,7 +156,7 @@ internal const WL_MARSHAL_FLAG_DESTROY: u32 = 1
 const XKB_STATE_MODS_EFFECTIVE: c.Int = 8
 
 // The kinds of object whose events the dispatcher reads.
-enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, DataDevice, DataOffer, DataSource, TextInput, Other }
+enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, DataDevice, DataOffer, DataSource, TextInput, FractionalScale, Other }
 
 // The xdg-shell protocol's interfaces, built once per process: the tables
 // libwayland reads, in C's layout (`struct wl_interface` is 40 bytes,
@@ -167,6 +167,12 @@ internal class XdgInterfaces(
     internal let toplevel: Ptr<u8>,
     internal let decorations: Ptr<u8>,
     internal let decoration: Ptr<u8>,
+    // Fractional scales (wp-fractional-scale-v1) and the viewport that
+    // shows a buffer of any size at the window's size (wp-viewporter).
+    internal let fractionalManager: Ptr<u8>,
+    internal let fractional: Ptr<u8>,
+    internal let viewporter: Ptr<u8>,
+    internal let viewport: Ptr<u8>,
 ) {}
 
 // A table of `n` messages, each `name signature`, every argument typed
@@ -261,6 +267,10 @@ internal fun xdgInterfaces(): XdgInterfaces = unsafe {
             [("configure", "u")],
             nulls,
         ),
+        iface("wp_fractional_scale_manager_v1", 1, [("destroy", ""), ("get_fractional_scale", "no")], [], nulls),
+        iface("wp_fractional_scale_v1", 1, [("destroy", "")], [("preferred_scale", "u")], nulls),
+        iface("wp_viewporter", 1, [("destroy", ""), ("get_viewport", "no")], [], nulls),
+        iface("wp_viewport", 1, [("destroy", ""), ("set_source", "ffff"), ("set_destination", "ii")], [], nulls),
     )
 }
 
@@ -298,6 +308,20 @@ internal class Wayland(internal var app: AppWindow) {
     internal var decorations: Ptr<u8>? = null
     internal var decoration: Ptr<u8>? = null
     internal var xdg: XdgInterfaces? = null
+    internal var fractionalManager: Ptr<u8>? = null
+    internal var fractional: Ptr<u8>? = null
+    internal var viewporter: Ptr<u8>? = null
+    internal var viewport: Ptr<u8>? = null
+    // The scale was chosen by the program or `DOVY_UI_SCALE`: the
+    // compositor's preferred scale does not change it.
+    internal var scaleFixed: Bool = false
+    // The scales the compositor asked for, last first.
+    internal var preferredScales: Int = 0
+    // Whether the compositor shows the window maximized.
+    internal var maximized: Bool = false
+    // The requests a title bar of the window's own made (move, minimize,
+    // maximize), each by its name.
+    internal var windowRequests: List<String> = []
     internal var kinds: Map<Int, WlKind> = [:]
     internal var buffers: List<WlBuffer> = []
     // The buffer last given to the compositor.
@@ -389,6 +413,12 @@ internal class Wayland(internal var app: AppWindow) {
             "zxdg_decoration_manager_v1" -> {
                 decorations = self.bind(name, x.decorations, ifaceName, u32(1))
             }
+            "wp_fractional_scale_manager_v1" -> {
+                fractionalManager = self.bind(name, x.fractionalManager, ifaceName, u32(1))
+            }
+            "wp_viewporter"              -> {
+                viewporter = self.bind(name, x.viewporter, ifaceName, u32(1))
+            }
             "wl_seat"                    -> {
                 if seat == null {
                     seat = self.bind(name, coreInterface("seat"), ifaceName, min(version, u32(4)))
@@ -441,6 +471,8 @@ internal class Wayland(internal var app: AppWindow) {
             }
             WlKind.Toplevel   -> {
                 if opcode == 0 {
+                    // The states: 1 is maximized.
+                    maximized = toplevelStates(args).contains(1)
                     let w = argI32(args, 0)
                     let h = argI32(args, 1)
                     if w > 0 and h > 0 {
@@ -498,22 +530,31 @@ internal class Wayland(internal var app: AppWindow) {
             WlKind.DataOffer  -> self.dataOfferEvent(proxy, opcode, args)
             WlKind.DataSource -> self.dataSourceEvent(proxy, opcode, args)
             WlKind.TextInput  -> self.textInputEvent(opcode, args)
+            WlKind.FractionalScale -> {
+                // The scale in 120ths (wp-fractional-scale-v1).
+                preferredScales += 1
+                let s = f32(argU32(args, 0)) / 120
+                if not scaleFixed and s > 0 and s != app.scale {
+                    app.scale = s
+                    app.drawnFrame = -1
+                    self.present(true)
+                }
+            }
             WlKind.Other      -> {}
         }
     }
 
     internal fun pointerEvent(opcode: u32, args: Ptr<u8>) {
-        let scale = app.scale
         let ui = app.ui
         match Int(opcode) {
             0    -> {
-                pointerX = argFixed(args, 2) / scale
-                pointerY = argFixed(args, 3) / scale
+                pointerX = argFixed(args, 2)
+                pointerY = argFixed(args, 3)
                 ui.send(InputEvent.PointerMove(pointerX, pointerY))
             }
             2    -> {
-                pointerX = argFixed(args, 1) / scale
-                pointerY = argFixed(args, 2) / scale
+                pointerX = argFixed(args, 1)
+                pointerY = argFixed(args, 2)
                 ui.send(InputEvent.PointerMove(pointerX, pointerY))
             }
             3    -> {
@@ -760,6 +801,45 @@ internal class Wayland(internal var app: AppWindow) {
         }
     }
 
+    // A request of the window's own title bar (30.6), made of the
+    // compositor.
+    internal fun windowAction(a: WindowAction) {
+        windowRequests.add(a.name)
+        unsafe {
+            match a {
+                WindowAction.Move     -> {
+                    if seat != null {
+                        wl_proxy_marshal_flags(toplevel, 5, null, 1, 0, seat, lastSerial)
+                    }
+                }
+                WindowAction.Minimize -> {
+                    wl_proxy_marshal_flags(toplevel, 13, null, 1, 0)
+                }
+                WindowAction.Maximize -> {
+                    wl_proxy_marshal_flags(toplevel, if maximized then 10 else 9, null, 1, 0)
+                }
+                WindowAction.Close    -> {
+                    app.open = false
+                }
+            }
+            wl_display_flush(display)
+        }
+    }
+
+    // Says how the next buffer maps to the window: through the viewport,
+    // at the window's size whatever the scale, or with a whole buffer
+    // scale.
+    internal fun sizeSurface() {
+        let ui = app.ui
+        unsafe {
+            if viewport != null {
+                wl_proxy_marshal_flags(viewport, 2, null, 1, 0, i32(ui.width.round()), i32(ui.height.round()))
+            } else if app.scale >= 2 {
+                wl_proxy_marshal_flags(surface, 8, null, wl_proxy_get_version(surface), 0, i32(app.scale))
+            }
+        }
+    }
+
     // Puts the frame on the screen when it changed, or when `always`.
     internal fun present(always: Bool) {
         if not configured {
@@ -773,11 +853,7 @@ internal class Wayland(internal var app: AppWindow) {
         // the swapchain attaches and commits its own buffers.
         let g = app.gpu
         if g != null {
-            if app.scale >= 2 {
-                unsafe {
-                    wl_proxy_marshal_flags(surface, 8, null, wl_proxy_get_version(surface), 0, i32(app.scale))
-                }
-            }
+            self.sizeSurface()
             if g.presentWayland(ui, app.scale, display, surface) {
                 app.drawnFrame = ui.paintCount
                 unsafe {
@@ -798,9 +874,7 @@ internal class Wayland(internal var app: AppWindow) {
             b.busy = true
             shown = b
             let s = surface
-            if app.scale >= 2 {
-                wl_proxy_marshal_flags(s, 8, null, wl_proxy_get_version(s), 0, i32(app.scale))
-            }
+            self.sizeSurface()
             wl_proxy_marshal_flags(s, 1, null, wl_proxy_get_version(s), 0, b.buffer, i32(0), i32(0))
             // Only the box the frame drew again, in the buffer's pixels
             // (damage_buffer, version 4), when it drew only that.
@@ -903,6 +977,19 @@ fun wlDispatch(
     return 0
 }
 
+// The states of an `xdg_toplevel.configure`: its third argument, a
+// `struct wl_array` (size, capacity, data) of 32-bit values.
+internal fun toplevelStates(args: Ptr<u8>): List<Int> = unsafe {
+    var out: List<Int> = []
+    let arr = args.offset(16).cast<Ptr<u8>?>().read() ?? return out
+    let size = Int(arr.cast<u64>().read())
+    let data = arr.offset(16).cast<Ptr<u8>?>().read() ?? return out
+    for i in 0..<(size / 4) {
+        out.add(Int(data.offset(i * 4).cast<u32>().read()))
+    }
+    out
+}
+
 // The arguments of an event, `union wl_argument` of 8 bytes each.
 internal fun argU32(args: Ptr<u8>, i: Int): u32 = unsafe { args.offset(i * 8).cast<u32>().read() }
 internal fun argI32(args: Ptr<u8>, i: Int): Int =
@@ -919,8 +1006,10 @@ internal fun openWayland(
     title: String,
     width: Int,
     height: Int,
+    scaleFixed: Bool = false,
 ): Result<Wayland, ShellError> {
     let wl = Wayland(app)
+    wl.scaleFixed = scaleFixed
     let d = unsafe { wl_display_connect(null) } ?? return Err(
         ShellError("no Wayland compositor: set WAYLAND_DISPLAY"),
     )
@@ -976,6 +1065,13 @@ internal fun openWayland(
                     wl.toplevel,
                 )
                 wl_proxy_marshal_flags(wl.decoration, 1, null, 1, 0, u32(2))
+            }
+            // A fractional scale where the compositor gives one: the
+            // frame drawn at it and shown at the window's size.
+            if wl.fractionalManager != null and wl.viewporter != null {
+                wl.viewport = wl_proxy_marshal_flags(wl.viewporter, 1, x.viewport, 1, 0, NULL, wl.surface)
+                wl.fractional = wl_proxy_marshal_flags(wl.fractionalManager, 1, x.fractional, 1, 0, NULL, wl.surface)
+                wl.note(wl.fractional, WlKind.FractionalScale)
             }
             wl_proxy_marshal_flags(wl.toplevel, 2, null, 1, 0, title.toC())
             wl_proxy_marshal_flags(wl.toplevel, 3, null, 1, 0, "cc.dovy.app".toC())

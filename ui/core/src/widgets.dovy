@@ -47,6 +47,8 @@ pub enum Icons {
     Bell
     Folder
     File
+    /// A window's maximize button: a square.
+    Maximize
 }
 
 // Emits a decorative control, not a Tab stop.
@@ -191,6 +193,7 @@ internal fun iconLines(i: Icons): List<List<f32>> = match i {
     Icons.Bell         -> [[6, 17, 6, 10, 8, 6, 12, 4.5, 16, 6, 18, 10, 18, 17, 20, 18, 4, 18, 6, 17], [10, 21, 14, 21]]
     Icons.Folder       -> [[3, 6, 3, 19, 21, 19, 21, 8, 11, 8, 9, 5, 3, 5, 3, 6]]
     Icons.File         -> [[14, 3, 6, 3, 6, 21, 18, 21, 18, 7, 14, 3, 14, 7, 18, 7]]
+    Icons.Maximize     -> [[6, 6, 18, 6, 18, 18, 6, 18, 6, 6]]
 }
 
 // The circles of an icon, stroked: centre x, y and radius, three at a time.

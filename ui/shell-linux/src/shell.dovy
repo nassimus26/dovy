@@ -25,6 +25,8 @@ pub enum Backend {
 
 /// An application window on the screen.
 pub class AppWindow(internal var ui: Window) {
+    // Other programs' windows shown inside this one (embed.dovy).
+    internal var natives: List<NativeView> = []
     internal var display: Ptr<Unit>? = null
     internal var screen: c.Int = 0
     internal var xid: u64 = 0
@@ -79,6 +81,38 @@ pub class AppWindow(internal var ui: Window) {
 
     /// Handles every X event waiting, then draws if anything changed.
     /// Returns false once the window is closed.
+    /// Shows the X window `window` of another program (a map, a video, a
+    /// web view) inside this window, over the element whose id is `id`:
+    /// kept at its place and size, hidden while the element is not shown
+    /// (30.6). X11 only; false on Wayland, which has no such embedding.
+    pub fun embedNative(window: Int, id: String): Bool {
+        if display == null or window == 0 {
+            return false
+        }
+        unsafe {
+            XReparentWindow(display, u64(window), xid, 0, 0)
+            XUnmapWindow(display, u64(window))
+        }
+        natives.add(NativeView(u64(window), id))
+        self.placeNatives()
+        return true
+    }
+
+    /// Stops showing the window `window` embedded by `embedNative`; it is
+    /// given back to the screen's root, unmapped.
+    pub fun releaseNative(window: Int) {
+        let keep = natives.filter { it.xid != u64(window) }
+        if keep.count == natives.count or display == null {
+            return
+        }
+        natives = keep
+        unsafe {
+            XUnmapWindow(display, u64(window))
+            XReparentWindow(display, u64(window), XRootWindow(display, screen), 0, 0)
+            XFlush(display)
+        }
+    }
+
     pub fun pump(): Bool {
         if gpuLater and presented > 0 {
             gpuLater = false
@@ -115,6 +149,7 @@ pub class AppWindow(internal var ui: Window) {
         if open and pacer.due(now) {
             self.tick()
             self.present(false)
+            self.placeNatives()
             pacer.ranAt(now)
         }
         return open
@@ -575,31 +610,35 @@ pub fun openWindow(
     height: Int = 600,
     scale: f32 = 0,
     backend: Backend = Backend.Auto,
+    parent: Int = 0,
     @AmbientRoot content: () -> Unit,
 ): Result<AppWindow, ShellError> {
+    // Inside another program's X window (30.6): `parent`, or the one
+    // `DOVY_UI_PARENT` names.
+    let host = parentWindow(parent)
     let ui = Window(title, content)
     ui.width = f32(width)
     ui.height = f32(height)
     let app = AppWindow(ui)
     app.gpuLater = gpuAsked()
     let chosen = os.env("DOVY_UI_BACKEND") ?? ""
-    let wayland = match backend {
+    let wayland = host == 0 and match backend {
         Backend.Wayland -> true
         Backend.X11     -> false
         Backend.Auto    -> if chosen != "" then chosen == "wayland" else (os.env("WAYLAND_DISPLAY") ?? "") != ""
     }
     if wayland {
         app.scale = if scale > 0 then scale else waylandScale()
-        let opened = openWayland(app, title, width, height)
+        let opened = openWayland(app, title, width, height, scale > 0 or (os.env("DOVY_UI_SCALE") ?? "") != "")
         match opened {
-            // Without window borders from the compositor (GNOME draws
-            // none for its clients), a window chosen automatically goes
-            // to X11 through XWayland, until the shell draws its own.
-            Ok(way) if backend == Backend.Auto and way.decorations == null and chosen != "wayland" and (os.env("DISPLAY") ?? "") != "" -> {
-                way.close()
-            }
             Ok(way) -> {
                 app.wl = way
+                // Without window borders from the compositor (GNOME draws
+                // none for its clients), the window draws its own title
+                // bar (30.6).
+                if way.decorations == null {
+                    ui.drawTitleBar { a -> way.windowAction(a) }
+                }
                 ui.fileDialogs = PortalDialogs(app)
                 ui.clipboard = WlClipboard(way)
                 ui.settle()
@@ -626,7 +665,7 @@ pub fun openWindow(
         app.gc = XDefaultGC(d, app.screen)
         app.xid = XCreateSimpleWindow(
             d,
-            XRootWindow(d, app.screen),
+            if host != 0 then u64(host) else XRootWindow(d, app.screen),
             0,
             0,
             u32(Int((f32(width) * app.scale).ceil())),
