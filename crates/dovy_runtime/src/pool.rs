@@ -745,10 +745,15 @@ fn kept_put(p: *mut u8, room: usize) -> *mut u8 {
 /// the same sizes over and over (a training step) would take a page fault
 /// for each of their pages every time, and with several threads they wait
 /// on one another for the address space. So freed blocks of this size are
-/// kept, by a rule that costs no memory at the peak: kept and live blocks
-/// together stay within the most the program has held live at once. A
-/// loop finds each of its arrays again; a program whose blocks grow sheds
-/// what it kept as it sets a new peak.
+/// kept, by two rules. A block of a size that was not asked for again
+/// counts against the most the program has held live at once: kept and
+/// live blocks together stay within that peak and an eighth more, so a
+/// program whose blocks grow sheds what it kept as it sets a new peak and
+/// pays nothing at it. A block of a size that was taken from the kept
+/// ones lately does not count: a loop finds each of its arrays again,
+/// those of a model run layer by layer too, where few are live at once
+/// and the peak is small. Those are bounded by the peak as well, on their
+/// own: a program holds at most twice its peak and an eighth.
 const HUGE_FROM: usize = 1 << 20;
 /// Kept blocks by size: eight lists for each power of two, a block's room
 /// being in `[2^k * (8 + j) / 8, 2^k * (9 + j) / 8)` in list `8 * (k - 20) + j`.
@@ -764,8 +769,12 @@ struct Huge {
     /// The first block of each list: a kept block holds the next one of
     /// its list in its first word and its room in the second.
     heads: [*mut u8; HUGE_BINS],
-    /// When each list was last kept in or taken from.
+    /// When each list was last kept in or taken from, and last taken
+    /// from (0 if never).
     used: [u64; HUGE_BINS],
+    hit: [u64; HUGE_BINS],
+    /// The bytes kept in each list, and in all.
+    sizes: [usize; HUGE_BINS],
     bytes: usize,
     /// The list that gives way next, and the one looked at next for idleness.
     turn: usize,
@@ -774,7 +783,15 @@ struct Huge {
 
 static HUGE_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static mut HUGE: Huge =
-    Huge { heads: [core::ptr::null_mut(); HUGE_BINS], used: [0; HUGE_BINS], bytes: 0, turn: 0, idle: 0 };
+    Huge {
+        heads: [core::ptr::null_mut(); HUGE_BINS],
+        used: [0; HUGE_BINS],
+        hit: [0; HUGE_BINS],
+        sizes: [0; HUGE_BINS],
+        bytes: 0,
+        turn: 0,
+        idle: 0,
+    };
 
 /// The list of a block of `room` bytes, `HUGE_FROM` or more.
 fn huge_bin(room: usize) -> usize {
@@ -813,23 +830,51 @@ impl Huge {
         unsafe {
             let p = self.heads[bin];
             self.heads[bin] = p.cast::<*mut u8>().read();
-            self.bytes -= p.cast::<usize>().add(1).read();
+            let room = p.cast::<usize>().add(1).read();
+            self.bytes -= room;
+            self.sizes[bin] -= room;
             p.cast::<*mut u8>().write(*gone);
             *gone = p;
         }
     }
 
-    /// Gives up blocks, a list at a time in turn, until `most` bytes or
-    /// fewer are kept.
-    fn shed(&mut self, most: usize, gone: &mut *mut u8) {
-        let mut empty = 0;
-        while self.bytes > most && empty < HUGE_BINS {
+    /// Whether blocks of list `bin` were taken again lately.
+    fn wanted(&self, bin: usize, now: u64) -> bool {
+        self.hit[bin] != 0 && now.saturating_sub(self.hit[bin]) <= HUGE_IDLE_NANOS
+    }
+
+    /// Gives up blocks, a list at a time in turn: of the lists not taken
+    /// from lately until those keep `most` bytes or fewer, then of any
+    /// list until `cap` bytes or fewer are kept in all.
+    fn shed(&mut self, most: usize, cap: usize, now: u64, gone: &mut *mut u8) {
+        let mut charged = 0;
+        for bin in 0..HUGE_BINS {
+            if self.sizes[bin] != 0 && !self.wanted(bin, now) {
+                charged += self.sizes[bin];
+            }
+        }
+        let mut looked = 0;
+        while charged > most && looked < HUGE_BINS {
+            let bin = self.turn;
+            self.turn = (self.turn + 1) % HUGE_BINS;
+            if self.heads[bin].is_null() || self.wanted(bin, now) {
+                looked += 1;
+            } else {
+                looked = 0;
+                let before = self.sizes[bin];
+                // SAFETY: the list is not empty.
+                unsafe { self.drop_first(bin, gone) };
+                charged -= before - self.sizes[bin];
+            }
+        }
+        looked = 0;
+        while self.bytes > cap && looked < HUGE_BINS {
             let bin = self.turn;
             self.turn = (self.turn + 1) % HUGE_BINS;
             if self.heads[bin].is_null() {
-                empty += 1;
+                looked += 1;
             } else {
-                empty = 0;
+                looked = 0;
                 // SAFETY: the list is not empty.
                 unsafe { self.drop_first(bin, gone) };
             }
@@ -842,6 +887,12 @@ impl Huge {
 fn huge_most(live: usize) -> usize {
     let peak = BIG_PEAK.load(Ordering::Relaxed);
     peak.saturating_sub(live) + peak / 8
+}
+
+/// How many bytes of huge blocks may be kept in all.
+fn huge_cap() -> usize {
+    let peak = BIG_PEAK.load(Ordering::Relaxed);
+    peak + peak / 8
 }
 
 /// A kept huge block with room for `size` bytes and not much more (an
@@ -868,7 +919,9 @@ fn huge_take(size: usize) -> *mut u8 {
                     if room >= size && room <= most {
                         *link = p.cast::<*mut u8>().read();
                         h.bytes -= room;
+                        h.sizes[bin] -= room;
                         h.used[bin] = now;
+                        h.hit[bin] = now;
                         return (p, core::ptr::null_mut());
                     }
                     link = p.cast();
@@ -887,9 +940,10 @@ fn huge_fit(live: usize) {
     if unsafe { (&raw const HUGE.bytes).read() } == 0 {
         return;
     }
+    let now = sys::now();
     huge(|h| {
         let mut gone = core::ptr::null_mut();
-        h.shed(huge_most(live), &mut gone);
+        h.shed(huge_most(live), huge_cap(), now, &mut gone);
         ((), gone)
     });
 }
@@ -898,13 +952,17 @@ fn huge_fit(live: usize) {
 /// free instead: null, or `p` when it does not fit.
 fn huge_put(p: *mut u8, room: usize) -> *mut u8 {
     let most = huge_most(BIG_LIVE.load(Ordering::Relaxed));
-    if room > most {
+    let cap = huge_cap();
+    if room > cap {
         return p;
     }
     let now = sys::now();
     let bin = huge_bin(room);
     huge(|h| {
         let mut gone = core::ptr::null_mut();
+        if room > most && !h.wanted(bin, now) {
+            return (p, gone);
+        }
         // One list in turn: given up whole when it has been idle.
         let idle = h.idle;
         h.idle = (h.idle + 1) % HUGE_BINS;
@@ -914,7 +972,8 @@ fn huge_put(p: *mut u8, room: usize) -> *mut u8 {
                 unsafe { h.drop_first(idle, &mut gone) };
             }
         }
-        h.shed(most - room, &mut gone);
+        let counted = if h.wanted(bin, now) { 0 } else { room };
+        h.shed(most.saturating_sub(counted), cap - room, now, &mut gone);
         // SAFETY: `p` holds `room` bytes, two words at least, and nothing
         // else uses it.
         unsafe {
@@ -924,9 +983,9 @@ fn huge_put(p: *mut u8, room: usize) -> *mut u8 {
         h.heads[bin] = p;
         h.used[bin] = now;
         h.bytes += room;
-        ((), gone)
-    });
-    core::ptr::null_mut()
+        h.sizes[bin] += room;
+        (core::ptr::null_mut(), gone)
+    })
 }
 
 /// How many bytes the block `p` holds, which is at least what was asked
