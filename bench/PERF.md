@@ -2732,3 +2732,24 @@ way), which is every gradient of a layer applied once a step: the
 `ml_` and `autodiff_` programs print what they printed. A weight used
 several times a step now adds each product's terms to the running
 sum, not the products to each other.
+
+## 22 December: `DOVY_KEEP_PERCENT`, measured on both sides
+
+The lane porting a multi-task model swept it on its text tasks (width
+64): 213 (the default), 150 and 125 give the same peak (4.65 and 5.5
+GB); 100 gives 10% less (4.19 and 4.95 GB) with no time lost that its
+host could show. Here, 213 against 100, two rounds in turn:
+
+| | step, 213 | step, 100 | page faults | peak MB |
+|---|---|---|---|---|
+| `lm` | 13.0 ms | 13.1 to 14.7 | 11,500 / 29,200 | 48 / 43 |
+| `large`, 3 steps | 791 to 845 ms | 811 to 896 | 92,000 / 128,600 | 799 / 788 |
+| `seq_train` decoder | 193 to 194 ms | 217 to 219 | 43,000 / 131,000 | 252 / 231 |
+
+At 100 a training step gives back and asks again for what it will
+need a moment later: three times the page faults and 12% on the
+decoder's step for 1 to 10% of memory. The default stays; a program
+near its machine's memory sets the variable. What the port's peak
+still has over the allocator's own settings (3.0 GB against 4.2 at
+100) is not the kept blocks: next to look at are the blocks of 1 MiB
+and more mapped one by one, and large pages (`DOVY_LARGE_PAGES=0`).
