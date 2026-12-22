@@ -1873,6 +1873,17 @@ that compares their dumps.
      Fixed on the way: watchrun's run copy on Windows was named hot.exe
      itself (set_extension replaced .runN), so a restart deleted the
      new build. DOVY_HOT=0 turns it off.
+     WAYLAND FRACTIONAL SCALE + OWN TITLE BAR (22 Dec): wayland.dovy binds
+     wp_fractional_scale_manager_v1 + wp_viewporter; preferred_scale/120
+     sets app.scale unless fixed (scale arg or DOVY_UI_SCALE); present
+     sets the viewport destination (sizeSurface) instead of
+     buffer_scale. Pointer coordinates are no longer divided by scale
+     (surface-local = dp; the old division was wrong at scale 2). No
+     zxdg_decoration_manager -> ui.drawTitleBar (core titlebar.dovy,
+     WindowAction, Icons.Maximize added) and Wayland.windowAction;
+     Backend.Auto no longer falls back to XWayland for that. Tests:
+     sway headless (`WLR_BACKENDS=headless WLR_RENDERER=pixman sway`,
+     scale set by swaymsg in the test) and weston --backend=headless.
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
