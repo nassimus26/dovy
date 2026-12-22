@@ -3225,6 +3225,12 @@ that compares their dumps.
    dovy generates none yet), AAB and Play signing, release builds carrying
    the Android runtimes, the iOS toolchain in the Dovy compiler (it never
    got one either).
+   FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
+   incremental` fails on main too (`DOVY_INCR_PROGRAM=inject_profiles`,
+   seed 7): after an edit renames `Failure` to `xFailure` in a return
+   type, the incremental check keeps `Report`/`Job` typed and misses the
+   two "`?` needs a value that may be null or a `Result`" errors the
+   check from scratch reports. Owner of the incremental checker: fix there.
 
 ## Deploying dovy.cc
 
