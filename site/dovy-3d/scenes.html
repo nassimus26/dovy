@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scenes · Dovy-3D documentation</title>
+<meta name="description" content="A Mesh is one object. A Scene places meshes in the world through a tree of nodes, shows one mesh at several places (instancing), and moves its nodes over time with animations, as glTF files do.">
+<link rel="canonical" href="https://dovy.cc/dovy-3d/scenes.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/scenes.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, Scenes">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Scenes · Dovy-3D documentation">
+<meta property="og:description" content="A Mesh is one object. A Scene places meshes in the world through a tree of nodes, shows one mesh at several places (instancing), and moves its nodes over time with animations, as glTF files do.">
+<meta property="og:url" content="https://dovy.cc/dovy-3d/scenes.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Scenes",
+  "description": "A Mesh is one object. A Scene places meshes in the world through a tree of nodes, shows one mesh at several places (instancing), and moves its nodes over time with animations, as glTF files do.",
+  "url": "https://dovy.cc/dovy-3d/scenes.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-3D documentation", "item": "https://dovy.cc/dovy-3d/index.html"}, {"@type": "ListItem", "position": 3, "name": "Scenes", "item": "https://dovy.cc/dovy-3d/scenes.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-3D documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-3D</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="meshes.html">Meshes</a></li>
+<li><a href="formats.html">Formats</a></li>
+<li><a href="scenes.html" aria-current="page">Scenes</a></li>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="viewport.html">The viewport</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-3d.html">Dovy-3D</a> / <a href="index.html">Documentation</a></p>
+<h1>Scenes</h1>
+<p class="hero-lead">A <code>Mesh</code> is one object. A <code>Scene</code> places meshes in the world through a tree of nodes, shows one mesh at several places (instancing), and moves its nodes over time with animations, as glTF files do.</p>
+</header>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.*
+
+fun table(): Scene {
+    let leg = cube(1).transformed(Mat4.scaling(Vec3(0.1, 1, 0.1)))
+    let top = cube(1).transformed(Mat4.scaling(Vec3(2, 0.1, 1)))
+    var s = Scene(name = "table").addingMesh(leg).addingMesh(top)
+    // Node 0 lifts the whole table; the top and the four legs hang under it.
+    s = s.adding(Node(name = "table", transform = Transform(translation = Vec3(0, 1, 0))))
+    s = s.adding(Node(name = "top", transform = Transform(translation = Vec3(0, 0.55, 0)), mesh = 1), parent = 0)
+    for (x, z) in [(-0.9, -0.4), (0.9, -0.4), (0.9, 0.4), (-0.9, 0.4)] {
+        s = s.adding(Node(transform = Transform(translation = Vec3(x, 0, z)), mesh = 0), parent = 0)
+    }
+    return s
+}</code></pre></div>
+<h2 id="nodes">Nodes</h2>
+<p>A <code>Node</code> has a transform relative to its parent: a <code>Transform</code> (translation, rotation as a quaternion, scale), or a <code>matrix</code> that replaces it when given, as glTF allows either. It may show a mesh (an index into the scene's <code>meshes</code>) and has children (indices into the scene's <code>nodes</code>); <code>roots</code> lists the nodes at the top of the tree.</p>
+<div class="table"><table>
+<tr><th>Call</th><th>Gives</th></tr>
+<tr><td><code>Scene.of(mesh)</code></td><td>a scene of one node showing <code>mesh</code></td></tr>
+<tr><td><code>scene.addingMesh(mesh)</code>, <code>scene.adding(node, parent = i)</code></td><td>the scene with a mesh, or a node under <code>parent</code> (a root without one)</td></tr>
+<tr><td><code>scene.validate()</code></td><td>an error if an index names nothing or a node is its own ancestor</td></tr>
+<tr><td><code>scene.worldMatrices()</code></td><td>every node's matrix in the world, its parents' applied</td></tr>
+<tr><td><code>scene.instances()</code></td><td>each mesh shown, once per node showing it, with its world matrix</td></tr>
+<tr><td><code>scene.flattened()</code></td><td>the whole scene as one mesh in world space, materials kept</td></tr>
+<tr><td><code>scene.bounds()</code></td><td>the box around every instance</td></tr>
+</table></div>
+<p>A mesh shown by several nodes is stored once: the glTF writer writes its vertices once and names it from each node, and <code>SceneViewport3D</code> sends it to the GPU once and draws it at each place.</p>
+<h2 id="animation">Animation</h2>
+<p>An <code>Animation</code> holds <code>Channel</code>s, each moving one property (<code>Translation</code>, <code>Rotation</code> or <code>Scale</code>) of one node through keys: <code>times</code> in seconds and <code>values</code>, three numbers a key, or four (a quaternion's x, y, z, w) for rotations. Between keys a channel goes in straight lines (<code>Linear</code>, spherical for rotations), holds (<code>Step</code>), or follows glTF's Hermite curve (<code>CubicSpline</code>, with an in-tangent, the value and an out-tangent per key).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let spin = Channel(1, AnimatedProperty.Rotation, [0, 2], [0, 0, 0, 1, 0, 1, 0, 0])
+var s = table()
+s.animations = [Animation("spin", [spin])]
+let posed = s.at(0, 0.5)                  // the scene half a second in
+let again = s.at(0, 2.5, looping = true)  // wrapped round the animation's duration</code></pre></div>
+<p><code>scene.at(index, time)</code> gives the scene as the animation has it at that moment: the nodes it moves take their new translation, rotation or scale, and the rest stay as they are. Before the first key and after the last, a channel holds its end values.</p>
+<h2 id="picking">Picking</h2>
+<p><code>ScenePicker.of(scene)</code> builds one bounding volume hierarchy for each mesh; <code>cast(ray)</code> gives the nearest <code>SceneHit</code>: the node, the mesh, and the hit in world space. <code>picker.posed(scene.at(0, t))</code> reuses the hierarchies for the scene in another pose, as long as its meshes are the same.</p>
+<h2 id="files">Files</h2>
+<p><code>loadScene(path)</code> reads a glTF or GLB file's default scene: its meshes, its node tree with each node's transform as written, and its animations. Other formats give a scene of one mesh. <code>saveScene(path, scene)</code> writes glTF and GLB with the tree, the instances and the animations, and other formats with the scene flattened. <code>decodeGltfScene</code>, <code>decodeGlbScene</code>, <code>encodeGltfScene</code> and <code>encodeGlbScene</code> do the same on text and bytes.</p>
+<p><code>load(path)</code> still reads a glTF file as one mesh, every instance moved into place. Scenes written by Dovy-3D were read by trimesh with their nodes and instances, and trimesh's scenes by Dovy-3D.</p>
+<h2 id="in-a-window">In a window</h2>
+<p><code>SceneViewport3D(scene, camera)</code> takes the same parameters as <code>Viewport3D</code> (see <a href="viewport.html">the viewport</a>); <code>OrbitCamera.framingScene(scene)</code> frames it and Home frames it again. To play an animation, give the viewport the scene posed at the moment to show, <code>scene.at(0, seconds, looping = true)</code>, from the application's own clock.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="formats.html"><small>Previous</small>Formats</a><a class="next" href="rendering.html"><small>Next</small>Rendering</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#nodes">Nodes</a></li>
+<li><a href="#animation">Animation</a></li>
+<li><a href="#picking">Picking</a></li>
+<li><a href="#files">Files</a></li>
+<li><a href="#in-a-window">In a window</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

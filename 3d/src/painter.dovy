@@ -31,7 +31,7 @@ pub fun project(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOptio
     let h = max(1, options.height)
     let aspect = f64(w) / f64(h)
     let view = camera.view()
-    let frame = Frame(1, 1, options, viewLights(options, view * options.model), camera.orthographic)
+    let frame = Frame(1, 1, options, lightingOf(options, view), camera.orthographic)
     let verts = pipelineVertices(mesh, camera, options, aspect)
     let sx = { c: Vec4 -> Vec4((c.x / c.w + 1) / 2 * f64(w), (1 - c.y / c.w) / 2 * f64(h), c.z / c.w, 1 / c.w) }
     var tris: List<ScreenTriangle> = []
@@ -70,7 +70,7 @@ pub fun project(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOptio
                 col = Vec4(l.x, l.y, l.z, f64(m.baseColor.a) / 255)
             }
             let viewDir = if camera.orthographic then Vec3.Z else (-centre).normalized()
-            let lit = shadePoint(Vec3(col.x, col.y, col.z), n, viewDir, m, frame.lights, options.ambient, options.shading)
+            let lit = shadePoint(Vec3(col.x, col.y, col.z), n, viewDir, centre, m, frame.lighting)
             let rgba = Rgba(srgbByte(lit.x), srgbByte(lit.y), srgbByte(lit.z), u8(clamp((col.w * 255).round(), 0.0, 255.0)))
             var depth = 0.0
             for s in ss {

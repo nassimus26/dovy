@@ -130,7 +130,7 @@ Dependencies are packages of the registry, Git repositories with semver tags, or
 | `dovy remove orm` | Removes a dependency |
 | `dovy update [names]` | Moves to the newest versions the requirements allow |
 | `dovy outdated` | Shows newer versions, including those the requirements exclude |
-| `dovy tree` | Shows the dependency graph (`--json` for tools) |
+| `dovy tree` | Shows the dependency graph (`--json` for tools); an optional dependency is marked, with `left out` when no feature asked enables it |
 | `dovy why <name>` | Shows which packages pull a package in |
 | `dovy fetch` | Downloads every locked dependency into the cache |
 | `dovy vendor` | Copies every dependency's source into `vendor/` |
@@ -247,4 +247,4 @@ The full rules are in [chapter 12 of the specification](../spec/12-modules-and-p
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

@@ -157,4 +157,4 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

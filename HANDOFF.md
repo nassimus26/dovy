@@ -260,7 +260,7 @@ that compares their dumps.
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
    `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
    root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `test` too, with the members' test runs in turn (`give_turns`/`await_turn` = `giveTurns`/`awaitTurn`: a directory of markers named by `DOVY_MEMBER_TURNS`), `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; (a `dovy` built before 12-16 evening still writes `dovy.lock` beside a member: rebuild `dovy` and do not commit those files, the test `committed_lock_files_name_local_packages_by_relative_paths` refuses them) members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
-   of `dovy_pkg::workspace`). Members at once stream the member in turn (`os.start` with both pipes). Features of dependencies (12.7) are in both: `dovy_pkg::features::of_graph` = `featuresOfGraph` in `driver/features.dovy` gives each package of the graph its features, kept per scope (`ProjectScope.features`, read per file by `facts::feature_in` = `Layout.featuresIn`); `dovyc` takes `--features` and `--no-default-features` before or after any command (`main` in main.dovy; `add` keeps its own); the test `dovyc_gives_dependencies_their_features_as_dovy_does`. Optional dependencies too (`Dep.optional`; `of_graph` gives a `Built` with `used` and `off`, `features::pruned` = `takenGraph` leaves the unused packages out of the unit while C/Python libraries and the lock keep the whole graph; `ProjectScope.off` words the error of an import left out; `dovy add --optional`). Imports left out by `@When` bring nothing in: the textual scans for imports (std packages, `import c|openapi|proto`) read `Unit::scan_text` = `scanText` (driver/project.dovy), which is `when::settled` = `settledText`: the file without what every build for the target and features leaves out (tests or not, either profile). `@When` in dovyc reads the target's system (`layout.targetOs`), not the host's. The C libraries of an optional dependency left out are not built (`left_out` + `c_libraries_locked` in project.rs = `cLibrariesLeftOut` + `cLibrariesLocked(..., leftOut)`: their lock entries are kept; test in selfhost_cbuild). Left in 12.7: its Python packages are still installed.
+   of `dovy_pkg::workspace`). Members at once stream the member in turn (`os.start` with both pipes). `dovy tree` marks optional dependencies (`(optional)`, `(optional, left out)`; `--json` has `used`) in both, and still shows the graph with a warning when a feature cannot be enabled. Features of dependencies (12.7) are in both: `dovy_pkg::features::of_graph` = `featuresOfGraph` in `driver/features.dovy` gives each package of the graph its features, kept per scope (`ProjectScope.features`, read per file by `facts::feature_in` = `Layout.featuresIn`); `dovyc` takes `--features` and `--no-default-features` before or after any command (`main` in main.dovy; `add` keeps its own); the test `dovyc_gives_dependencies_their_features_as_dovy_does`. Optional dependencies too (`Dep.optional`; `of_graph` gives a `Built` with `used` and `off`, `features::pruned` = `takenGraph` leaves the unused packages out of the unit while C/Python libraries and the lock keep the whole graph; `ProjectScope.off` words the error of an import left out; `dovy add --optional`). Imports left out by `@When` bring nothing in: the textual scans for imports (std packages, `import c|openapi|proto`) read `Unit::scan_text` = `scanText` (driver/project.dovy), which is `when::settled` = `settledText`: the file without what every build for the target and features leaves out (tests or not, either profile). `@When` in dovyc reads the target's system (`layout.targetOs`), not the host's. The C libraries of an optional dependency left out are not built (`left_out` + `c_libraries_locked` in project.rs = `cLibrariesLeftOut` + `cLibrariesLocked(..., leftOut)`: their lock entries are kept; test in selfhost_cbuild). Left in 12.7: its Python packages are still installed.
    Hidden helpers for comparing: `dovy unit
    --build` (a unit without tests and dev-dependencies), `dovy mir-text
    --tests` and `dovyc unit-test-mir-lower` (the test view),
@@ -1828,6 +1828,12 @@ that compares their dumps.
      glyph instead of 1 MB).
      SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
      .filledTo getters (read-only, nothing else uses them yet).
+     THEMES (22 Dec): Window.setTheme (and currentTheme) moved from an
+     `extend Window` in theme.dovy into the class: extension members are
+     not visible to other packages, so programs could not call it. Same
+     trap for any new public Window member. ui/core/src/theme_dark_test
+     + goldens/theme-dark.png; shell-linux test checks X pixels on dark.
+     Linux X window: background pixmap None (no white flash on resize).
      LIVE RELOAD OF FUNCTIONS (22 Dec): crates/dovy_cli/src/hot.rs +
      watchrun.rs; dovy_codegen::Hot {Off, Exports, Patch{n, imports}}
      (Cranelift only; mixed @Optimize builds are off while hot); the
@@ -3548,9 +3554,62 @@ that compares their dumps.
    hand from a scratch venv, not in the suite). Viewer run under Xvfb with
    `DOVY_UI_RENDERER=vulkan` (GPU path) and without (CPU); needs
    libx11/libxi/libxtst/libxkbcommon/libwayland/libdbus dev packages to link.
-   Left: textures (MTL `map_Kd`, glTF images), a depth-buffered mesh pipeline
-   in the GPU back ends (now painter-sorted polygons, which mis-order
-   intersecting faces), the viewport on a Mac (Metal) and Windows.
+   GPU DEPTH (item 1 of the lane's second list, done): `Op.Scene(r,
+   Scene3D)` in ui/core (`scene.dovy`: SceneMesh/SceneLight/Scene3D, the
+   reference rasterizer `sceneImage`, drawn at `samples` 1 or 2 per pixel
+   side with its own depth buffer, opaque meshes then translucent ones
+   without depth writes; lines become screen-space quads in
+   `SceneMesh.gpuVertices` so both renderers draw them alike). ui/vulkan
+   `scene.dovy` + `shaders/scene.vert|frag` (built by `shaders/build.sh`,
+   glslang-tools from apt): per scene the main pass is ended, the scene is
+   drawn in its own pass (RGBA8 + D32_SFLOAT, cleared) at 2x and blitted
+   (linear) into its box clipped to the batch, then the main pass resumes
+   with LOAD. Records in a per-frame storage buffer (96 floats a scene: proj,
+   8 lights, params; 64 a mesh), two push constants; vertex/index buffers
+   cached per `SceneMesh.key`+colour, dropped 3 frames after last use;
+   mesh textures go into the pictures texture (texelFetch bilinear,
+   repeat). Front face is COUNTER_CLOCKWISE (the VS flips y, so the image
+   is not mirrored). Vulkan matches the reference within 1 level on lavapipe.
+   `DOVY_UI_GPU_SCENES=0` falls back to pictures. ui/metal, d3d12 and web
+   draw `sceneImage` as a picture (GpuFrame.canDrawScenes false): a Metal
+   scene pipeline is for the Mac lane. Viewport3D emits Op.Scene on GPU
+   windows (points still painter-sorted squares).
+   TEXTURES (item 2, done): `Material.baseColorTexture: Texture(name,
+   image?)` (std `image.Image`), `textures.dovy` (withTextureFiles: unique
+   `.png` names the writers use; resolveTextures beside the file;
+   writeTextures). Mesh.uvs origin bottom-left (OBJ/PLY/trimesh); glTF
+   flips v on read/write; shapes' uvs changed to match. OBJ `map_Kd`
+   (Kd set to white), PLY `comment TextureFile` (trimesh), glTF images
+   embedded as PNG in the buffer (both .glb and .gltf). CPU raster samples
+   bilinear/repeat perspective-correct; viewport passes uvs (flipped to
+   top-left) and the image to SceneMesh. Checked with trimesh both ways
+   (scratch venv, not in the suite).
+   LIGHTS (item 3, done): point lights (Light.position/range,
+   `Light.point`; glTF punctual falloff) and IBL: dovy3d
+   `environment.dovy` `Environment.of(equirect)` = SH9 irradiance (times
+   band convolution) + 6 prefiltered levels 64x32 stacked (sRGB RGBA8);
+   split-sum with Karis's EnvBRDFApprox; replaces `ambient` when set.
+   Same maths in dovy3d raster (`Lighting` value), ui/core scene.dovy
+   (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
+   records are 160 floats (88 env params, 96 rotation, 112 irradiance),
+   env levels placed in the pictures texture. GPU limit 8 lights.
+   Left: the viewport on a Mac (Metal) and Windows; showing the
+   environment as the background.
+   SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
+   Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
+   poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,
+   animations into one document); `decode/encodeGl(b|tf)Scene`,
+   `loadScene`/`saveScene` (non-glTF flattened). dovy3dui
+   `SceneViewport3D`: per-mesh scene meshes cached by key
+   (`graphParts`), one copy per instance with its own modelView, so
+   Vulkan shares buffers. No frame clock in ui for playback: apps pass
+   `scene.at(...)`. trimesh interop checked both ways (scratch).
+   PICKING (item 5, done): dovy3d `pick.dovy` (Ray.through via inverse
+   projection*view, slab box test, sphere, Möller-Trumbore; Bvh: midpoint
+   split on longest centroid axis, 4 faces a leaf, flat arrays, depth
+   first; ScenePicker with `posed`). Viewports: `onPick` on tap (moves
+   under PICK_SLOP_DP); size comes from the last draw (cache.width/
+   height), so tests draw a frame (`screen.image()`) before tapping.
    REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
    `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
    was outside this session's GitHub scope, so it is not published yet.

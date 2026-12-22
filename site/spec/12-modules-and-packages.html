@@ -7,7 +7,7 @@
 <meta name="description" content="Everything in this chapter is Locked.">
 <link rel="canonical" href="https://dovy.cc/spec/12-modules-and-packages.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/12-modules-and-packages.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 12. Modules, packages and projects">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/12-modules-and-packages.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -461,7 +461,7 @@ pub fun cached(key: String): String? = Client.shared().get(key)
 
 @When(not feature("redis"))
 pub fun cached(key: String): String? = null</code></pre></div>
-<p>When no feature enables it, the dependency and what only it brings are left out: not compiled, not linked and not listed in the build's bill of materials, and the C libraries it declares (<a href="#1211-foreign-dependencies">12.11</a>) are neither fetched nor built (<a href="18-tooling.html#1812-bill-of-materials-and-provenance">18.12</a>). An import of it outside <code>@When</code> is then an error that names the feature to enable. The lock file is the same for every choice of features: it pins optional dependencies like the others, so enabling one later builds the version already locked, and <code>dovy tree</code> shows them all. A C library of an optional dependency is pinned by the first build that uses it, or by <code>dovy update</code>, and keeps its entry from then on. <code>dovy add --optional</code> writes such an entry. <code>optional</code> is for <code>[dependencies]</code>: a development dependency is already left out of what is not a test, and a script (<a href="18-tooling.html#187-repl-and-scripts">18.7</a>) has no features to enable one.</p>
+<p>When no feature enables it, the dependency and what only it brings are left out: not compiled, not linked and not listed in the build's bill of materials, and the C libraries it declares (<a href="#1211-foreign-dependencies">12.11</a>) are neither fetched nor built (<a href="18-tooling.html#1812-bill-of-materials-and-provenance">18.12</a>). An import of it outside <code>@When</code> is then an error that names the feature to enable. The lock file is the same for every choice of features: it pins optional dependencies like the others, so enabling one later builds the version already locked, and <code>dovy tree</code> shows them all: an optional dependency is marked <code>(optional)</code>, or <code>(optional, left out)</code> when the features asked do not enable it, and <code>dovy tree --json</code> gives each package <code>"used"</code>, whether the build takes it. A C library of an optional dependency is pinned by the first build that uses it, or by <code>dovy update</code>, and keeps its entry from then on. <code>dovy add --optional</code> writes such an entry. <code>optional</code> is for <code>[dependencies]</code>: a development dependency is already left out of what is not a test, and a script (<a href="18-tooling.html#187-repl-and-scripts">18.7</a>) has no features to enable one.</p>
 <p>Compile-time code reads the build through the prelude: <code>Feature.enabled("search")</code>, <code>Target.os()</code> (<code>linux</code>, <code>macos</code>, <code>ios</code>, <code>android</code>, <code>windows</code>, <code>wasi</code>, <code>web</code>) and <code>Target.arch()</code> (<code>x64</code>, <code>arm64</code>, <code>wasm32</code>), in a constant, an annotation's argument such as <code>@Component(when = ...)</code> (24.4), a <code>comptime</code> block, or the condition of a <code>comptime if</code> (13.4), which compiles only the branch the build takes: <code>comptime if Target.os() == "windows" { ... } else { ... }</code>; they describe the build, so calling them from run-time code is a compile error.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
@@ -614,7 +614,7 @@ gomod    = "h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="    # and of its go.
 <li>Status of foreign dependencies:<ul><li>C libraries: system ones, and from Git or source archives (CMake, Meson, <code>configure</code>, Make), vcpkg and Conan. They are locked as <code>[[foreign]]</code> entries, moved by <code>dovy update</code>, and built for every native target (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>). <code>targets = [...]</code> limits one to some targets.</li><li>On Windows, CMake, Meson and vcpkg build with MSVC.</li><li>Builds from Git and archives run without network on Linux and macOS.</li><li>Python: <code>[python] version = "3.13"</code> pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. <code>"system"</code> uses the installed one.</li><li><code>[python-dependencies]</code> installs wheels into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.</li><li>Not yet: <code>dovy audit</code>, Java, Rust and JavaScript dependencies, <code>dovy add --&lt;kind&gt;</code>, uv, and <code>native</code> replacements (15.10).</li></ul></li>
 </ul>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="11-concurrency.html"><small>Previous</small>11. Concurrency</a><a class="next" href="13-annotations-and-comptime.html"><small>Next</small>13. Annotations and compile-time code</a></nav>
 </main>
@@ -640,7 +640,7 @@ gomod    = "h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="    # and of its go.
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

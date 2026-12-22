@@ -7,7 +7,8 @@
 // indices, polygons cut into fans, and `usemtl`; MTL gives each material
 // `Kd` (base colour), `d` or `Tr` (opacity), `Ke` (emission), and the PBR
 // extension's `Pm` (metallic) and `Pr` (roughness), else a roughness from
-// `Ns`. A vertex of the mesh is each distinct position, texture and
+// `Ns`, and `map_Kd` (the base colour's image, which then stands for the
+// whole colour: `Kd` is set aside, as most viewers do). A vertex of the mesh is each distinct position, texture and
 // normal triple the faces name.
 
 import fs
@@ -247,6 +248,14 @@ pub fun decodeMtl(text: String): Result<Map<String, Material>, MeshError> {
                     hasRoughness = true
                 }
             }
+            "map_Kd" -> {
+                // Options (`-s 1 1 1`...) come before the file name, the
+                // last word.
+                if w.count >= 2 {
+                    m.baseColorTexture = Texture(w[w.count - 1])
+                    m.baseColor = Rgba(255, 255, 255, m.baseColor.a)
+                }
+            }
             "Ns" -> {
                 // Blinn-Phong's exponent as a GGX roughness, when the file
                 // gives no `Pr`.
@@ -270,6 +279,7 @@ internal fun mtlNum(text: String): f64 = text.toFloat() ?? 0.0
 /// The mesh as OBJ text and the MTL text of its materials; the OBJ names
 /// the MTL file `mtlName`.
 pub fun encodeObj(mesh: Mesh, mtlName: String = "model.mtl"): ObjFiles {
+    let mesh = withTextureFiles(mesh)
     var o = "# written by Dovy-3D\n"
     o += "mtllib $mtlName\n"
     if mesh.name != "" {
@@ -313,6 +323,10 @@ pub fun encodeObj(mesh: Mesh, mtlName: String = "model.mtl"): ObjFiles {
         m += "Pm ${num(mat.metallic)}\n"
         m += "Pr ${num(mat.roughness)}\n"
         m += "Ns ${num(max(0.0, 2 / max(mat.roughness * mat.roughness, 1e-4) - 2))}\n"
+        let t = mat.baseColorTexture
+        if t != null {
+            m += "map_Kd ${t.name}\n"
+        }
     }
     return ObjFiles(o, m, mtlName)
 }
@@ -356,17 +370,18 @@ pub fun readObj(path: String): Result<Mesh, any Error> {
             break
         }
     }
-    return Ok(decodeObj(text, mtl)?)
+    return Ok(resolveTextures(decodeObj(text, mtl)?, path))
 }
 
-/// Writes `mesh` to `path` as OBJ, and its materials beside it with the
-/// same name ending in `.mtl`.
+/// Writes `mesh` to `path` as OBJ, its materials beside it with the same
+/// name ending in `.mtl`, and its textures' images beside it as PNG files.
 pub fun writeObj(path: String, mesh: Mesh): Result<Unit, any Error> {
     let base = baseName(path)
     let stem = if base.endsWith(".obj") then base.dropLast(4) else base
     let files = encodeObj(mesh, "$stem.mtl")
     fs.writeText(path, files.obj)?
     fs.writeText(siblingPath(path, files.mtlName), files.mtl)?
+    writeTextures(withTextureFiles(mesh), path)?
     return Ok(())
 }
 

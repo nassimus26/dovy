@@ -7,7 +7,7 @@
 <meta name="description" content="Dovy-3D is row 7.6 of the roadmap: about 85% done.">
 <link rel="canonical" href="https://dovy.cc/dovy-3d/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/status.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, Status">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/dovy-3d/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
   }, {
   "@type": "BreadcrumbList",
@@ -81,6 +81,7 @@
 <ul>
 <li><a href="meshes.html">Meshes</a></li>
 <li><a href="formats.html">Formats</a></li>
+<li><a href="scenes.html">Scenes</a></li>
 <li><a href="rendering.html">Rendering</a></li>
 <li><a href="viewport.html">The viewport</a></li>
 </ul>
@@ -111,19 +112,22 @@
 <tr><td>PLY binary and ASCII, read and written, trimesh's layout</td><td>Done</td><td><code>ply_test.dovy</code>, <code>trimesh_test.dovy</code></td></tr>
 <tr><td>OBJ with MTL, glTF 2.0 and GLB, STL</td><td>Done</td><td><code>formats_test.dovy</code>, <code>trimesh_test.dovy</code></td></tr>
 <tr><td>CPU rasterizer: depth buffer, Lambert and PBR, wireframe and points, supersampling</td><td>Done</td><td><code>raster_test.dovy</code>, goldens of a cube and a sphere</td></tr>
+<tr><td>Lights: directional and point lights (glTF's falloff), any number on the CPU and eight on the GPU; PBR metallic-roughness on both; image-based lighting from an environment picture</td><td>Done; the GPU path matches the CPU and the reference rasterizer</td><td><code>environment_test.dovy</code>, golden of a metal sphere in a sky, <code>3d/ui/src/gpu_test.dovy</code></td></tr>
+<tr><td>Scenes: node trees with transforms or matrices, instancing, animations (linear, step, cubic spline); glTF and GLB scenes read and written; <code>SceneViewport3D</code>, one GPU buffer per mesh however many nodes show it</td><td>Done; checked against trimesh both ways</td><td><code>scene_test.dovy</code>, golden of an instanced table, <code>3d/ui/src/viewport_test.dovy</code></td></tr>
+<tr><td>Picking: rays through pixels, boxes, spheres, triangles; a bounding volume hierarchy per mesh; scenes picked by instance; <code>onPick</code> on both viewports</td><td>Done; rays agree with the rasterizer's coverage, the hierarchy with testing every face</td><td><code>pick_test.dovy</code>, <code>3d/ui/src/viewport_test.dovy</code></td></tr>
+<tr><td>Textures: MTL <code>map_Kd</code>, PLY <code>TextureFile</code>, glTF images read and written; sampled by the CPU rasterizer and by the GPU scene path</td><td>Done; checked against trimesh both ways</td><td><code>textures_test.dovy</code>, golden of a textured cube, <code>ui/vulkan/src/scene_test.dovy</code></td></tr>
 <tr><td><code>Viewport3D</code>: orbit, pan and zoom by mouse, touch and keys</td><td>Done</td><td><code>3d/ui/src/viewport_test.dovy</code></td></tr>
-<tr><td>The viewport on a GPU window: depth-sorted polygons through Dovy-UI's renderer</td><td>Done; Vulkan checked on lavapipe, Metal not yet on a Mac</td><td><code>3d/ui/src/gpu_test.dovy</code></td></tr>
+<tr><td>The viewport on a GPU window: <code>Op.Scene</code>, drawn by Vulkan's scene pipeline with a depth buffer and per-pixel shading</td><td>Done; Vulkan checked on lavapipe; Metal and Direct3D 12 draw the reference rasterizer's image</td><td><code>3d/ui/src/gpu_test.dovy</code>, <code>ui/vulkan/src/scene_test.dovy</code>, <code>ui/core/src/scene_test.dovy</code></td></tr>
 <tr><td>Model viewer</td><td>Runs on Linux (X11, Vulkan or CPU)</td><td><code>3d/examples/viewer</code></td></tr>
 </table></div>
 <p>Left:</p>
 <ul>
-<li>Textures: images referenced by MTL and glTF materials, read, written and sampled.</li>
-<li>A depth-buffered mesh pipeline in the GPU back ends, with per-pixel shading, in place of depth-sorted polygons (which mis-order intersecting faces).</li>
+<li>A scene pipeline in ui/metal and ui/d3d12 (they draw the reference rasterizer's image of a scene for now).</li>
 <li>The viewport checked on a Mac's Metal renderer and on Windows.</li>
 </ul>
 <p><code>dovy test</code> in <code>3d</code> and <code>3d/ui</code> runs the suite; <code>cargo test -p dovy_cli --test build the_3d_packages</code> runs both from the compiler's tests, and <code>DOVY_MODULES=3d</code> selects them.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="api-reference.html"><small>Previous</small>API reference</a></nav>
 </main>
@@ -132,7 +136,7 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

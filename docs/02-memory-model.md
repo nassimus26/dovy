@@ -142,4 +142,4 @@ As in Rust, `unsafe` blocks allow raw pointers, foreign calls and reinterpreting
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.
