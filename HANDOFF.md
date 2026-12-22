@@ -1828,6 +1828,11 @@ that compares their dumps.
      glyph instead of 1 MB).
      SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
      .filledTo getters (read-only, nothing else uses them yet).
+     D3D12 TWO FRAMES IN FLIGHT (22 Dec): Gpu.allocators[2] + slotFence,
+     Gpu.slot flips in begin() (waits for slotFence[slot] only); idle()
+     still waits for everything (read, close). Renderer.uploads[2]
+     (Uploads: vertices + 3 staging buffers), `up` = the slot's set. Any
+     new CPU-written buffer must go in Uploads too.
      WINDOWS SHELL UNDER WINE: 10/10 now (22 Dec): the UIA test's nameOf
      called slot 4 (GetPatternProvider) instead of 5 (GetPropertyValue);
      the shell's own table was right.
