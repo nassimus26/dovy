@@ -39,4 +39,4 @@ Existing Kafka clients run their own test suites against a three-node cluster th
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.

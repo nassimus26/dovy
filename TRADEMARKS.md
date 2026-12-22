@@ -2,7 +2,7 @@
 
 Dovy™ and the Dovy logo (the files in [`assets/logo/`](assets/logo/)) are trademarks of Nassim MOUALEK.
 
-The code licences (MIT, Apache-2.0) and the documentation licence (CC BY-NC-SA 4.0) cover the code and the text. They do not grant any right to use the name or the logo. This page says what you may do with them without asking.
+The code licences (MIT, Apache-2.0) and the documentation licence (CC BY-NC-ND 4.0) cover the code and the text. They do not grant any right to use the name or the logo. This page says what you may do with them without asking.
 
 ## Fine without asking
 

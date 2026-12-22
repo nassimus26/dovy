@@ -654,6 +654,10 @@ pub fun openWindow(
             0,
             0xffffff,
         )
+        // No background: X leaves a newly exposed area as it was until the
+        // next frame covers it, instead of filling it with white, which
+        // flashes on a dark theme while the window is resized.
+        XSetWindowBackgroundPixmap(d, app.xid, 0)
         XStoreName(d, app.xid, title.toC())
         XSelectInput(d, app.xid, EVENT_MASK)
         let atom = calloc(1, 8)
