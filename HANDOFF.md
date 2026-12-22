@@ -3341,9 +3341,15 @@ that compares their dumps.
    left unanswered: left for the owner. No /dev/kvm here, so an emulator
    needs another machine. With an SDK: `ui/shell-android/apk.sh` then
    `emulator-check.sh`; the Gradle sample is
-   ui/examples/hello-android/android (AGP 8.13, untried). Also left: the
-   generated Kotlin interface of 23.1 (spec 18.5 says the plugin adds it;
-   dovy generates none yet), AAB and Play signing, release builds carrying
+   ui/examples/hello-android/android (AGP 8.13, untried). KOTLIN
+   INTERFACE (done 22 Dec): editors/gradle-android KotlinInterface.java
+   parses dovy's C header (target/<t>/<profile>/include/<name>.h), task
+   dovyKotlin writes build/dovy/kotlin/<pkg>/<Object>.kt, and each
+   dovyBuild<Abi> compiles the JNI glue into lib<name>_kt.so linked with
+   -l<name>. KotlinInterfaceTest compiles the Kotlin with
+   kotlin-compiler-embeddable and calls a host-built Dovy library when
+   DOVY names a dovy (`DOVY=$PWD/target/release/dovy gradle test`).
+   Also left: AAB and Play signing, release builds carrying
    the Android runtimes, the iOS toolchain in the Dovy compiler (it never
    got one either).
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test

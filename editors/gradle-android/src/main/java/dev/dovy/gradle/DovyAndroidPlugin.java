@@ -19,8 +19,10 @@ import org.gradle.api.tasks.TaskProvider;
  * {@code dev.dovy.android}: builds a Dovy package for each Android ABI of the
  * app with {@code dovy build --target android-…}, puts each library and the
  * shell's JNI glue into {@code build/dovy/jniLibs/<abi>}, writes the shell's
- * Java classes (cc.dovy.ui) into {@code build/dovy/java}, and adds both to the
- * module's main source set, so {@code ./gradlew assembleDebug} and Android
+ * Java classes (cc.dovy.ui) into {@code build/dovy/java}, writes the Kotlin
+ * interface of the package's {@code @Export} functions into
+ * {@code build/dovy/kotlin} with its JNI glue beside each library, and adds
+ * them to the module's main source set, so {@code ./gradlew assembleDebug} and Android
  * Studio's Run button build the Dovy code with the rest of the app.
  */
 public class DovyAndroidPlugin implements Plugin<Project> {
@@ -36,6 +38,7 @@ public class DovyAndroidPlugin implements Plugin<Project> {
         ext.getAbis().convention(List.of("arm64-v8a", "x86_64"));
         ext.getRelease().convention(false);
         ext.getDovy().convention("dovy");
+        ext.getKotlin().convention(true);
         Provider<Directory> out = project.getLayout().getBuildDirectory().dir("dovy");
 
         TaskProvider<DovyShellTask> shell = project.getTasks().register("dovyShell", DovyShellTask.class, t -> {
@@ -49,6 +52,7 @@ public class DovyAndroidPlugin implements Plugin<Project> {
             t.setDescription("Builds the Dovy package for every ABI of the app");
         });
         project.afterEvaluate(p -> {
+            TaskProvider<DovyBuildTask> first = null;
             for (String abi : ext.getAbis().get()) {
                 String target = TARGETS.get(abi);
                 if (target == null) {
@@ -67,11 +71,30 @@ public class DovyAndroidPlugin implements Plugin<Project> {
                     t.getNdk().set(ext.getNdk().orElse(androidNdk(p)));
                     t.getGlue().set(shell.flatMap(s -> s.getJniDir().file("dovyjni.c")));
                     t.getOutputDir().set(out.map(d -> d.dir("jniLibs/" + abi)));
+                    t.getKotlin().set(ext.getKotlin());
+                    t.getKotlinPackage().set(ext.getKotlinPackage());
                     t.dependsOn(shell);
                 });
                 all.configure(t -> t.dependsOn(build));
+                if (first == null) {
+                    first = build;
+                }
             }
-            addToSourceSet(p, out.get().dir("jniLibs").getAsFile(), out.get().dir("java").getAsFile());
+            if (first != null && ext.getKotlin().get()) {
+                TaskProvider<DovyBuildTask> from = first;
+                TaskProvider<DovyKotlinTask> kotlin = p.getTasks().register("dovyKotlin", DovyKotlinTask.class, t -> {
+                    t.setGroup("dovy");
+                    t.setDescription("Writes the Kotlin interface of the Dovy package's @Export functions");
+                    t.getHeader().set(from.flatMap(DovyBuildTask::header));
+                    t.getLibrary().set(from.flatMap(b -> b.libraryName()));
+                    t.getKotlinPackage().set(ext.getKotlinPackage());
+                    t.getOutputDir().set(out.map(d -> d.dir("kotlin")));
+                    t.dependsOn(from);
+                });
+                all.configure(t -> t.dependsOn(kotlin));
+            }
+            addToSourceSet(p, out.get().dir("jniLibs").getAsFile(), out.get().dir("java").getAsFile(),
+                    out.get().dir("kotlin").getAsFile());
             p.getTasks().matching(t -> t.getName().equals("preBuild")).configureEach(t -> t.dependsOn(all, shell));
         });
     }
@@ -115,7 +138,7 @@ public class DovyAndroidPlugin implements Plugin<Project> {
      * {@code ….java.srcDir(java)}, through the Android plugin's public DSL,
      * which every version since 4 has.
      */
-    static void addToSourceSet(Project p, File jniLibs, File java) {
+    static void addToSourceSet(Project p, File jniLibs, File java, File kotlin) {
         Object android = p.getExtensions().findByName("android");
         if (android == null) {
             p.getLogger().warn("dovy: no android extension: apply com.android.application or com.android.library with dev.dovy.android");
@@ -126,6 +149,13 @@ public class DovyAndroidPlugin implements Plugin<Project> {
             Object main = sets.getClass().getMethod("getByName", String.class).invoke(sets, "main");
             srcDir(main, "getJniLibs", jniLibs);
             srcDir(main, "getJava", java);
+            // The Kotlin directories (Android plugin 7 and later), else the Java ones,
+            // which the Kotlin plugin compiles too.
+            try {
+                srcDir(main, "getKotlin", kotlin);
+            } catch (NoSuchMethodException e) {
+                srcDir(main, "getJava", kotlin);
+            }
         } catch (ReflectiveOperationException e) {
             throw new GradleException("dovy: cannot add the Dovy libraries to android.sourceSets.main", e);
         }
