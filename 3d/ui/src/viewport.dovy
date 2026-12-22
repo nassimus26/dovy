@@ -26,7 +26,7 @@
 
 import math.{π}
 import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, SceneEnvironment, sceneToLinear}
-import dovy3d.{Mesh, Camera, Vec3, Mat4, Rgba, Texture, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
+import dovy3d.{Mesh, Scene, Camera, Vec3, Mat4, Rgba, Texture, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
 import dovy3d
 
 /// Where a viewport's camera is: orbiting `target` at `distance`, `yaw`
@@ -44,6 +44,17 @@ pub value OrbitCamera(
         let fov = 0.7853981633974483
         let r = max(s.radius, 1e-6) * 1.1
         return OrbitCamera(s.center, r / (fov / 2).sin(), yaw, pitch, fov)
+    }
+
+    /// The camera that shows the whole of `scene` from the usual angle.
+    pub static fun framingScene(scene: Scene, yaw: f64 = 0.6, pitch: f64 = 0.45): OrbitCamera {
+        let b = scene.bounds()
+        if b.isEmpty {
+            return OrbitCamera(yaw = yaw, pitch = pitch)
+        }
+        let fov = 0.7853981633974483
+        let r = max((b.max - b.min).length / 2, 1e-6) * 1.1
+        return OrbitCamera((b.min + b.max).scaled(Vec3(0.5, 0.5, 0.5)), r / (fov / 2).sin(), yaw, pitch, fov)
     }
 
     /// The camera for rendering.
@@ -122,6 +133,65 @@ pub fun Viewport3D(
         + Modifier.onKey { k, m -> key(camera, k, m, mesh) }
     let cam = camera.value
     Canvas(label, { area -> drawViewport(mesh, cam, options, renderer, maxTriangles, cache, area) }, modifier = input + modifier)
+}
+
+/// Shows `scene`, its meshes placed by its nodes, through `camera`, as
+/// `Viewport3D` shows a mesh. On the GPU a mesh shown by several nodes
+/// is sent once and drawn at each; elsewhere the scene is flattened into
+/// one mesh. To play an animation, pass the scene posed at the moment to
+/// show: `scene.at(0, seconds, looping = true)`.
+@View
+pub fun SceneViewport3D(
+    scene: Scene,
+    camera: State<OrbitCamera>,
+    label: String = "3D view",
+    options: RenderOptions = RenderOptions(),
+    renderer: ViewportRenderer = ViewportRenderer.Auto,
+    maxTriangles: Int = 20000,
+    modifier: Modifier = Modifier.NONE,
+) {
+    let drag = state(DragState())
+    let cache = state(ViewportCache()).peek()
+    let input = Modifier.focusable()
+        + Modifier.onPointer { p -> pointer(camera, drag, p) }
+        + Modifier.onWheel { w -> camera.value = camera.peek().zoomed(1.0015 ** f64(w.dy)) }
+        + Modifier.onPinch { p -> pinch(camera, drag, p) }
+        + Modifier.onPan { p -> pan(camera, drag, p, cache.height) }
+        + Modifier.onKey { k, m -> sceneKey(camera, k, m, scene) }
+    let cam = camera.value
+    Canvas(label, { area -> drawSceneViewport(scene, cam, options, renderer, maxTriangles, cache, area) }, modifier = input + modifier)
+}
+
+// Keys on a scene's viewport: Home frames the whole scene.
+internal fun sceneKey(camera: State<OrbitCamera>, k: Key, m: KeyMods, scene: Scene): Bool {
+    if k == Key.Home and not m.primary and not m.alt {
+        let c = camera.peek()
+        camera.value = OrbitCamera.framingScene(scene, c.yaw, c.pitch)
+        return true
+    }
+    return key(camera, k, m, Mesh())
+}
+
+// The operations that draw a scene's viewport in `area`.
+internal fun drawSceneViewport(
+    scene: Scene,
+    cam: OrbitCamera,
+    options: RenderOptions,
+    renderer: ViewportRenderer,
+    maxTriangles: Int,
+    cache: ViewportCache,
+    area: CanvasArea,
+): List<Op> {
+    let gpu = match renderer {
+        ViewportRenderer.Auto -> area.gpu
+        ViewportRenderer.Cpu  -> false
+        ViewportRenderer.Gpu  -> true
+    }
+    if gpu and options.mode != DrawMode.Points {
+        cache.height = f64(area.bounds.h)
+        return sceneGraphOps(scene, cam, options, maxTriangles, cache, area.bounds)
+    }
+    return drawViewport(scene.flattened(), cam, options, renderer, maxTriangles, cache, area)
 }
 
 internal fun pointer(camera: State<OrbitCamera>, drag: State<DragState>, p: PointerInput) {
@@ -205,6 +275,7 @@ internal class ViewportCache() {
     internal var simplified: Mesh = Mesh()
     internal var sceneKey: String = ""
     internal var sceneMeshes: List<SceneMesh> = []
+    internal var graphParts: Map<String, List<SceneMesh>> = [:]
     internal var environmentKey: String = ""
     internal var environmentLevels: Image? = null
     internal var height: f64 = 1
@@ -278,15 +349,56 @@ internal fun sceneOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxT
         cache.sceneMeshes = sceneMeshes(cache.simplified, options, parts)
         cache.sceneKey = parts
     }
+    let mv = cam.camera().view() * options.model
+    let mvs = floats(mv)
+    let nms = floats((mv.inverse() ?? mv).transposed())
+    let meshes = cache.sceneMeshes.map { it.copy(modelView = mvs, normalMatrix = nms) }
+    return [Op.Scene(b, scene3d(meshes, cam, options, cache, b))]
+}
+
+// A scene of Dovy-3D as a 3D scene of the display list: each mesh's
+// scene meshes made once (cached by mesh), and placed once for each
+// instance by its own matrix, so that a mesh shown by several nodes
+// shares its GPU buffers.
+internal fun sceneGraphOps(scene: Scene, cam: OrbitCamera, options: RenderOptions, maxTriangles: Int, cache: ViewportCache, b: Rect): List<Op> {
+    var parts: List<List<SceneMesh>> = []
+    for (i, m) in scene.meshes.indexed() {
+        let key = "${meshKey(m)}/$maxTriangles/${options.smooth}/${options.mode}/${options.lineColor}"
+        let had = cache.graphParts[key]
+        if had != null {
+            parts.add(had)
+        } else {
+            let made = sceneMeshes(m.simplify(maxTriangles), options, key)
+            cache.graphParts[key] = made
+            parts.add(made)
+        }
+        _ = i
+    }
+    // Forget meshes no longer in the scene.
+    if cache.graphParts.count > scene.meshes.count * 2 + 8 {
+        cache.graphParts = [:]
+    }
+    let view = cam.camera().view() * options.model
+    var meshes: List<SceneMesh> = []
+    for inst in scene.instances() {
+        let mv = view * inst.matrix
+        let mvs = floats(mv)
+        let nms = floats((mv.inverse() ?? mv).transposed())
+        for p in parts[inst.mesh] {
+            meshes.add(p.copy(modelView = mvs, normalMatrix = nms))
+        }
+    }
+    return [Op.Scene(b, scene3d(meshes, cam, options, cache, b))]
+}
+
+// The 3D scene of placed meshes: the camera's projection, the lights and
+// the environment as the options give them.
+internal fun scene3d(meshes: List<SceneMesh>, cam: OrbitCamera, options: RenderOptions, cache: ViewportCache, b: Rect): Scene3D {
     let w = max(1.0, f64(b.w))
     let h = max(1.0, f64(b.h))
     let c = cam.camera()
     let view = c.view()
     let mv = view * options.model
-    let nm = (mv.inverse() ?? mv).transposed()
-    let mvs = floats(mv)
-    let nms = floats(nm)
-    let meshes = cache.sceneMeshes.map { it.copy(modelView = mvs, normalMatrix = nms) }
     // Lights in view space, as Dovy-3D's rasterizer places them.
     let lights = options.lights.map { l ->
         let d = if l.fromCamera then l.direction.normalized() else mv.direction(l.direction).normalized()
@@ -318,12 +430,11 @@ internal fun sceneOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxT
         Shading.Pbr     -> SceneShading.Pbr
     }
     let bg = options.background
-    let scene = Scene3D(
+    return Scene3D(
         meshes, floats(c.projection(w / h)), lights = lights, ambient = f32(options.ambient), shading = shading,
         background = Color(bg.r, bg.g, bg.b, bg.a), orthographic = c.orthographic, samples = 2, cullBackFaces = options.cullBackFaces,
         environment = environment,
     )
-    return [Op.Scene(b, scene)]
 }
 
 // A texture's image as Dovy-UI's.
