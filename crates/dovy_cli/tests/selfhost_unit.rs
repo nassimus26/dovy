@@ -4751,7 +4751,7 @@ fn dovyc_binds_a_cpp_header_as_dovy_does() {
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let exe = dovyc(&base);
     let header = root().join("tests/conformance/run/cpp_types.hpp");
-    for (who, bin) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", exe)] {
+    for (who, bin) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", exe.clone())] {
         let out = Command::new(&bin)
             .args(["bind", "cpp"])
             .arg(&header)
@@ -4772,7 +4772,32 @@ fn dovyc_binds_a_cpp_header_as_dovy_does() {
         assert_eq!(rust, dovy, "{file} differs between the compilers");
     }
     let package = std::fs::read_to_string(base.join("by-dovy/zoo.dovy")).unwrap();
-    for wanted in ["pub enum Diet: c.Int {", "pub trait AnimalLike {", "pub(read) class Label(", "pub unsafe fun twiceDouble("] {
+    for wanted in
+        ["pub enum Diet: c.Int {", "pub trait AnimalLike {", "pub(read) class Label(", "pub unsafe fun twiceDouble("]
+    {
+        assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
+    }
+    // Callbacks, `implement` and `dynamic_cast` too.
+    let header = root().join("tests/conformance/run/cpp_callbacks.hpp");
+    for (who, bin) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", exe)] {
+        let out = Command::new(&bin)
+            .args(["bind", "cpp"])
+            .arg(&header)
+            .arg("-o")
+            .arg(base.join(format!("cb-{who}")))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{who} bind cpp: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    for file in ["cpp_callbacks.dovy", "cpp_callbacks.shims.cpp"] {
+        let rust = std::fs::read_to_string(base.join("cb-dovy").join(file)).unwrap();
+        let dovy = std::fs::read_to_string(base.join("cb-dovyc").join(file)).unwrap();
+        assert_eq!(rust, dovy, "{file} differs between the compilers");
+    }
+    let package = std::fs::read_to_string(base.join("cb-dovy/cpp_callbacks.dovy")).unwrap();
+    for wanted in
+        ["shared class __Callbacks0()", "pub unsafe static fun implement(", "pub unsafe static fun fromShape("]
+    {
         assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
     }
 }

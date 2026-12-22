@@ -124,3 +124,20 @@ pub fun __packStrings(xs: List<String>): Bytes {
     }
     return out.toBytes()
 }
+
+// `s` in a length-prefixed buffer of `malloc`, which C++ takes and frees:
+// what a Dovy function called from C++ gives back.
+pub fun __giveString(s: String): Ptr<u8>? {
+    let data = s.bytes()
+    let n = data.count
+    unsafe {
+        let p = malloc(u64(8 + n)) ?? fail("out of memory for a string given to C++")
+        p.cast<i64>().write(i64(n))
+        if n > 0 {
+            let src = __bufferHold(data.toList())
+            _ = memcpy(p.offset(8), src, u64(n))
+            __bufferRelease(src)
+        }
+        return p
+    }
+}
