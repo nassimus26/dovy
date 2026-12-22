@@ -1,0 +1,303 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Text input through Android's input methods (InputConnection), so the
+// keyboards that compose (Gboard's word suggestions, Chinese, Japanese,
+// Korean), autocorrection and voice typing work in Dovy-UI's fields.
+//
+// The input method sees the focused field as an editable text of UTF-16
+// units (Java's strings): the field's text with the composing region
+// inside it. Dovy-UI keeps the composition out of the field's text, shown
+// at the caret (`InputEvent.Compose`) until it is committed
+// (`InputEvent.TextInput`), so the model below lays one over the other,
+// as the iOS shell does for UIKit. The Java side asks for the text and
+// selection (`textState`) and sends each edit; every edit is answered
+// before the call returns, so what it reads next is current.
+
+import ui.{InputEvent, Handle, Key, KeyMods}
+
+/// The focused field as the input method sees it. Offsets in the field
+/// are in characters (what Dovy-UI counts), the input method's in UTF-16
+/// units.
+pub value TextModel(
+    pub text: String = "",
+    /// The field's selection, in characters.
+    pub start: Int = 0,
+    pub end: Int = 0,
+    /// The composition, not yet in the text, at `start`.
+    pub marked: String = "",
+    /// The caret inside the composition, in UTF-16 units of it.
+    pub markedCaret: Int = 0,
+) {
+    /// The text the input method sees: the field's with the composition at
+    /// the caret, in place of the selection.
+    pub get document: String {
+        if marked == "" {
+            return text
+        }
+        let cs = text.chars().toList()
+        return slice(cs, 0, start) + marked + slice(cs, end, cs.count)
+    }
+
+    /// Its length in UTF-16 units.
+    pub get length: Int = utf16Count(document)
+
+    /// The selection the input method sees, in UTF-16 units.
+    pub get selection: (Int, Int) {
+        let cs = text.chars().toList()
+        let at = units(cs, 0, start)
+        if marked != "" {
+            return (at + markedCaret, at + markedCaret)
+        }
+        return (at, at + units(cs, start, end))
+    }
+
+    /// The composing region, in UTF-16 units; (-1, -1) without one.
+    pub get composing: (Int, Int) {
+        if marked == "" {
+            return (-1, -1)
+        }
+        let at = units(text.chars().toList(), 0, start)
+        return (at, at + utf16Count(marked))
+    }
+
+    /// The document's text between two UTF-16 offsets.
+    pub fun textIn(from: Int, to: Int): String {
+        let cs = document.chars().toList()
+        return slice(cs, charAt(cs, max(0, from)), charAt(cs, max(0, to)))
+    }
+
+    /// The field's character index for a UTF-16 offset of the document: an
+    /// offset inside the composition is the caret.
+    pub fun fieldIndex(offset: Int): Int {
+        let cs = text.chars().toList()
+        if marked != "" {
+            let at = units(cs, 0, start)
+            let m = utf16Count(marked)
+            if offset <= at {
+                return charAt(cs, offset)
+            }
+            if offset <= at + m {
+                return start
+            }
+            return charAt(cs, offset - m + units(cs, start, end))
+        }
+        return charAt(cs, max(0, offset))
+    }
+}
+
+/// UTF-16 units of `s`: two for a character beyond the Basic Multilingual
+/// Plane, the ones UTF-8 writes in four bytes.
+pub fun utf16Count(s: String): Int {
+    let cs = s.chars().toList()
+    return units(cs, 0, cs.count)
+}
+
+internal fun units(cs: List<Char>, a: Int, b: Int): Int {
+    var n = 0
+    var i = max(0, a)
+    let last = min(b, cs.count)
+    while i < last {
+        n += if "${cs[i]}".byteCount == 4 then 2 else 1
+        i += 1
+    }
+    return n
+}
+
+// The character index at UTF-16 offset `u`, rounded down to a character.
+internal fun charAt(cs: List<Char>, u: Int): Int {
+    var n = 0
+    var i = 0
+    while i < cs.count {
+        let w = if "${cs[i]}".byteCount == 4 then 2 else 1
+        if n + w > u {
+            return i
+        }
+        n += w
+        i += 1
+    }
+    return cs.count
+}
+
+internal fun slice(cs: List<Char>, a: Int, b: Int): String {
+    let out = StringBuilder()
+    var i = max(0, a)
+    while i < min(b, cs.count) {
+        out.appendChar(cs[i])
+        i += 1
+    }
+    return out.build()
+}
+
+/// The field as the input method sees it, in UTF-16 units.
+pub value ImeState(
+    pub selStart: Int,
+    pub selEnd: Int,
+    /// The composing region, -1 without one.
+    pub compStart: Int,
+    pub compEnd: Int,
+    pub multiline: Bool,
+    pub text: String,
+)
+
+/// An edit the input method makes (InputConnection's methods).
+pub enum ImeEdit {
+    /// commitText: `text` replaces the composition, or the selection.
+    Commit(text: String)
+    /// setComposingText: `text` becomes the composition, the caret
+    /// `caret` UTF-16 units into it.
+    Compose(text: String, caret: Int)
+    /// finishComposingText: the composition becomes text as it stands.
+    Finish
+    /// deleteSurroundingText: `before` and `after` UTF-16 units around the
+    /// selection go.
+    Delete(before: Int, after: Int)
+    /// setSelection, in UTF-16 units.
+    Select(start: Int, end: Int)
+    /// setComposingRegion: text already in the field becomes the
+    /// composition again (a backspace into a word, to re-suggest it).
+    Region(start: Int, end: Int)
+}
+
+extend AppWindow {
+    internal fun field(): Handle? {
+        let f = ui.focusedElement ?? return null
+        return if f.editable then f else null
+    }
+
+    /// The focused field as the input method sees it.
+    pub fun model(): TextModel {
+        let f = self.field() ?? return TextModel()
+        let s = f.selection
+        return TextModel(f.text ?? "", s?.start ?? 0, s?.end ?? 0, marked, markedCaret)
+    }
+
+    /// Applies one edit of the input method.
+    pub fun edit(e: ImeEdit) {
+        let f = self.field() ?? return
+        match e {
+            Commit(text) -> {
+                marked = ""
+                markedCaret = 0
+                if text == "\n" and not f.multiline {
+                    ui.send(InputEvent.Compose(""))
+                    ui.send(InputEvent.KeyDown(Key.Enter, KeyMods()))
+                } else {
+                    ui.send(InputEvent.TextInput(text))
+                }
+            }
+            Compose(text, caret) -> {
+                // A composition replaces the selection.
+                let m = self.model()
+                if marked == "" and m.start != m.end {
+                    ui.send(InputEvent.TextInput(""))
+                }
+                marked = text
+                markedCaret = clamp(caret, 0, utf16Count(text))
+                ui.send(InputEvent.Compose(text))
+            }
+            Finish -> {
+                if marked != "" {
+                    let text = marked
+                    marked = ""
+                    markedCaret = 0
+                    ui.send(InputEvent.TextInput(text))
+                }
+            }
+            Delete(before, after) -> {
+                if marked != "" {
+                    self.edit(ImeEdit.Finish)
+                }
+                let m = self.model()
+                let (a, b) = m.selection
+                let ia = m.fieldIndex(a)
+                let ib = m.fieldIndex(b)
+                let from = m.fieldIndex(max(0, a - before))
+                let to = m.fieldIndex(min(m.length, b + after))
+                // What is after the selection goes first, so the indices
+                // before it still hold; the selection stays where it was.
+                if to > ib {
+                    f.selectText(ib, to)
+                    ui.send(InputEvent.TextInput(""))
+                }
+                if from < ia {
+                    f.selectText(from, ia)
+                    ui.send(InputEvent.TextInput(""))
+                }
+                f.selectText(from, from + ib - ia)
+            }
+            Select(start, end) -> {
+                let m = self.model()
+                let (cs, ce) = m.composing
+                if marked != "" and start >= cs and end <= ce {
+                    markedCaret = end - cs
+                    return
+                }
+                if marked != "" {
+                    self.edit(ImeEdit.Finish)
+                }
+                let n = self.model()
+                f.selectText(n.fieldIndex(start), n.fieldIndex(end))
+            }
+            Region(start, end) -> {
+                if marked != "" {
+                    self.edit(ImeEdit.Finish)
+                }
+                let m = self.model()
+                let a = m.fieldIndex(min(start, end))
+                let b = m.fieldIndex(max(start, end))
+                let text = m.textIn(min(start, end), max(start, end))
+                let (sa, _) = m.selection
+                f.selectText(a, b)
+                ui.send(InputEvent.TextInput(""))
+                if text != "" {
+                    marked = text
+                    markedCaret = clamp(sa - min(start, end), 0, utf16Count(text))
+                    ui.send(InputEvent.Compose(text))
+                }
+            }
+        }
+        ui.settle()
+        textVersion += 1
+        seenText = self.snapshot()
+    }
+
+    internal fun snapshot(): String {
+        let m = self.model()
+        let (a, b) = m.selection
+        return "${self.field()?.identity ?? 0} $a $b ${m.document}"
+    }
+
+    // After each frame: a change the input method did not make (a tap
+    // moving the caret, another field focused) moves the version the Java
+    // side watches, so it tells the input method (updateSelection, or
+    // restartInput for another field); a composition ends when its field
+    // loses the focus.
+    internal fun syncText() {
+        let now = self.snapshot()
+        if now == seenText {
+            return
+        }
+        let id = self.field()?.identity ?? 0
+        if marked != "" and id != markedField {
+            marked = ""
+            markedCaret = 0
+        }
+        if id != markedField {
+            fieldVersion += 1
+        }
+        markedField = id
+        textVersion += 1
+        seenText = self.snapshot()
+    }
+
+    /// The input method's view of the field, as `textState` hands it to the
+    /// Java side: the selection, the composing region (-1 without one),
+    /// whether the field takes several lines, then the text.
+    pub fun textState(): ImeState {
+        let m = self.model()
+        let (a, b) = m.selection
+        let (c, d) = m.composing
+        return ImeState(a, b, c, d, self.field()?.multiline ?? false, m.document)
+    }
+}

@@ -53,6 +53,9 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
     if crate::targets::ios(triple) {
         return ios_toolchain(triple);
     }
+    if crate::targets::android(triple) {
+        return android_toolchain(triple);
+    }
     let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
     if tool(if crate::targets::msvc(triple) { "lld-link" } else { "ld.lld" }).is_none() && tool("lld").is_none() {
         return Err(missing("lld", name));
@@ -100,6 +103,81 @@ fn ios_toolchain(triple: &str) -> Result<Toolchain, String> {
         clang: Some(PathBuf::from(clang)),
         sysroot: Some(PathBuf::from(sysroot)),
     })
+}
+
+/// Android: the NDK's clang (it links with its own lld) and its sysroot,
+/// which holds Bionic's headers and the stubs of the system's libraries.
+fn android_toolchain(triple: &str) -> Result<Toolchain, String> {
+    let name = crate::targets::name_of(triple);
+    let ndk = android_ndk().ok_or_else(|| {
+        format!(
+            "building for {name} needs the Android NDK (r26 or later): install it with Android Studio's SDK Manager \
+             or `sdkmanager \"ndk;27.2.12479018\"`, then set ANDROID_NDK_HOME, or ANDROID_HOME to the SDK that holds it"
+        )
+    })?;
+    let llvm = ndk.join("toolchains/llvm/prebuilt").join(ndk_host());
+    let exe = if cfg!(windows) { "clang.exe" } else { "clang" };
+    Ok(Toolchain {
+        triple: triple.to_string(),
+        cross: true,
+        clang: Some(llvm.join("bin").join(exe)),
+        sysroot: Some(llvm.join("sysroot")),
+    })
+}
+
+/// The folder of the NDK's prebuilt tools for the machine `dovy` runs on.
+fn ndk_host() -> &'static str {
+    if cfg!(windows) {
+        "windows-x86_64"
+    } else if cfg!(target_os = "macos") {
+        // One universal build serves Intel and Arm Macs.
+        "darwin-x86_64"
+    } else {
+        "linux-x86_64"
+    }
+}
+
+/// The Android NDK: `DOVY_ANDROID_NDK`, `ANDROID_NDK_HOME`,
+/// `ANDROID_NDK_ROOT` or `ANDROID_NDK`, else the newest one in an SDK's
+/// `ndk` folder (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, the folder Android
+/// Studio uses, or the toolchain component `~/.dovy/toolchains/android-sdk`),
+/// else the component `~/.dovy/toolchains/android-ndk`.
+pub fn android_ndk() -> Option<PathBuf> {
+    let usable = |p: &Path| p.join("toolchains/llvm/prebuilt").join(ndk_host()).join("bin").is_dir();
+    for var in ["DOVY_ANDROID_NDK", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"] {
+        if let Some(p) = std::env::var_os(var).map(PathBuf::from).filter(|p| usable(p)) {
+            return Some(p);
+        }
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let mut sdks: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    if let Some(h) = &home {
+        sdks.push(h.join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
+    }
+    sdks.push(self::home().join("android-sdk"));
+    for sdk in sdks {
+        let mut found: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(sdk.join("ndk"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| usable(p))
+            .map(|p| (ndk_version(&p), p))
+            .collect();
+        found.sort();
+        if let Some((_, p)) = found.pop() {
+            return Some(p);
+        }
+        if usable(&sdk.join("ndk-bundle")) {
+            return Some(sdk.join("ndk-bundle"));
+        }
+    }
+    Some(self::home().join("android-ndk")).filter(|p| usable(p))
+}
+
+/// The numbers of an NDK folder's name (`27.2.12479018`), to find the newest.
+fn ndk_version(p: &Path) -> Vec<u64> {
+    p.file_name().and_then(|n| n.to_str()).unwrap_or("").split('.').map(|n| n.parse().unwrap_or(0)).collect()
 }
 
 fn missing(tool: &str, target: &str) -> String {
@@ -179,6 +257,8 @@ fn hint(triple: &str) -> String {
         if arch == "x86_64" { "musl-tools".into() } else { return String::new() }
     } else if triple.ends_with("windows-gnu") {
         "mingw-w64".into()
+    } else if crate::targets::android(triple) {
+        return "; the NDK's sysroot is used, found with ANDROID_NDK_HOME or ANDROID_HOME".into();
     } else if triple.contains("apple") {
         return "; Apple's SDK comes with Xcode, and its licence allows it only on Apple machines".into();
     } else if crate::targets::msvc(triple) {
@@ -236,6 +316,11 @@ impl Toolchain {
             return Vec::new();
         }
         let mut flags = vec!["-fuse-ld=lld".to_string()];
+        if crate::targets::android(&self.triple) {
+            // Pages of 16 KiB, which Android 15 devices may have and Google
+            // Play asks every native library to allow.
+            flags.push("-Wl,-z,max-page-size=16384".into());
+        }
         if self.triple.ends_with("linux-musl") {
             flags.push("-static".into());
             if self.has_builtins() {
@@ -297,6 +382,9 @@ impl Toolchain {
                 .iter()
                 .map(|s| s.to_string())
                 .collect()
+        } else if crate::targets::android(&self.triple) {
+            // Bionic's threads are in its libc; `liblog` is Android's log.
+            ["-ldl", "-lm", "-llog"].iter().map(|s| s.to_string()).collect()
         } else if self.triple.contains("linux") {
             ["-lpthread", "-ldl", "-lm"].iter().map(|s| s.to_string()).collect()
         } else {
@@ -462,6 +550,9 @@ pub fn clang_triple(triple: &str) -> String {
         format!("{arch}-linux-musl")
     } else if triple.ends_with("windows-gnu") {
         format!("{arch}-w64-mingw32")
+    } else if crate::targets::android(triple) {
+        // The NDK's clang takes the oldest release as part of the triple.
+        format!("{arch}-linux-android{}", crate::targets::ANDROID_API)
     } else if crate::targets::ios(triple) {
         // iOS 16 is the oldest with what Dovy-UI uses (Metal families,
         // CADisplayLink frame-rate ranges are checked at run time).
@@ -475,7 +566,9 @@ pub fn clang_triple(triple: &str) -> String {
 
 /// CMake's name of the target's operating system.
 fn system_name(triple: &str) -> &'static str {
-    if triple.contains("linux") {
+    if crate::targets::android(triple) {
+        "Android"
+    } else if triple.contains("linux") {
         "Linux"
     } else if triple.contains("windows") {
         "Windows"

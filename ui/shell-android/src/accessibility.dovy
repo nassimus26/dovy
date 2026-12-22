@@ -1,0 +1,307 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// TalkBack, Switch Access and the other accessibility services (30.7):
+// the Java view's AccessibilityNodeProvider gives each readable element a
+// virtual view of its own, from the same Handle tree, roles, labels, text,
+// checked state, values and bounds the AT-SPI bridge on Linux and
+// VoiceOver on iOS read. The nodes go to the Java side as text, one line
+// per node, fields separated by tabs (`a11yText`); its actions come back
+// by node id (`a11yAction`).
+
+import ui.{Handle, Role, Key, KeyMods, InputEvent}
+
+// The node's flags, as the Java side reads them.
+pub const A11Y_CLICKABLE: Int = 1
+pub const A11Y_CHECKABLE: Int = 2
+pub const A11Y_CHECKED: Int = 4
+pub const A11Y_ENABLED: Int = 8
+pub const A11Y_FOCUSABLE: Int = 16
+pub const A11Y_FOCUSED: Int = 32
+pub const A11Y_EDITABLE: Int = 64
+pub const A11Y_HEADING: Int = 128
+pub const A11Y_ADJUSTABLE: Int = 256
+pub const A11Y_MULTILINE: Int = 512
+
+// AccessibilityNodeInfo's actions the shell performs.
+pub const ACTION_FOCUS: Int = 1
+pub const ACTION_CLICK: Int = 16
+pub const ACTION_LONG_CLICK: Int = 32
+pub const ACTION_SCROLL_FORWARD: Int = 4096
+pub const ACTION_SCROLL_BACKWARD: Int = 8192
+pub const ACTION_SET_TEXT: Int = 2097152
+
+/// One node as TalkBack sees it.
+pub value Node(
+    pub id: Int,
+    /// The Android widget class it reads as (`android.widget.Button`).
+    pub className: String,
+    pub flags: Int,
+    /// Its bounds in pixels of the view.
+    pub left: Int,
+    pub top: Int,
+    pub right: Int,
+    pub bottom: Int,
+    /// Its text (a field's contents, a checkbox's state is in `flags`).
+    pub text: String,
+    /// What it is called (its label).
+    pub label: String,
+    /// A slider's value, with its range.
+    pub value: f64?,
+) {
+    /// The node as one line of the text the Java side reads.
+    pub get line: String {
+        let v = if value != null then "$value" else ""
+        return [
+            "$id",
+            className,
+            "$flags",
+            "$left",
+            "$top",
+            "$right",
+            "$bottom",
+            clean(text),
+            clean(label),
+            v,
+        ].join("\t")
+    }
+}
+
+internal fun clean(s: String): String = s.replace("\t", " ").replace("\n", " ")
+
+// The roles that only hold other elements: TalkBack reads inside them.
+internal fun container(r: Role): Bool = match r {
+    Role.None         -> true
+    Role.Group        -> true
+    Role.ScrollView   -> true
+    Role.Window       -> true
+    Role.List         -> true
+    Role.Grid         -> true
+    Role.Tree         -> true
+    Role.Toolbar      -> true
+    Role.Tabs         -> true
+    Role.RadioGroup   -> true
+    Role.Menu         -> true
+    Role.Table        -> true
+    Role.Row          -> true
+    Role.TabPanel     -> true
+    Role.Dialog       -> true
+    else              -> false
+}
+
+// The roles a person acts on: one node, its text inside read as its label.
+internal fun control(r: Role): Bool = match r {
+    Role.Button   -> true
+    Role.Link     -> true
+    Role.Checkbox -> true
+    Role.Switch   -> true
+    Role.Radio    -> true
+    Role.Slider   -> true
+    Role.Tab      -> true
+    Role.ComboBox -> true
+    Role.MenuItem -> true
+    Role.Input    -> true
+    else          -> false
+}
+
+/// The Android class a role reads as: TalkBack names the kind of control
+/// from it ("button", "checkbox", "edit box").
+pub fun classOf(h: Handle): String {
+    if h.editable {
+        return "android.widget.EditText"
+    }
+    return match h.role {
+        Role.Button      -> "android.widget.Button"
+        Role.Link        -> "android.widget.Button"
+        Role.MenuItem    -> "android.widget.Button"
+        Role.Tab         -> "android.widget.Button"
+        Role.Checkbox    -> "android.widget.CheckBox"
+        Role.Switch      -> "android.widget.Switch"
+        Role.Radio       -> "android.widget.RadioButton"
+        Role.Slider      -> "android.widget.SeekBar"
+        Role.ProgressBar -> "android.widget.ProgressBar"
+        Role.ComboBox    -> "android.widget.Spinner"
+        Role.Image       -> "android.widget.ImageView"
+        Role.Text        -> "android.widget.TextView"
+        Role.Heading     -> "android.widget.TextView"
+        else             -> "android.view.View"
+    }
+}
+
+// The name TalkBack reads: the label, else the text (a field's text is its
+// contents, not its name), else the text of what it holds.
+internal fun nameOf(h: Handle): String {
+    let l = h.label
+    if l != null and l != "" {
+        return l
+    }
+    if not h.editable {
+        let t = h.text
+        if t != null and t != "" {
+            return t
+        }
+    }
+    var parts: List<String> = []
+    for c in h.children {
+        let n = nameOf(c)
+        if n != "" {
+            parts.add(n)
+        }
+    }
+    return parts.join(" ")
+}
+
+/// The elements TalkBack visits, in reading order: the window's elements
+/// that are not mere containers, a control taken whole.
+pub fun readable(root: Handle): List<Handle> {
+    var out: List<Handle> = []
+    collect(root, &out)
+    return out
+}
+
+internal fun collect(h: Handle, out: inout List<Handle>) {
+    if not h.visible {
+        return
+    }
+    let r = h.role
+    if h.parent != null and not container(r) {
+        if control(r) or h.editable {
+            out.add(h)
+            return
+        }
+        if r == Role.ListItem or r == Role.Cell {
+            let l = h.label
+            if l != null and l != "" {
+                out.add(h)
+                return
+            }
+        } else if nameOf(h) != "" and h.children.isEmpty {
+            out.add(h)
+            return
+        }
+    }
+    for c in h.children {
+        collect(c, &out)
+    }
+}
+
+/// The node of `h`, numbered `id`, its bounds at `scale` pixels per dp.
+pub fun nodeOf(h: Handle, id: Int, scale: f32): Node {
+    let r = h.role
+    var flags = 0
+    if h.enabled {
+        flags = flags | A11Y_ENABLED
+    }
+    if control(r) and not h.editable {
+        flags = flags | A11Y_CLICKABLE
+    }
+    if h.focusable or h.editable {
+        flags = flags | A11Y_FOCUSABLE
+    }
+    if h.focused {
+        flags = flags | A11Y_FOCUSED
+    }
+    if h.editable {
+        flags = flags | A11Y_EDITABLE
+        if h.multiline {
+            flags = flags | A11Y_MULTILINE
+        }
+    }
+    if r == Role.Heading {
+        flags = flags | A11Y_HEADING
+    }
+    if r == Role.Slider {
+        flags = flags | A11Y_ADJUSTABLE
+    }
+    let checked = h.checked
+    if checked != null {
+        flags = flags | A11Y_CHECKABLE
+        if checked {
+            flags = flags | A11Y_CHECKED
+        }
+    }
+    let b = h.bounds
+    let text = if h.editable then h.text ?? "" else ""
+    let v = if r == Role.Slider or r == Role.ProgressBar then h.value else null
+    return Node(
+        id,
+        classOf(h),
+        flags,
+        Int((b.x * scale).floor()),
+        Int((b.y * scale).floor()),
+        Int(((b.x + b.w) * scale).ceil()),
+        Int(((b.y + b.h) * scale).ceil()),
+        text,
+        nameOf(h),
+        v,
+    )
+}
+
+extend AppWindow {
+    // A node id for each element, kept while the element lives, so that
+    // TalkBack's focus stays on it across frames.
+    internal fun a11yId(key: String): Int {
+        let known = a11yIds[key]
+        if known != null {
+            return known
+        }
+        a11yNext += 1
+        a11yIds[key] = a11yNext
+        return a11yNext
+    }
+
+    /// The nodes TalkBack reads now.
+    pub fun a11yNodes(): List<Node> {
+        let root = ui.rootElement ?? return []
+        var out: List<Node> = []
+        var keys: Map<String, Int> = [:]
+        for h in readable(root) {
+            let id = self.a11yId(h.key)
+            keys[h.key] = id
+            out.add(nodeOf(h, id, scale))
+        }
+        a11yIds = keys
+        return out
+    }
+
+    /// The nodes as the text the Java side reads.
+    pub fun a11yText(): String = self.a11yNodes().map { it.line }.join("\n")
+
+    /// Performs an accessibility action on node `id`; false when there is
+    /// no such node or the action is not one it takes.
+    pub fun a11yAction(id: Int, action: Int, text: String = ""): Bool {
+        var found: Handle? = null
+        for (key, n) in a11yIds {
+            if n == id {
+                found = ui.elementByKey(key)
+            }
+        }
+        let h = found ?? return false
+        var done = true
+        if action == ACTION_CLICK {
+            if h.editable {
+                h.focus()
+            } else {
+                h.click()
+            }
+        } else if action == ACTION_FOCUS {
+            h.focus()
+        } else if action == ACTION_LONG_CLICK {
+            let b = h.bounds
+            ui.send(InputEvent.LongPress(b.x + b.w / 2, b.y + b.h / 2))
+        } else if action == ACTION_SCROLL_FORWARD or action == ACTION_SCROLL_BACKWARD {
+            // A slider moves by a step, as its arrow keys move it.
+            if h.role != Role.Slider {
+                return false
+            }
+            h.focus()
+            ui.send(InputEvent.KeyDown(if action == ACTION_SCROLL_FORWARD then Key.Right else Key.Left, KeyMods()))
+        } else if action == ACTION_SET_TEXT and h.editable {
+            h.setText(text)
+        } else {
+            done = false
+        }
+        ui.settle()
+        return done
+    }
+}

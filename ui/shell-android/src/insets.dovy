@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The edges of the screen the system covers (30.4). The activity draws
+// edge to edge, under the status and navigation bars and around the
+// display cutout; the Java side reports their insets in pixels
+// (WindowInsets: system bars, display cutout, and the input method on
+// Android 11 and later), and Dovy-UI lays the root inside the safe area
+// and keeps the focused field above the keyboard.
+
+import ui.{Insets}
+
+/// The window's insets as WindowInsets gives them, in pixels.
+pub value SystemInsets(
+    /// The status and navigation bars (and the gesture bar).
+    pub bars: Insets = Insets(),
+    /// The display cutout (a camera's notch or hole).
+    pub cutout: Insets = Insets(),
+    /// What the on-screen keyboard covers at the bottom; 0 while it is down
+    /// (and before Android 11, where the window is resized for it instead).
+    pub ime: f32 = 0,
+) {
+    /// The safe area in dp: on each edge the larger of the bars and the
+    /// cutout.
+    pub fun safeArea(density: f32): Insets {
+        let d = if density > 0 then density else 1
+        return Insets(
+            max(bars.top, cutout.top) / d,
+            max(bars.right, cutout.right) / d,
+            max(bars.bottom, cutout.bottom) / d,
+            max(bars.left, cutout.left) / d,
+        )
+    }
+
+    /// The height the keyboard covers from the bottom of the window, in dp,
+    /// as `Device.keyboard` takes it.
+    pub fun keyboard(density: f32): f32 {
+        let d = if density > 0 then density else 1
+        return max(0, ime) / d
+    }
+}
+
+/// A size in pixels in dp, at `density` pixels per dp.
+pub fun dp(px: f32, density: f32): f32 = if density > 0 then px / density else px

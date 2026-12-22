@@ -76,6 +76,11 @@ pub class Toolchain(pub triple: String) {
             return []
         }
         var flags = ["-fuse-ld=lld"]
+        if isAndroid(triple) {
+            // Pages of 16 KiB, which Android 15 devices may have and Google
+            // Play asks every native library to allow.
+            flags.add("-Wl,-z,max-page-size=16384")
+        }
         if triple.endsWith("linux-musl") {
             flags.add("-static")
             if hasBuiltins() {
@@ -150,6 +155,10 @@ pub class Toolchain(pub triple: String) {
                 "-lsynchronization",
                 "-lwinmm",
             ]
+        }
+        if isAndroid(triple) {
+            // Bionic's threads are in its libc; `liblog` is Android's log.
+            return ["-ldl", "-lm", "-llog"]
         }
         if triple.contains("linux") {
             return ["-lpthread", "-ldl", "-lm"]
@@ -335,6 +344,14 @@ pub fun toolchainFor(triple: String): Result<Toolchain, String> {
     if triple.startsWith("wasm32") {
         return Err("building for $name arrives with the WebAssembly targets (Phase 7 of the roadmap)")
     }
+    if isAndroid(triple) {
+        // The NDK's clang, which links with its own lld, and its sysroot.
+        let ndk = androidNdk() ?? return Err("building for $name needs the Android NDK (r26 or later): install it with Android Studio's SDK Manager or `sdkmanager \"ndk;27.2.12479018\"`, then set ANDROID_NDK_HOME, or ANDROID_HOME to the SDK that holds it")
+        let llvm = joinPath(joinPath(joinPath(ndk, "toolchains"), "llvm"), joinPath("prebuilt", ndkHost()))
+        tc.clang = joinPath(joinPath(llvm, "bin"), if WINDOWS then "clang.exe" else "clang")
+        tc.sysroot = joinPath(llvm, "sysroot")
+        return Ok(tc)
+    }
     tc.clang = llvmTool("clang") ?? return Err(missingTool("clang", name))
     let linker = if triple.contains("windows-msvc") then "lld-link" else "ld.lld"
     if llvmTool(linker) == null and llvmTool("lld") == null {
@@ -431,9 +448,100 @@ fun sysrootHint(triple: String): String {
     return "; on Debian and Ubuntu, `apt install $package` provides one"
 }
 
+// Whether `triple` is Android (`targets::android`).
+pub fun isAndroid(triple: String): Bool = triple.contains("-linux-android")
+
+// The oldest Android release a program for it runs on, as an API level
+// (`targets::ANDROID_API`): Android 8.0, the first with what Dovy-UI uses
+// everywhere (Vulkan with `VK_KHR_android_surface`, `AChoreographer`).
+pub const ANDROID_API: Int = 26
+
+// The folder of the NDK's prebuilt tools for this machine (`ndk_host`).
+fun ndkHost(): String {
+    if WINDOWS {
+        return "windows-x86_64"
+    }
+    // One universal build serves Intel and Arm Macs.
+    return if MACOS then "darwin-x86_64" else "linux-x86_64"
+}
+
+// Whether `ndk` holds the NDK's tools for this machine.
+fun usableNdk(ndk: String): Bool =
+    fs.isDirectory(joinPath(joinPath(joinPath(joinPath(ndk, "toolchains"), "llvm"), joinPath("prebuilt", ndkHost())), "bin"))
+
+// The numbers of an NDK folder's name (`27.2.12479018`), to find the newest.
+fun ndkVersion(name: String): List<Int> {
+    var out: List<Int> = []
+    for part in name.split(".") {
+        out.add(part.toInt() ?? 0)
+    }
+    return out
+}
+
+fun newerVersion(a: List<Int>, b: List<Int>): Bool {
+    for i in 0..<min(a.count, b.count) {
+        if a[i] != b[i] {
+            return a[i] > b[i]
+        }
+    }
+    return a.count > b.count
+}
+
+// The Android NDK (`android_ndk`): `DOVY_ANDROID_NDK`, `ANDROID_NDK_HOME`,
+// `ANDROID_NDK_ROOT` or `ANDROID_NDK`, else the newest one in an SDK's
+// `ndk` folder (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, Android Studio's
+// folder, or the toolchain component `android-sdk`), else the component
+// `android-ndk`.
+pub fun androidNdk(): String? {
+    for v in ["DOVY_ANDROID_NDK", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"] {
+        let p = os.env(v)
+        if p != null and usableNdk(p) {
+            return p
+        }
+    }
+    var sdks: List<String> = []
+    for v in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        let p = os.env(v)
+        if p != null {
+            sdks.add(p)
+        }
+    }
+    let home = os.env(if WINDOWS then "USERPROFILE" else "HOME")
+    if home != null {
+        sdks.add(joinPath(home, if MACOS then "Library/Android/sdk" else "Android/Sdk"))
+    }
+    sdks.add(joinPath(toolchainHome(), "android-sdk"))
+    for sdk in sdks {
+        let dir = joinPath(sdk, "ndk")
+        var best: String? = null
+        var bestVersion: List<Int> = []
+        for name in fs.list(dir).ok() ?? [] {
+            let p = joinPath(dir, name)
+            let v = ndkVersion(name)
+            if usableNdk(p) and (best == null or newerVersion(v, bestVersion)) {
+                best = p
+                bestVersion = v
+            }
+        }
+        if best != null {
+            return best
+        }
+        let bundle = joinPath(sdk, "ndk-bundle")
+        if usableNdk(bundle) {
+            return bundle
+        }
+    }
+    let component = joinPath(toolchainHome(), "android-ndk")
+    return if usableNdk(component) then component else null
+}
+
 // The triple `clang` and GNU tools know the target by (`clang_triple`).
 pub fun clangTriple(triple: String): String {
     let arch = archOf(triple)
+    if isAndroid(triple) {
+        // The NDK's clang takes the oldest release as part of the triple.
+        return "$arch-linux-android$ANDROID_API"
+    }
     if triple.endsWith("linux-gnu") {
         return "$arch-linux-gnu"
     }
@@ -451,6 +559,9 @@ pub fun clangTriple(triple: String): String {
 
 // CMake's name of the target's operating system (`system_name`).
 fun systemName(triple: String): String {
+    if isAndroid(triple) {
+        return "Android"
+    }
     if triple.contains("linux") {
         return "Linux"
     }

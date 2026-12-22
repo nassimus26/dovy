@@ -1,0 +1,214 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the shell calls in Android itself: ANativeWindow (libandroid) for
+// the SurfaceView's surface and the frames drawn on the CPU, Android's
+// log (liblog), one JNI call (GetDirectBufferAddress, for the buffer the
+// Java side shares), and a pipe that carries standard output and error to
+// the log. The libraries are opened at run time, so the package builds
+// and its logic is tested on any host.
+
+@Foreign("dlopen")
+internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
+
+@Foreign("dlsym")
+internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun pipe(fds: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun dup2(from: c.Int, to: c.Int): c.Int
+
+@Foreign
+internal unsafe fun close(fd: c.Int): c.Int
+
+@Foreign
+internal unsafe fun setenv(name: c.Str, value: c.Str, overwrite: c.Int): c.Int
+
+/// Sets the environment variable `name` for this process.
+internal fun setEnv(name: String, value: String) {
+    unsafe {
+        let _ = setenv(name.toC(), value.toC(), 1)
+    }
+}
+
+// ANativeWindow's calls, and the log's.
+internal type FromSurface = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> Ptr<Unit>?
+internal type WindowRelease = @Convention(C) (Ptr<Unit>?) -> Unit
+internal type WindowGeometry = @Convention(C) (Ptr<Unit>?, i32, i32, i32) -> i32
+internal type WindowLock = @Convention(C) (Ptr<Unit>?, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type WindowPost = @Convention(C) (Ptr<Unit>?) -> i32
+internal type LogWrite = @Convention(C) (i32, c.Str, c.Str) -> i32
+// JNIEnv's GetDirectBufferAddress, entry 230 of its function table.
+internal type DirectAddress = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> Ptr<u8>?
+
+internal const JNI_GET_DIRECT_BUFFER_ADDRESS: Int = 230
+// AHardwareBuffer_Format / WINDOW_FORMAT_RGBA_8888.
+internal const WINDOW_FORMAT_RGBA_8888: i32 = 1
+// ANativeWindow_Buffer: width, height, stride, format (int32 each), bits,
+// then six reserved words.
+internal const WINDOW_BUFFER_BYTES: Int = 48
+
+/// libandroid's and liblog's calls the shell uses: C function pointers
+/// only, so a value any fiber may read.
+internal value Android(
+    fromSurface: FromSurface,
+    release: WindowRelease,
+    geometry: WindowGeometry,
+    lock: WindowLock,
+    post: WindowPost,
+    log: LogWrite?,
+)
+
+internal unsafe fun word(slot: Ptr<u8>, i: Int): Ptr<u8> = unsafe { slot.offset(i * 8) }
+
+internal fun loadAndroid(): Android? {
+    unsafe {
+        let lib = dlopen("libandroid.so".toC(), 2)
+        if lib == null {
+            return null
+        }
+        let log = dlopen("liblog.so".toC(), 2)
+        let names = ["ANativeWindow_fromSurface", "ANativeWindow_release", "ANativeWindow_setBuffersGeometry", "ANativeWindow_lock", "ANativeWindow_unlockAndPost"]
+        let slot = calloc(8, 8) ?? fail("out of memory")
+        for i in 0..<names.count {
+            let p = dlsym(lib, names[i].toC())
+            if p == null {
+                free(slot)
+                return null
+            }
+            word(slot, i).cast<Ptr<Unit>?>().write(p)
+        }
+        let logAt = if log == null then null else dlsym(log, "__android_log_write".toC())
+        word(slot, 5).cast<Ptr<Unit>?>().write(logAt)
+        let a = Android(
+            word(slot, 0).cast<FromSurface>().read(),
+            word(slot, 1).cast<WindowRelease>().read(),
+            word(slot, 2).cast<WindowGeometry>().read(),
+            word(slot, 3).cast<WindowLock>().read(),
+            word(slot, 4).cast<WindowPost>().read(),
+            if logAt == null then null else word(slot, 5).cast<LogWrite>().read(),
+        )
+        free(slot)
+        return a
+    }
+}
+
+internal lazy let android: Android? = loadAndroid()
+
+/// A pointer from its address (pointers cross between threads as numbers).
+internal fun pointer(address: u64): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<u64>().write(address)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun bytePointer(address: u64): Ptr<u8>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<u64>().write(address)
+    let p = s.cast<Ptr<u8>?>().read()
+    free(s)
+    p
+}
+
+/// The address of a direct ByteBuffer, through the JNIEnv `env`.
+internal fun directAddress(env: Ptr<Unit>?, buffer: Ptr<Unit>?): u64 {
+    if env == null or buffer == null {
+        return 0
+    }
+    unsafe {
+        let table = env.cast<Ptr<u8>?>().read() ?? return 0
+        let f = table.offset(JNI_GET_DIRECT_BUFFER_ADDRESS * 8).cast<DirectAddress>().read()
+        let at = f(env, buffer)
+        return if at == null then 0 else u64(at.address)
+    }
+}
+
+/// Writes `text` to Android's log under the tag `dovy`, as an error or as
+/// information.
+internal fun log(text: String, error: Bool = false) {
+    let a = android ?? return
+    let w = a.log ?? return
+    unsafe {
+        let _ = w(if error then 6 else 4, "dovy".toC(), text.toC())
+    }
+}
+
+/// Points standard output and error at a pipe and gives its reading end,
+/// which the Java side reads into the log (an app's standard error goes
+/// nowhere otherwise); -1 when it cannot.
+internal fun pipeOutput(): Int {
+    unsafe {
+        let fds = calloc(2, 4) ?? return -1
+        if pipe(fds) != 0 {
+            free(fds)
+            return -1
+        }
+        let r = fds.cast<i32>().read()
+        let w = fds.offset(4).cast<i32>().read()
+        free(fds)
+        let _ = dup2(w, 1)
+        let _ = dup2(w, 2)
+        let _ = close(w)
+        return Int(r)
+    }
+}
+
+// ---- The buffer the Java side shares (a direct ByteBuffer, native order) ----
+
+internal fun readI32(p: Ptr<u8>, at: Int): Int = unsafe { Int(p.offset(at).cast<i32>().read()) }
+
+internal fun readF32(p: Ptr<u8>, at: Int): f32 = unsafe { p.offset(at).cast<f32>().read() }
+
+internal fun writeI32(p: Ptr<u8>, at: Int, v: Int) {
+    unsafe {
+        p.offset(at).cast<i32>().write(i32(v))
+    }
+}
+
+/// The UTF-8 text of `n` bytes at `at`.
+internal fun readText(p: Ptr<u8>, at: Int, n: Int): String {
+    if n <= 0 {
+        return ""
+    }
+    var bytes = List<u8>()
+    for i in 0..<n {
+        bytes.add(unsafe { p.offset(at + i).read() })
+    }
+    return bytes.decodeUtf8() ?? ""
+}
+
+/// Writes `text` at `at` as UTF-8, at most `room` bytes of it (cut at a
+/// character); the bytes written.
+internal fun writeText(p: Ptr<u8>, at: Int, room: Int, text: String): Int {
+    var bytes = text.bytes().toList()
+    if bytes.count > room {
+        var n = max(0, room)
+        // Not inside a character: a continuation byte is 10xxxxxx.
+        while n > 0 and (bytes[n] & 0xC0) == 0x80 {
+            n -= 1
+        }
+        bytes = bytes.slice(0, n)
+    }
+    if bytes.isEmpty {
+        return 0
+    }
+    unsafe {
+        let held = __bufferHold(bytes)
+        let _ = memcpy(p.offset(at), held, u64(bytes.count))
+        __bufferRelease(held)
+    }
+    return bytes.count
+}

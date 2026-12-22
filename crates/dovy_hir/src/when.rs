@@ -18,7 +18,7 @@
 use dovy_syntax::{NodeOrToken, Parse, SyntaxKind::*, SyntaxNode, TextRange};
 
 /// The operating systems a target may have (`Target.os()`).
-const OSES: [&str; 6] = ["linux", "macos", "ios", "windows", "wasi", "web"];
+const OSES: [&str; 7] = ["linux", "macos", "ios", "android", "windows", "wasi", "web"];
 /// The architectures a target may have (`Target.arch()`).
 const ARCHES: [&str; 3] = ["x64", "arm64", "wasm32"];
 /// The build profiles.

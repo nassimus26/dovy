@@ -1,0 +1,21 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's Android shell (roadmap 5.5, second stage): a small Java activity
+# (java/cc/dovy/ui) whose SurfaceView hands its surface, touches, keys, the
+# input method, insets, lifecycle and accessibility queries to Dovy over
+# JNI; Dovy-UI runs on a thread of its own and draws with Vulkan
+# (ui/vulkan, VK_KHR_android_surface), the reference rasterizer through
+# ANativeWindow_lock when Vulkan is missing, denied or fails. libandroid,
+# liblog and libvulkan are opened at run time. An application is a C
+# library (`[lib] type = "c"`) built with `--target android-arm64` or
+# `android-x64`; `apk.sh` or the Gradle plugin (editors/gradle-android)
+# packages it.
+[package]
+name = "uishellandroid"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+uivulkan = { path = "../vulkan" }

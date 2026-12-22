@@ -35,7 +35,8 @@ mod imp {
         fn _NSGetExecutablePath(buf: *mut core::ffi::c_char, size: *mut u32) -> c_int;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+        #[cfg_attr(target_os = "freebsd", link_name = "__error")]
+        #[cfg_attr(target_os = "android", link_name = "__errno")]
         fn errno_location() -> *mut c_int;
     }
 
@@ -303,7 +304,7 @@ mod imp {
             }
             // A stack takes the pages it touches, not two megabytes at
             // the first one.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             madvise(first as *mut u8, len, 15);
         }
         first as *mut u8
@@ -1709,7 +1710,7 @@ mod process_stats {
         }
         // The directory of open descriptors, less `.`, `..` and the one
         // reading it.
-        let dir: &[u8] = if cfg!(target_os = "linux") { b"/proc/self/fd\0" } else { b"/dev/fd\0" };
+        let dir: &[u8] = if cfg!(any(target_os = "linux", target_os = "android")) { b"/proc/self/fd\0" } else { b"/dev/fd\0" };
         s.open_files = (entries(dir) - 3).max(0);
         #[cfg(target_os = "linux")]
         linux(&mut s);
