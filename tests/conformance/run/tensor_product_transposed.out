@@ -7,3 +7,6 @@ f64 37x64x420: true
 Int 37x64x420: true
 f16 37x64x420: true
 batch 37x64x420: true
+long 13x1030x33: true true true true
+long 40x1024x16: true true true true
+long 24x2055x50: true true true true

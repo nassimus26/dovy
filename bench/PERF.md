@@ -2663,3 +2663,45 @@ a call for 0.30, those of 6240x104 0.15 to 0.20 for 0.80: together about 1.5%
 of the tensor time instead of 6.2%.
 
 New test `tensor_column_sums`: each column against a plain loop, exactly.
+
+## 22 December: weight gradients (`a.t @ b`, `k` the rows of a batch)
+
+The profile showed them at 25 to 45 GMAC/s in the decoder, the forward
+products of the same sizes at 56 to 85. Three causes, for 104x2304 by 104:
+
+- The last panel of `b`, 8 columns of 32, and the last tile of `a`, 8 rows
+  of 12, were packed one number at a time, padding included. Now whole
+  vectors, the padding first.
+- On several threads the product was shared by columns: four uneven parts,
+  each packing all of `a` again. A long `k` (1024 or more) with a small
+  result (65,536 numbers at most) is now summed as 8 runs of `k`, each from
+  zero, added up in order: a part touches its own rows of both operands.
+
+This changes the last bits of such products (2.4e-6 of the largest number at
+most in 9 shapes). The runs depend on the shape alone, so 1, 2, 3 and 4
+threads give the same bits, as do the ways to write the same product; no
+expected output of the suite changed. The sums are closer to those of `f64`:
+root mean square error 1.5e-5 for 4.1e-5 (104x2304x104), 4.0e-5 for 1.1e-4
+(k of 6240).
+
+ps a multiply-add, best of 7 to 9 shuffled runs; the packing alone, then with the runs:
+
+| Product | Threads | Before | Packing | And runs | PyTorch |
+|---|---|---|---|---|---|
+| 104x2304 by 104 | 1 | 32.2 | 26.1 | 27.1 | 20.4 |
+| 104x6240 by 104 | 1 | 34.3 | 27.6 | 27.0 | 21.1 |
+| 64x512 by 64 | 1 | 34.4 | 27.5 | (no runs) | 17.2 |
+| 104x2304 by 104 | 4 | 9.8 | 9.4 | 8.2 | 5.2 |
+| 104x6240 by 104 | 4 | 10.8 | 15.6 | 7.3 | 5.3 |
+| 104x2304 by 416 | 4 | 10.9 | 10.0 | 5.6 | 5.2 |
+| 416x2304 by 104 | 4 | 10.0 | 10.7 | 7.2 | 5.4 |
+
+("Before" on four threads is from another set of runs: compare within a pair
+of columns.) One thread with the runs: 0.92 to 1.09 of the packing alone.
+Decoder step, 14 shuffled rounds: 0.93 on four threads (medians 231 to
+213 ms); 8 rounds on one: 0.97, noise.
+
+Not kept: both operands packed once and a grid of tiles by panels shared out
+(same bits as before): 1.39 times slower for 104x2304 by 104, 1.11 by 416.
+Each core then reads what another packed. Nor the runs for a result of
+700x104: 1.10. Still 1.3 to 1.6 times PyTorch's time for the narrow ones.

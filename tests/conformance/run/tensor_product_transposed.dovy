@@ -49,4 +49,17 @@ fun main() {
         let turned = g.transposed(-2, -1)
         print("batch ${m}x${k}x${n}: ${same(turned @ h, turned.contiguous() @ h)}")
     }
+
+    // A long `k` and a small result: summed in runs, the same ones however
+    // the operands lie, and near the sums worked out in `f64`.
+    for (m, k, n) in [(13, 1030, 33), (40, 1024, 16), (24, 2055, 50)] {
+        let a: Tensor<f32> = randn([k, m], seed = 5)
+        let b: Tensor<f32> = randn([k, n], seed = 6)
+        let bias: Tensor<f32> = randn([n], seed = 7)
+        let c = a.t @ b
+        let exact = a.toF64().t.contiguous() @ b.toF64()
+        let off = (c.toF64() - exact).abs().max().item()
+        let shifted = (a.t.matmulAdd(b, bias).toF64() - exact - bias.toF64()).abs().max().item()
+        print("long ${m}x${k}x${n}: ${same(c, a.t.contiguous() @ b)} ${same(c, a.t @ b.t.contiguous().t)} ${off < 1e-3} ${shifted < 1e-3}")
+    }
 }
