@@ -3087,6 +3087,14 @@ fun directFits(kernel: Int, stride: Int, padding: Int, precision: Precision): Bo
 
 // A stride-1 convolution's output, `[n, filters, rows, cols]`.
 fun directForward(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, padding: Int, relu: Bool): Tensor<f32> {
+    let begun = profileStart()
+    let r = directForwardOf(x, weight, bias, padding, relu)
+    let (w, y) = (weight.shape, r.shape)
+    profileNote(begun, PROFILE_CONV, 1, x.shape[0], w[1] * w[2] * w[3], w[0] * y[2] * y[3])
+    return r
+}
+
+fun directForwardOf(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, padding: Int, relu: Bool): Tensor<f32> {
     let s = x.shape
     let filters = weight.shape[0]
     let k = weight.shape[2]
@@ -3099,6 +3107,14 @@ fun directForward(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, padding:
 // A stride-1 convolution's gradients: the filters' (as `weight`), the
 // bias's and, when `withInput`, the input's (an empty tensor otherwise).
 fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, padding: Int, withInput: Bool, mask: Tensor<f32>?): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let begun = profileStart()
+    let r = directBackwardOf(grad, x, weight, padding, withInput, mask)
+    let (w, y) = (weight.shape, grad.shape)
+    profileNote(begun, PROFILE_CONV_BACK, 1, x.shape[0], w[1] * w[2] * w[3], w[0] * y[2] * y[3])
+    return r
+}
+
+fun directBackwardOf(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, padding: Int, withInput: Bool, mask: Tensor<f32>?): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
     let s = x.shape
     let filters = weight.shape[0]
     let k = weight.shape[2]
@@ -3973,6 +3989,14 @@ fun stridedFits(kernel: Int, stride: Int, padding: Int, precision: Precision): B
 
 // A strided convolution's output, `[n, filters, rows, cols]`.
 fun stridedForward(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, stride: Int, padding: Int): Tensor<f32> {
+    let begun = profileStart()
+    let r = stridedForwardOf(x, weight, bias, stride, padding)
+    let (w, y) = (weight.shape, r.shape)
+    profileNote(begun, PROFILE_CONV, 1, x.shape[0], w[1] * w[2] * w[3], w[0] * y[2] * y[3])
+    return r
+}
+
+fun stridedForwardOf(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, stride: Int, padding: Int): Tensor<f32> {
     let s = x.shape
     let filters = weight.shape[0]
     let k = weight.shape[2]
@@ -4001,6 +4025,14 @@ fun stridedSpread(g: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, stride: 
 // A strided convolution's gradients: the filters' (as `weight`), the
 // bias's and, when `withInput`, the input's (an empty tensor otherwise).
 fun stridedBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, stride: Int, padding: Int, withInput: Bool): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let begun = profileStart()
+    let r = stridedBackwardOf(grad, x, weight, stride, padding, withInput)
+    let (w, y) = (weight.shape, grad.shape)
+    profileNote(begun, PROFILE_CONV_BACK, 1, x.shape[0], w[1] * w[2] * w[3], w[0] * y[2] * y[3])
+    return r
+}
+
+fun stridedBackwardOf(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, stride: Int, padding: Int, withInput: Bool): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
     let s = x.shape
     let filters = weight.shape[0]
     let k = weight.shape[2]

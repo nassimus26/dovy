@@ -2405,3 +2405,77 @@ host). In an earlier 20 rounds with the first two only: 0.87 and 0.89, and
 Checked: the debug assertion on the 71 programs of the repository that
 generate code; the same output as before, positions included, on those and
 the programs of `tests/conformance/errors`.
+## 22 December: small products go to the tiles (attention over short sequences)
+
+Measured against NumPy on OpenBLAS in this container (PyTorch's CPU
+wheel cannot be fetched here), products of 4 to 128 on a side, alone
+and in stacks of 256: anything under 65,536 multiply-adds, and any
+right operand under 16 columns, went to `gemm`, the first kernel (lanes
+of 8, `b` copied an element at a time), and ran 5 to 46 times slower
+than OpenBLAS. A model 64 wide with 4 heads over 24 or 32 tokens is
+made of such products: `[b, 4, 32, 16] @ [b, 4, 16, 32]`.
+
+`packs` now sends every product of 2048 multiply-adds or more to the
+tiles, whatever its columns (`PACK_WORK`; 8 by 8 by 8 stays in `gemm`,
+where it is as fast). `--cpu native`, microseconds, stacks of 256
+unless one product is named:
+
+| product | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[16,16] @ [16,16]` | 862 | 45 | 34 | 615 | 91 | 33 |
+| `[32,16] @ [16,32]` | 2153 | 55 | 100 | 1441 | 192 | 98 |
+| `[32,32] @ [32,16]` | 1956 | 60 | 113 | 2038 | 181 | 103 |
+| `[32,32] @ [32,32]` | 2590 | 97 | 155 | 2532 | 232 | 190 |
+| `[3,64] @ [64,64]` | 1752 | 93 | 179 | 1752 | 424 | 213 |
+| `[64,64] @ [64,3]` | 8661 | 149 | 224 | 8629 | 780 | 258 |
+| `[10,100] @ [100,10]` | 1964 | 78 | 128 | 1908 | 377 | 140 |
+| one `[32,32] @ [32,32]` | 9.5 | 1.8 | 1.1 | 9.5 | 1.0 | 1.4 |
+| one `[64,64] @ [64,3]` | 31.3 | 2.7 | 1.3 | 31.3 | 3.7 | 1.3 |
+| `[64,64] @ [64,64]` (not reached) | 478 | 446 | 1144 | 1543 | 1551 | 1332 |
+
+A training step of `bench/ai/seq/seq_train.dovy` with its constants
+set to a short model (64 wide, 4 heads, 4 layers, 24 tokens, batch
+64), median of 12, same loss: decoder 118 to 135 ms before, 46 to 60
+after on four threads; 115 to 167 before, 69 to 70 after on one. The
+same shapes against OpenBLAS at the model's larger sizes (`[2048, 64] @
+[64, 32768]` and its three gradients, heads over 128 tokens): Dovy is
+between 0.3 and 1.5 times OpenBLAS's time, faster on most.
+
+Left: on one thread a stack of small products costs 0.4 to 0.7
+microseconds a product over the arithmetic (OpenBLAS: 0.13); a product
+under 2048 multiply-adds is 5 times OpenBLAS's time (0.2 to 0.4
+microseconds each); a transposed `b` of a few rows or columns in a
+stack (the dot products) is 2 to 3 times OpenBLAS's time on one
+thread; the short model's step is hardly faster on four threads than
+on one.
+
+## 22 December: a profile of the tensor operations
+
+`DOVY_TENSOR_PROFILE=1` (or a path) makes a program that uses `tensor` or
+`ml` write what each operation took, by kind and shape, with the parts its
+loops shared out and the multiply-adds a second (`docs/18-performance.md`;
+`crates/dovy_runtime/src/profile.rs`). Without it an operation looks at one
+flag: 12 shuffled rounds of the small transformer, the decoder and the GRU
+on one and four threads, median of the ratios to a build without it, 0.88 to
+0.97, noise. Such a program is 0.17 to 0.18 MB larger (2.5% to 2.8%).
+
+Not timed on their own: general convolutions (their products are), group and
+batch norm, `fill`; they are in the difference the first line shows.
+
+First finds, `seq_train`, 10 steps, four threads, slow host:
+
+- GRU: 45% of the time is outside tensor operations; inside, products of 24
+  rows run at 14 GMAC/s on one thread, and some 55,000 operations on 2496
+  elements take 2 to 6 us each.
+- Decoder: the bias gradients (sums of 2304x104 and 6240x104 by columns) run
+  on one thread, 6.2% of the tensor time: columns are shared out from 256 on
+  only. Weight gradients (`a.t @ b`) run at 25 to 45 GMAC/s, the forward
+  products of the same sizes at 56 to 85.
+
+Looked at and dropped: rows of `b` a power of two apart falling on the same
+sets of the first cache. One thread, `a` of 2048 rows, best of 12 shuffled
+runs of 20, ps a multiply-add, Dovy / PyTorch: `b` of 2048x504 18.7 / 17.0,
+x512 17.8 / 15.9, x520 18.4 / 16.7, x528 18.1 / 16.1; `b` of 512x2040
+18.3 / 15.9, x2048 17.8 / 15.7, x2056 18.5 / 15.8, x2080 18.3 / 15.7. The
+power of two is Dovy's cheapest of each four, not its dearest: with 2048 rows of
+`a`, `b` is packed, not read where it is.

@@ -61,7 +61,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261220docsr">
+<link rel="stylesheet" href="style.css?v=20261222tag">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -109,6 +109,7 @@
       </form>
       <div>
         <p class="eyebrow">Native cross-platform · AI, mathematics and the web</p>
+        <p class="side-tagline" aria-hidden="false">Not just another language: the best of each, without the drawbacks.</p>
         <h1><span class="line">Write it like Python or Kotlin.</span> <span class="line">Run it faster than C.</span> <span class="line grad">Ship it as one file.</span></h1>
         <p class="punch"><span class="grad">Write it once, run everywhere.</span> Natively.</p>
         <p class="platforms" aria-label="Native targets"><span>macOS</span><span>Windows</span><span>Linux</span><span>x64 · arm64</span><span class="soon">WebAssembly</span><span class="soon">iOS</span><span class="soon">Android</span></p>
@@ -752,5 +753,20 @@ dovy run</code></pre></div>
 <script src="search.js?v=20261220a" defer></script>
 <script src="share.js?v=1" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
+<script>
+(function () {
+  var t = document.querySelector('.side-tagline'), e = document.querySelector('.hero-grid .eyebrow'),
+      side = document.querySelector('.hero-side'), grid = document.querySelector('.hero-grid');
+  if (!t || !e || !side || !grid) return;
+  function place() {
+    if (window.innerWidth <= 960) { t.style.cssText = ''; return; }
+    var g = grid.getBoundingClientRect(), r = e.getBoundingClientRect(), s = side.getBoundingClientRect();
+    t.style.left = (s.left - g.left) + 'px';
+    t.style.width = s.width + 'px';
+    t.style.top = (r.top - g.top + r.height / 2 - t.offsetHeight / 2) + 'px';
+  }
+  place(); window.addEventListener('resize', place); window.addEventListener('load', place);
+})();
+</script>
 </body>
 </html>
