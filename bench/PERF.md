@@ -1443,3 +1443,44 @@ most 2048. Weight gradient alone, alternating, ms:
 Results do not depend on the carrier count (the bands follow the shapes
 only); conformance `ml_`, `tensor`, `autodiff`, `cluster_mesh` pass with
 their expected outputs unchanged.
+
+## 22 December, evening: the quiet table again, after the direct strided convolutions
+
+Same method as the morning table (five alternating runs per thread count,
+nothing else running), at main 04b9d93b. Full table:
+`bench/results/2026-12-22-evening-ai-suite-linux-x64.md` (and `.json`);
+`bench/ai/run.py`'s suite: `bench/results/2026-12-22-evening-ai-cpu-linux-x64.*`
+with its charts. Medians, ms, Dovy / PyTorch:
+
+| Model | 4 threads | 1 thread |
+|---|---|---|
+| Perceptron, step | 1.03 / 1.49 | 2.15 / 2.81 |
+| Convolutional classifier, step | 2.70 / 5.40 | 3.72 / 9.38 |
+| Convolutional classifier, batch inference | 10.0 / 43.2 | 22.6 / 109 |
+| Small transformer, step | 5.92 / 8.85 | 10.2 / 13.9 |
+| Small transformer, batch inference | 3.89 / 3.58 | 8.51 / 7.51 |
+| Image model, step | 31.2 / 31.5 | 74.0 / 78.5 |
+| Sequence inference | 146 / 123 | 294 / 276 |
+| Decoder training, step | 134 / 96 | 345 / 278 |
+| GRU training, step | 28.8 / 39.0 | 38.8 / 42.2 |
+| Larger transformer, step | 532 / 501 | 1767 / 1669 |
+
+The image model went from 1.60 times PyTorch's time to level (1.42 to 0.94
+on one thread). Still behind: the decoder's training (1.39), sequence
+inference (1.07 to 1.19), the small transformer's batch inference (1.09 to
+1.13), the larger transformer (1.06): products, the parallel loop's
+scheduling and softmax, held by the other performance agent. Peak memory
+stays 2 to 15 times below PyTorch's.
+
+On the convolution kernels themselves (asked: the weight-gradient tiles at
+about half of the fused multiply-add limit): `gradTile3` alone, its data in
+the first-level cache, runs at 55 to 75 billion multiply-adds a second on
+one thread for runs of 14 to 1024 vectors, which is the limit (about 67 at
+this clock). On a whole 64-to-64 convolution of 32x32 images its weight
+gradient reaches about 50 on one thread: the rest is the padded copies of
+the input and the gradient and the second-level cache between channels, not
+the tile, so a tile taking more filters per input load would save loads the
+tile is not limited by. Removing a store and a load of every element from
+GroupNorm's forward pass (computing `x - mean` again instead) gave the same
+bits and no measurable time on [8, 32, 64, 64] (about 1 ms either way): not
+kept.
