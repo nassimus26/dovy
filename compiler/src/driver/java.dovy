@@ -1384,6 +1384,13 @@ fun jniGlueOf(lib: String, group: String, artifact: String, count: Int): String 
     return c.build()
 }
 
+// The `jni_md.h` of Windows (`windows`) or of the other systems: the
+// calling convention and the integer types JNI's own header builds on
+// (`jni_md` of java.rs).
+pub fun jniMdOf(windows: Bool): String =
+    if windows then "#ifndef _JAVASOFT_JNI_MD_H_\n#define _JAVASOFT_JNI_MD_H_\n#define JNIEXPORT __declspec(dllexport)\n#define JNIIMPORT __declspec(dllimport)\n#define JNICALL __stdcall\ntypedef int jint;\ntypedef long long jlong;\ntypedef signed char jbyte;\n#endif\n"
+    else "#ifndef _JAVASOFT_JNI_MD_H_\n#define _JAVASOFT_JNI_MD_H_\n#define JNIEXPORT __attribute__((visibility(\"default\")))\n#define JNIIMPORT __attribute__((visibility(\"default\")))\n#define JNICALL\ntypedef int jint;\n#ifdef _LP64\ntypedef long jlong;\n#else\ntypedef long long jlong;\n#endif\ntypedef signed char jbyte;\n#endif\n"
+
 // The JNI glue built into `lib<name>_jni` beside the library `native`,
 // which it links to and finds in its own directory, with the target's C
 // compiler and the JDK's headers (the NDK's own for Android); `jni_library`
@@ -1409,6 +1416,17 @@ pub fun jniLibraryOf(unit: BuildUnit, native: String, bin: String, dir: String):
         let include = joinPath(if bin == "" then "." else parentOf(bin) ?? ".", "include")
         let osDir = if apple then "darwin" else if windows then "win32" else "linux"
         args.addAll(["-I$include", "-I${joinPath(include, osDir)}"])
+        // A JDK has only its own system's `jni_md.h`: for another system's
+        // glue (a Linux JDK building for Windows), the target's is written.
+        if not fs.exists(joinPath(joinPath(include, osDir), "jni_md.h")) {
+            let own = joinPath(dir, "jni-$osDir")
+            match fs.createDir(own, parents = true) {
+                Err(e) -> return Err("cannot create $own: ${e.message}")
+                else   -> {}
+            }
+            writeAll(joinPath(own, "jni_md.h"), jniMdOf(windows))?
+            args.add("-I$own")
+        }
     }
     if apple {
         args.addAll(["-dynamiclib", "-Wl,-install_name,@rpath/$file", "-Wl,-rpath,@loader_path"])
@@ -1676,6 +1694,10 @@ final class %NATIVE% {
 
     private static byte[] resource(String file) {
         String resource = "/META-INF/native/" + target() + "/" + file;
+        if (%NATIVE%.class.getResource(resource) == null) {
+            // A build for windows-x64-gnu, under its own name.
+            resource = "/META-INF/native/" + target() + "-gnu/" + file;
+        }
         try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
             if (in == null) {
                 throw new UnsatisfiedLinkError("%ARTIFACT% %VERSION% has no native library for " + target());
@@ -1842,6 +1864,10 @@ final class %NATIVE% {
         }
         String file = System.mapLibraryName("%LIB%");
         String resource = "/META-INF/native/" + target() + "/" + file;
+        if (%NATIVE%.class.getResource(resource) == null) {
+            // A build for windows-x64-gnu, under its own name.
+            resource = "/META-INF/native/" + target() + "-gnu/" + file;
+        }
         byte[] bytes;
         try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
             if (in == null) {

@@ -298,7 +298,7 @@ class OrderService(repo: OrderRepository, payments: Payments) {
 
 **Composed annotations.** An annotation can stand for several others, the way Spring's `@Service` or `@RestController` carry other annotations:
 
-```kotlin dovy
+```kotlin dovy design
 annotation Service = [Component, Transactional, Timed, Traced]
 
 @Service
@@ -382,7 +382,7 @@ Types in these objects are compile-time types with the operations of 13.5 (`impl
 
 A declaration can be walked with a visitor, for annotations that need more than one level:
 
-```kotlin dovy
+```kotlin dovy design
 annotation Entity(table: String) on Type {
     comptime fun apply(target: TypeDecl) {
         target.visit(object : DeclVisitor {
@@ -437,7 +437,7 @@ annotation Builder on Type {
 
 Some annotations need all their uses at once: a router checking that no two routes clash, an injector checking that every dependency has one provider, a generator writing one index file. An annotation may define `finish`, which the compiler runs once per program after every `apply` of that annotation, with every use:
 
-```kotlin dovy
+```kotlin dovy design
 annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path, target.reference)) }
     comptime fun finish(uses: List<Use<Route, FunctionDecl>>) {
@@ -464,7 +464,10 @@ test "a nullable @Id is refused" {
 
 test "Builder generates build()" {
     assertExpands("@Builder value Point(x: Int, y: Int)", snapshot = "point_builder")
-    let p = Point.builder().also { it.x = 1; it.y = 2 }.build()
+    let p = Point.builder().also {
+        it.x = 1
+        it.y = 2
+    }.build()
     assert(p == Point(1, 2))
 }
 ```

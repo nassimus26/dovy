@@ -14,7 +14,7 @@ Dovy-3D is its own dependency, not part of the standard library: a program adds 
 | [The viewport](viewport.md) | `Viewport3D` in a Dovy-UI window, its input and its GPU and CPU paths | Works |
 | [API reference](api-reference.md) | Every public type and function of `dovy3d` and `dovy3dui` | Works |
 | [Status](status.md) | What is done, what is tested, what is left | Written |
-| [Model viewer](../examples/viewer/src/main.dovy) | A window that opens a mesh or scene file and shows it | Runs on Linux |
+| [Model viewer](../examples/viewer/src/main.dovy) | A window that opens a mesh or scene file, shows it and plays its animation | Runs on Linux |
 
 ## Licence
 

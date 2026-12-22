@@ -214,7 +214,9 @@ fn errors_recover() {
 
 /// Every Dovy example in the specification parses. `...` stands for elided
 /// code in the examples, so it is replaced before parsing; the lists of
-/// literals in chapter 1 are illustrations, not code.
+/// literals in chapter 1 are illustrations, not code. A block tagged
+/// `kotlin dovy design` shows syntax that is designed but not parsed yet:
+/// it must still fail to parse, so that the tag is dropped once it does.
 #[test]
 fn spec_examples() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -228,13 +230,15 @@ fn spec_examples() {
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         let mut in_block = false;
+        let mut design = false;
         let mut block = String::new();
         let mut start_line = 0;
         for (n, line) in text.lines().enumerate() {
             // Dovy blocks are tagged `kotlin dovy`: GitHub highlights them as
             // Kotlin, the closest language it knows, and `dovy` marks them.
-            if !in_block && matches!(line.trim_start(), "```dovy" | "```kotlin dovy") {
+            if !in_block && matches!(line.trim_start(), "```dovy" | "```kotlin dovy" | "```kotlin dovy design") {
                 in_block = true;
+                design = line.trim_start().ends_with("design");
                 block.clear();
                 start_line = n + 2;
             } else if in_block && line.trim_start() == "```" {
@@ -247,7 +251,13 @@ fn spec_examples() {
                 let block = elide(&block);
                 let p = parse_snippet(&block);
                 assert_eq!(p.syntax().text().to_string(), block);
-                if let Some(e) = p.errors().first() {
+                if design {
+                    if p.errors().is_empty() {
+                        failures.push(format!(
+                            "{name}:{start_line}: this `kotlin dovy design` block parses now; tag it `kotlin dovy`"
+                        ));
+                    }
+                } else if let Some(e) = p.errors().first() {
                     let line = block[..e.range.start().into()].matches('\n').count();
                     let shown = block.lines().nth(line).unwrap_or("").trim();
                     failures.push(format!("{}:{}: {}\n    {}", name, start_line + line, e.message, shown));

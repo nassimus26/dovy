@@ -62,7 +62,7 @@ value SignUp(
 
 ### Inside lists, maps and nested values
 
-```kotlin dovy
+```kotlin dovy design
 value Order(
     @NotEmpty @Length(max = 100) lines: List<OrderLine>,
     @Length(max = 10) notify: List<@Email String>,
@@ -80,7 +80,7 @@ value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)
 
 **Composed from others**, as Jakarta's composed constraints:
 
-```kotlin dovy
+```kotlin dovy design
 annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
 
 @ReportAs("must be 3 to 30 lowercase letters, digits or _")
@@ -93,7 +93,7 @@ value Account(@Username name: String, @Handle handle: String)
 
 **With a rule of its own.** A constraint is an annotation that implements `Constraint<T>` from the `validation` package:
 
-```kotlin dovy
+```kotlin dovy design
 annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint<Int> {
     comptime fun apply(target: Decl) {
         if n <= 0 { target.error("@MultipleOf needs a positive number") }
@@ -113,8 +113,11 @@ value Pack(@MultipleOf(6) bottles: Int, sizes: List<@MultipleOf(250) Int>)
 
 **On a whole type.** A constraint written `on Type` receives the whole value, and reports against one of its fields:
 
-```kotlin dovy
-trait HasPeriod { fun start(): Date; fun end(): Date }
+```kotlin dovy design
+trait HasPeriod {
+    fun start(): Date
+    fun end(): Date
+}
 
 annotation ValidPeriod on Type : Constraint<HasPeriod> {
     fun isValid(value: HasPeriod): Bool = value.start() <= value.end()
@@ -132,7 +135,7 @@ annotation ValidPeriod on Type : Constraint<HasPeriod> {
 
 One type sometimes serves several actions, such as a form used both to create and to update. Groups choose which constraints apply to an action:
 
-```kotlin dovy
+```kotlin dovy design
 object OnCreate : Group
 object OnUpdate : Group
 
@@ -157,7 +160,7 @@ UserForm.checked(id, name, password, groups = [OnUpdate])
 
 Constraints can be written on the parameters and the result of any function, as Spring's method validation does for beans:
 
-```kotlin dovy
+```kotlin dovy design
 pub fun transfer(
     @Length(max = 34) to: String,
     @Positive amount: Decimal,

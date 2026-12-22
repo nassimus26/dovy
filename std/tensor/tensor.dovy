@@ -3072,7 +3072,9 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
             let n = slot(p, 6)
             let scale = p.offset(56).cast<f32>().read()
             let causal = slot(p, 8) != 0
-            if WIDE and op != ELEMENT_SOFTMAX_BACK and n >= 16 {
+            if WIDE and op == ELEMENT_SOFTMAX_BACK and n >= 16 {
+                softmaxBack16(out, x, y, from, len, n, scale)
+            } else if WIDE and n >= 16 {
                 softmaxRows16(out, x, from, len, n, if op == ELEMENT_SOFTMAX_SCALED { scale } else { f32(1) }, op == ELEMENT_SOFTMAX_SCALED and causal)
             } else if WIDE {
                 softmaxAt<16>(op, out, x, y, from, len, n, scale, causal)
@@ -3446,6 +3448,54 @@ unsafe fun softmaxRows16(out: Ptr<f32>, x: Ptr<f32>, from: Int, rows: Int, n: In
             if full < len {
                 let kept: Simd<f32, 16> = Simd.loadPtr(o.offset(w))
                 blend(part, last * inverse, kept).storePtr(o.offset(w))
+            }
+        }
+    }
+}
+
+// `softmaxAt`'s adjoint on 16 lanes, for rows of 16 elements or more, `p`
+// the softmax and `g` its gradient. A row that ends in part of a vector
+// ends with its last 16 elements: the sum takes only those not counted
+// yet, and the ones written twice get the same value (`out` is neither
+// `p` nor `g`).
+unsafe fun softmaxBack16(out: Ptr<f32>, p: Ptr<f32>, g: Ptr<f32>, from: Int, rows: Int, n: Int, scale: f32) {
+    let k: Simd<f32, 16> = Simd.splat(scale)
+    let none: Simd<f32, 16> = Simd.splat(f32(0))
+    let lane: Simd<i32, 16> = Simd.of([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    let full = n / 16 * 16
+    let w = n - 16
+    // All ones in the lanes of the last vector that are before `full`.
+    let counted: Simd<i32, 16> = lane.wrappingSub(Simd.splat(i32(full - w))) >> 31
+    for row in from..<from + rows {
+        unsafe {
+            let pr = p.offset(row * n)
+            let gr = g.offset(row * n)
+            let o = out.offset(row * n)
+            var sums = none
+            var i = 0
+            while i < full {
+                let u: Simd<f32, 16> = Simd.loadPtr(pr.offset(i))
+                let v: Simd<f32, 16> = Simd.loadPtr(gr.offset(i))
+                sums = u.fma(v, sums)
+                i += 16
+            }
+            if full < n {
+                let u: Simd<f32, 16> = Simd.loadPtr(pr.offset(w))
+                let v: Simd<f32, 16> = Simd.loadPtr(gr.offset(w))
+                sums = sums + blend(counted, none, u * v)
+            }
+            let d: Simd<f32, 16> = Simd.splat(sumByHalves(sums))
+            i = 0
+            while i < full {
+                let u: Simd<f32, 16> = Simd.loadPtr(pr.offset(i))
+                let v: Simd<f32, 16> = Simd.loadPtr(gr.offset(i))
+                (u * (v - d) * k).storePtr(o.offset(i))
+                i += 16
+            }
+            if full < n {
+                let u: Simd<f32, 16> = Simd.loadPtr(pr.offset(w))
+                let v: Simd<f32, 16> = Simd.loadPtr(gr.offset(w))
+                (u * (v - d) * k).storePtr(o.offset(w))
             }
         }
     }

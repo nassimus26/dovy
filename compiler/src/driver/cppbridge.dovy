@@ -1,0 +1,1086 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import cpp "shapes.hpp" as shapes` (chapter 15.6): clang++ reads the
+// header, and the classes and functions it declares itself are bound
+// through `extern "C"` shims, compiled with clang++, and a Dovy package
+// that calls them, with the same text as crates/dovy_cli/src/cppbridge.rs
+// writes (which says what is bound). The bindings are kept in
+// `target/<profile>/cpp/` and made again only when the header or a file it
+// includes changes.
+
+import fs
+import os
+import json
+import json.{JsonValue}
+
+// Changing how bindings are written makes every cached one stale. Not
+// the Rust compiler's key: each keeps its own cache.
+const CPP_GENERATOR: String = "dovyc-cppbridge 2"
+
+// What a C++ type is to the bindings (`Ty` of cppbridge.rs).
+const CT_UNIT: Int = 0
+const CT_INT: Int = 1
+const CT_BOOL: Int = 2
+const CT_FLOAT: Int = 3
+const CT_STR: Int = 4
+const CT_CSTR: Int = 5
+const CT_INTS: Int = 6
+const CT_FLOATS: Int = 7
+const CT_STRS: Int = 8
+const CT_CLASS: Int = 9
+
+// How C++ takes or gives a bound class.
+const CP_VALUE: Int = 0
+const CP_REF: Int = 1
+const CP_PTR: Int = 2
+const CP_UNIQUE: Int = 3
+
+value CppTy(k: Int, cls: String = "", pass: Int = 0) {
+    pub fun dovy(): String {
+        if k == CT_UNIT {
+            return "Unit"
+        }
+        if k == CT_INT {
+            return "Int"
+        }
+        if k == CT_BOOL {
+            return "Bool"
+        }
+        if k == CT_FLOAT {
+            return "f64"
+        }
+        if k == CT_STR or k == CT_CSTR {
+            return "String"
+        }
+        if k == CT_INTS {
+            return "List<Int>"
+        }
+        if k == CT_FLOATS {
+            return "List<f64>"
+        }
+        if k == CT_STRS {
+            return "List<String>"
+        }
+        return cls
+    }
+}
+
+const CPP_INTS: List<String> = [
+    "int", "long", "long long", "short", "unsigned int", "unsigned", "unsigned long", "unsigned long long",
+    "unsigned short", "signed char", "unsigned char", "size_t", "std::size_t", "ptrdiff_t", "std::ptrdiff_t",
+    "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "std::int8_t",
+    "std::int16_t", "std::int32_t", "std::int64_t", "std::uint8_t", "std::uint32_t", "std::uint64_t",
+]
+
+const CPP_STRINGS: List<String> = ["std::string", "std::basic_string<char>", "std::__cxx11::basic_string<char>", "string", "std::string_view"]
+
+const CPP_DOVY_KEYWORDS: List<String> = [
+    "fun", "let", "var", "if", "else", "for", "while", "return", "class", "value", "enum", "trait", "match", "import",
+    "pub", "in", "is", "as", "true", "false", "null", "use", "async", "await", "static", "shared", "type", "unsafe",
+    "break", "continue", "loop", "when", "then", "not", "and", "or", "self", "super", "internal", "private",
+]
+
+fun cppCutSuffix(s: String, suffix: String): String? =
+    if s.endsWith(suffix) then s.__slice(0, s.byteCount - suffix.byteCount) else null
+
+fun cppCutPrefix(s: String, prefix: String): String? =
+    if s.startsWith(prefix) then s.__slice(prefix.byteCount, s.byteCount) else null
+
+// The text before the first `sep`, or all of it.
+fun cppBeforeFirst(s: String, sep: String): String {
+    let at = s.__find(sep, 0)
+    return if at < 0 then s else s.__slice(0, at)
+}
+
+// The Dovy name of a C++ class, by its full or short name.
+fun cppClassOf(classes: List<(String, String)>, name: String): String? {
+    for c in classes {
+        if c.0 == name or c.1 == name {
+            return c.1
+        }
+    }
+    return null
+}
+
+// The full C++ name of the bound class `c`.
+fun cppFullOf(classes: List<(String, String)>, c: String): String {
+    for x in classes {
+        if x.1 == c {
+            return x.0
+        }
+    }
+    return c
+}
+
+// The type a qualType names, for a parameter (`param`) or a result.
+fun cppTyOf(q: String, classes: List<(String, String)>, param: Bool): Result<CppTy, String> {
+    var t = q.trim()
+    let constant = t.startsWith("const ")
+    if constant {
+        t = t.__slice(6, t.byteCount).trim()
+    }
+    var pass = CP_VALUE
+    let rv = cppCutSuffix(t, "&&")
+    if rv != null {
+        return Err("`$q`: an rvalue reference ($rv&&) is not bound yet")
+    }
+    let r = cppCutSuffix(t, "&")
+    if r != null {
+        t = r.trim()
+        pass = CP_REF
+    } else {
+        let p = cppCutSuffix(t, "*")
+        if p != null {
+            t = p.trim()
+            pass = CP_PTR
+        }
+    }
+    let c = cppCutSuffix(t, " const")
+    if c != null {
+        t = c.trim()
+    }
+    let base = t
+    if pass == CP_PTR and (base == "char" or base == "const char") {
+        if not constant and base == "char" {
+            return Err("`$q`: a `char *` C++ may write to is not bound yet")
+        }
+        return Ok(CppTy(if param then CT_CSTR else CT_STR))
+    }
+    let uniq = cppCutPrefix(base, "std::unique_ptr<")
+    if uniq != null {
+        let inner0 = cppCutSuffix(uniq, ">")
+        if inner0 != null {
+            let cls = cppClassOf(classes, inner0.trim())
+            if cls != null and not param and pass == CP_VALUE {
+                return Ok(CppTy(CT_CLASS, cls, CP_UNIQUE))
+            }
+            return Err("`$q`: only a `std::unique_ptr` of a bound class, as a result, is bound")
+        }
+    }
+    let cls = cppClassOf(classes, base)
+    if cls != null {
+        if not param and pass != CP_VALUE {
+            return Err("`$q`: a reference or pointer result is not bound: who owns it is not known")
+        }
+        return Ok(CppTy(CT_CLASS, cls, pass))
+    }
+    // Numbers, strings and vectors cross by value; a constant reference is
+    // read only, so it crosses the same way.
+    if pass == CP_PTR or (pass == CP_REF and not constant) {
+        return Err("`$q`: a pointer or a reference C++ may write to is not bound yet")
+    }
+    if base == "void" {
+        return if param then Err("`void` as a parameter") else Ok(CppTy(CT_UNIT))
+    }
+    if base == "bool" {
+        return Ok(CppTy(CT_BOOL))
+    }
+    if base == "double" or base == "float" {
+        return Ok(CppTy(CT_FLOAT))
+    }
+    if CPP_INTS.contains(base) {
+        return Ok(CppTy(CT_INT))
+    }
+    if CPP_STRINGS.contains(base) {
+        return Ok(CppTy(CT_STR))
+    }
+    let vec = cppCutPrefix(base, "std::vector<")
+    if vec != null {
+        let vec1 = cppCutSuffix(vec, ">")
+        if vec1 != null {
+            let inner = cppBeforeFirst(vec1, ", std::allocator").trim()
+            if inner == "double" or inner == "float" {
+                return Ok(CppTy(CT_FLOATS))
+            }
+            if CPP_INTS.contains(inner) {
+                return Ok(CppTy(CT_INTS))
+            }
+            if CPP_STRINGS.contains(inner) {
+                return Ok(CppTy(CT_STRS))
+            }
+            return Err("`$q`: a `std::vector` of numbers or strings is bound, not of `$inner`")
+        }
+    }
+    return Err("`$q` is not bound yet")
+}
+
+// The result type of a function's qualType, `int (int, int) const`.
+fun cppResultOf(q: String): String {
+    var end = q.trimEnd()
+    while true {
+        let before = end
+        for suffix in [" const", " noexcept", " volatile", " &&", " &"] {
+            let s = cppCutSuffix(end, suffix)
+            if s != null {
+                end = s.trimEnd()
+            }
+        }
+        if before == end {
+            break
+        }
+    }
+    if end.byteCount == 0 or end.__byte(end.byteCount - 1) != 41 {
+        return q
+    }
+    var depth = 0
+    var i = end.byteCount - 1
+    while i >= 0 {
+        let b = end.__byte(i)
+        if b == 41 {
+            depth += 1
+        } else if b == 40 {
+            depth -= 1
+            if depth == 0 {
+                return end.__slice(0, i).trim()
+            }
+        }
+        i -= 1
+    }
+    return q
+}
+
+fun cppDovyName(n: String): String = if CPP_DOVY_KEYWORDS.contains(n) then "${n}_" else n
+
+// The kinds of function the bindings call.
+const CK_FREE: Int = 0
+const CK_CTOR: Int = 1
+const CK_METHOD: Int = 2
+const CK_STATIC: Int = 3
+
+// A function the bindings call: what it is in C++ and in Dovy. `cls` is
+// "" for a free function.
+value CppFunc(cls: String, cpp: String, name: String, params: List<(String, CppTy)>, cppTypes: List<String>, ret: CppTy, kind: Int)
+
+// The classes and functions of the header, with what is not bound.
+class CppFound() {
+    pub var classes: List<(String, String)> = []
+    pub var funcs: List<CppFunc> = []
+    pub var skipped: List<(String, String)> = []
+}
+
+fun cppKind(d: JsonValue): String = stringOf(d.get("kind")) ?? ""
+
+fun cppName(d: JsonValue): String = stringOf(d.get("name")) ?? ""
+
+fun cppQual(d: JsonValue): String = jStr(d.get("type"), "qualType") ?? ""
+
+fun cppInner(d: JsonValue?): List<JsonValue> {
+    let v = d ?? return []
+    return jItems(v.get("inner"))
+}
+
+// Following clang's locations: it names a file only when it differs from
+// the last one it printed, anywhere in the tree.
+class CppWalk(header: String) {
+    pub var current = ""
+    pub var out: List<(String, JsonValue)> = []
+
+    pub fun track(l: JsonValue?) {
+        let v = l ?? return
+        let spelling = v.get("spellingLoc")
+        let expansion = v.get("expansionLoc")
+        if spelling != null or expansion != null {
+            track(spelling)
+            track(expansion)
+            return
+        }
+        let f = stringOf(v.get("file"))
+        if f != null {
+            current = f
+        }
+    }
+
+    // The rest of node `d` after its own location: its range, then its
+    // children, in the order clang printed them.
+    pub fun trackRest(d: JsonValue) {
+        let range = d.get("range")
+        if range != null {
+            track(range.get("begin"))
+            track(range.get("end"))
+        }
+        for c in cppInner(d) {
+            track(c.get("loc"))
+            trackRest(c)
+        }
+    }
+
+    // The declarations of the header itself, in order, namespaces opened,
+    // with their qualified names.
+    pub fun ownDecls(inner: List<JsonValue>, prefix: String) {
+        for d in inner {
+            track(d.get("loc"))
+            let own = cppIsHeader(current, header)
+            let range = d.get("range")
+            if range != null {
+                track(range.get("begin"))
+                track(range.get("end"))
+            }
+            let k = cppKind(d)
+            // A namespace is walked wherever it opens: the header may
+            // reopen one of another file.
+            if k == "NamespaceDecl" or k == "LinkageSpecDecl" {
+                let ns = if k == "NamespaceDecl" then "$prefix${cppName(d)}::" else prefix
+                ownDecls(cppInner(d), ns)
+                continue
+            }
+            if own and (k == "CXXRecordDecl" or k == "FunctionDecl" or k == "FunctionTemplateDecl" or k == "ClassTemplateDecl") {
+                out.add(("$prefix${cppName(d)}", d))
+            }
+            for c in cppInner(d) {
+                track(c.get("loc"))
+                trackRest(c)
+            }
+        }
+    }
+}
+
+// Whether clang's file `f` is the header `header`.
+fun cppIsHeader(f: String, header: String): Bool {
+    let f1 = f.replace("\\", "/")
+    let h = header.replace("\\", "/")
+    return f1 == h or f1.endsWith("/$h")
+}
+
+// The parameters of a function's declaration, and their C++ types.
+fun cppParamsOf(d: JsonValue, classes: List<(String, String)>): Result<(List<(String, CppTy)>, List<String>), String> {
+    var out: List<(String, CppTy)> = []
+    var types: List<String> = []
+    var i = 0
+    for p in cppInner(d) {
+        if cppKind(p) == "ParmVarDecl" {
+            let n = if cppName(p) == "" then "a$i" else cppDovyName(cppName(p))
+            out.add((n, cppTyOf(cppQual(p), classes, true)?))
+            types.add(cppQual(p))
+        }
+        i += 1
+    }
+    return Ok((out, types))
+}
+
+// The name `base` once more in its class (or among the free functions):
+// `create`, `create2`.
+class CppNames() {
+    var used: Map<String, Int> = [:]
+
+    pub fun unique(cls: String?, base: String): String {
+        let key = "${cls ?? "\u{1}"}\u{0}$base"
+        let n = (used[key] ?? 0) + 1
+        used[key] = n
+        return if n == 1 then base else "$base$n"
+    }
+}
+
+fun cppFind(tree: JsonValue, header: String): CppFound {
+    let walk = CppWalk(header)
+    walk.ownDecls(jItems(tree.get("inner")), "")
+    let decls = walk.out
+    let found = CppFound()
+    // The classes first, so that signatures can name each other's.
+    for fd in decls {
+        let d = fd.1
+        if cppKind(d) == "CXXRecordDecl" and jTrue(d, "completeDefinition") and cppName(d) != "" {
+            let tag = stringOf(d.get("tagUsed")) ?? ""
+            if tag == "class" or tag == "struct" {
+                var seen = false
+                for c in found.classes {
+                    if c.1 == cppName(d) {
+                        seen = true
+                    }
+                }
+                if not seen {
+                    found.classes.add((fd.0, cppName(d)))
+                }
+            }
+        }
+    }
+    let classes = found.classes
+    let names = CppNames()
+    for fd in decls {
+        let full = fd.0
+        let d = fd.1
+        let colon = full.split("::")
+        let short = colon[colon.count - 1]
+        let k = cppKind(d)
+        if k == "FunctionTemplateDecl" or k == "ClassTemplateDecl" {
+            found.skipped.add((short, "a template: bind an explicit instance through a thin wrapper"))
+        } else if k == "FunctionDecl" {
+            let n = cppName(d)
+            if n.startsWith("operator") {
+                found.skipped.add((short, "an operator"))
+                continue
+            }
+            if jTrue(d, "variadic") {
+                found.skipped.add((short, "variadic"))
+                continue
+            }
+            let ps = match cppParamsOf(d, classes) {
+                Ok(p)  -> p
+                Err(e) -> {
+                    found.skipped.add((short, e))
+                    continue
+                }
+            }
+            let ret = match cppTyOf(cppResultOf(cppQual(d)), classes, false) {
+                Ok(t)  -> t
+                Err(e) -> {
+                    found.skipped.add((short, e))
+                    continue
+                }
+            }
+            let name = names.unique(null, cppDovyName(n))
+            found.funcs.add(CppFunc("", full, name, ps.0, ps.1, ret, CK_FREE))
+        } else if k == "CXXRecordDecl" and jTrue(d, "completeDefinition") and cppName(d) != "" {
+            cppClassMembers(found, names, classes, d)
+        }
+    }
+    return found
+}
+
+// The public constructors, methods and static functions of the class `d`.
+fun cppClassMembers(found: CppFound, names: CppNames, classes: List<(String, String)>, d: JsonValue) {
+    let cls = cppName(d)
+    let tag = stringOf(d.get("tagUsed")) ?? ""
+    var public = tag == "struct"
+    var abstractClass = false
+    var madeCtor = false
+    for m in cppInner(d) {
+        if cppKind(m) == "CXXMethodDecl" and jTrue(m, "pure") {
+            abstractClass = true
+        }
+    }
+    for m in cppInner(d) {
+        let mk = cppKind(m)
+        if mk == "AccessSpecDecl" {
+            public = (stringOf(m.get("access")) ?? "") == "public"
+            continue
+        }
+        if not public or jTrue(m, "isImplicit") or jTrue(m, "explicitlyDeleted") {
+            continue
+        }
+        let mname = cppName(m)
+        let what = "$cls.$mname"
+        var k = CK_METHOD
+        if mk == "CXXConstructorDecl" {
+            k = CK_CTOR
+        } else if mk == "CXXMethodDecl" {
+            k = if (stringOf(m.get("storageClass")) ?? "") == "static" then CK_STATIC else CK_METHOD
+        } else if mk == "FunctionTemplateDecl" {
+            found.skipped.add((what, "a template"))
+            continue
+        } else {
+            continue
+        }
+        if mname.startsWith("operator") {
+            found.skipped.add((what, "an operator"))
+            continue
+        }
+        if k == CK_CTOR and abstractClass {
+            continue
+        }
+        let ps = match cppParamsOf(m, classes) {
+            Ok(p)  -> p
+            Err(e) -> {
+                found.skipped.add((what, e))
+                continue
+            }
+        }
+        // Copies and moves are C++'s own business.
+        if k == CK_CTOR and ps.0.count == 1 and ps.0[0].1.k == CT_CLASS and ps.0[0].1.cls == cls {
+            continue
+        }
+        var ret = CppTy(CT_CLASS, cls, CP_VALUE)
+        if k != CK_CTOR {
+            ret = match cppTyOf(cppResultOf(cppQual(m)), classes, false) {
+                Ok(t)  -> t
+                Err(e) -> {
+                    found.skipped.add((what, e))
+                    continue
+                }
+            }
+        }
+        let base = if k == CK_CTOR then "create" else cppDovyName(mname)
+        if k != CK_CTOR and (base == "close" or base == "create") {
+            found.skipped.add((what, "its name: the Dovy class has its own `$base`"))
+            continue
+        }
+        let n = names.unique(cls, base)
+        if k == CK_CTOR {
+            madeCtor = true
+        }
+        found.funcs.add(CppFunc(cls, mname, n, ps.0, ps.1, ret, k))
+    }
+    // A class with no constructor of its own is made with the one C++
+    // gives it.
+    let data = d.get("definitionData")
+    var implicit = false
+    var userDeclared = false
+    if data != null {
+        userDeclared = jTrue(data, "hasUserDeclaredConstructor")
+        let dc = data.get("defaultCtor")
+        if dc != null {
+            let exists = match dc.get("exists") {
+                JsonValue.Bool(b) -> b
+                else              -> true
+            }
+            implicit = exists and not jTrue(dc, "userProvided")
+        }
+    }
+    if not madeCtor and not abstractClass and not userDeclared and implicit {
+        let n = names.unique(cls, "create")
+        found.funcs.add(CppFunc(cls, cls, n, [], [], CppTy(CT_CLASS, cls, CP_VALUE), CK_CTOR))
+    }
+}
+
+// The C parameters a Dovy-facing type crosses as.
+fun cppCParams(n: String, t: CppTy): List<String> {
+    let k = t.k
+    if k == CT_INT or k == CT_BOOL {
+        return ["int64_t $n"]
+    }
+    if k == CT_FLOAT {
+        return ["double $n"]
+    }
+    if k == CT_STR or k == CT_CSTR {
+        return ["const char *${n}_p", "int64_t ${n}_n"]
+    }
+    if k == CT_INTS {
+        return ["const int64_t *${n}_p", "int64_t ${n}_n"]
+    }
+    if k == CT_FLOATS {
+        return ["const double *${n}_p", "int64_t ${n}_n"]
+    }
+    if k == CT_STRS {
+        return ["const uint8_t *${n}_p"]
+    }
+    if k == CT_CLASS {
+        return ["void *$n"]
+    }
+    return []
+}
+
+// `s` without every `prefix` it starts with.
+fun cppTrimStartAll(s: String, prefix: String): String {
+    var t = s
+    while prefix.byteCount > 0 and t.startsWith(prefix) {
+        t = t.__slice(prefix.byteCount, t.byteCount)
+    }
+    return t
+}
+
+// `s` without every `suffix` it ends with.
+fun cppTrimEndAll(s: String, suffix: String): String {
+    var t = s
+    while suffix.byteCount > 0 and t.endsWith(suffix) {
+        t = t.__slice(0, t.byteCount - suffix.byteCount)
+    }
+    return t
+}
+
+// The C++ expression of an argument, from its C parameters.
+fun cppArg(n: String, t: CppTy, cppType: String, classes: List<(String, String)>): String {
+    let k = t.k
+    if k == CT_INT {
+        return "static_cast<${cppTrimEndAll(cppTrimStartAll(cppType, "const "), "&").trim()}>($n)"
+    }
+    if k == CT_BOOL {
+        return "$n != 0"
+    }
+    if k == CT_FLOAT {
+        return n
+    }
+    if k == CT_STR {
+        return "std::string(${n}_p, (size_t)${n}_n)"
+    }
+    if k == CT_CSTR {
+        return "std::string(${n}_p, (size_t)${n}_n).c_str()"
+    }
+    if k == CT_INTS {
+        let v = cppTrimEndAll(cppTrimStartAll(cppTrimEndAll(cppTrimStartAll(cppType, "const "), "&").trim(), "std::vector<"), ">")
+        let elem = cppBeforeFirst(v, ", std::allocator").trim()
+        return "std::vector<$elem>(${n}_p, ${n}_p + ${n}_n)"
+    }
+    if k == CT_FLOATS {
+        let elem = if cppType.contains("float") then "float" else "double"
+        return "std::vector<$elem>(${n}_p, ${n}_p + ${n}_n)"
+    }
+    if k == CT_STRS {
+        return "dovy_cpp_unstrings(${n}_p)"
+    }
+    if k == CT_CLASS {
+        if t.pass == CP_PTR {
+            return "static_cast<${cppFullOf(classes, t.cls)}*>($n)"
+        }
+        return "*static_cast<${cppFullOf(classes, t.cls)}*>($n)"
+    }
+    return ""
+}
+
+// The shim's C result type, and the statement that returns `%`.
+fun cppCResult(t: CppTy, classes: List<(String, String)>): (String, String) {
+    let k = t.k
+    if k == CT_UNIT {
+        return ("void", "%;")
+    }
+    if k == CT_INT {
+        return ("int64_t", "return (int64_t)(%);")
+    }
+    if k == CT_BOOL {
+        return ("int64_t", "return (%) ? 1 : 0;")
+    }
+    if k == CT_FLOAT {
+        return ("double", "return (double)(%);")
+    }
+    if k == CT_STR or k == CT_CSTR {
+        return ("uint8_t *", "return dovy_cpp_str(%);")
+    }
+    if k == CT_INTS {
+        return ("uint8_t *", "return dovy_cpp_ints(%);")
+    }
+    if k == CT_FLOATS {
+        return ("uint8_t *", "return dovy_cpp_floats(%);")
+    }
+    if k == CT_STRS {
+        return ("uint8_t *", "return dovy_cpp_strings(%);")
+    }
+    if t.pass == CP_UNIQUE {
+        return ("void *", "return (%).release();")
+    }
+    return ("void *", "return new ${cppFullOf(classes, t.cls)}(%);")
+}
+
+const CPP_SHIM_HEAD: String = r"""#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <string>
+#include <vector>
+
+static uint8_t *dovy_cpp_bytes(const void *p, int64_t n) {
+    uint8_t *b = static_cast<uint8_t *>(std::malloc(8 + (size_t)n));
+    std::memcpy(b, &n, 8);
+    if (n > 0) {
+        std::memcpy(b + 8, p, (size_t)n);
+    }
+    return b;
+}
+
+static uint8_t *dovy_cpp_str(const std::string &s) { return dovy_cpp_bytes(s.data(), (int64_t)s.size()); }
+static uint8_t *dovy_cpp_str(const char *s) { return dovy_cpp_bytes(s, s ? (int64_t)std::strlen(s) : 0); }
+
+template <class T> static uint8_t *dovy_cpp_ints(const std::vector<T> &v) {
+    int64_t n = (int64_t)v.size();
+    uint8_t *b = static_cast<uint8_t *>(std::malloc(8 + 8 * (size_t)n));
+    std::memcpy(b, &n, 8);
+    for (int64_t i = 0; i < n; i++) {
+        int64_t x = (int64_t)v[(size_t)i];
+        std::memcpy(b + 8 + 8 * i, &x, 8);
+    }
+    return b;
+}
+
+template <class T> static uint8_t *dovy_cpp_floats(const std::vector<T> &v) {
+    int64_t n = (int64_t)v.size();
+    uint8_t *b = static_cast<uint8_t *>(std::malloc(8 + 8 * (size_t)n));
+    std::memcpy(b, &n, 8);
+    for (int64_t i = 0; i < n; i++) {
+        double x = (double)v[(size_t)i];
+        std::memcpy(b + 8 + 8 * i, &x, 8);
+    }
+    return b;
+}
+
+static uint8_t *dovy_cpp_strings(const std::vector<std::string> &v) {
+    std::string out;
+    int64_t n = (int64_t)v.size();
+    out.append(reinterpret_cast<const char *>(&n), 8);
+    for (const std::string &s : v) {
+        int64_t len = (int64_t)s.size();
+        out.append(reinterpret_cast<const char *>(&len), 8);
+        out.append(s);
+    }
+    return dovy_cpp_bytes(out.data(), (int64_t)out.size());
+}
+
+static std::vector<std::string> dovy_cpp_unstrings(const uint8_t *p) {
+    std::vector<std::string> out;
+    int64_t n;
+    std::memcpy(&n, p, 8);
+    size_t at = 8;
+    for (int64_t i = 0; i < n; i++) {
+        int64_t len;
+        std::memcpy(&len, p + at, 8);
+        at += 8;
+        out.emplace_back(reinterpret_cast<const char *>(p + at), (size_t)len);
+        at += (size_t)len;
+    }
+    return out;
+}
+
+static void dovy_cpp_threw(uint8_t **error, const char *what) { *error = dovy_cpp_str(what); }
+"""
+
+// Each line of `s` indented by four spaces.
+fun cppIndent(s: String): String {
+    var out = StringBuilder()
+    for l in rustLines(s) {
+        if l != "" {
+            out.append("    $l\n")
+        }
+    }
+    return out.build()
+}
+
+// The shim's C++ source and the Dovy package of bindings.
+fun cppGenerate(header: String, package: String, found: CppFound): (String, String) {
+    // The package's name is a C identifier already.
+    let ident = package
+    let classes = found.classes
+    var cpp = StringBuilder()
+    cpp.append("// The shims of the C++ header \"$header\" (chapter 15.6), generated by `dovy`. Do not edit.\n#include \"$header\"\n$CPP_SHIM_HEAD\nextern \"C\" {\n")
+    var foreign = StringBuilder()
+    var free = StringBuilder()
+    var members: Map<String, String> = [:]
+    var i = 0
+    for f in found.funcs {
+        let sym = "dovy_cpp_${ident}_$i"
+        i += 1
+        var cps: List<String> = []
+        var fps: List<String> = []
+        var cargs: List<String> = []
+        var prelude = StringBuilder()
+        var post = StringBuilder()
+        if f.kind == CK_METHOD {
+            cps.add("void *obj")
+            fps.add("obj: Ptr<u8>?")
+            cargs.add("__handle()")
+        }
+        for p in f.params {
+            let n = p.0
+            let t = p.1
+            for c in cppCParams(n, t) {
+                cps.add(c)
+            }
+            let k = t.k
+            if k == CT_INT or k == CT_BOOL {
+                fps.add("$n: Int")
+                cargs.add(if k == CT_BOOL then "if $n then 1 else 0" else n)
+            } else if k == CT_FLOAT {
+                fps.add("$n: f64")
+                cargs.add(n)
+            } else if k == CT_STR or k == CT_CSTR {
+                fps.add("${n}_p: Ptr<u8>?, ${n}_n: Int")
+                prelude.append("    let ${n}B = $n.bytes()\n    let ${n}P = __bufferHold(${n}B.toList())\n")
+                post.append("    __bufferRelease(${n}P)\n")
+                cargs.add("${n}P, ${n}B.count")
+            } else if k == CT_INTS or k == CT_FLOATS {
+                fps.add("${n}_p: Ptr<u8>?, ${n}_n: Int")
+                prelude.append("    let ${n}P = __bufferHold($n)\n")
+                post.append("    __bufferRelease(${n}P)\n")
+                cargs.add("${n}P, $n.count")
+            } else if k == CT_STRS {
+                fps.add("${n}_p: Ptr<u8>?")
+                prelude.append("    let ${n}B = cppbridge.__packStrings($n)\n    let ${n}P = __bufferHold(${n}B.toList())\n")
+                post.append("    __bufferRelease(${n}P)\n")
+                cargs.add("${n}P")
+            } else if k == CT_CLASS {
+                fps.add("$n: Ptr<u8>?")
+                cargs.add("$n.__handle()")
+            }
+        }
+        cps.add("uint8_t **dovy_error")
+        fps.add("error: Ptr<u8>?")
+        cargs.add("cppE")
+        let cr = cppCResult(f.ret, classes)
+        let cret = cr.0
+        cpp.append("$cret $sym(${cps.join(", ")}) {\n    try {\n")
+        // The parameter types as C++ wrote them, for integer and vector casts.
+        var cppArgs: List<String> = []
+        var j = 0
+        while j < f.params.count {
+            cppArgs.add(cppArg(f.params[j].0, f.params[j].1, f.cppTypes[j], classes))
+            j += 1
+        }
+        let args = cppArgs.join(", ")
+        let full = cppFullOf(classes, f.cls)
+        let call = if f.kind == CK_FREE then "${f.cpp}($args)"
+            else if f.kind == CK_CTOR then "$full($args)"
+            else if f.kind == CK_METHOD then "static_cast<$full*>(obj)->${f.cpp}($args)"
+            else "$full::${f.cpp}($args)"
+        cpp.append("        ${cr.1.replace("%", call)}\n")
+        let zero = if cret == "void" then "" else if cret == "int64_t" then " 0" else if cret == "double" then " 0.0" else " nullptr"
+        cpp.append("    } catch (const std::exception &e) {\n        dovy_cpp_threw(dovy_error, e.what());\n    } catch (...) {\n        dovy_cpp_threw(dovy_error, \"an exception that is not a std::exception\");\n    }\n    return$zero;\n}\n\n")
+        let rk = f.ret.k
+        let fret = if rk == CT_UNIT then "" else if rk == CT_INT or rk == CT_BOOL then ": Int" else if rk == CT_FLOAT then ": f64" else ": Ptr<u8>?"
+        foreign.append("@Foreign\nunsafe fun $sym(${fps.join(", ")})$fret\n")
+        // The Dovy function.
+        var dps: List<String> = []
+        for p in f.params {
+            dps.add("${p.0}: ${p.1.dovy()}")
+        }
+        let check = "    cppbridge.__check(cppE)\n"
+        let take = if rk == CT_UNIT then check
+            else if rk == CT_INT or rk == CT_FLOAT then "$check    cppR\n"
+            else if rk == CT_BOOL then "$check    cppR != 0\n"
+            else if rk == CT_STR or rk == CT_CSTR then "$check    cppbridge.__takeString(cppR)\n"
+            else if rk == CT_INTS then "$check    cppbridge.__takeInts(cppR)\n"
+            else if rk == CT_FLOATS then "$check    cppbridge.__takeFloats(cppR)\n"
+            else if rk == CT_STRS then "$check    cppbridge.__takeStrings(cppR)\n"
+            else "$check    ${f.ret.cls}(cppR)\n"
+        let callLine = if rk == CT_UNIT then "    $sym(${cargs.join(", ")})\n" else "    let cppR = $sym(${cargs.join(", ")})\n"
+        let body = "    let cppE = cppbridge.__errors()\n${prelude.build()}$callLine${post.build()}$take"
+        let what = if f.cls != "" then "`$full::${if f.kind == CK_CTOR then f.cls else f.cpp}`" else "`${f.cpp}`"
+        let head = "${f.name}(${dps.join(", ")}): ${f.ret.dovy()} = unsafe {\n"
+        let text = if f.kind == CK_FREE then "/// $what in C++.\npub unsafe fun $head$body}\n\n"
+            else if f.kind == CK_METHOD then "    /// $what in C++.\n    pub unsafe fun $head${cppIndent(body)}    }\n\n"
+            else "    /// $what in C++.\n    pub unsafe static fun $head${cppIndent(body)}    }\n\n"
+        if f.cls != "" {
+            members[f.cls] = (members[f.cls] ?? "") + text
+        } else {
+            free.append(text)
+        }
+    }
+    var dovy = StringBuilder()
+    dovy.append("// Generated by `dovy` from the C++ header \"$header\" (chapter 15.6). Do not edit: it is made again when the header changes.\n\nimport cppbridge\n\n${foreign.build()}\n")
+    var ci = 0
+    for c in classes {
+        let fullname = c.0
+        let name = c.1
+        let del = "dovy_cpp_${ident}_delete$ci"
+        ci += 1
+        cpp.append("void $del(void *obj) {\n    delete static_cast<$fullname*>(obj);\n}\n\n")
+        dovy.append("@Foreign\nunsafe fun $del(obj: Ptr<u8>?)\n\n")
+        dovy.append("/// The C++ class `$fullname`: an object of it, deleted when it is closed or no longer reached.\npub(read) class $name(var handle: Ptr<u8>?) : Closeable {\n${members[name] ?? ""}    internal fun __handle(): Ptr<u8>? = handle ?? fail(\"this $name is closed\")\n\n    /// Delete the C++ object now.\n    pub fun close() {\n        if handle != null {\n            unsafe { $del(handle) }\n            handle = null\n        }\n    }\n}\n\n")
+    }
+    cpp.append("}\n")
+    dovy.append(free.build())
+    if found.skipped.count > 0 {
+        dovy.append("// Not bound:\n")
+        for s in found.skipped {
+            dovy.append("// - `${s.0}`: ${s.1}\n")
+        }
+    }
+    return (cpp.build(), dovy.build())
+}
+
+// clang++: `DOVY_CLANGXX`, else `clang++` beside the clang `dovy` uses.
+fun clangxx(): String {
+    let named = os.env("DOVY_CLANGXX")
+    if named != null {
+        return named
+    }
+    let c = os.env("DOVY_CLANG")
+    if c != null {
+        let dir = parentOf(c)
+        if dir != null {
+            let candidate = joinPath(dir, if WINDOWS then "clang++.exe" else "clang++")
+            if fs.exists(candidate) {
+                return candidate
+            }
+        }
+    }
+    return "clang++"
+}
+
+fun noClangxx(e: String): String = "`import cpp` needs clang++ ($e); install clang, or name it with DOVY_CLANGXX"
+
+// A precompiled header of the system headers `header` includes, so that
+// clang++'s description of it leaves them out (`system_pch`).
+fun cppSystemPch(dir: String, package: String, header: String, flags: List<String>): String? {
+    var found: String? = null
+    for f in flags {
+        let d = cppCutPrefix(f, "-I")
+        if d != null and found == null {
+            let p = joinPath(d, header)
+            if fs.exists(p) and not fs.isDirectory(p) {
+                found = p
+            }
+        }
+    }
+    if found == null and fs.exists(header) and not fs.isDirectory(header) {
+        found = header
+    }
+    let path = found ?? return null
+    let text = fs.readText(path).ok() ?? return null
+    var includes: List<String> = []
+    for l in rustLines(text) {
+        let t = l.trim()
+        if t.startsWith("#include <") {
+            includes.add(t)
+        }
+    }
+    if includes.count == 0 {
+        return null
+    }
+    let inc = joinPath(dir, "$package.system.hpp")
+    let pch = joinPath(dir, "$package.system.pch")
+    let wanted = "${includes.join("\n")}\n"
+    if (fs.readText(inc).ok() ?? "") == wanted and fs.exists(pch) {
+        return pch
+    }
+    match fs.writeText(inc, wanted) {
+        Err(_) -> return null
+        else   -> {}
+    }
+    var args: List<String> = ["-x", "c++-header", "-std=c++17", "-w"]
+    for f in flags {
+        args.add(f)
+    }
+    args.add(inc)
+    args.add("-o")
+    args.add(pch)
+    let done = match os.run(clangxx(), args) {
+        Ok(o)  -> o
+        Err(_) -> return null
+    }
+    if not done.success {
+        let _ = fs.remove(inc)
+        return null
+    }
+    return pch
+}
+
+// The bindings of `header`, from the cache in `dir` when nothing they
+// were made from has changed: the package's text (the shim's object is
+// `<package>.shims.o` beside it).
+fun cppBindings(dir: String, package: String, header: String, flags: List<String>, windows: Bool): Result<String, String> {
+    let out = joinPath(dir, "$package.dovy")
+    let obj = joinPath(dir, "$package.shims.o")
+    let stamp = joinPath(dir, "$package.stamp")
+    let key = "$CPP_GENERATOR\n${clangxx()}\n${flags.join(" ")}\n$header\n"
+    let cached = fs.readText(out).ok()
+    let s = fs.readText(stamp).ok()
+    if cached != null and s != null and s.startsWith(key) and fs.exists(obj) {
+        var fresh = true
+        for l in rustLines(s.__slice(key.byteCount, s.byteCount)) {
+            let tab = l.__find("\t", 0)
+            if tab < 0 or fingerprint(l.__slice(tab + 1, l.byteCount)) != l.__slice(0, tab) {
+                fresh = false
+                break
+            }
+        }
+        if fresh {
+            return Ok(cached)
+        }
+    }
+    let source = joinPath(dir, "$package.cpp")
+    let depfile = joinPath(dir, "$package.d")
+    match fs.writeText(source, "#include \"$header\"\n") {
+        Err(e) -> return Err("cannot write $source: ${e.message}")
+        else   -> {}
+    }
+    var astArgs: List<String> = ["-x", "c++", "-std=c++17", "-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF", depfile]
+    for f in flags {
+        astArgs.add(f)
+    }
+    let pch = cppSystemPch(dir, package, header, flags)
+    if pch != null {
+        astArgs.add("-include-pch")
+        astArgs.add(pch)
+    }
+    astArgs.add(source)
+    let ast = match os.run(clangxx(), astArgs) {
+        Ok(o)  -> o
+        Err(e) -> return Err(noClangxx(e.message))
+    }
+    if not ast.success {
+        return Err("clang++ could not read the header:\n${ast.stderr.trimEnd()}")
+    }
+    let tree = match json.parse(ast.stdout) {
+        Ok(t)  -> t
+        Err(e) -> return Err("clang++'s description of the header could not be read: ${e.message}")
+    }
+    let gen = cppGenerate(header, package, cppFind(tree, header))
+    let shim = joinPath(dir, "$package.shims.cpp")
+    match fs.writeText(shim, gen.0) {
+        Err(e) -> return Err("cannot write $shim: ${e.message}")
+        else   -> {}
+    }
+    var ccArgs: List<String> = ["-c", "-O2", "-w", "-x", "c++", "-std=c++17"]
+    for f in flags {
+        ccArgs.add(f)
+    }
+    ccArgs.add(shim)
+    ccArgs.add("-o")
+    ccArgs.add(obj)
+    if not windows {
+        ccArgs.add("-fPIC")
+    }
+    let done = match os.run(clangxx(), ccArgs) {
+        Ok(o)  -> o
+        Err(e) -> return Err(noClangxx(e.message))
+    }
+    if not done.success {
+        return Err("clang++ could not compile the shims of the header:\n${done.stderr.trimEnd()}")
+    }
+    match fs.writeText(out, gen.1) {
+        Err(e) -> return Err("cannot write $out: ${e.message}")
+        else   -> {}
+    }
+    var st = StringBuilder()
+    st.append(key)
+    for p in readDepfile(depfile) {
+        st.append("${fingerprint(p)}\t$p\n")
+    }
+    let _ = fs.writeText(stamp, st.build())
+    return Ok(gen.1)
+}
+
+// Bind the headers of the unit's `import cpp`, and link the shims and the
+// C++ standard library (`add_bindings`).
+internal fun addCppBindings(unit: BuildUnit): Result<Unit, String> {
+    let wanted = wantedOf(unit, "cpp", "import")
+    if wanted.count == 0 {
+        return Ok(Unit)
+    }
+    let dir = joinPath(unit.outDir, "cpp")
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else   -> {}
+    }
+    var made: Map<String, String> = [:]
+    let cross = unit.target != os.target()
+    let windows = unit.target.contains("windows")
+    for w in wanted {
+        let header = w.target
+        let package = bindingPackage("cpp", header)
+        if not made.containsKey(header) {
+            var flags: List<String> = []
+            if cross {
+                let tc = toolchainFor(unit.target)?
+                flags = tc.targetFlags()
+            }
+            for f in unit.cLibs.cflags {
+                flags.add(f)
+            }
+            if unit.root != "" {
+                flags.add("-I${unit.root}")
+            }
+            let first = unit.files[w.first]
+            let parent = parentOf(first.path)
+            if parent != null {
+                flags.add("-I$parent")
+            }
+            let text = match cppBindings(dir, package, header, flags, windows) {
+                Ok(t)  -> t
+                Err(e) -> return Err("${shownOf(first)}: `import cpp \"$header\"`: $e")
+            }
+            unit.cLibs.link.add(joinPath(dir, "$package.shims.o"))
+            made[header] = text
+        }
+        addBinding(unit, w, dir, package, made[header] ?? "", "<cpp \"$header\">")
+    }
+    // The C++ standard library: libc++ on Apple's systems, libstdc++ on
+    // the others; MSVC's links by itself.
+    let lib = if unit.target.contains("apple") then "-lc++"
+        else if windows and not unit.target.contains("gnu") then ""
+        else "-lstdc++"
+    if lib != "" and not unit.cLibs.link.contains(lib) {
+        unit.cLibs.link.add(lib)
+    }
+    if unit.target.contains("linux") and not unit.cLibs.link.contains("-lm") {
+        unit.cLibs.link.add("-lm")
+    }
+    return Ok(Unit)
+}

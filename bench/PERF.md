@@ -1903,3 +1903,28 @@ inference went from 24.7 to 44.8 ms on 4 threads and 53.4 to 92.9 on one
 `pool.rs`): 248 260 page faults a run against 32 410. Its training step is
 unchanged. Inference outside a training loop seems to give its blocks back
 on every batch; the fix belongs to the runtime's allocator.
+
+## 22 December (night): the softmax's adjoint on 16 lanes
+
+`softmaxBack16`: a row's last part of a vector is a whole vector (its last 16
+elements, those already summed masked out), one fused chain for the sum,
+summed by halves. One thread, ns a row, best (median) of 8 alternating runs:
+
+| Row length | Before | After |
+|---|---|---|
+| 16 | 13.2 (13.3) | 7.5 (7.5) |
+| 40 | 53.0 (53.4) | 18.9 (19.4) |
+| 64 | 33.4 (49.5) | 29.8 (30.8) |
+| 96 | 48.0 (59.2) | 46.9 (51.2) |
+| 128 | 74.3 (105) | 71.1 (78.4) |
+| 160 | 105 (177) | 131 (184) |
+
+The gain is in short rows and rows with a tail. From 64 up, whole vectors,
+memory decides and the difference is within the noise. The benchmark models
+have rows of whole vectors and spend 0.8% to 2.6% there on one thread, so
+no visible gain is expected on them. Two sums side by side gave nothing
+more and were dropped.
+
+Test: `tensor_softmax_rows` gains the adjoint for 12 lengths against `f64`;
+its new lines are the output of the compiler before the change. Same output
+built `--cpu native` on 1, 3 and 4 threads.
