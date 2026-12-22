@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GENTA: a compact multimodal AI model, rewritten in Dovy</title>
+<meta name="description" content="GENTA is a compact, general-purpose AI model that sees, hears, reads, remembers, thinks and creates: images, speech and text in one architecture, with several levels of memory, reasoning and generation. It is being rewritten in Dovy on Dovy-AI.">
+<meta property="og:title" content="GENTA: a compact multimodal AI model, rewritten in Dovy">
+<meta property="og:description" content="GENTA is a compact, general-purpose AI model that sees, hears, reads, remembers, thinks and creates: images, speech and text in one architecture, with several levels of memory, reasoning and generation. It is being rewritten in Dovy on Dovy-AI.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/dovy-genta.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<link rel="canonical" href="https://dovy.cc/dovy-genta.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "GENTA: a compact multimodal AI model, rewritten in Dovy",
+  "description": "GENTA is a compact, general-purpose AI model that sees, hears, reads, remembers, thinks and creates: images, speech and text in one architecture, with several levels of memory, reasoning and generation. It is being rewritten in Dovy on Dovy-AI.",
+  "url": "https://dovy.cc/dovy-genta.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Ecosystem", "item": "https://dovy.cc/ecosystem.html"}, {"@type": "ListItem", "position": 3, "name": "Dovy-AI", "item": "https://dovy.cc/dovy-genta.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="dovy-db.html" class="p-db p-name">DB</a>
+      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
+      <a href="dovy-stream.html" class="p-stream p-name">Stream</a>
+      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
+      <a href="dovy-ui.html" class="p-ui p-name">UI</a>
+      <a href="docs/index.html">Documentation</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="product p-ai" id="genta">
+    <div class="wrap">
+      <div class="product-head">
+        <div>
+          <span class="kicker">First project · built on Dovy-AI</span>
+          <h1 class="as-h2" style="display:flex;align-items:center;gap:14px"><img src="img/genta.png" alt="" width="56" height="56"><span class="p-grad">GENTA</span></h1>
+          <p class="tagline">Sees, hears, reads, remembers, thinks and creates.</p>
+          <p class="pitch">GENTA is a research project for a compact, general-purpose AI model. It brings images, speech and text, several levels of memory, reasoning and content generation together in one architecture. It started in PyTorch; Python's limits on its training are why Dovy exists, and GENTA is now being rewritten in Dovy on its own deep-learning stack.</p>
+        </div>
+        <dl class="facts">
+          <div><dt>Status</dt><dd>Research model, training on 65 tasks</dd></div>
+          <div><dt>Rewrite in Dovy</dt><dd>Core ported; media tasks next</dd></div>
+          <div><dt>Built on</dt><dd><a href="dovy-ai.html">Dovy-AI</a>, from PyTorch</dd></div>
+          <div><dt>Pitch deck</dt><dd><a class="btn primary" style="margin-top:6px;padding:8px 16px;font-size:14px" href="https://www.pairhint.com/dovy-genta.pdf" target="_blank" rel="noopener" download>Download the PDF</a></dd></div>
+        </dl>
+      </div>
+      <ul class="caps">
+        <li><strong>Connects what it sees, hears and reads</strong><span>Images, speech and text fused into one latent state, so the model uses them together.</span></li>
+        <li><strong>Learns how the world changes</strong><span>A JEPA predictor learns to anticipate the next state from what it observes.</span></li>
+        <li><strong>Several memory levels</strong><span>Working and short-term context, plus long-term and very long-term memory.</span></li>
+        <li><strong>Reasons and creates</strong><span>Symbolic reasoning with explicit mathematical operations; generation of text, speech, images, 3D objects and video.</span></li>
+        <li><strong>One architecture, many tasks</strong><span>An initial 65 training tasks build different skills inside one model.</span></li>
+        <li><strong>Learns in parallel</strong><span>Synchronized instances train together and share their updates across processors.</span></li>
+      </ul>
+      <h3 class="sub">The architecture</h3>
+      <img src="img/genta-architecture.jpg" alt="GENTA architecture: perception, memory, prediction, reasoning and generation" width="1600" height="760" loading="lazy" style="display:block;width:100%;height:auto;border-radius:12px;margin:12px 0 8px">
+      <div class="gl-card" id="layers">
+        <style>
+          .gl-card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:1.2rem;margin:1.6rem 0 .6rem}
+          .gl-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:1rem}
+          .gl-head h3{margin:0;font-size:1.15rem;font-weight:800;display:flex;align-items:center;gap:8px}
+          .gl-head a{color:#5eead4;font-weight:700;font-size:.9rem;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+          .gl-head a:hover{text-decoration:underline}
+          .gl-frame{width:100%;height:600px;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.12);background:#080e1c}
+          .gl-frame iframe{width:100%;height:100%;border:0;display:block}
+        </style>
+        <div class="gl-head">
+          <h3><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#5eead4" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/></svg>Interactive GENTA Layer Map &amp; Deep Architecture</h3>
+          <a href="https://www.pairhint.com/genta_layers.html" target="_blank" rel="noopener">Open Fullscreen Layer Map <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg></a>
+        </div>
+        <div class="gl-frame"><iframe src="https://www.pairhint.com/genta_layers_map.html" title="GENTA Interactive Layer Map" loading="lazy"></iframe></div>
+      </div>
+      <h3 class="sub">Why rewrite it in Dovy</h3>
+      <div class="bench-callout">
+        <div class="big">Faster</div>
+        <p><strong>Same results, faster training, data loading and inference.</strong> In PyTorch a multi-task model loses time to Python data workers, thousands of Python operations per step, many small kernels and per-task backward passes. In Dovy the data pipeline runs natively on fibers, the whole step is compiled, task heads are fused, gradients come from compiled automatic differentiation, and training spreads across machines with data, tensor and pipeline parallelism.</p>
+      </div>
+      <h3 class="sub">Where the rewrite stands</h3>
+      <ul class="libs">
+        <li class="done"><span><b class="lib-name">Configuration</b> every setting in one file</span><span class="st">Ported</span></li>
+        <li class="done"><span><b class="lib-name">Tokenizers</b> math, hash and byte-level BPE, reading the original vocabularies</span><span class="st">Ported</span></li>
+        <li class="done"><span><b class="lib-name">Task system</b> all task manifests, prompts and the curriculum, matching the PyTorch output step by step</span><span class="st">Ported</span></li>
+        <li class="done"><span><b class="lib-name">Model, text path</b> encoder, fusion, heads, training step and checkpoints</span><span class="st">Ported</span></li>
+        <li class="done"><span><b class="lib-name">Trainer and command line</b> with the reasoning hub and its consistency losses</span><span class="st">Ported</span></li>
+        <li class="wip"><span><b class="lib-name">Data fetchers</b> real datasets only, the first ones written</span><span class="st">In progress</span></li>
+        <li class="todo"><span><b class="lib-name">Image, audio and video tasks</b> waiting for Dovy's native image, audio and video packages</span><span class="st">Next</span></li>
+        <li class="todo"><span><b class="lib-name">GPU training</b> on Dovy-AI's CUDA and Metal kernels</span><span class="st">Later</span></li>
+      </ul>
+      <p class="pitch" style="margin-top:1.2rem">Each part is checked against the PyTorch original before it counts. What GENTA needs and Dovy lacks becomes work on the language itself, so the rewrite drives Dovy-AI forward.</p>
+      <h3 class="sub">First application: PairHint</h3>
+      <p class="pitch">PairHint, a real-time interview assistant, is GENTA's first application: today several models listen, see the screen, remember context and answer. GENTA's goal is to do all of it in one compact model, for faster answers, lower running costs and deployment on local devices.</p>
+      <div class="product-links">
+        <a class="btn primary" href="https://www.pairhint.com/dovy-genta.pdf" target="_blank" rel="noopener" download>Download the pitch deck (PDF)</a>
+        <a class="btn" href="https://www.pairhint.com/investors.html#GENTA" target="_blank" rel="noopener">GENTA on PairHint</a>
+        <a class="btn" href="https://www.pairhint.com/genta_layers.html" target="_blank" rel="noopener">Fullscreen layer map</a>
+        <a class="btn" href="dovy-ai.html">Dovy-AI</a>
+        <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/02-genta-rewrite.md">The rewrite plan</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="index.html">Home</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261218hero" defer></script>
+</body>
+</html>
