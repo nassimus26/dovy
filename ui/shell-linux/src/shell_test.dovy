@@ -102,6 +102,7 @@ test "what the person sees is what the reference renderer drew" {
 // Draws `app` with the reference rasterizer, whatever renderer it opened
 // with: for tests of the CPU's own path.
 fun onCpu(app: AppWindow) {
+    app.gpuLater = false
     app.gpu?.close()
     app.gpu = null
 }
@@ -1211,4 +1212,41 @@ test "on Wayland, an input method composes text in the focused field and commits
     assert(not way.textState.enabled)
     im.close()
     app.close()
+}
+
+test "the first frame is on the screen before the GPU renderer opens; it opens at the next pump and draws the frames after it" {
+    test.env.set("DOVY_UI_RENDERER", "vulkan")
+    let shown = Clicks()
+    let app = openWindow("first", 400, 300, scale = 1, backend = Backend.X11) { Counter(shown) }?
+    // Drawn by the reference rasterizer, before any GPU work.
+    assert(app.presented == 1)
+    assert(app.gpu == null)
+    app.pump()
+    if app.gpu == null {
+        print("no GPU renderer here: the window stays on the CPU")
+        app.close()
+        return Ok(())
+    }
+    assert(app.renderer == "vulkan")
+    Screen(app.window).find(byText("Clicked 0")).click()
+    assert(until(app) { (app.gpu?.frames ?? 0) > 0 })
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    app.close()
+}
+
+test "unasked, the GPU renderer is used where the machine has a GPU: a DRM render node or NVIDIA's device" {
+    let dir = "/tmp/dovy-gpu-nodes-${Instant.now().nanos}"
+    fs.createDir(dir, parents = true).ok() ?? fail("no directory")
+    test.env.set("DOVY_UI_GPU_NODES", dir)
+    // A card node alone (a display without rendering) is no GPU to draw with.
+    fs.writeText("$dir/card0", "").ok() ?? fail("cannot write")
+    assert(not gpuAsked())
+    fs.writeText("$dir/renderD128", "").ok() ?? fail("cannot write")
+    assert(gpuAsked())
+    test.env.set("DOVY_UI_RENDERER", "cpu")
+    assert(not gpuAsked())
+    test.env.set("DOVY_UI_GPU_NODES", "$dir/none")
+    test.env.set("DOVY_UI_RENDERER", "vulkan")
+    assert(gpuAsked())
+    let _ = fs.removeAll(dir)
 }
