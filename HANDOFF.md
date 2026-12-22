@@ -3340,9 +3340,19 @@ that compares their dumps.
    cpu`: spirv-val --target-env vulkan1.1, then tests/gpu/vulkan/run.c
    (cc -lvulkan) on lavapipe. The container needs `apt-get install -y
    mesa-vulkan-drivers spirv-tools libvulkan-dev` (skips without).
-   Next: a Vulkan launch in std/gpu (dlopen libvulkan like ui/vulkan,
-   a 4th stub `__kernelSpirv_name` in both compilers), then dovyc's GPU
-   code generation.
+   (r) Vulkan launch (22 Dec; row 26% -> 34%, Phase 8 27% -> 29%,
+   overall 100.6 -> 100.8): 4th stub `__kernelSpirv_name` in both
+   compilers (base64 SPIR-V, or `!reason`), KernelCode.spirv;
+   std/gpu/vulkan.dovy (new std file, listed in crates/dovy_cli/src/
+   stdlib.rs and compiler/src/driver/stdlib.dovy): `Vulkan` dlsyms the
+   loader, one host-coherent mapped heap (first-fit free list, offsets
+   from 16), args and failed buffers bound once in one descriptor set,
+   pipelines cached by name/block. `Device.openVulkan()`; not in
+   `best()` (32-bit ints). Test `a_program_runs_its_kernels_on_vulkan`
+   (tests/gpu/vulkan/vulkan.dovy + .out, first line is the device).
+   dovyc builds embed placeholders: the launch says "built without
+   SPIR-V". Next: dovyc's GPU code generation (item 4), or WebGPU from a
+   page once the wasm target exists.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
