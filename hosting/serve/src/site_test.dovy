@@ -468,6 +468,23 @@ test "a template's errors name the template's lines" {
     _ = fs.removeAll(dir)
 }
 
+test "a failure on a template's second line names that line" {
+    let dir = tempSite("dhtml-lines")
+    _ = fs.writeText(fs.join(dir, "d.dhtml"), "<p>d</p>\n<p>{{ fail(\"boom\") }}</p>\n")
+    _ = fs.writeText(fs.join(dir, "e.dhtml"), "<p>e</p>\n{%\nlet q = 2\nlet r = zork\n%}\n")
+    let site = Site.open(dir, SiteConfig(debug = true)).ok() ?? fail("open")
+    let d = get(site, "/d")
+    assert d.status == 500
+    assert bodyOf(d).contains("d.dhtml:2")
+    assert not bodyOf(d).contains("d.dhtml:1")
+    let e = match site.page("e.dhtml") {
+        Ok(_)  -> fail("e")
+        Err(x) -> x
+    }
+    assert e.message.contains("e.dhtml:4: error: unknown name `zork`")
+    _ = fs.removeAll(dir)
+}
+
 test "a page script becomes a template that writes the same page" {
     let code = "import page\nimport fs\n\nvar xs = [\"<a>\", \"b\"]\npage.write(\"<ul>\\n\")\nfor x in xs {\n    page.write(\"  <li>\${page.escape(x)}</li>\\n\")\n}\npage.write(\"</ul>{x}{{\\n\")\n"
     let t = dovyToTemplate(code)
