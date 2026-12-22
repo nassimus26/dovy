@@ -438,3 +438,63 @@ fn the_gpu_package_own_kernels_compile_for_cuda_and_metal_and_their_gpu_form_mat
     assert_eq!(gpu[..3], cpu[..3]);
     assert_eq!(gpu[3], "failed 0");
 }
+
+/// The kernels as WGSL, run for real on WebGPU in headless Chromium
+/// (SwiftShader where there is no GPU) by tests/gpu/webgpu/run.js, give
+/// what the CPU fallback gives, and an `Int` past 32 bits fails the
+/// thread; the kernels WebGPU cannot run (`f64`, `thread.sync()`) say why
+/// instead. Skipped without node and Playwright.
+#[test]
+fn kernels_compile_to_wgsl_and_run_on_webgpu_as_on_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let mut cpu = Vec::new();
+    for program in ["gpu_kernels", "gpu_shared"] {
+        let source = root().join(format!("tests/conformance/run/{program}.dovy"));
+        let exe = dir.path().join(program);
+        let out = dovy(dir.path(), &["build", source.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+        assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+        cpu.push(text(&Command::new(&exe).output().expect("the program runs").stdout));
+    }
+    for (k, why) in [("rowSums", "f64"), ("blockSums", "thread.sync()"), ("reverseBlocks", "thread.sync()")] {
+        let reason = std::fs::read_to_string(emit.join(format!("{k}.wgsl.txt"))).expect("why it has no WGSL");
+        assert!(reason.contains(why), "{k}: {reason}");
+    }
+    let npm_root = Command::new("npm").args(["root", "-g"]).output().ok().map(|o| text(&o.stdout).trim().to_string());
+    let node = |args: &[&std::ffi::OsStr]| {
+        let mut c = Command::new("node");
+        c.args(args);
+        if let Some(r) = &npm_root {
+            c.env("NODE_PATH", r);
+        }
+        c.output()
+    };
+    if !node(&["-e".as_ref(), "require('playwright')".as_ref()]).is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: node with Playwright is missing");
+        return;
+    }
+    let run = node(&[root().join("tests/gpu/webgpu/run.js").as_os_str(), emit.as_os_str()]).unwrap();
+    let gpu = text(&run.stdout);
+    assert!(run.status.success(), "{gpu}{}", text(&run.stderr));
+    let lines: Vec<&str> = gpu.lines().collect();
+    if lines.first().is_some_and(|l| l.starts_with("error: ") && l.contains("requestAdapter")) {
+        eprintln!("skipped: this Chromium has no WebGPU");
+        return;
+    }
+    let kernels: Vec<&str> = cpu[0].lines().collect();
+    let shared: Vec<&str> = cpu[1].lines().collect();
+    let want = [
+        format!("saxpy: {}", kernels[1]),
+        format!("collatz: {}", kernels[3]),
+        format!("affine: {}", kernels[4]),
+        format!("places: {}", kernels[6]),
+        "kernel `outOfRange` failed in thread 2".to_string(),
+        format!("outOfRange: {}", kernels[8]),
+        // An `Int` past 32 bits fails the thread on WebGPU.
+        "kernel `collatz` failed in thread 0".to_string(),
+        "collatz: [0]".to_string(),
+        format!("ownSlots: {}", shared[3]),
+    ];
+    assert_eq!(&lines[1..], &want.iter().map(String::as_str).collect::<Vec<_>>()[..], "WebGPU:\n{gpu}");
+    assert!(kernels[7].starts_with(&want[4]), "{}", kernels[7]);
+}

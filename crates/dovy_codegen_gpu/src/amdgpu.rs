@@ -52,11 +52,7 @@ pub fn llvm_ir(ptx_ir: &str) -> String {
                 let align = after[..name_at].trim().to_string();
                 let name = after[name_at..name_end].to_string();
                 byref.push(name.clone());
-                l = format!(
-                    "{}ptr addrspace(4) byref({t}) {align} {name}.k{}",
-                    &l[..at],
-                    &after[name_end..]
-                );
+                l = format!("{}ptr addrspace(4) byref({t}) {align} {name}.k{}", &l[..at], &after[name_end..]);
             }
             out.push_str(&l);
             out.push('\n');
@@ -70,15 +66,15 @@ pub fn llvm_ir(ptx_ir: &str) -> String {
             continue;
         }
         let trimmed = line.trim_start();
-        if let Some(eq) = trimmed.find(" = alloca ") {
-            if trimmed.starts_with('%') {
-                let indent = &line[..line.len() - trimmed.len()];
-                let name = &trimmed[..eq];
-                let rest = &trimmed[eq + " = alloca ".len()..];
-                let _ = writeln!(out, "{indent}{name}.a = alloca {rest}, addrspace(5)");
-                let _ = writeln!(out, "{indent}{name} = addrspacecast ptr addrspace(5) {name}.a to ptr");
-                continue;
-            }
+        if let Some(eq) = trimmed.find(" = alloca ")
+            && trimmed.starts_with('%')
+        {
+            let indent = &line[..line.len() - trimmed.len()];
+            let name = &trimmed[..eq];
+            let rest = &trimmed[eq + " = alloca ".len()..];
+            let _ = writeln!(out, "{indent}{name}.a = alloca {rest}, addrspace(5)");
+            let _ = writeln!(out, "{indent}{name} = addrspacecast ptr addrspace(5) {name}.a to ptr");
+            continue;
         }
         let mut l = line.replace("@llvm.nvvm.barrier0()", "@dovy_amd_barrier()");
         while let Some(at) = l.find("@llvm.nvvm.read.ptx.sreg.") {
@@ -167,7 +163,10 @@ define internal void @dovy_amd_barrier() alwaysinline {
 /// (or `DOVY_LLD`).
 fn tools() -> Option<(PathBuf, PathBuf)> {
     let llc = std::env::var_os("DOVY_LLC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("llc"));
-    let has = Command::new(&llc).arg("--version").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("amdgcn"));
+    let has = Command::new(&llc)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("amdgcn"));
     if !has {
         return None;
     }
@@ -246,7 +245,8 @@ fn base64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n =
+            (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
         out.push(A[(n >> 18) as usize & 63] as char);
         out.push(A[(n >> 12) as usize & 63] as char);
         out.push(if chunk.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
@@ -275,7 +275,10 @@ mod tests {
         assert!(out.contains("target triple = \"amdgcn-amd-amdhsa\""), "{out}");
         assert!(out.contains("define amdgpu_kernel void @\"k\"(ptr addrspace(4) byref([8 x i8]) align 8 %p0.k, i64 %threads, ptr %failed) {"), "{out}");
         assert!(out.contains("entry:\n  %p0 = addrspacecast ptr addrspace(4) %p0.k to ptr\n"), "{out}");
-        assert!(out.contains("%l0.a = alloca i64, addrspace(5)\n  %l0 = addrspacecast ptr addrspace(5) %l0.a to ptr"), "{out}");
+        assert!(
+            out.contains("%l0.a = alloca i64, addrspace(5)\n  %l0 = addrspacecast ptr addrspace(5) %l0.a to ptr"),
+            "{out}"
+        );
         assert!(out.contains("call i32 @dovy_amd_ntid_y()"), "{out}");
         assert!(out.contains("call void @dovy_amd_barrier()"), "{out}");
         assert!(!out.contains("nvvm"), "{out}");
