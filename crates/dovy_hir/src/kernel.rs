@@ -509,6 +509,10 @@ pub(crate) fn check_op_part(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
 /// function `id`, declared at `decl` in `file`.
 pub(crate) fn expand_op(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     let Some((name, at)) = name_of(decl) else { return };
+    // Without the `gpu` package there is no `gpu.Op` to declare.
+    if cx.pkgs.find_from(file, "gpu").is_none_or(|p| p == cx.pkgs.pkg_of(file)) {
+        return;
+    }
     let def = cx.hir.funcs[id.0 as usize].clone();
     let root = decl.ancestors().last().unwrap_or_else(|| decl.clone());
     if !def.generics.is_empty() {

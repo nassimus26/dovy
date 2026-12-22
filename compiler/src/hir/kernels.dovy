@@ -440,6 +440,11 @@ extend Collector {
             return
         }
         let name = tree.textOf(at)
+        // Without the `gpu` package there is no `gpu.Op` to declare.
+        let gpuPkg = pkgs.findFrom(file, "gpu")
+        if gpuPkg < 0 or gpuPkg == pkgs.pkgOf(file) {
+            return
+        }
         let def = program.funcs[id]
         if def.generics.count > 0 {
             problem(file, tree, at, "operation `$name` cannot be generic")
