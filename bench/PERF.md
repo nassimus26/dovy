@@ -1885,3 +1885,31 @@ against C's 0.9. `pipeline` is fused into one loop without lists in
 both; clang sees in the C text that `xs[i] * round + 1` is even only
 when both factors are odd and skips the five even rounds whole, which
 LLVM does not see through Dovy's overflow-checked multiplication.
+
+## 22 December: kept blocks a loop takes again do not count against the peak
+
+The worker lane measured batch inference of the convolutional
+classifier at 24.7 to 44.8 ms after this morning's change (page faults
+32,000 to 248,000); its training step was the same. A model run layer
+by layer makes one large array after another and has few of them live
+at once, so its peak is small and "kept and live within the peak" let
+it keep almost none.
+
+A list of kept blocks that a block was taken from in the last ten
+seconds no longer counts against that bound: only the sizes nothing
+asked for again do (a table that was outgrown). The kept blocks are
+bounded in all by the peak and an eighth, so a program holds at most
+twice its peak and an eighth.
+
+`bench/ai/dovy/cnn.dovy` here, main and then with the change: batch
+inference 21.1 and 9.9 ms, page faults 289,000 and 43,000, peak 139 and
+156 MB. Decoder 81,500 and 65,400 faults, 256 and 260 MB; the larger
+transformer 206,500 and 204,500, 801 MB both; step times inside the
+noise. The language benchmarks keep the peak of the allocator left
+alone (`hashmap` 41 / 40 MB, `sort` 57 / 55, `set` 77 / 76, `map` 104 /
+103, `tasks` 348 / 349).
+
+The release conformance suite in full was tried twice and given up: the
+machine learning and cluster programs take two to three minutes each
+in a release build on this machine, hours in all. Release subsets ran
+(tensor, attention, transformer, layers, fused, generic).
