@@ -33,18 +33,26 @@ fun treeLabel(g: Graph, i: Int): String {
     return "${p.name} $what ($source)".replace("  ", " ")
 }
 
-class TreeWalk(g: Graph) {
+// An optional dependency (12.7) says so, and whether the features asked
+// leave it out.
+class TreeWalk(g: Graph, built: BuiltFeatures) {
     var seen: List<Int> = [0]
     pub var out: String = ""
 
     pub fun walk(i: Int, prefix: String) {
-        let deps = g.packages[i].deps
+        let package = g.packages[i]
+        let deps = package.deps
         var n = 0
         for dep in deps {
             let d = dep.1
             let last = n + 1 == deps.count
             let again = seen.contains(d)
-            out += "$prefix${if last then "└── " else "├── "}${treeLabel(g, d)}${if again then " (*)" else ""}\n"
+            let optional = package.manifest.dependencies.any({ it.optional and it.key == dep.0 })
+            let marked =
+                if not optional then ""
+            else if built.used[i] and not built.off[i].contains(dep.0) then " (optional)"
+            else " (optional, left out)"
+            out += "$prefix${if last then "└── " else "├── "}${treeLabel(g, d)}$marked${if again then " (*)" else ""}\n"
             if not again {
                 seen.add(d)
                 walk(d, prefix + (if last then "    " else "│   "))
@@ -66,15 +74,19 @@ fun projectGraph(start: String, offline: Bool): Result<Graph, String> {
 // name, version and directory.
 pub fun dependencyTree(start: String, json: Bool, offline: Bool): Result<String, String> {
     let g = projectGraph(start, offline)?
+    let asked = askedFeatures()
+    let built = featuresOfGraph(g, asked.names, asked.noDefault)?
     if json {
         var items: List<String> = []
+        var i = 1
         for p in g.packages.drop(1) {
             let version = p.locked?.version
-            items.add("{\"name\":${jsonQuoted(p.name)},\"root\":${jsonQuoted(p.root)},\"version\":${if version != null then jsonQuoted(version) else "null"}}")
+            items.add("{\"name\":${jsonQuoted(p.name)},\"root\":${jsonQuoted(p.root)},\"used\":${built.used[i]},\"version\":${if version != null then jsonQuoted(version) else "null"}}")
+            i += 1
         }
         return Ok("[${items.join(",")}]\n")
     }
-    let w = TreeWalk(g)
+    let w = TreeWalk(g, built)
     w.out = "${treeLabel(g, 0)}\n"
     w.walk(0, "")
     return Ok(w.out)

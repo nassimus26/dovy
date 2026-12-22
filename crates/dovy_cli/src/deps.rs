@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use dovy_pkg::manifest::{Select, Source};
+use dovy_pkg::features::Built;
 use dovy_pkg::resolve::Graph;
 use dovy_pkg::version::Version;
 
@@ -351,42 +352,54 @@ fn label(g: &Graph, i: usize) -> String {
 /// `dovy tree`.
 pub fn tree(json: bool, offline: bool) -> Result<(), String> {
     let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
+    let (asked, no_default) = dovy_hir::facts::asked();
+    let built = dovy_pkg::features::of_graph(&g, &asked, no_default)?;
     if json {
         let packages: Vec<serde_json::Value> = g
             .packages
             .iter()
+            .enumerate()
             .skip(1)
-            .map(|p| {
+            .map(|(i, p)| {
                 serde_json::json!({
                     "name": p.name,
                     "version": p.locked.as_ref().and_then(|l| l.version.clone()),
                     "root": p.root.to_string_lossy(),
+                    "used": built.used[i],
                 })
             })
             .collect();
         println!("{}", serde_json::Value::Array(packages));
         return Ok(());
     }
-    fn walk(g: &Graph, i: usize, prefix: &str, seen: &mut Vec<usize>, out: &mut String) {
-        let deps = &g.packages[i].deps;
-        for (n, (_, d)) in deps.iter().enumerate() {
-            let last = n + 1 == deps.len();
+    // An optional dependency (12.7) says so, and whether the features
+    // asked leave it out.
+    fn walk(g: &Graph, built: &Built, i: usize, prefix: &str, seen: &mut Vec<usize>, out: &mut String) {
+        let package = &g.packages[i];
+        for (n, (key, d)) in package.deps.iter().enumerate() {
+            let last = n + 1 == package.deps.len();
             let again = seen.contains(d);
+            let optional = package.manifest.dependencies.iter().any(|dep| dep.optional && dep.key == *key);
             out.push_str(&format!(
-                "{prefix}{}{}{}\n",
+                "{prefix}{}{}{}{}\n",
                 if last { "└── " } else { "├── " },
                 label(g, *d),
+                match optional {
+                    false => "",
+                    true if built.used[i] && !built.off[i].contains(key) => " (optional)",
+                    true => " (optional, left out)",
+                },
                 if again { " (*)" } else { "" }
             ));
             if !again {
                 seen.push(*d);
                 let next = format!("{prefix}{}", if last { "    " } else { "│   " });
-                walk(g, *d, &next, seen, out);
+                walk(g, built, *d, &next, seen, out);
             }
         }
     }
     let mut out = format!("{}\n", label(&g, 0));
-    walk(&g, 0, "", &mut vec![0], &mut out);
+    walk(&g, &built, 0, "", &mut vec![0], &mut out);
     print!("{out}");
     Ok(())
 }

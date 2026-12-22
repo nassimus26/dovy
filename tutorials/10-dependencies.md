@@ -114,7 +114,7 @@ tls = []
 
 A library is compiled once for the whole program, with every feature that any package asks of it. Asking for a feature it does not have is an error that lists the ones it has.
 
-A dependency can itself be optional. `redis = { version = "2.0", optional = true }` (`dovy add redis --optional`) stays out of the build until someone asks for the feature `redis`, with `--features redis` or from another feature. The code that needs it, its `import` included, goes under `@When(feature = "redis")`.
+A dependency can itself be optional. `redis = { version = "2.0", optional = true }` (`dovy add redis --optional`) stays out of the build until someone asks for the feature `redis`, with `--features redis` or from another feature. The code that needs it, its `import` included, goes under `@When(feature = "redis")`. `dovy tree` marks it `(optional, left out)` until then.
 
 ## Libraries from other languages
 

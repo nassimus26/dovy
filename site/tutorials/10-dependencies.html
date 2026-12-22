@@ -165,7 +165,7 @@ default = ["pool"]
 pool = []
 tls = []</code></pre></div>
 <p>A library is compiled once for the whole program, with every feature that any package asks of it. Asking for a feature it does not have is an error that lists the ones it has.</p>
-<p>A dependency can itself be optional. <code>redis = { version = "2.0", optional = true }</code> (<code>dovy add redis --optional</code>) stays out of the build until someone asks for the feature <code>redis</code>, with <code>--features redis</code> or from another feature. The code that needs it, its <code>import</code> included, goes under <code>@When(feature = "redis")</code>.</p>
+<p>A dependency can itself be optional. <code>redis = { version = "2.0", optional = true }</code> (<code>dovy add redis --optional</code>) stays out of the build until someone asks for the feature <code>redis</code>, with <code>--features redis</code> or from another feature. The code that needs it, its <code>import</code> included, goes under <code>@When(feature = "redis")</code>. <code>dovy tree</code> marks it <code>(optional, left out)</code> until then.</p>
 <h2 id="libraries-from-other-languages">Libraries from other languages</h2>
 <p>Dovy calls C, Python and Java libraries directly, and <code>dovy.toml</code> declares them in their own sections. <code>dovy</code> resolves and pins them in the same lock file:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[c-dependencies]
