@@ -3692,6 +3692,37 @@ that compares their dumps.
    (skips unless DOVY_ANDROID_JAR or the cached jar). Emulator: still
    impossible here (no /dev/kvm; the emulator and system images come from
    dl.google.com).
+   PUBLIC API, LIFECYCLE, IME (22 Dec, mobile row 88%):
+   `public-api-check.sh [classes-dir]` runs PublicApiCheck.java (its own
+   class-file reader): every android/dalvik/java reference of the shell's
+   classes must be in the public stubs `com.google.android:android:4.1.1.4`
+   (API 16, Maven Central, cached, SHA-1 checked; supertypes walked) or in
+   `api-since-17.txt` (the later API the shell calls, each with its level,
+   verified to exist in android-all 16); @SystemApi/@TestApi members,
+   com.android.internal and framework class names in strings are refused;
+   test `the_android_shell_uses_public_api_only` (a class using
+   ActivityThread fails). Add to api-since-17.txt when the shell calls
+   newer API; min SDK 26 means levels above 26 need an SDK_INT check.
+   Lifecycle: the library runs between onStart and onStop (resume+beats,
+   beats off+pause), onWindowFocusChanged brings the keyboard back,
+   onDestroy releases the a11y listener, onLowMemory trims;
+   DovyNative.load(lib). IME: commitText's newCursorPosition,
+   deleteSurroundingTextInCodePoints, getCursorCapsMode, context menu
+   (select all, cut, copy, paste through ClipboardManager), extracted-text
+   monitoring (token, updateExtractedText), initialCapsMode.
+   ROBOLECTRIC (`gradle -p ui/shell-android/robolectric test`, 11 tests,
+   test `the_android_shell_runs_under_robolectric`): Robolectric 4.18.1
+   from Maven Central (repo1.maven.org: plain mavenCentral() redirects
+   big jars to gcp.mirrors.maven.org, refused here). androidx.test is
+   Google-Maven-only, so androidx-test/ holds a 14-class stand-in of the
+   monitor Robolectric calls; nativeruntime-dist-compat is excluded
+   (legacy graphics/SQLite modes); android-all is also testRuntimeOnly
+   (JUnit reads @Config outside the sandbox). The Choreographer is paused
+   with a 16 ms frame delay, else DovyView's self-posting frames keep
+   ActivityController.setup() idling forever. fake/ replaces DovyNative.
+   Seen once: the_android_shell_runs_in_a_jvm_on_the_host failed while the
+   Robolectric test ran beside it (CPU load), then passed 3 times; watch
+   it.
    Also left: the iOS toolchain in the Dovy compiler (it never got one
    either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test

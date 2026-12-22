@@ -119,7 +119,9 @@ fn the_android_example_builds_for_both_abis() {
         assert!(built.status.success(), "{target}: {}", text(&built.stderr));
         let (m, bytes) = elf(&app.join("target").join(target).join("dev/libmain.so"));
         assert_eq!(m, machine);
-        for sym in ["dovy_android_main", "dovy_shell_start", "dovy_shell_surface", "dovy_shell_ime", "dovy_shell_a11yNodes"] {
+        for sym in
+            ["dovy_android_main", "dovy_shell_start", "dovy_shell_surface", "dovy_shell_ime", "dovy_shell_a11yNodes"]
+        {
             assert!(contains(&bytes, sym.as_bytes()), "{target}: libmain.so has no {sym}");
         }
     }
@@ -170,4 +172,71 @@ fn the_android_shell_compiles_against_the_framework() {
     let out = text(&o.stdout);
     assert!(o.status.success(), "java-check.sh failed:\n{out}\n{}", text(&o.stderr));
     assert!(out.contains("the shell's classes compile against"), "{out}");
+}
+
+/// The shell uses Android's public API only: what it names of the
+/// framework is in the public API 16 stubs or in api-since-17.txt, and a
+/// class that calls a hidden API, or names one in a string, is refused.
+#[test]
+fn the_android_shell_uses_public_api_only() {
+    if !have("javac", "-version") {
+        eprintln!("skipped: no javac");
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cache = Path::new(&home).join(".cache/dovy");
+    if !cache.join("android-all-16-robolectric-13921718-2.jar").is_file()
+        || !cache.join("android-4.1.1.4.jar").is_file()
+    {
+        eprintln!("skipped: no Android jars (run ui/shell-android/public-api-check.sh once)");
+        return;
+    }
+    let script = repo().join("ui/shell-android/public-api-check.sh");
+    let o = Command::new("sh").arg(&script).output().expect("public-api-check.sh runs");
+    let out = text(&o.stdout);
+    assert!(o.status.success(), "public-api-check.sh failed:\n{out}\n{}", text(&o.stderr));
+    assert!(out.contains("classes use Android's public API only"), "{out}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("x/Bad.java");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(
+        &src,
+        "package x;\npublic class Bad {\n    public static Object go(android.view.View v) throws Exception {\n        v.setAlpha(0.5f);\n        Class.forName(\"android.app.ActivityThread\");\n        return android.app.ActivityThread.currentApplication();\n    }\n}\n",
+    )
+    .unwrap();
+    let classes = dir.path().join("classes");
+    let all = cache.join("android-all-16-robolectric-13921718-2.jar");
+    let c =
+        Command::new("javac").args(["-nowarn", "-cp"]).arg(&all).arg("-d").arg(&classes).arg(&src).output().unwrap();
+    assert!(c.status.success(), "{}", text(&c.stderr));
+    let o = Command::new("sh").arg(&script).arg(&classes).output().unwrap();
+    let out = text(&o.stdout);
+    assert!(!o.status.success(), "a hidden API passed:\n{out}");
+    assert!(out.contains("x/Bad uses android/app/ActivityThread#currentApplication"), "{out}");
+    assert!(out.contains("names the framework class android.app.ActivityThread in a string"), "{out}");
+    assert!(!out.contains("setAlpha"), "{out}");
+}
+
+/// The shell's Java classes under Robolectric (ui/shell-android/robolectric):
+/// DovyActivity's lifecycle and DovyInputConnection, with a stand-in for
+/// the JNI glue.
+#[test]
+fn the_android_shell_runs_under_robolectric() {
+    if !have("gradle", "--version") {
+        eprintln!("skipped: no gradle");
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    if !Path::new(&home).join(".cache/dovy/android-all-16-robolectric-13921718-2.jar").is_file() {
+        eprintln!("skipped: no android-all jar (run ui/shell-android/java-check.sh once)");
+        return;
+    }
+    let dir = repo().join("ui/shell-android/robolectric");
+    let o =
+        Command::new("gradle").args(["--no-daemon", "-q", "-p"]).arg(&dir).arg("test").output().expect("gradle runs");
+    assert!(o.status.success(), "the Robolectric tests failed:\n{}\n{}", text(&o.stdout), text(&o.stderr));
+    let report = std::fs::read_to_string(dir.join("build/test-results/test/TEST-cc.dovy.ui.ShellTest.xml")).unwrap();
+    assert!(report.contains("failures=\"0\"") && report.contains("errors=\"0\""), "{report}");
+    assert!(!report.contains("tests=\"0\""), "{report}");
 }

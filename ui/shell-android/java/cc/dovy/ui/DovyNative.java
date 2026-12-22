@@ -39,6 +39,12 @@ final class DovyNative {
         return new String(b, StandardCharsets.UTF_8);
     }
 
+    /** Loads the application's library {@code lib<library>.so} and the shell's JNI glue. */
+    static void load(String library) {
+        System.loadLibrary(library);
+        System.loadLibrary("dovyjni");
+    }
+
     /**
      * Binds the application's library {@code lib<library>.so} (by its
      * {@code path} when it is not loaded yet) and starts the shell.

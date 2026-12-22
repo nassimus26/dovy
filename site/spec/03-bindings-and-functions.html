@@ -269,7 +269,10 @@ normalize(&amp;v)</code></pre></div>
 <li>While the call runs, a closure the function can call cannot reach the variable, and no other fiber can: an <code>async</code> block cannot capture a <code>var</code> (3.7).</li>
 <li>The compiler proves these rules for local variables and their fields and elements. When the storage is a <code>var</code> field of a class, which other references to the object could reach during the call, it cannot always prove them, so the access is checked at run time: a second access to the same field of the same object while the <code>inout</code> is active fails. Release builds remove the check wherever the compiler proves that no other path exists.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> a <code>var</code> and its value fields are passed by pointer. An element of a collection (<code>&amp;xs[i]</code>, <code>&amp;ps[i].x</code> on a value element) and a <code>var</code> field of a class (<code>&amp;account.balance</code>) are copied into a temporary that is passed, then stored back when the call returns, with the index computed once; two elements of one collection in one call are refused, and <code>list.swap(i, j)</code> exchanges them (<code>run/inout_places.dovy</code>, <code>errors/inout_places.dovy</code>). Not yet: the run-time check of a second access to a class field while it is passed <code>inout</code>; the compiler written in Dovy leaves such calls unported.</p>
 <p>This is what lets the compiler pass an <code>inout</code> argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an <code>inout</code> parameter can never observe a change it did not make.</p>
+</details>
 <h3 id="lazy-parameters">Lazy parameters</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun debug(message: lazy String) {
     if level &lt;= Debug then write(message)
