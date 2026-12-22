@@ -2774,6 +2774,48 @@ Not kept: both operands packed once and a grid of tiles by panels shared out
 (same bits as before): 1.39 times slower for 104x2304 by 104, 1.11 by 416.
 Each core then reads what another packed. Nor the runs for a result of
 700x104: 1.10. Still 1.3 to 1.6 times PyTorch's time for the narrow ones.
+## 22 December: `DOVY_KEEP_PERCENT`, measured on both sides
+
+The lane porting a multi-task model swept it on its text tasks (width
+64): 213 (the default), 150 and 125 give the same peak (4.65 and 5.5
+GB); 100 gives 10% less (4.19 and 4.95 GB) with no time lost that its
+host could show. Here, 213 against 100, two rounds in turn:
+
+| | step, 213 | step, 100 | page faults | peak MB |
+|---|---|---|---|---|
+| `lm` | 13.0 ms | 13.1 to 14.7 | 11,500 / 29,200 | 48 / 43 |
+| `large`, 3 steps | 791 to 845 ms | 811 to 896 | 92,000 / 128,600 | 799 / 788 |
+| `seq_train` decoder | 193 to 194 ms | 217 to 219 | 43,000 / 131,000 | 252 / 231 |
+
+At 100 a training step gives back and asks again for what it will
+need a moment later: three times the page faults and 12% on the
+decoder's step for 1 to 10% of memory. The default stays; a program
+near its machine's memory sets the variable. What the port's peak
+still has over the allocator's own settings (3.0 GB against 4.2 at
+100) is not the kept blocks: next to look at are the blocks of 1 MiB
+and more mapped one by one, and large pages (`DOVY_LARGE_PAGES=0`).
+
+## 22 December: no poll at the entry of a function inlined everywhere
+
+A function polls for preemption at its entry. An `@Inline` function
+(the members of `Simd`, the tensor kernels' steps) brought that poll
+into its caller's loop each time it was inlined: the loop of a dot
+product over four rows had seven loads of the flag and seven branches
+for four multiply-adds. The poll at the entry of a function that is
+always inlined is left out (its caller polls at its own entry and at
+every turn of its loops; the function's own loops keep theirs). The
+reference interpreter keeps every poll. Stacks of dot products,
+microseconds, best of three rounds in turn:
+
+| | before | after |
+|---|---|---|
+| 16 of `[1, 64]` by `[314, 64].t` | 40 | 33 |
+| 16 of `[1, 314]` by `[64, 314].t` | 32 | 26 |
+| 16 of `[8, 64]` by `[314, 64].t` | 142 | 108 |
+| 192 of `[6, 64]` by `[6, 64].t` | 53 | 48 to 61 |
+
+A whole training step (`seq_train`) does not move beyond the noise of
+this machine. Whole dev suite and `selfhost_lower` pass.
 
 ## 22 December: `accumulate` of a view, in place
 

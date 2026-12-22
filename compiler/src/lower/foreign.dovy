@@ -442,7 +442,15 @@ extend Lower {
     fun thunk(id: Int, indirect: Bool, pos: Loc): Function {
         let c = program.foreigns[id]
         let name = foreignNames[id]
-        let symbol = if indirect then "ffi\$\$ptr$id" else if c.variadic != null then "ffi\$\$$name\$\$$id" else "ffi\$\$$name"
+        // A second declaration of one C function with other types is
+        // another thunk, named apart from the first.
+        var again = false
+        for i in 0..<id {
+            if foreignNames[i] == name and program.foreigns[i].variadic == null {
+                again = true
+            }
+        }
+        let symbol = if indirect then "ffi\$\$ptr$id" else if c.variadic != null or again then "ffi\$\$$name\$\$$id" else "ffi\$\$$name"
         let func = Function(hexOf("C call $name"), hexOf(mangle(package, symbol)))
         func.locals = [MTy.Ptr]
         let body = Block(null, pos)

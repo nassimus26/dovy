@@ -1,0 +1,14 @@
+warning: this value is not used: a line that starts with `-` begins a new statement, it does not continue the line before
+ --> unused_value.dovy:5:9
+  |
+5 |         - 5
+  |         ^^^
+  |
+help: to continue the expression, end the line before with `-` or put the expression in parentheses; to drop the value on purpose, write `_ = ...`
+warning: this value is not used
+  --> unused_value.dovy:13:5
+   |
+13 |     x == 120
+   |     ^^^^^^^^
+   |
+help: use it, or drop it on purpose with `_ = ...`

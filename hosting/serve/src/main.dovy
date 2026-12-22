@@ -123,7 +123,27 @@ fun hostPort(text: String): Result<(String, Int), BadOption> {
     return Ok((text.__slice(0, colon.byte), port))
 }
 
-fun main(args: List<String>): Result<Unit> {
+// A failure is the tool's message, without the error return trace that
+// `main` returning an `Err` prints (9.4): it names this program's lines,
+// which mean nothing to someone checking a site.
+fun main(args: List<String>): Int {
+    match run(args) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: ${e.message}")
+            return 1
+        }
+    }
+}
+
+// The last line of `--from-php`, in the singular for one.
+fun convertedLine(files: Int, notes: Int): String {
+    let f = if files == 1 { "1 file converted" } else { "$files files converted" }
+    let n = if notes == 1 { "1 place to check" } else { "$notes places to check" }
+    return "$f, $n (marked TODO(php) in the files)"
+}
+
+fun run(args: List<String>): Result<Unit> {
     // Started by a web server as a CGI program: it sets GATEWAY_INTERFACE,
     // and may pass the words of a query without `=` as arguments, which are
     // not options.
@@ -180,7 +200,7 @@ fun main(args: List<String>): Result<Unit> {
             for n in report.notes {
                 print("${n.file}:${n.line}: ${n.text}")
             }
-            print("${report.written.count} files converted, ${report.notes.count} places to check (marked TODO(php) in the files)")
+            print(convertedLine(report.written.count, report.notes.count))
             return Ok(())
         }
         // The `.htaccess` files of shared hosting (CGI): a complete
@@ -292,9 +312,9 @@ fun main(args: List<String>): Result<Unit> {
         }
         let pages = pagesUnder(dir, "").count
         if not problems.isEmpty {
-            return Err(BadOption("${problems.count} of $pages pages have errors"))
+            return Err(BadOption(if pages == 1 { "the page has errors" } else { "${problems.count} of $pages pages have errors" }))
         }
-        print("$pages pages checked, no errors")
+        print(if pages == 1 { "1 page checked, no errors" } else { "$pages pages checked, no errors" })
         return Ok(())
     }
     if cgi {
