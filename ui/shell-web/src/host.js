@@ -16,7 +16,7 @@
   root.style.position = "relative";
   root.style.overflow = "hidden";
   root.style.touchAction = "none";
-  const canvas = document.createElement("canvas");
+  let canvas = document.createElement("canvas");
   canvas.style.cssText = "position:absolute;left:0;top:0;display:block";
   canvas.setAttribute("aria-hidden", "true");
   const layer = document.createElement("div");
@@ -33,7 +33,10 @@
   const first = root.querySelector(".dovy-prerendered");
   let staticLayer = root.querySelector(".dovy-static");
   root.append(canvas, layer);
-  const ctx = canvas.getContext("2d");
+  // The canvas's context: WebGPU when the page has it (`gpu`), else 2D,
+  // made with the first frame.
+  let ctx = null;
+  let gpu = null;
   const nodes = new Map();
   let ws = null;
   let scale = 1;
@@ -60,12 +63,217 @@
       canvas.style.width = W / scale + "px";
       canvas.style.height = H / scale + "px";
     }
+    if (!ctx) ctx = canvas.getContext("2d");
     if (w > 0 && h > 0) {
       ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, 32, w * h * 4), w, h), x, y);
     }
     if (first) first.remove();
     host.frames++;
   }
+
+
+  // The GPU renderer (30.3, 30.7): the program's frames as the shared
+  // front end builds them (ui/core gpuframe.dovy), drawn by WebGPU with
+  // the Vulkan shaders in WGSL (gpu.wgsl), into a texture that keeps the
+  // last frame (a frame draws only what changed, a scroll moves its
+  // pixels) and is copied to the canvas. `?renderer=cpu` keeps the
+  // program's pixels.
+  const WGSL = __DOVY_WGSL__;
+  const ATLAS = 1024, PICTURES = 2048, INSTANCE_BYTES = 64;
+  async function openGpu() {
+    if (!navigator.gpu || new URLSearchParams(location.search).get("renderer") === "cpu") return null;
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) return null;
+      const device = await adapter.requestDevice();
+      device.lost.then((i) => lostGpu(i.message));
+      device.addEventListener("uncapturederror", (e) => console.warn("dovy-ui: WebGPU: " + e.error.message));
+      const module = device.createShaderModule({ code: WGSL });
+      const info = await module.getCompilationInfo();
+      if (info.messages.some((m) => m.type === "error")) {
+        console.warn("dovy-ui: the WebGPU shaders failed", info.messages.map((m) => m.message).join("; "));
+        return null;
+      }
+      const blend = {
+        color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+        alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+      };
+      const attributes = [0, 1, 2, 3].map((i) => ({ shaderLocation: i, offset: i * 16, format: "float32x4" }));
+      const pipeline = device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module, entryPoint: "vs", buffers: [{ arrayStride: INSTANCE_BYTES, stepMode: "instance", attributes }] },
+        fragment: { module, entryPoint: "ps", targets: [{ format: "rgba8unorm", blend }] },
+        primitive: { topology: "triangle-list" },
+      });
+      const tex = (w, h, format, usage) => device.createTexture({ size: [w, h], format, usage });
+      const T = GPUTextureUsage, B = GPUBufferUsage;
+      const g = {
+        device, pipeline, target: null, scratch: null, bind: null, lineBuffer: null, vertices: null,
+        uniform: device.createBuffer({ size: 16, usage: B.UNIFORM | B.COPY_DST }),
+        atlas: tex(ATLAS, ATLAS, "r8unorm", T.TEXTURE_BINDING | T.COPY_DST),
+        pictures: tex(PICTURES, PICTURES, "rgba8unorm", T.TEXTURE_BINDING | T.COPY_DST),
+        context: null, width: 0, height: 0, tex, frames: 0,
+      };
+      return g;
+    } catch (e) {
+      console.warn("dovy-ui: no WebGPU here", e);
+      return null;
+    }
+  }
+
+  // `?present=readback`: the kept frame is read back and put on a 2D
+  // canvas, where a WebGPU canvas cannot be shown (headless browsers).
+  const readback = new URLSearchParams(location.search).get("present") === "readback";
+  let presenting = Promise.resolve();
+
+  // The device went away (a lost GPU, a browser that cannot show a WebGPU
+  // canvas): a fresh canvas, and the program's pixel frames from now on.
+  function lostGpu(why) {
+    if (!gpu) return;
+    console.warn("dovy-ui: the WebGPU device was lost (" + why + "), drawing the program's pixels");
+    gpu = null;
+    host.renderer = "cpu";
+    const fresh = document.createElement("canvas");
+    fresh.style.cssText = canvas.style.cssText;
+    fresh.setAttribute("aria-hidden", "true");
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    ctx = null;
+    send({ t: "gpu", on: false });
+  }
+
+  // A buffer of at least `bytes`, `had` when it is big enough.
+  function grown(g, had, bytes, usage) {
+    if (had && had.size >= bytes) return had;
+    if (had) had.destroy();
+    return g.device.createBuffer({ size: Math.max(65536, bytes * 2), usage });
+  }
+
+  // A GPU frame: an 80-byte header (kind 2, width, height, pixels per dp
+  // times 100, whole, instance floats, line floats, batches, atlas sent,
+  // pictures, moved, the moved box x0 y0 x1 y1, dx, dy), then the
+  // instances, the lines, the batches (first, count, x0, y0, x1, y1), the
+  // atlas, and the pictures (at, width, height, RGBA padded to 4 bytes).
+  function gpuFrame(buf) {
+    const g = gpu;
+    const T = GPUTextureUsage, B = GPUBufferUsage;
+    const v = new DataView(buf);
+    const h32 = (i) => v.getInt32(i * 4, true);
+    const W = h32(1), H = h32(2);
+    scale = h32(3) / 100;
+    const whole = h32(4) === 1, nInst = h32(5), nLines = h32(6), nBatches = h32(7);
+    const atlasSent = h32(8) === 1, nPictures = h32(9), moved = h32(10) === 1;
+    if (!ctx) {
+      ctx = canvas.getContext(readback ? "2d" : "webgpu");
+      if (!readback) g.context = ctx;
+    }
+    if (canvas.width !== W || canvas.height !== H || !g.target) {
+      canvas.width = W;
+      canvas.height = H;
+      canvas.style.width = W / scale + "px";
+      canvas.style.height = H / scale + "px";
+      if (g.context) g.context.configure({ device: g.device, format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.COPY_DST, alphaMode: "opaque" });
+      if (g.target) g.target.destroy();
+      g.target = g.tex(W, H, "rgba8unorm", T.RENDER_ATTACHMENT | T.COPY_SRC | T.COPY_DST);
+      g.width = W;
+      g.height = H;
+    }
+    let at = 80;
+    const instances = new Float32Array(buf, at, nInst); at += nInst * 4;
+    const lines = new Float32Array(buf, at, nLines); at += nLines * 4;
+    const batches = new Int32Array(buf, at, nBatches * 6); at += nBatches * 24;
+    const q = g.device.queue;
+    if (atlasSent) {
+      q.writeTexture({ texture: g.atlas }, new Uint8Array(buf, at, ATLAS * ATLAS), { bytesPerRow: ATLAS }, [ATLAS, ATLAS]);
+      at += ATLAS * ATLAS;
+    }
+    for (let k = 0; k < nPictures; k++) {
+      const pat = v.getInt32(at, true), pw = v.getInt32(at + 4, true), ph = v.getInt32(at + 8, true);
+      at += 12;
+      q.writeTexture({ texture: g.pictures, origin: [pat % 4096, Math.floor(pat / 4096)] },
+        new Uint8Array(buf, at, pw * ph * 4), { bytesPerRow: pw * 4 }, [pw, ph]);
+      at += (pw * ph * 4 + 3) & ~3;
+    }
+    g.vertices = grown(g, g.vertices, Math.max(nInst * 4, 64), B.VERTEX | B.COPY_DST);
+    if (nInst > 0) q.writeBuffer(g.vertices, 0, instances);
+    const hadLines = g.lineBuffer;
+    g.lineBuffer = grown(g, g.lineBuffer, Math.max(nLines * 4, 16), B.STORAGE | B.COPY_DST);
+    if (nLines > 0) q.writeBuffer(g.lineBuffer, 0, lines);
+    q.writeBuffer(g.uniform, 0, new Float32Array([W, H, 0, 0]));
+    if (!g.bind || hadLines !== g.lineBuffer) {
+      g.bind = g.device.createBindGroup({ layout: g.pipeline.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: g.uniform } },
+        { binding: 1, resource: { buffer: g.lineBuffer } },
+        { binding: 2, resource: g.atlas.createView() },
+        { binding: 3, resource: g.pictures.createView() },
+      ] });
+    }
+    const enc = g.device.createCommandEncoder();
+    // Scrolled pixels moved, through a scratch texture.
+    if (moved) {
+      const x0 = h32(11), y0 = h32(12), x1 = h32(13), y1 = h32(14), dx = h32(15), dy = h32(16);
+      if (!g.scratch || g.scratch.width !== W || g.scratch.height !== H) {
+        if (g.scratch) g.scratch.destroy();
+        g.scratch = g.tex(W, H, "rgba8unorm", T.COPY_SRC | T.COPY_DST);
+      }
+      const size = [x1 - x0, y1 - y0];
+      enc.copyTextureToTexture({ texture: g.target, origin: [x0, y0] }, { texture: g.scratch, origin: [x0, y0] }, size);
+      enc.copyTextureToTexture({ texture: g.scratch, origin: [x0, y0] }, { texture: g.target, origin: [x0 + dx, y0 + dy] }, size);
+    }
+    const pass = enc.beginRenderPass({ colorAttachments: [{
+      view: g.target.createView(), loadOp: whole ? "clear" : "load", storeOp: "store", clearValue: { r: 1, g: 1, b: 1, a: 1 },
+    }] });
+    pass.setPipeline(g.pipeline);
+    pass.setBindGroup(0, g.bind);
+    pass.setVertexBuffer(0, g.vertices);
+    for (let b = 0; b < nBatches; b++) {
+      const first = batches[b * 6], count = batches[b * 6 + 1];
+      const x0 = Math.max(0, batches[b * 6 + 2]), y0 = Math.max(0, batches[b * 6 + 3]);
+      const x1 = Math.min(W, batches[b * 6 + 4]), y1 = Math.min(H, batches[b * 6 + 5]);
+      if (count <= 0 || x1 <= x0 || y1 <= y0) continue;
+      pass.setScissorRect(x0, y0, x1 - x0, y1 - y0);
+      pass.draw(6, count, 0, first);
+    }
+    pass.end();
+    if (g.context) {
+      enc.copyTextureToTexture({ texture: g.target }, { texture: g.context.getCurrentTexture() }, [W, H]);
+      q.submit([enc.finish()]);
+      shown();
+      return;
+    }
+    q.submit([enc.finish()]);
+    // Read back in order, each frame put on the canvas once it is drawn.
+    presenting = presenting.then(async () => {
+      const px = await host.readGpu();
+      if (px && gpu === g && canvas.width === W && canvas.height === H) {
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(px.buffer), W, H), 0, 0);
+      }
+      shown();
+    }).catch((e) => lostGpu(String(e)));
+  }
+
+  function shown() {
+    if (gpu) gpu.frames++;
+    if (first) first.remove();
+    host.frames++;
+  }
+
+  // The kept frame's pixels, RGBA rows, for tests.
+  host.readGpu = async () => {
+    const g = gpu;
+    if (!g || !g.target) return null;
+    const row = Math.ceil(g.width * 4 / 256) * 256;
+    const buf = g.device.createBuffer({ size: row * g.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = g.device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: g.target }, { buffer: buf, bytesPerRow: row }, [g.width, g.height]);
+    g.device.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const src = new Uint8Array(buf.getMappedRange());
+    const out = new Uint8Array(g.width * g.height * 4);
+    for (let y = 0; y < g.height; y++) out.set(src.subarray(y * row, y * row + g.width * 4), y * g.width * 4);
+    buf.destroy();
+    return out;
+  };
 
   function make(op) {
     const el = document.createElement(op.tag);
@@ -254,7 +462,7 @@
     const touch = matchMedia("(pointer: coarse)").matches;
     send(Object.assign({
       t: "resize", w: root.clientWidth, h: root.clientHeight, dpr: window.devicePixelRatio || 1,
-      touch, hover: matchMedia("(hover: hover)").matches, kb: keyboard(touch),
+      touch, hover: matchMedia("(hover: hover)").matches, kb: keyboard(touch), gpu: !!gpu,
     }, insets()));
   }
   new ResizeObserver(resize).observe(root);
@@ -268,8 +476,14 @@
     ws.onclose = () => { host.connected = false; };
     ws.onmessage = (e) => {
       if (typeof e.data === "string") dom(JSON.parse(e.data));
+      else if (new DataView(e.data).getInt32(0, true) === 2) gpuFrame(e.data);
       else frame(e.data);
     };
   }
-  if (root.dataset.socket) connect();
+  // The GPU, when there is one, is ready before the first frame is asked.
+  openGpu().then((g) => {
+    gpu = g;
+    host.renderer = g ? "webgpu" : "cpu";
+    if (root.dataset.socket) connect();
+  });
 })();

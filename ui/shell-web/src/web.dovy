@@ -22,7 +22,7 @@ pub const HOST_SCRIPT: String = "/dovy-ui/host.js"
 pub const SOCKET_PATH: String = "/dovy-ui/socket"
 
 /// The page's script, as served at `HOST_SCRIPT`.
-pub fun hostScript(): String = embed("host.js")
+pub fun hostScript(): String = embed("host.js").replace("__DOVY_WGSL__", quoted(embed("gpu.wgsl")))
 
 /// One element of the semantic DOM layer: its id (the element's key), its
 /// tag and input type, its attributes as a JSON object, its text, whether
@@ -365,6 +365,8 @@ internal shared class WebStats(internal hashFrames: Bool) {
     var hashes: List<Int> = []
     var device: String = ""
     var stopping: Bool = false
+    var gpuN: Int = 0
+    var references: List<List<u8>> = []
 
     internal get tabs: Int = tabsN
     internal get frames: Int = framesN
@@ -394,6 +396,22 @@ internal shared class WebStats(internal hashFrames: Bool) {
 
     internal fun sentHash(h: Int): Bool = hashes.contains(h)
 
+    // A GPU frame went to a page; with `hashFrames`, `pixels` is the
+    // reference rasterizer's frame of it.
+    internal fun sentGpu(pixels: List<u8>) {
+        gpuN += 1
+        framesN += 1
+        if hashFrames {
+            references.add(pixels)
+            if references.count > 16 {
+                references.removeAt(0)
+            }
+        }
+    }
+
+    internal get gpuFrames: Int = gpuN
+    internal get gpuReferences: List<List<u8>> = references
+
     internal fun sentDom() {
         domN += 1
     }
@@ -415,6 +433,12 @@ pub class WebHost(pub port: Int, internal stats: WebStats, internal listening: L
     pub get lastHash: Int = stats.lastHash
     /// The size and pointer the last tab reported.
     pub get lastDevice: String = stats.lastDevice
+
+    /// Frames sent to pages as GPU frames (drawn there with WebGPU).
+    pub get gpuFrames: Int = stats.gpuFrames
+    /// With `hashFrames`, the reference rasterizer's pixels of the last
+    /// 16 GPU frames sent, RGBA, oldest first.
+    pub get gpuReferences: List<List<u8>> = stats.gpuReferences
 
     /// Whether one of the last 256 frames sent had pixel hash `h`.
     pub fun sentHash(h: Int): Bool = stats.sentHash(h)
@@ -462,6 +486,8 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
     internal var lastBlink: Instant = Instant.now()
     internal var caretShown: Bool = true
     internal let pacer: FramePacer = FramePacer()
+    // The GPU frames' back end, once the page said it draws them.
+    internal var gpu: WebGpu? = null
 
     // Handles one message from the page.
     internal fun handle(text: String) {
@@ -491,11 +517,20 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
                 let dpr = numberOf(v, "dpr")
                 scale = if dpr >= 1 and dpr <= 4 then f32((f64(dpr) * 4).round() / 4) else 1
                 let touch = flagOf(v, "touch")
+                if gpu == null and flagOf(v, "gpu") and webGpuAsked() {
+                    gpu = WebGpu()
+                }
                 ui.setDevice(deviceOf(v, w, h))
                 ui.send(InputEvent.Resize(w, h))
                 host.reported("${Int(w)}x${Int(h)} ${if touch then "touch" else "mouse"}")
                 sized = true
                 drawnFrame = -1
+            }
+            // The page lost its GPU: whole pixel frames from now on.
+            "gpu"      -> {
+                gpu = null
+                drawnFrame = -1
+                size = (0, 0)
             }
             "activate" -> handles[textOf(v, "id")]?.click()
             "focus"    -> handles[textOf(v, "id")]?.focus()
@@ -524,6 +559,23 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
             return Ok(())
         }
         drawnFrame = ui.paintCount
+        let g = gpu
+        if g != null {
+            match g.next(ui, scale) {
+                Ok(m) -> {
+                    if m != null {
+                        ws.sendBytes(m)?
+                        host.sentGpu(if host.hashFrames then ui.drawn(scale).rgba() else [])
+                    }
+                    return self.sendDom()
+                }
+                Err(_) -> {
+                    // The page is told nothing: it draws pixel frames
+                    // from now on.
+                    gpu = null
+                }
+            }
+        }
         let img = ui.drawn(scale)
         let whole = size != (img.width, img.height)
         size = (img.width, img.height)
@@ -537,6 +589,11 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
             ws.sendBytes(frameMessage(img, box.x, box.y, box.w, box.h, scale))?
             host.sentFrame(if host.hashFrames then pixelHash(img) else 0)
         }
+        return self.sendDom()
+    }
+
+    // Sends the DOM layer's changes.
+    internal fun sendDom(): Result<Unit, HttpError> {
         let nodes = domNodes(ui)
         var hs: Map<String, Handle> = [:]
         var focused: String? = null

@@ -1807,6 +1807,23 @@ that compares their dumps.
      CARGO_TARGET_DIR=/tmp/tx cargo build --release -p dovy_cli. Every
      Windows test noted elsewhere as "built, never run (Wine aborts)"
      can be run now.
+     WEBGPU DONE (22 Dec, ui/shell-web gpu.dovy + gpu.wgsl + host.js):
+     the page says `gpu: true` in its resize message when navigator.gpu
+     gives a device; Tab.gpu = WebGpu (a GpuBackend whose present() writes
+     the kind-2 message, header documented in host.js gpuFrame) and
+     Tab.present sends it, then the DOM diff. host.js keeps `target`
+     (rgba8unorm), draws batches with scissors, copies to the canvas.
+     gpu.wgsl is a hand port of ui.vert/ui.frag (flat interpolation):
+     change it with ui.frag. Headless Chromium here: WebGPU on SwiftShader
+     with --enable-unsafe-webgpu on an http://localhost page (not
+     about:blank), but the device is destroyed at the first frame shown
+     on a webgpu canvas (configure alone is fine), so the test uses
+     ?present=readback (target read back, putImageData) and checks the
+     fallback: device lost -> new canvas, {t:"gpu"} to the program, pixel
+     frames. WebStats.gpuReferences keeps the reference frames of the
+     last 16 GPU frames (hashFrames only). The scroll move on the page
+     (copyTextureToTexture through scratch) is not browser-tested yet;
+     the atlas goes whole (1 MB) each time it changes: send dirty rows.
      SHARED RENDERER CHANGES (22 Dec): an Android lane is starting
      (ui/shell-android, the Gradle plugin, touch, safe areas) and owns the
      mobile row's Android part. Changes to ui/core gpuframe.dovy,
@@ -1822,9 +1839,9 @@ that compares their dumps.
      (alloc, strings, fibers, monitors, once, timeouts, cycles) plus
      ceil/expf/floor/pow/round/memmove from a wasm runtime, which is the
      performance lane's crates/dovy_runtime. Order: wasm32 layouts in
-     dovyc, a wasm runtime, then the canvas back end (GpuBackend on
-     WebGPU, WebGL 2 fallback) and the semantic DOM layer within the
-     1.5 MB budget. Was: one renderer interface (front: batching,
+     dovyc, a wasm runtime, then the program in the page (the canvas
+     back end on WebGPU and the semantic DOM layer exist already, over
+     the WebSocket), within the 1.5 MB budget; WebGL 2 fallback left. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
