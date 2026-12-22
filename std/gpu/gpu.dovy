@@ -23,6 +23,7 @@
 // Memory on a device is a `GpuBuffer<T>`, made by `upload` or `allocate`
 // and freed with its last reference; a kernel takes its `slice`.
 
+import os
 import sync.{ConcurrentMap}
 
 @Foreign
@@ -306,7 +307,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     pub get name: String = match backend {
         Backend.Cpu -> "CPU"
         Backend.Cuda -> driver?.name ?? "CUDA (planned)"
-        Backend.Rocm -> "ROCm"
+        Backend.Rocm -> driver?.name ?? "ROCm"
         Backend.Metal -> "Metal"
         Backend.Vulkan -> "Vulkan"
         Backend.WebGpu -> "WebGPU"
@@ -367,7 +368,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         return d
     }
 
-    internal fun driverOf(): Cuda = driver ?? fail("not a CUDA device")
+    internal fun driverOf(): Cuda = driver ?? fail("not a CUDA or ROCm device")
+
+    // Whether the device's memory is the GPU driver's (CUDA or ROCm).
+    internal get onDriver: Bool = (backend == Backend.Cuda or backend == Backend.Rocm) and driver != null
 
     /// The CPU, which every program has: kernels run as compiled code,
     /// once per thread.
@@ -381,9 +385,21 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         return Ok(Device(Backend.Cuda, c))
     }
 
-    /// The fastest device here: a CUDA GPU, then the CPU.
+    /// The first AMD GPU, through HIP (`libamdhip64`), loaded when this
+    /// is called, as `openCuda` loads CUDA's driver. `Err` when ROCm is not
+    /// installed or there is no GPU.
+    pub static fun openRocm(): Result<Device, GpuError> {
+        let c = Cuda.openHip()?
+        return Ok(Device(Backend.Rocm, c))
+    }
+
+    /// The fastest device here: a CUDA GPU, an AMD GPU, then the CPU.
     pub static fun best(): Result<Device, GpuError> {
         match Device.openCuda() {
+            Ok(d) -> return Ok(d)
+            Err(_) -> {}
+        }
+        match Device.openRocm() {
             Ok(d) -> return Ok(d)
             Err(_) -> {}
         }
@@ -396,7 +412,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         if backend != Backend.Cpu and driver == null {
             return Err(GpuError("$name is planned or not bound: it holds no memory"))
         }
-        if backend == Backend.Cuda {
+        if onDriver {
             let address = driverOf().alloc(bytes)?
             return Ok(GpuBuffer<T>(self, address, count))
         }
@@ -427,7 +443,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         }
         Backend.Cpu -> Err(GpuError("the CPU runs kernels as compiled code, not through `run`"))
         Backend.Metal -> Err(GpuError("Metal launches are not bound yet: kernel `${code.name}`, whose Metal source is `code.msl`"))
-        Backend.Rocm -> Err(GpuError("ROCm launches are not bound yet: kernel `${code.name}`"))
+        Backend.Rocm -> {
+            let d = driver ?? return Err(GpuError("a planned device runs nothing: kernel `${code.name}`"))
+            d.launch(code, threads, blockOf(block), args)
+        }
         Backend.Vulkan -> Err(GpuError("Vulkan launches are not bound yet: kernel `${code.name}`"))
         Backend.WebGpu -> Err(GpuError("WebGPU launches are not bound yet: kernel `${code.name}`"))
     }
@@ -545,7 +564,7 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
     pub fun download(): Result<List<T>, GpuError> {
         var out: List<T> = []
         out.reserve(count)
-        if device.backend == Backend.Cuda {
+        if device.onDriver {
             let size = sizeOf<T>()
             unsafe {
                 let host = malloc(u64(count * size + 1)) ?? fail("out of memory")
@@ -574,7 +593,7 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
         if values.count > count {
             return Err(GpuError("${values.count} values do not fit in a buffer of $count"))
         }
-        if device.backend == Backend.Cuda {
+        if device.onDriver {
             let size = sizeOf<T>()
             unsafe {
                 let host = malloc(u64(values.count * size + 1)) ?? fail("out of memory")
@@ -602,7 +621,7 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
             return
         }
         freed = true
-        if device.backend == Backend.Cuda {
+        if device.onDriver {
             device.driverOf().release(address)
         } else {
             unsafe { free(pointerAt<u8>(address)) }
@@ -610,10 +629,12 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
     }
 }
 
-/// A kernel as the compiler embeds it: its name, its PTX and its Metal
-/// source. A text is empty when the build had no way to make it (PTX
-/// needs LLVM's NVPTX target in `clang` or `llc`).
-pub value KernelCode(pub name: String, pub ptx: String, pub msl: String)
+/// A kernel as the compiler embeds it: its name, its PTX, its Metal
+/// source and its AMD code objects (`gfx90a:<base64>;...`, one for each
+/// architecture). A text is empty when the build had no way to make it
+/// (PTX needs LLVM's NVPTX target in `clang` or `llc`, the code objects
+/// its AMDGPU target and `ld.lld`).
+pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "")
 
 /// The arguments of a launch, each the bytes of one parameter of the
 /// kernel's entry point: a scalar as itself, a `GpuSlice` as its address
@@ -685,9 +706,63 @@ const cuNames: List<String> = [
     "cuMemcpyDtoH_v2", "cuMemsetD8_v2", "cuLaunchKernel", "cuGetErrorString", "cuDeviceGetAttribute",
 ]
 
-/// The CUDA driver, a context on its first GPU, and the modules loaded.
+// HIP's functions, in the order of `cuNames`: the same shapes, but
+// `hipGetErrorString`, which gives the text.
+const hipNames: List<String> = [
+    "hipInit", "hipDeviceGet", "hipDeviceGetName", "hipCtxCreate", "hipCtxSetCurrent", "hipCtxSynchronize",
+    "hipModuleLoadData", "hipModuleGetFunction", "hipMalloc", "hipFree", "hipMemcpyHtoD",
+    "hipMemcpyDtoH", "hipMemsetD8", "hipModuleLaunchKernel", "hipGetErrorString", "hipDeviceGetAttribute",
+]
+
+type HipErrorStringFn = @Convention(C) (c.Int) -> Ptr<u8>?
+
+// The slot of the table after the functions: 1 for HIP, 0 for CUDA.
+const HIP_SLOT: Int = 16
+
+/// The CUDA driver, or HIP for ROCm, whose module API has the same
+/// shapes: a context on the first GPU, and the modules loaded.
 class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int, pub minor: Int) {
     var modules: Map<String, Ptr<Unit>?> = [:]
+
+    internal get hip: Bool = unsafe { table.cast<Int>().offset(HIP_SLOT).read() } == 1
+
+    /// HIP from `libamdhip64` (`DOVY_HIP_LIBRARY` names another, as a
+    /// stand-in in tests).
+    internal static fun openHip(): Result<Cuda, GpuError> {
+        unsafe {
+            let named = os.env("DOVY_HIP_LIBRARY") ?? ""
+            var lib = if named != "" then dlopen(cString(named), 2) else dlopen(cString("libamdhip64.so.6"), 2)
+            if lib == null and named == "" {
+                lib = dlopen(cString("libamdhip64.so"), 2)
+            }
+            if lib == null {
+                return Err(GpuError("no ROCm: libamdhip64 is not installed"))
+            }
+            let table = malloc(u64(8 * (hipNames.count + 1))) ?? fail("out of memory")
+            for i in 0..<hipNames.count {
+                let f = dlsym(lib, cString(hipNames[i]))
+                if f == null {
+                    return Err(GpuError("HIP has no ${hipNames[i]}: it is older than ROCm 5"))
+                }
+                table.cast<Ptr<Unit>?>().offset(i).write(f)
+            }
+            table.cast<Int>().offset(HIP_SLOT).write(1)
+            let initialize = table.cast<CuInitFn>().offset(0).read()
+            check(table, initialize(u32(0)), "hipInit")?
+            let cell = malloc(u64(272)) ?? fail("out of memory")
+            let deviceGet = table.cast<CuDeviceGetFn>().offset(1).read()
+            check(table, deviceGet(cell, 0), "hipDeviceGet")?
+            let device = cell.cast<c.Int>().read()
+            let deviceName = table.cast<CuDeviceGetNameFn>().offset(2).read()
+            check(table, deviceName(cell, 256, device), "hipDeviceGetName")?
+            let name = String.fromC(cell)
+            let create = table.cast<CuCtxCreateFn>().offset(3).read()
+            check(table, create(cell, u32(0), device), "hipCtxCreate")?
+            let context = cell.cast<Ptr<Unit>?>().read()
+            free(cell)
+            return Ok(Cuda(table, context, name, 0, 0))
+        }
+    }
 
     internal static fun open(): Result<Cuda, GpuError> {
         unsafe {
@@ -698,7 +773,8 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             if lib == null {
                 return Err(GpuError("no CUDA driver: libcuda is not installed"))
             }
-            let table = malloc(u64(8 * cuNames.count)) ?? fail("out of memory")
+            let table = malloc(u64(8 * (cuNames.count + 1))) ?? fail("out of memory")
+            table.cast<Int>().offset(HIP_SLOT).write(0)
             for i in 0..<cuNames.count {
                 let f = dlsym(lib, cString(cuNames[i]))
                 if f == null {
@@ -793,9 +869,37 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         }
     }
 
-    // The kernel's function, its module loaded from its PTX once.
+    // The module of an AMD kernel: the first of its code objects that
+    // loads on this GPU (the others are for other architectures).
+    internal fun hipModule(code: KernelCode, cell: Ptr<u8>): Result<Ptr<Unit>?, GpuError> {
+        if code.hsaco == "" {
+            return Err(GpuError("kernel `${code.name}` has no AMD code object: the build found no LLVM with the AMDGPU target and `ld.lld`"))
+        }
+        var tried: List<String> = []
+        var last: c.Int = 0
+        for entry in code.hsaco.split(";") {
+            let parts = entry.split(":")
+            if parts.count != 2 {
+                continue
+            }
+            tried.add(parts[0])
+            unsafe {
+                let image = decodeBase64(parts[1])
+                let load = table.cast<CuModuleLoadDataFn>().offset(6).read()
+                last = load(cell, image)
+                free(image)
+                if last == 0 {
+                    return Ok(cell.cast<Ptr<Unit>?>().read())
+                }
+            }
+        }
+        return Err(GpuError("kernel `${code.name}` did not load on $name (built for ${tried.join(", ")}): ${describeStatus(table, last)}"))
+    }
+
+    // The kernel's function, its module loaded from its PTX (or its AMD
+    // code object) once.
     internal fun function(code: KernelCode): Result<Ptr<Unit>?, GpuError> {
-        if code.ptx == "" {
+        if code.ptx == "" and not hip {
             return Err(GpuError("kernel `${code.name}` has no PTX: the build found no LLVM with the NVPTX target"))
         }
         let known = modules[code.name]
@@ -804,6 +908,15 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             var module: Ptr<Unit>? = null
             if known != null {
                 module = known
+            } else if hip {
+                module = match hipModule(code, cell) {
+                    Ok(m) -> m
+                    Err(e) -> {
+                        free(cell)
+                        return Err(e)
+                    }
+                }
+                modules[code.name] = module
             } else {
                 let load = table.cast<CuModuleLoadDataFn>().offset(6).read()
                 let image = cString(code.ptx)
@@ -845,7 +958,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             let run = table.cast<CuLaunchFn>().offset(13).read()
             let status = run(f, u32(blocks), u32(1), u32(1), u32(block), u32(1), u32(1), u32(0), null, params, null)
             free(params)
-            check(table, status, "cuLaunchKernel")?
+            check(table, status, if hip then "hipModuleLaunchKernel" else "cuLaunchKernel")?
             let sync = table.cast<CuSyncFn>().offset(5).read()
             check(table, sync(), "kernel `${code.name}`")?
             let cell = malloc(u64(8)) ?? fail("out of memory")
@@ -867,6 +980,11 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
 
 fun describeStatus(table: Ptr<u8>, status: c.Int): String {
     unsafe {
+        if table.cast<Int>().offset(HIP_SLOT).read() == 1 {
+            let text = table.cast<HipErrorStringFn>().offset(14).read()
+            let p = text(status)
+            return if p == null { "HIP error $status" } else { String.fromC(p) }
+        }
         let cell = malloc(u64(8)) ?? fail("out of memory")
         cell.cast<Int>().write(0)
         let text = table.cast<CuErrorStringFn>().offset(14).read()
@@ -883,4 +1001,34 @@ fun said(table: Ptr<u8>, status: c.Int, what: String): String =
 fun check(table: Ptr<u8>, status: c.Int, what: String): Result<Unit, GpuError> {
     let message = said(table, status, what)
     return if message == "" { Ok(Unit) } else { Err(GpuError(message)) }
+}
+
+// Base64 text decoded into C memory, which the caller frees.
+fun decodeBase64(text: String): Ptr<u8> {
+    let bytes = text.bytes().toList()
+    unsafe {
+        let out = malloc(u64(bytes.count / 4 * 3 + 4)) ?? fail("out of memory")
+        var at = 0
+        var acc = 0
+        var bits = 0
+        for b in bytes {
+            let v = if b >= 65 and b <= 90 { Int(b) - 65 }
+                else if b >= 97 and b <= 122 { Int(b) - 71 }
+                else if b >= 48 and b <= 57 { Int(b) + 4 }
+                else if b == 43 { 62 }
+                else if b == 47 { 63 }
+                else { -1 }
+            if v < 0 {
+                continue
+            }
+            acc = (acc << 6) | v
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                out.offset(at).write(u8((acc >> bits) & 255))
+                at += 1
+            }
+        }
+        return out
+    }
 }

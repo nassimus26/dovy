@@ -3298,6 +3298,51 @@ that compares their dumps.
    `errors/cpp_more`, cpp_more in `dovyc_binds_a_cpp_header_as_dovy_does`.
    Left in the row: the iOS xcframework (Mac), the AAR on a device; for C++,
    references written through, callbacks with bound classes, cross builds.
+   (o) Phase 8 row 1, ROCm (22 Dec; row 0% -> 10%, Phase 8 21% -> 23%,
+   overall 99.9 -> 100.2): crates/dovy_codegen_gpu/src/amdgpu.rs moves the
+   NVPTX IR to amdgcn-amd-amdhsa (text pass, like host_ir): sregs ->
+   llvm.amdgcn.workitem/workgroup.id and the dispatch packet (block size
+   i16 at 4/6/8, grid in threads i32 at 12/16/20), barrier0 -> s.barrier
+   between workgroup fences, allocas in addrspace(5) cast to flat, byval
+   params -> `ptr addrspace(4) byref`. llc + ld.lld per arch (ARCHS, on
+   threads), embedded as `gfx90a:<base64>;...` in a third stub
+   `__kernelHsaco_name` (both compilers' stubs; dovyc still writes no GPU
+   code, so selfhost_lower now skips the `__kernel*` stubs, which failed
+   there before). std/gpu: KernelCode.hsaco, `Cuda.openHip` (the same
+   class, HIP's names; table slot 16 = 1 marks HIP for describeStatus),
+   `Device.openRocm`, `best()` tries it after CUDA, `DOVY_HIP_LIBRARY`.
+   Test: `kernels_compile_to_amd_code_objects_and_run_through_rocm`
+   (tests/gpu/hip/standin.c plays a gfx90a GPU and runs the host form;
+   tests/gpu/hip/rocm.dovy + .out).
+   (p) WebGPU (22 Dec; row 10% -> 18%, Phase 8 23% -> 25%, overall
+   100.2 -> 100.4): crates/dovy_codegen_gpu/src/wgsl.rs, written only to
+   DOVY_EMIT_KERNELS (`name.wgsl` / `name.wgsl.txt`), not embedded (no
+   stub: a browser program needs the wasm target first). Model: binding 0
+   `array<atomic<u32>>` holds every slice (host packs from byte 16,
+   16-aligned), binding 1 the args words (8 bytes per scalar, slice =
+   address + count, Bytes rounded to 8, then threads), binding 2 an
+   atomic<i32> the host sets to i32 max, failing threads atomicMin their
+   index; addresses are i32 with DOVY_PRIVATE (0x2000_0000) / DOVY_SHARED
+   (0x4000_0000) tags, loads/stores via dovy_ldw/stw/stsub; ints in i32
+   (I64 within 32 bits, else the thread fails; 64-bit constants past 32
+   bits refuse the kernel); `override dovy_block_size`. Barriers refused
+   (WGSL uniformity). Test `kernels_compile_to_wgsl_and_run_on_webgpu_as_
+   on_the_cpu` runs tests/gpu/webgpu/run.js (node + playwright, NODE_PATH
+   from `npm root -g`, chromium --enable-unsafe-webgpu on an
+   http://localhost page).
+   (q) Vulkan (22 Dec; row 18% -> 26%, Phase 8 25% -> 27%, overall
+   100.4 -> 100.6): crates/dovy_codegen_gpu/src/spirv.rs translates the
+   WGSL with naga 31 (dependency, features wgsl-in + spv-out; LLVM's
+   SPIR-V is OpenCL-flavoured, which Vulkan drivers refuse), block size
+   fixed at 64 and patched over OpExecutionMode LocalSize at launch
+   (`set_block_size`). Written to DOVY_EMIT_KERNELS as `name.spv`, not
+   embedded. Test `kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_
+   cpu`: spirv-val --target-env vulkan1.1, then tests/gpu/vulkan/run.c
+   (cc -lvulkan) on lavapipe. The container needs `apt-get install -y
+   mesa-vulkan-drivers spirv-tools libvulkan-dev` (skips without).
+   Next: a Vulkan launch in std/gpu (dlopen libvulkan like ui/vulkan,
+   a 4th stub `__kernelSpirv_name` in both compilers), then dovyc's GPU
+   code generation.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

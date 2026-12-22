@@ -721,7 +721,7 @@ extend Collector {
             }
             let test = if v.cap > 0 then "on.backend == ${g}Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})" else "on.backend == ${g}Backend.${v.on}"
             choose.append(if anyChoice then " else if" else "    if")
-            choose.append(" $test {\n        __code = ${g}KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}())\n    }")
+            choose.append(" $test {\n        __code = ${g}KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}(), __kernelHsaco_${v.name}())\n    }")
             anyChoice = true
         }
         var launcher = StringBuilder()
@@ -749,18 +749,19 @@ extend Collector {
         launcher.append("    let __args = ${g}Args()\n")
         launcher.append(pack.build())
         if anyChoice {
-            launcher.append("    var __code = ${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name())\n")
+            launcher.append("    var __code = ${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name())\n")
             launcher.append(choose.build())
             launcher.append("\n    return on.run(__code, threads, block, __args)\n")
         } else {
-            launcher.append("    return on.run(${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name()), threads, block, __args)\n")
+            launcher.append("    return on.run(${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name()), threads, block, __args)\n")
         }
         launcher.append("}\n")
         let ptx = "fun __kernelPtx_$name(): String = \"${kernelPlaceholder("ptx", name)}\"\n"
         let msl = "fun __kernelMsl_$name(): String = \"${kernelPlaceholder("msl", name)}\"\n"
-        var fnames = ["__kernelPtx_$name", "__kernelMsl_$name"]
-        var texts = [ptx, msl]
-        var visOfMade = [Vis.Private, Vis.Private]
+        let hsaco = "fun __kernelHsaco_$name(): String = \"${kernelPlaceholder("hsaco", name)}\"\n"
+        var fnames = ["__kernelPtx_$name", "__kernelMsl_$name", "__kernelHsaco_$name"]
+        var texts = [ptx, msl, hsaco]
+        var visOfMade = [Vis.Private, Vis.Private, Vis.Private]
         // A variant runs through its base's launcher.
         if base == "" {
             fnames.insert(0, launch)

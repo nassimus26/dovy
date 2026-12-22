@@ -3,7 +3,7 @@
 
 [package]
 name = "dovy_codegen_gpu"
-description = "`@Kernel` functions to PTX for CUDA and to Metal Shading Language"
+description = "`@Kernel` functions to PTX for CUDA, AMD code objects, Metal Shading Language, WGSL and SPIR-V"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,5 @@ rust-version.workspace = true
 
 [dependencies]
 dovy_mir.workspace = true
+# WGSL to SPIR-V for Vulkan: naga, the wgpu project's shader translator.
+naga = { version = "31", default-features = false, features = ["wgsl-in", "spv-out"] }
