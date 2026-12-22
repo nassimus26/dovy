@@ -17,6 +17,8 @@ import org.gradle.api.provider.Property;
  *     release = false                  // dovy build --release
  *     dovy = "dovy"                    // the dovy command
  *     library = "main"                 // the library's name (lib&lt;name&gt;.so), default: the package's name
+ *     kotlin = true                    // the Kotlin interface of its @Export functions
+ *     kotlinPackage = "dovy.main"      // its package, default dovy.&lt;library&gt;
  * }
  * </pre>
  *
@@ -35,4 +37,8 @@ public abstract class DovyAndroidExtension {
     public abstract Property<String> getLibrary();
 
     public abstract DirectoryProperty getNdk();
+
+    public abstract Property<Boolean> getKotlin();
+
+    public abstract Property<String> getKotlinPackage();
 }

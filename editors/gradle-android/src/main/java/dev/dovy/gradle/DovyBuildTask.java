@@ -68,6 +68,30 @@ public abstract class DovyBuildTask extends DefaultTask {
     @OutputDirectory
     public abstract DirectoryProperty getOutputDir();
 
+    @Input
+    public abstract Property<Boolean> getKotlin();
+
+    @Input
+    @Optional
+    public abstract Property<String> getKotlinPackage();
+
+    /** The library's name: {@code library}, else the package's. */
+    org.gradle.api.provider.Provider<String> libraryName() {
+        return getLibrary().orElse(getPackageDir().map(d -> {
+            try {
+                return packageName(d.getAsFile());
+            } catch (IOException e) {
+                throw new GradleException("dovy: cannot read " + d + "/dovy.toml", e);
+            }
+        }));
+    }
+
+    /** The C header dovy writes beside the library. */
+    org.gradle.api.provider.Provider<org.gradle.api.file.RegularFile> header() {
+        return getPackageDir().zip(libraryName(), (d, name) -> d.file("target/" + getTarget().get() + "/"
+                + (getRelease().get() ? "release" : "dev") + "/include/" + name + ".h"));
+    }
+
     @Inject
     protected abstract ExecOperations getExec();
 
@@ -93,7 +117,7 @@ public abstract class DovyBuildTask extends DefaultTask {
                 e.environment("DOVY_ANDROID_NDK", ndk.getAbsolutePath());
             }
         });
-        String name = getLibrary().getOrElse(packageName(pkg));
+        String name = libraryName().get();
         Path built = pkg.toPath().resolve("target").resolve(getTarget().get())
                 .resolve(getRelease().get() ? "release" : "dev").resolve("lib" + name + ".so");
         if (!Files.isRegularFile(built)) {
@@ -107,6 +131,28 @@ public abstract class DovyBuildTask extends DefaultTask {
         getExec().exec(e -> e.commandLine(clang.getAbsolutePath(), "--target=" + triple, "-shared", "-fPIC", "-O2",
                 "-Wl,-z,max-page-size=16384", "-o", out.resolve("libdovyjni.so").toString(),
                 getGlue().get().getAsFile().getAbsolutePath(), "-landroid", "-ldl", "-llog"));
+        if (getKotlin().get()) {
+            kotlinGlue(clang, triple, name, built.getParent().resolve("include/" + name + ".h"), out);
+        }
+    }
+
+    /** The JNI glue of the Kotlin interface, linked to the library, as lib<name>_kt.so. */
+    private void kotlinGlue(File clang, String triple, String name, Path header, Path out) throws IOException {
+        if (!Files.isRegularFile(header)) {
+            return;
+        }
+        String pkg = getKotlinPackage().getOrElse("dovy." + name);
+        KotlinInterface.Parsed parsed = KotlinInterface.parse(Files.readString(header), name);
+        if (parsed.functions().isEmpty()) {
+            Files.deleteIfExists(out.resolve("lib" + KotlinInterface.glueLibrary(name) + ".so"));
+            return;
+        }
+        Path c = getTemporaryDir().toPath().resolve(KotlinInterface.glueLibrary(name) + ".c");
+        Files.writeString(c, KotlinInterface.glue(parsed, pkg, name, header.getFileName().toString()));
+        getExec().exec(e -> e.commandLine(clang.getAbsolutePath(), "--target=" + triple, "-shared", "-fPIC", "-O2",
+                "-Wl,-z,max-page-size=16384", "-I" + header.getParent(), "-o",
+                out.resolve("lib" + KotlinInterface.glueLibrary(name) + ".so").toString(), c.toString(),
+                "-L" + out, "-l" + name));
     }
 
     /** The package's name in its dovy.toml, which names its library. */

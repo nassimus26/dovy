@@ -44,7 +44,7 @@ public class DovyAndroidPluginTest {
         write(root.resolve("build.gradle"), """
                 plugins { id 'dev.dovy.android' }
                 class DirSet { List dirs = []; void srcDir(Object d) { dirs << d } }
-                class SourceSet { DirSet jniLibs = new DirSet(); DirSet java = new DirSet() }
+                class SourceSet { DirSet jniLibs = new DirSet(); DirSet java = new DirSet(); DirSet kotlin = new DirSet() }
                 class Sets { SourceSet main = new SourceSet(); SourceSet getByName(String n) { main } }
                 class Android { Sets sourceSets = new Sets(); File ndkDirectory }
                 extensions.add('android', new Android(ndkDirectory: file('ndk')))
@@ -56,6 +56,7 @@ public class DovyAndroidPluginTest {
                         def main = android.sourceSets.getByName('main')
                         println "jniLibs " + main.jniLibs.dirs.collect { project.relativePath(it) }
                         println "java " + main.java.dirs.collect { project.relativePath(it) }
+                        println "kotlin " + main.kotlin.dirs.collect { project.relativePath(it) }
                     }
                 }
                 """.formatted(dovyBlock));
@@ -66,12 +67,14 @@ public class DovyAndroidPluginTest {
                 [ "$4" = "--release" ] && profile=release
                 mkdir -p target/$3/$profile
                 echo "$3 $profile" > target/$3/$profile/libhello_app.so
+                mkdir -p target/$3/$profile/include
+                printf '#include <stdint.h>\nint64_t hello_app_add(int64_t a, int64_t b);\nvoid dovy_android_main(void);\n' > target/$3/$profile/include/hello_app.h
                 echo "$@ in $(pwd) ndk=$DOVY_ANDROID_NDK" >> ../dovy-calls.txt
                 """);
         script(root.resolve("ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"), """
                 while [ $# -gt 0 ]; do
                     case "$1" in
-                        --target=*) echo "$1" >> "$(dirname "$0")/../../../../../../clang-calls.txt" ;;
+                        --target=*|-l*) echo "$1" >> "$(dirname "$0")/../../../../../../clang-calls.txt" ;;
                         -o) shift; echo glue > "$1" ;;
                     esac
                     shift
@@ -96,9 +99,16 @@ public class DovyAndroidPluginTest {
         assertEquals("android-x64 dev", Files.readString(libs.resolve("x86_64/libhello_app.so")).trim());
         assertTrue(Files.isRegularFile(libs.resolve("arm64-v8a/libdovyjni.so")));
         assertTrue(Files.isRegularFile(libs.resolve("x86_64/libdovyjni.so")));
+        // The Kotlin interface and its glue, linked to the library.
+        assertTrue(Files.isRegularFile(libs.resolve("arm64-v8a/libhello_app_kt.so")));
+        assertTrue(Files.isRegularFile(libs.resolve("x86_64/libhello_app_kt.so")));
+        String kt = Files.readString(root.resolve("build/dovy/kotlin/dovy/hello_app/HelloApp.kt"));
+        assertTrue(kt, kt.contains("@JvmStatic external fun add(a: Long, b: Long): Long"));
+        assertTrue(kt, !kt.contains("dovy_android_main"));
         String clang = Files.readString(root.resolve("clang-calls.txt"));
         assertTrue(clang, clang.contains("--target=aarch64-linux-android26"));
         assertTrue(clang, clang.contains("--target=x86_64-linux-android26"));
+        assertTrue(clang, clang.contains("-lhello_app"));
         // The NDK of android.ndkDirectory reaches dovy.
         assertTrue(Files.readString(root.resolve("dovy-calls.txt")).contains("ndk=" + root.resolve("ndk").toRealPath()));
         // The shell's classes and glue, from the plugin's jar.
@@ -108,6 +118,7 @@ public class DovyAndroidPluginTest {
         assertTrue(Files.readString(root.resolve("build/dovy/jni/dovyjni.c")).contains("Java_cc_dovy_ui_DovyNative_start"));
         assertTrue(r.getOutput(), r.getOutput().contains("jniLibs [build" + File.separator + "dovy" + File.separator + "jniLibs]"));
         assertTrue(r.getOutput(), r.getOutput().contains("java [build" + File.separator + "dovy" + File.separator + "java]"));
+        assertTrue(r.getOutput(), r.getOutput().contains("kotlin [build" + File.separator + "dovy" + File.separator + "kotlin]"));
     }
 
     @Test
@@ -117,6 +128,15 @@ public class DovyAndroidPluginTest {
         assertEquals(null, r.task(":dovyBuildArm64V8a"));
         assertEquals("android-x64 release", Files.readString(root.resolve("build/dovy/jniLibs/x86_64/libhello_app.so")).trim());
         assertTrue(Files.readString(root.resolve("dovy-calls.txt")).contains("build --target android-x64 --release"));
+        assertTrue(Files.isRegularFile(root.resolve("build/dovy/kotlin/dovy/hello_app/HelloApp.kt")));
+    }
+
+    @Test
+    public void kotlinCanBeTurnedOff() throws IOException {
+        Path root = project("dovy { project = file('dovy'); dovy = file('fake-dovy').absolutePath; kotlin = false }");
+        BuildResult r = run(root, "preBuild");
+        assertEquals(null, r.task(":dovyKotlin"));
+        assertTrue(!Files.exists(root.resolve("build/dovy/jniLibs/x86_64/libhello_app_kt.so")));
     }
 
     @Test
