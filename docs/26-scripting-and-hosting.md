@@ -366,7 +366,7 @@ The code runs with nothing granted: no `page` API, no files, network or environm
 |---|---|
 | Alone, or behind nginx, Apache or Caddy as a reverse proxy | `dovy serve site --listen 127.0.0.1:8080` |
 | FastCGI, as PHP-FPM | `dovy serve site --fastcgi 127.0.0.1:9000` |
-| CGI, on hosting that runs CGI scripts | `dovy-serve` in the site's `cgi-bin/`, with the rewrite rules of the [tutorial](../tutorials/16-scripting-and-web-pages.md#putting-a-site-online) |
+| CGI, on hosting that runs CGI scripts | `dovy-serve` in the site's `cgi-bin/`, with the `.htaccess` files `dovy serve --init-cgi site` writes (the [tutorial](../tutorials/16-scripting-and-web-pages.md#putting-a-site-online) shows them; `--keep-php` while PHP pages remain) |
 | Many sites, by host name | `dovy serve --sites /srv/sites --listen ...` |
 
 `dovy serve` runs `dovy-serve`, one static program (about 15 MB, no dependency) from the release archives, so the server needs neither the compiler nor anything installed besides that file. With nginx in front, a FastCGI configuration is:

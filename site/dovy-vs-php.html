@@ -170,22 +170,27 @@ fun main() {
           <i aria-hidden="true">&rarr;</i>
           <div><b>Apache</b><span>the host's web server; <code>.php</code> files go to PHP as usual</span></div>
           <i aria-hidden="true">&rarr;</i>
-          <div><b>.htaccess</b><span>a <code>.dovy</code> page goes to <code>cgi-bin/dovy-serve</code></span></div>
+          <div><b>.htaccess</b><span>a <code>.dhtml</code> or <code>.dovy</code> page goes to <code>cgi-bin/dovy-serve</code>; sources, settings and data are refused</span></div>
           <i aria-hidden="true">&rarr;</i>
           <div><b>dovy-serve</b><span>one static program, uploaded by FTP; checks and runs the page in its sandbox</span></div>
         </div>
-        <p>No root access, no install by the host: two <code>.htaccess</code> files and one program, uploaded like any website. At the site's root:</p>
-        <pre><code># Dovy pages on shared hosting: Apache serves the files, dovy-serve (CGI) runs the pages.
-# MultiViews would answer /guestbook with a 404 before the rules below run.
-Options -MultiViews
+        <p>No root access, no install by the host: two <code>.htaccess</code> files and one program, uploaded like any website. <code>dovy serve --init-cgi site</code> writes both (<code>--keep-php</code> to move page by page), and <code>dovy serve site --check</code> warns when they are missing. Apache serves existing files itself, so the rules refuse sources, settings, data, hidden files and backups. At the site's root:</p>
+        <pre><code># dovy-serve: deny-list v1 (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)
+# Dovy pages on shared hosting: Apache serves the files, cgi-bin/dovy-serve runs the pages.
+Options -MultiViews -Indexes
 RewriteEngine On
-# Never served: the site's data, private files, settings and sessions.
-RewriteRule ^(data|private|logs|\.sessions)(/|$) - [F]
-RewriteRule (^|/)site\.toml$ - [F]
+# Never served: hidden files and folders (.env, .git, .cache, .sessions),
+# except .well-known.
+RewriteRule (^|/)\.(?!well-known(/|$)) - [F]
+# The site's data, private files and logs.
+RewriteRule ^(data|private|logs)(/|$) - [F]
+# Settings, lock files, databases, logs, backups and editor files.
+RewriteRule \.(toml|lock|env|ini|log|sql|sqlite|sqlite3|db|bak|old|orig|save|swp|swo|tmp|dist)$ - [F,NC]
+RewriteRule ~$ - [F]
 # A file that exists and is not a page: Apache serves it.
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
-RewriteCond %{REQUEST_FILENAME} !\.dovy$
+RewriteCond %{REQUEST_FILENAME} !\.(dovy|dhtml|php)$
 RewriteRule ^ - [L]
 # Everything else is a page.
 RewriteCond %{REQUEST_URI} !/cgi-bin/

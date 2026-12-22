@@ -498,3 +498,27 @@ test "a page script becomes a template that writes the same page" {
     let t = dovyToTemplate(code)
     assert t == "{% import fs %}\n{% var xs = [\"<a>\", \"b\"] %}\n<ul>\n{% for x in xs %}\n  <li>{{ x }}</li>\n{% end %}\n</ul>{x}{{ \"{\" }}{\n"
 }
+
+test "--init-cgi writes a complete deny-list, and --check warns without one" {
+    let dir = tempSite("htaccess")
+    _ = fs.createDir(fs.join(dir, "cgi-bin"), parents = true)
+    assert htaccessWarning(dir)?.contains("no .htaccess") ?? false
+    // The rules once shown for the demo: pages routed, sources and data not denied.
+    _ = fs.writeText(fs.join(dir, ".htaccess"), "RewriteEngine On\nRewriteRule (^|/)site\\.toml\$ - [F]\nRewriteRule ^ cgi-bin/dovy-serve [L]\n")
+    assert htaccessWarning(dir)?.contains("not the deny-list") ?? false
+    assert initCgi(dir, keepPhp = false, force = false).err()?.contains("--force") ?? false
+    assert initCgi(dir, keepPhp = false, force = true).ok() == [".htaccess", "cgi-bin/.htaccess"]
+    assert htaccessWarning(dir) == null
+    let text = fs.readText(fs.join(dir, ".htaccess")).ok() ?? ""
+    for rule in ["RewriteRule (^|/)\\.(?!well-known(/|\$)) - [F]", "RewriteRule ^(data|private|logs)(/|\$) - [F]", "|db|bak|", "RewriteRule ~\$ - [F]", "RewriteCond %{REQUEST_FILENAME} !\\.(dovy|dhtml|php)\$"] {
+        assert text.contains(rule)
+    }
+    assert (fs.readText(fs.join(dir, "cgi-bin/.htaccess")).ok() ?? "") == CGI_HTACCESS
+    // Page by page from PHP: only addresses whose Dovy page exists go to Dovy.
+    assert initCgi(dir, keepPhp = true, force = true).isOk()
+    let kept = fs.readText(fs.join(dir, ".htaccess")).ok() ?? ""
+    assert kept.contains("RewriteCond %{REQUEST_FILENAME}.dhtml -f [OR]")
+    assert kept.contains("RewriteCond %1.dhtml -f")
+    assert not kept.contains("RewriteRule ^ - [L]")
+    _ = fs.removeAll(dir)
+}

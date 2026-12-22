@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `.htaccess` files of a site on shared hosting (31.11): Apache serves
+// the files itself and sends pages to `cgi-bin/dovy-serve`, so the rules
+// must keep everything that is not for visitors out of its reach: hidden
+// files and folders (`.env`, `.git`, the template cache, the sessions),
+// the site's data, settings, databases, logs and backups. `--init-cgi`
+// writes them; `--check` warns when they are missing or older.
+
+import fs
+
+// The first line of the files `--init-cgi` writes: `--check` looks for it.
+pub const HTACCESS_MARK: String = "# dovy-serve: deny-list v1"
+
+// What visitors never get, whoever answers the request.
+const DENY_RULES: String = """
+    Options -MultiViews -Indexes
+    RewriteEngine On
+    # Never served: hidden files and folders (.env, .git, .cache, .sessions),
+    # except .well-known.
+    RewriteRule (^|/)\\.(?!well-known(/|\$)) - [F]
+    # The site's data, private files and logs.
+    RewriteRule ^(data|private|logs)(/|\$) - [F]
+    # Settings, lock files, databases, logs, backups and editor files.
+    RewriteRule \\.(toml|lock|env|ini|log|sql|sqlite|sqlite3|db|bak|old|orig|save|swp|swo|tmp|dist)\$ - [F,NC]
+    RewriteRule ~\$ - [F]
+    """
+
+// Every address goes to Dovy but the files that exist and are not pages.
+const ALL_PAGES: String = """
+    # A file that exists and is not a page: Apache serves it.
+    RewriteCond %{REQUEST_URI} !/cgi-bin/
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteCond %{REQUEST_FILENAME} !\\.(dovy|dhtml|php)\$
+    RewriteRule ^ - [L]
+    # Everything else is a page.
+    RewriteCond %{REQUEST_URI} !/cgi-bin/
+    RewriteRule ^ cgi-bin/dovy-serve [L]
+    """
+
+// During a move from PHP, page by page: an address goes to Dovy only when
+// its Dovy page exists, and every other one, PHP pages included, stays
+// with Apache.
+const DOVY_PAGES_ONLY: String = """
+    # An address whose Dovy page exists runs in dovy-serve: /page, /page.php,
+    # /page.dhtml or /page.dovy for page.dhtml or page.dovy, / for index.dhtml.
+    # Anything else, PHP pages included, stays with Apache.
+    RewriteCond %{REQUEST_URI} !/cgi-bin/
+    RewriteRule \\.(dovy|dhtml)\$ cgi-bin/dovy-serve [L]
+    RewriteCond %{REQUEST_URI} !/cgi-bin/
+    RewriteCond %{REQUEST_FILENAME}.dhtml -f [OR]
+    RewriteCond %{REQUEST_FILENAME}.dovy -f [OR]
+    RewriteCond %{REQUEST_FILENAME}/index.dhtml -f [OR]
+    RewriteCond %{REQUEST_FILENAME}/index.dovy -f
+    RewriteRule ^ cgi-bin/dovy-serve [L]
+    RewriteCond %{REQUEST_URI} !/cgi-bin/
+    RewriteCond %{REQUEST_FILENAME} ^(.+)\\.php\$
+    RewriteCond %1.dhtml -f
+    RewriteRule ^ cgi-bin/dovy-serve [L]
+    RewriteCond %{REQUEST_URI} !/cgi-bin/
+    RewriteCond %{REQUEST_FILENAME} ^(.+)\\.php\$
+    RewriteCond %1.dovy -f
+    RewriteRule ^ cgi-bin/dovy-serve [L]
+    """
+
+// The `.htaccess` of `cgi-bin/`, beside `dovy-serve`.
+pub const CGI_HTACCESS: String = "Options +ExecCGI\nSetHandler cgi-script\n"
+
+// The site's root `.htaccess`: every address a page, or, with `keepPhp`,
+// only those whose Dovy page exists.
+pub fun rootHtaccess(keepPhp: Bool): String {
+    let head = if keepPhp {
+        "# Dovy pages beside PHP ones: Apache serves the files and the PHP pages, cgi-bin/dovy-serve runs the Dovy pages."
+    } else {
+        "# Dovy pages on shared hosting: Apache serves the files, cgi-bin/dovy-serve runs the pages."
+    }
+    let routes = if keepPhp { DOVY_PAGES_ONLY } else { ALL_PAGES }
+    return "$HTACCESS_MARK (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)\n$head\n$DENY_RULES\n$routes\n"
+}
+
+// What `--init-cgi` wrote, or why it did not: an existing file is kept
+// unless `force`.
+pub fun initCgi(dir: String, keepPhp: Bool, force: Bool): Result<List<String>, String> {
+    var written: List<String> = []
+    for (path, text) in [(".htaccess", rootHtaccess(keepPhp)), ("cgi-bin/.htaccess", CGI_HTACCESS)] {
+        let full = fs.join(dir, path)
+        if fs.exists(full) and not force {
+            return Err("`$path` exists: add --force to replace it")
+        }
+        if path.contains("/") {
+            fs.createDir(fs.join(dir, "cgi-bin"), parents = true).mapErr { it.message }?
+        }
+        fs.writeText(full, text).mapErr { it.message }?
+        written.add(path)
+    }
+    return Ok(written)
+}
+
+// A warning about the site's `.htaccess` for `--check`, or null: when the
+// site has a `cgi-bin/`, Apache serves its files, and only a complete
+// deny-list keeps sources and data from visitors.
+pub fun htaccessWarning(dir: String): String? {
+    let cgi = fs.exists(fs.join(dir, "cgi-bin"))
+    let path = fs.join(dir, ".htaccess")
+    if not fs.exists(path) {
+        return if cgi { "the site has a cgi-bin/ but no .htaccess: Apache would serve its sources, settings and data; write one with `dovy serve --init-cgi ${dir}`" } else { null }
+    }
+    let text = fs.readText(path).ok() ?? ""
+    if text.contains(HTACCESS_MARK) {
+        return null
+    }
+    if not cgi and not text.contains("dovy-serve") {
+        return null
+    }
+    return ".htaccess is not the deny-list `dovy serve --init-cgi` writes, so Apache may serve sources, settings or data (.dhtml, site.toml, data/, .env, backups, .cache); write it again with `dovy serve --init-cgi ${dir} --force`"
+}
