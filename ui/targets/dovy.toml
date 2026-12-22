@@ -1,0 +1,19 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's performance targets (30.3, 30.13) measured on Linux: the first
+# frame after start, frame times while a long list scrolls, the size of an
+# application, and memory: an empty application, the toolkit's addition
+# over a bare native window, screens opened and closed a thousand times, a
+# lazy list of a million rows, and the bytes per element. `run.py` builds
+# it, starts each measure in a process of its own and writes the results
+# to `results/`.
+[package]
+name = "uitargets"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+uishell = { path = "../shell-linux" }
+uivulkan = { path = "../vulkan" }

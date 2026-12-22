@@ -19,7 +19,10 @@ pub value GlyphQuad(pub atlas: AtlasSlot, pub x: Int, pub y: Int) {}
 /// Glyph masks packed into one image of `width` by `height` coverage
 /// values.
 pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
-    /// The coverage values, row by row, one byte each.
+    /// The coverage values, row by row, one byte each: empty until the
+    /// first glyph is placed, so a window without text pays nothing for
+    /// the atlas (30.13); whole from then on, before any back end copies
+    /// it (they copy once `count` or `generation` changed).
     pub var pixels: List<u8> = []
     /// Grows each time the atlas was emptied to make room.
     pub var generation: Int = 0
@@ -28,10 +31,6 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
     var shelfY: Int = 0
     var shelfH: Int = 0
     var penX: Int = 0
-
-    init {
-        pixels = filledBytes(u8(0), width * height)
-    }
 
     /// The glyphs placed since the atlas was last emptied.
     pub get count: Int = slots.count
@@ -64,6 +63,9 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
         if shelfY + h > height {
             empty()
         }
+        if pixels.isEmpty {
+            pixels = filledBytes(u8(0), width * height)
+        }
         let slot = AtlasSlot(penX, shelfY, m.w, m.h, m.left, m.top)
         var y = 0
         while y < m.h {
@@ -93,7 +95,7 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
     }
 
     /// The coverage at (`x`, `y`).
-    pub fun at(x: Int, y: Int): u8 = pixels[y * width + x]
+    pub fun at(x: Int, y: Int): u8 = if pixels.isEmpty then 0 else pixels[y * width + x]
 }
 
 /// The quads that draw `text` at (`x`, `y`) dp, `size` dp tall in

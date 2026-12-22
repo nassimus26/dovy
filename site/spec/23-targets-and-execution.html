@@ -223,6 +223,7 @@ dovy build --release --target all            # every target listed in dovy.toml<
 <li><code>dovy test --target</code> runs tests through qemu or wine (<a href="19-testing.html#1912-running-tests">19.12</a>).</li>
 <li><code>--cpu</code> sets the baseline of release code: <code>native</code>, a level such as <code>x86-64-v3</code>, or a processor's name.</li>
 <li>Tested from Linux: <code>linux-arm64</code> under qemu, static <code>linux-x64-musl</code> and <code>windows-x64-gnu</code>, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan.</li>
+<li>Android (<code>android-arm64</code>, <code>android-x64</code>): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through <code>DOVY_ANDROID_NDK</code>, <code>ANDROID_NDK_HOME</code>, <code>ANDROID_NDK_ROOT</code> or the SDK's <code>ndk</code> folder, and <code>os == "android"</code> selects code in <code>@When</code>. The Dovy-UI shell for Android (<code>ui/shell-android</code>) and the Gradle plugin of 18.5 build on them. Releases of <code>dovy</code> carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.</li>
 </ul>
 <p>Not yet: fetching pinned LLVM tools and sysroots, <code>windows-x64</code> (MSVC) from other hosts, <code>macos-*</code> from other hosts (Apple's licence), <code>@MultiVersion</code>, <code>--target all</code> and <code>@When</code>.</p>
 </details>
