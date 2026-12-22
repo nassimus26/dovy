@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 3D scenes (`Op.Scene`) drawn by the Vulkan scene pipeline, with its depth
+// buffer, against the reference rasterizer (ui/core/src/scene.dovy).
+
+import fs
+import os
+import ui.{Color, Op, Rect, Image, Scene3D, SceneMesh, SceneLight, SceneShading}
+
+// A perspective projection, OpenGL's, by columns.
+fun perspective(fovY: f64, aspect: f64, near: f64, far: f64): List<f32> {
+    let f = 1 / (fovY / 2).tan()
+    return [
+        f32(f / aspect), 0, 0, 0,
+        0, f32(f), 0, 0,
+        0, 0, f32((far + near) / (near - far)), -1,
+        0, 0, f32(2 * far * near / (near - far)), 0,
+    ]
+}
+
+// A view matrix moving the world `d` along -z and turning it by `yaw`
+// about y and `pitch` about x.
+fun viewOf(yaw: f64, pitch: f64, d: f64): List<f32> {
+    let cy = yaw.cos()
+    let sy = yaw.sin()
+    let cp = pitch.cos()
+    let sp = pitch.sin()
+    // Rx(pitch) * Ry(yaw), then translated.
+    return [
+        f32(cy), f32(sp * sy), f32(-cp * sy), 0,
+        0, f32(cp), f32(sp), 0,
+        f32(sy), f32(-sp * cy), f32(cp * cy), 0,
+        0, 0, f32(-d), 1,
+    ]
+}
+
+// Two quads cutting through each other along the y axis, and a third
+// lying across them: what painter's sorting cannot draw.
+fun crossing(view: List<f32>): List<SceneMesh> {
+    let a = SceneMesh(
+        "a", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3],
+        normals = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        modelView = view, normalMatrix = view, baseColor = [0.8, 0.1, 0.1, 1], roughness = 0.6,
+    )
+    let b = SceneMesh(
+        "b", [0, -1, -1, 0, -1, 1, 0, 1, 1, 0, 1, -1], [0, 1, 2, 0, 2, 3],
+        modelView = view, normalMatrix = view, baseColor = [0.1, 0.3, 0.9, 1], metallic = 1, roughness = 0.3,
+    )
+    let edges = SceneMesh(
+        "e", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 1, 2, 2, 3, 3, 0],
+        modelView = view, lines = true, baseColor = [0.02, 0.02, 0.02, 1],
+    )
+    let glass = SceneMesh(
+        "g", [-1.2, -0.3, -1.2, 1.2, -0.3, -1.2, 1.2, -0.3, 1.2, -1.2, -0.3, 1.2], [0, 2, 1, 0, 3, 2],
+        modelView = view, normalMatrix = view, baseColor = [0.2, 0.8, 0.3, 0.5],
+    )
+    return [a, b, edges, glass]
+}
+
+fun sceneOps(w: Int, h: Int, shading: SceneShading): List<Op> {
+    let view = viewOf(0.6, 0.35, 4)
+    let s = Scene3D(
+        crossing(view), perspective(0.8, 140.0 / 100, 0.1, 50),
+        lights = [SceneLight([-0.4, 0.6, 0.7], [0.9, 0.9, 0.9]), SceneLight([0.7, 0.1, 0.4], [0.3, 0.3, 0.35])],
+        shading = shading, background = Color(240, 242, 245, 255),
+    )
+    return [Op.Fill(Rect(0, 0, f32(w), f32(h)), Color(255, 255, 255, 255)), Op.Scene(Rect(10, 10, 140, 100), s)]
+}
+
+test "a scene with faces cutting through each other is drawn on Vulkan as the reference rasterizer draws it" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    for shading in [SceneShading.Pbr, SceneShading.Lambert, SceneShading.Unlit] {
+        let ops = sceneOps(160, 120, shading)
+        let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+        assert(r.frame.canDrawScenes)
+        let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
+        r.draw(t, ops, 1).ok() ?? fail("draw failed")
+        let onGpu = t.read().ok() ?? fail("read failed")
+        let reference = Image.drawing(160, 120, ops)
+        let dump = os.env("DOVY_SCENE_DUMP")
+        if dump != null {
+            fs.writeBytes("$dump/gpu-${shading.name}.png", onGpu.png())?
+            fs.writeBytes("$dump/cpu-${shading.name}.png", reference.png())?
+        }
+        // Both drew the red quad in front of the blue one on one side of
+        // their crossing, and behind it on the other.
+        let a = onGpu.rgba()
+        let b = reference.rgba()
+        var differ = 0
+        var worst = 0
+        var i = 0
+        while i < a.count {
+            var w = 0
+            for k in 0..<4 {
+                let d = Int(a[i + k]) - Int(b[i + k])
+                w = max(w, if d < 0 then -d else d)
+            }
+            if w > 12 {
+                differ += 1
+            }
+            worst = max(worst, w)
+            i += 4
+        }
+        print("${shading.name}: $differ pixels differ by more than 12 levels (of ${a.count / 4}), worst $worst")
+        // The same pixels, within rounding: lavapipe and the reference
+        // rasterizer agree on every edge and every depth test.
+        assert differ * 1000 <= a.count / 4, "$differ pixels differ"
+        assert worst <= 24, "a channel differs by $worst"
+        // Outside the scene's rectangle, the display list as usual.
+        assert(onGpu.at(2, 2) == Color(255, 255, 255, 255))
+        assert(onGpu.at(150, 115) == Color(255, 255, 255, 255))
+        t.close()
+        r.close()
+    }
+    gpu.close()
+}
+
+test "the scene pipeline keeps a mesh's buffers while its key stays, and drops them after" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
+    r.draw(t, sceneOps(160, 120, SceneShading.Pbr), 1).ok() ?? fail("draw failed")
+    let sp = r.scenes ?? fail("no scene pipeline")
+    assert(sp.meshes.count == 4)
+    let up = gpu.bytesUp
+    r.draw(t, sceneOps(160, 120, SceneShading.Lambert), 1).ok() ?? fail("draw failed")
+    // The vertices were not copied again: only the records and nothing else.
+    assert gpu.bytesUp - up < 20000, "${gpu.bytesUp - up} bytes copied"
+    for _ in 0..<5 {
+        r.draw(t, [Op.Fill(Rect(0, 0, 160, 120), Color(255, 255, 255, 255))], 1).ok() ?? fail("draw failed")
+    }
+    assert(sp.meshes.isEmpty)
+    t.close()
+    r.close()
+    gpu.close()
+}

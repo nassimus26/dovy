@@ -115,32 +115,46 @@ test "golden: the viewport on the CPU" {
     expectGolden(asImage(screen), "viewport-cpu.png")
 }
 
-test "golden: the viewport as GPU triangles, wireframe over the surface" {
+test "golden: the viewport as a GPU scene, wireframe over the surface" {
     let (screen, _) = viewer(ViewportRenderer.Gpu, RenderOptions(mode = DrawMode.SolidWireframe))
     expectGolden(asImage(screen), "viewport-gpu.png")
-    // The same view as the CPU draws it, within shading per face and
-    // antialiased edges: nearly every pixel close.
+    // The same view as the CPU draws it: the same depth test and shading,
+    // edges sampled the same way; nearly every pixel close.
     let (cpu, _) = viewer(ViewportRenderer.Cpu, RenderOptions(mode = DrawMode.SolidWireframe))
     let d = imageDifference(asImage(screen), asImage(cpu), 40) ?? fail("same size")
     assert d.pixels < 200 * 160 / 20, "${d.pixels} pixels differ"
 }
 
-test "Auto draws triangles once a GPU renderer draws the window" {
+test "Auto draws a scene once a GPU renderer draws the window" {
     let (screen, _) = viewer(ViewportRenderer.Auto)
     let cpu = asImage(screen)
     screen.window.gpuDrawn = true
     screen.resize(200, 160)
     screen.frame()
     let ops = screen.window.displayList()
-    var polygons = 0
+    var scenes = 0
+    var meshes = 0
     for op in ops {
         match op {
-            Op.Polygon(_, _) -> {
-                polygons += 1
+            Op.Scene(_, s) -> {
+                scenes += 1
+                meshes += s.meshes.count
             }
             else -> {}
         }
     }
-    assert polygons >= 6, "$polygons polygons"
+    assert scenes == 1 and meshes >= 1, "$scenes scenes"
+    // Points are drawn as squares sorted from far to near.
+    let (pts, _) = viewer(ViewportRenderer.Gpu, RenderOptions(mode = DrawMode.Points))
+    var squares = 0
+    for op in pts.window.displayList() {
+        match op {
+            Op.Fill(_, _) -> {
+                squares += 1
+            }
+            else -> {}
+        }
+    }
+    assert squares > 6, "$squares squares"
     _ = cpu
 }

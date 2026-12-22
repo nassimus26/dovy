@@ -15,15 +15,18 @@
 // | Home                          | Frame the whole mesh again          |
 //
 // Drawing: on a window a GPU renderer draws (`Window.gpuDrawn`, set by
-// ui/vulkan and ui/metal), the mesh goes into the display list as
-// triangles sorted from far to near and shaded per face (`dovy3d.project`),
-// which the GPU fills; elsewhere (the reference rasterizer, tests, a
-// machine without a GPU) Dovy-3D's CPU rasterizer draws it with a depth
-// buffer and per-pixel shading into a picture. `renderer` forces either.
+// ui/vulkan and ui/metal), the mesh goes into the display list as a 3D
+// scene (`Op.Scene`): its vertices, matrices, material and lights, which
+// ui/vulkan's scene pipeline draws with a depth buffer and per-pixel
+// shading (back ends without one draw the reference rasterizer's image of
+// it). Points are the exception: they go in as small squares sorted from
+// far to near (`dovy3d.project`). Elsewhere (tests, a machine without a
+// GPU) Dovy-3D's CPU rasterizer draws the mesh into a picture.
+// `renderer` forces either.
 
 import math.{π}
-import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image}
-import dovy3d.{Mesh, Camera, Vec3, RenderOptions, ScreenTriangle, ScreenLine, project}
+import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, sceneToLinear}
+import dovy3d.{Mesh, Camera, Vec3, Mat4, Rgba, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
 import dovy3d
 
 /// Where a viewport's camera is: orbiting `target` at `distance`, `yaw`
@@ -81,8 +84,8 @@ pub enum ViewportRenderer {
     Auto
     /// Dovy-3D's CPU rasterizer, always.
     Cpu
-    /// Triangles in the display list, always (the GPU fills them where
-    /// there is one; the reference rasterizer elsewhere).
+    /// A 3D scene in the display list, always (drawn by the GPU where
+    /// there is one; by the reference rasterizer elsewhere).
     Gpu
 }
 
@@ -200,6 +203,8 @@ internal class ViewportCache() {
     internal var picture: Image? = null
     internal var meshKey: String = ""
     internal var simplified: Mesh = Mesh()
+    internal var sceneKey: String = ""
+    internal var sceneMeshes: List<SceneMesh> = []
     internal var height: f64 = 1
 }
 
@@ -237,7 +242,10 @@ internal fun drawViewport(
         ViewportRenderer.Gpu  -> true
     }
     if gpu {
-        return vectorOps(mesh, cam, options, maxTriangles, cache, b)
+        if options.mode == DrawMode.Points {
+            return vectorOps(mesh, cam, options, maxTriangles, cache, b)
+        }
+        return sceneOps(mesh, cam, options, maxTriangles, cache, b)
     }
     let scale = max(area.scale, 1.0)
     let w = max(1, Int((f64(b.w) * scale).round()))
@@ -253,6 +261,116 @@ internal fun drawViewport(
         pic = made
     }
     return [Op.Picture(b, pic ?? fail("a picture"))]
+}
+
+// The viewport as a 3D scene: the meshes made once for each mesh and
+// drawing options, the matrices and lights each frame.
+internal fun sceneOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxTriangles: Int, cache: ViewportCache, b: Rect): List<Op> {
+    let key = "${meshKey(mesh)}/$maxTriangles"
+    if cache.meshKey != key {
+        cache.simplified = mesh.simplify(maxTriangles)
+        cache.meshKey = key
+    }
+    let parts = "$key/${options.smooth}/${options.mode}/${options.lineColor}"
+    if cache.sceneKey != parts {
+        cache.sceneMeshes = sceneMeshes(cache.simplified, options, parts)
+        cache.sceneKey = parts
+    }
+    let w = max(1.0, f64(b.w))
+    let h = max(1.0, f64(b.h))
+    let c = cam.camera()
+    let view = c.view()
+    let mv = view * options.model
+    let nm = (mv.inverse() ?? mv).transposed()
+    let mvs = floats(mv)
+    let nms = floats(nm)
+    let meshes = cache.sceneMeshes.map { it.copy(modelView = mvs, normalMatrix = nms) }
+    let lights = options.lights.map { l ->
+        let d = if l.fromCamera then l.direction.normalized() else view.direction(l.direction).normalized()
+        let col = linear(l.color)
+        SceneLight([f32(d.x), f32(d.y), f32(d.z)], [f32(col[0] * l.intensity), f32(col[1] * l.intensity), f32(col[2] * l.intensity)])
+    }
+    let shading = match options.shading {
+        Shading.Unlit   -> SceneShading.Unlit
+        Shading.Lambert -> SceneShading.Lambert
+        Shading.Pbr     -> SceneShading.Pbr
+    }
+    let bg = options.background
+    let scene = Scene3D(
+        meshes, floats(c.projection(w / h)), lights = lights, ambient = f32(options.ambient), shading = shading,
+        background = Color(bg.r, bg.g, bg.b, bg.a), orthographic = c.orthographic, samples = 2, cullBackFaces = options.cullBackFaces,
+    )
+    return [Op.Scene(b, scene)]
+}
+
+// A matrix as the scene's floats, by columns.
+internal fun floats(m: Mat4): List<f32> = m.m.map { f32(it) }
+
+// An sRGB colour as linear floats with its alpha.
+internal fun linear(c: Rgba): List<f64> =
+    [sceneToLinear(f64(c.r) / 255), sceneToLinear(f64(c.g) / 255), sceneToLinear(f64(c.b) / 255), f64(c.a) / 255]
+
+// The scene's meshes of `mesh`: one for each of its materials, and its
+// edges when they are drawn.
+internal fun sceneMeshes(mesh: Mesh, options: RenderOptions, key: String): List<SceneMesh> {
+    var positions: List<f32> = []
+    positions.reserve(mesh.vertexCount * 3)
+    for p in mesh.positions {
+        positions.add(f32(p.x))
+        positions.add(f32(p.y))
+        positions.add(f32(p.z))
+    }
+    var out: List<SceneMesh> = []
+    if options.mode == DrawMode.Solid or options.mode == DrawMode.SolidWireframe {
+        var normals: List<f32> = []
+        if options.smooth and mesh.hasNormals {
+            for n in mesh.normals {
+                normals.add(f32(n.x))
+                normals.add(f32(n.y))
+                normals.add(f32(n.z))
+            }
+        }
+        var colors: List<f32> = []
+        if mesh.hasColors {
+            for c in mesh.colors {
+                for v in linear(c) {
+                    colors.add(f32(v))
+                }
+            }
+        }
+        let several = mesh.materials.count > 1 and not mesh.faceMaterials.isEmpty
+        let groups = if several then mesh.materials.count else 1
+        for k in 0..<groups {
+            var indices: List<u32> = []
+            for (fi, f) in mesh.faces.indexed() {
+                if several and mesh.faceMaterials[fi] != k {
+                    continue
+                }
+                indices.add(u32(f.a))
+                indices.add(u32(f.b))
+                indices.add(u32(f.c))
+            }
+            if indices.isEmpty {
+                continue
+            }
+            let m = if several then mesh.materials[k] else mesh.material
+            let e = linear(m.emissive)
+            out.add(SceneMesh(
+                "$key/$k", positions, indices, normals = normals, colors = colors,
+                baseColor = linear(m.baseColor).map { f32(it) }, metallic = f32(m.metallic), roughness = f32(m.roughness),
+                emissive = [f32(e[0]), f32(e[1]), f32(e[2])],
+            ))
+        }
+    }
+    if options.mode == DrawMode.Wireframe or options.mode == DrawMode.SolidWireframe {
+        var indices: List<u32> = []
+        for (x, y) in mesh.edges() {
+            indices.add(u32(x))
+            indices.add(u32(y))
+        }
+        out.add(SceneMesh("$key/edges", positions, indices, baseColor = linear(options.lineColor).map { f32(it) }, lines = true))
+    }
+    return out
 }
 
 // The viewport as filled triangles, from the farthest to the nearest.

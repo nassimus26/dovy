@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 3D scenes in the display list (`Op.Scene`), drawn by the reference
+// rasterizer with their depth buffer.
+
+// Two squares facing the viewer, the red one tilted so that it goes from
+// behind the blue one (on the left) to in front of it (on the right).
+fun crossingScene(shading: SceneShading = SceneShading.Unlit): Scene3D {
+    // An orthographic projection of the box -1..1 seen down -z.
+    let ortho: List<f32> = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -0.1, 0, 0, 0, 0, 1]
+    let red = SceneMesh("red", [-1, -0.5, -1, 1, -0.5, 1, 1, 0.5, 1, -1, 0.5, -1], [0, 1, 2, 0, 2, 3], baseColor = [1, 0, 0, 1])
+    let blue = SceneMesh("blue", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3], baseColor = [0, 0, 1, 1])
+    return Scene3D([red, blue], ortho, shading = shading, background = Color(255, 255, 255, 255), orthographic = true, samples = 1)
+}
+
+test "faces cutting through each other are drawn as the depth buffer says" {
+    let img = Image.drawing(40, 40, [Op.Scene(Rect(0, 0, 40, 40), crossingScene())])
+    // Where the red square is behind, blue shows; where it is in front, red.
+    assert img.at(5, 20) == Color(0, 0, 255, 255)
+    assert img.at(34, 20) == Color(255, 0, 0, 255)
+    // Above and below the red square, only blue.
+    assert img.at(34, 3) == Color(0, 0, 255, 255)
+    // Drawn in the other order, the same pixels.
+    var s = crossingScene()
+    s.meshes = [s.meshes[1], s.meshes[0]]
+    assert Image.drawing(40, 40, [Op.Scene(Rect(0, 0, 40, 40), s)]).rgba() == img.rgba()
+}
+
+test "a translucent mesh shows what is behind it, and lines are drawn over faces" {
+    var s = crossingScene()
+    let glass = SceneMesh("glass", [-1, -1, 0.5, 1, -1, 0.5, 1, 1, 0.5, -1, 1, 0.5], [0, 1, 2, 0, 2, 3], baseColor = [1, 1, 1, 0.5])
+    let edge = SceneMesh("edge", [-1, 0, 0, 1, 0, 0], [0, 1], baseColor = [0, 0, 0, 1], lines = true, lineWidth = 2)
+    s.meshes = [s.meshes[0], s.meshes[1], glass, edge]
+    let img = Image.drawing(40, 40, [Op.Scene(Rect(0, 0, 40, 40), s)])
+    // Blue under half-white glass: lighter, still blue.
+    let p = img.at(5, 5)
+    assert p.b == 255 and p.r > 100 and p.r < 220
+    // The black line along y = 0 lies on the blue square, at its depth
+    // (not hidden by it), under the glass: grey.
+    let l = img.at(5, 20)
+    assert l.r == l.b and l.r < 160
+}
+
+test "a scene is shaded by its lights, and its rectangle clips it" {
+    var s = crossingScene(SceneShading.Lambert)
+    s.lights = [SceneLight([0, 0, 1], [1, 1, 1])]
+    s.ambient = 0
+    let lit = Image.drawing(60, 60, [Op.Fill(Rect(0, 0, 60, 60), Color(0, 255, 0, 255)), Op.Scene(Rect(10, 10, 40, 40), s)])
+    assert lit.at(15, 30) == Color(0, 0, 255, 255)
+    // Outside the scene's rectangle, what was there.
+    assert lit.at(5, 5) == Color(0, 255, 0, 255)
+    assert lit.at(55, 55) == Color(0, 255, 0, 255)
+    s.lights = []
+    let dark = Image.drawing(60, 60, [Op.Scene(Rect(10, 10, 40, 40), s)])
+    assert dark.at(15, 30) == Color(0, 0, 0, 255)
+}
+
+test "a scene's damage follows its key, and a layer moves it" {
+    let a = Op.Scene(Rect(0, 0, 40, 40), crossingScene())
+    var turned = crossingScene()
+    turned.lights = [SceneLight([0, 0, 1], [1, 1, 1])]
+    assert opKey(a) == opKey(Op.Scene(Rect(0, 0, 40, 40), crossingScene()))
+    assert opKey(a) != opKey(Op.Scene(Rect(0, 0, 40, 40), turned))
+    let shifted = match shiftedOp(a, 5, 7) {
+        Op.Scene(r, _) -> r
+        else           -> fail("not a scene")
+    }
+    assert shifted == Rect(5, 7, 40, 40)
+}
+
+test "a GPU front end without a scene pipeline gets the scene as a picture" {
+    let f = GpuFrame()
+    f.build([Op.Scene(Rect(0, 0, 40, 40), crossingScene())], 40, 40, 1)
+    assert f.scenes.isEmpty and f.pictures.count == 1
+    let g = GpuFrame()
+    g.canDrawScenes = true
+    g.build([Op.Scene(Rect(0, 0, 40, 40), crossingScene())], 40, 40, 1)
+    assert g.scenes.count == 1 and g.pictures.isEmpty
+    assert g.batches.filter { it.scene == 0 }.count == 1
+}

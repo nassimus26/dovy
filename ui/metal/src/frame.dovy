@@ -14,7 +14,7 @@
 // "begin frame, upload, draw batches" half of the renderer interface; the
 // Metal half is `renderer.dovy`.
 
-import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, textQuads}
+import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, textQuads, sceneImage}
 
 /// The side of the pictures' texture.
 pub const PICTURES_SIDE: Int = 2048
@@ -88,6 +88,9 @@ pub class Frame(pub atlas: GlyphAtlas) {
                 Glyphs(x, y, t, size, c)     -> self.text(x, y, t, size, Weight.Regular, c)
                 Text(x, y, t, size, w, c)    -> self.text(x, y, t, size, w, c)
                 Picture(r, img)              -> self.picture(r, img)
+                // A 3D scene: the reference rasterizer's image of it, with
+                // its depth buffer (a Metal scene pipeline is the Mac lane's).
+                Scene(r, sc)                 -> self.picture(r, sceneImage(sc, self.edge(r.x + r.w) - self.edge(r.x), self.edge(r.y + r.h) - self.edge(r.y)))
                 Clip(r)                      -> self.clip(r)
                 Unclip                       -> {
                     if not clips.isEmpty {

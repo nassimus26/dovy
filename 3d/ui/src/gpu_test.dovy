@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The viewport's triangles drawn by a GPU renderer: Vulkan (lavapipe in
+// The viewport's 3D scene (`Op.Scene`) drawn by a GPU renderer: Vulkan (lavapipe in
 // the cloud) against the reference rasterizer. Without a Vulkan device the
 // test says so and passes.
 
@@ -9,7 +9,7 @@ import ui.{render, state, Modifier, Dp, Image, displayList}
 import uivulkan.{Gpu, Target, Renderer}
 import dovy3d.{sphere, Rgba, Material}
 
-test "the viewport's triangles on Vulkan are the reference rasterizer's, within a few levels on edges" {
+test "the viewport's scene on Vulkan is the reference rasterizer's, depth buffer and all" {
     let gpu = match Gpu.open() {
         Ok(g) -> g
         Err(e) -> {
@@ -22,7 +22,7 @@ test "the viewport's triangles on Vulkan are the reference rasterizer's, within 
         let cam = state(OrbitCamera.framing(m))
         Viewport3D(m, cam, label = "Sphere", modifier = Modifier.size(Dp(160), Dp(120)))
     }
-    // What a GPU-drawn window's frame holds: triangles, not a picture.
+    // What a GPU-drawn window's frame holds: a scene, not a picture.
     screen.window.gpuDrawn = true
     screen.resize(160, 120)
     screen.frame()
@@ -48,9 +48,10 @@ test "the viewport's triangles on Vulkan are the reference rasterizer's, within 
         }
         i += 4
     }
-    // Overlapping antialiased edges round once per triangle, so a few
-    // channels on them may be off by a few levels.
-    assert differ <= a.count / 1000 and worst <= 8, "$differ channels differ by more than 2 (largest $worst)"
+    // Each pixel is four samples: on the silhouette, where many thin
+    // triangles meet at the pole, a sample exactly on an edge may fall to
+    // the other side (a quarter of the pixel's contrast).
+    assert differ <= a.count / 1000 and worst <= 80, "$differ channels differ by more than 2 (largest $worst)"
     t.close()
     r.close()
     gpu.close()

@@ -41,7 +41,17 @@ pub value GpuClip(pub x0: Int, pub y0: Int, pub x1: Int, pub y1: Int) {
 
 /// A run of instances drawn with one scissor box: `count` instances from
 /// instance `first`.
-pub class GpuBatch(pub first: Int, pub var count: Int, pub clip: GpuClip) {}
+pub class GpuBatch(pub first: Int, pub var count: Int, pub clip: GpuClip) {
+    /// The scene this batch draws (an index of `GpuFrame.scenes`), or -1
+    /// for instances.
+    pub var scene: Int = -1
+}
+
+/// A 3D scene of the frame (`Op.Scene`) for a back end with a scene
+/// pipeline: the scene, the pixels of its rectangle (`box`), and where
+/// each mesh's texture went in the pictures' texture (y * 4096 + x; -1
+/// for none). Its batch's clip is the part of `box` drawn.
+pub class GpuScene(pub scene: Scene3D, pub box: GpuClip, pub textureAt: List<Int>) {}
 
 /// Why a GPU back end could not draw.
 pub value GpuError(pub message: String) : Error {}
@@ -81,6 +91,12 @@ pub class GpuFrame {
     /// Whether the back end can move pixels inside the frame it keeps
     /// (`shift`); it sets this when it can.
     pub var canShift: Bool = false
+    /// Whether the back end draws 3D scenes itself (`scenes`, batches with
+    /// a `scene`); it sets this when it can. Otherwise a scene is drawn by
+    /// the reference rasterizer and goes in as a picture.
+    pub var canDrawScenes: Bool = false
+    /// The frame's scenes, when the back end draws them.
+    pub var scenes: List<GpuScene> = []
     /// Pixels the back end moves before it draws `damage`: a container
     /// scrolled, and its content kept in view is moved, not drawn again.
     pub var shift: GpuShift? = null
@@ -241,6 +257,7 @@ pub class GpuFrame {
         lines = []
         pictures = []
         pictureAt = []
+        scenes = []
         shelfX = 0
         shelfY = 0
         shelfH = 0
@@ -297,6 +314,7 @@ pub class GpuFrame {
                 Glyphs(x, y, t, size, c)     -> self.text(x, y, t, size, Weight.Regular, c)
                 Text(x, y, t, size, w, c)    -> self.text(x, y, t, size, w, c)
                 Picture(r, img)              -> self.picture(r, img)
+                Scene(r, s)                  -> self.scene(r, s)
                 Clip(r)                      -> self.clip(r)
                 Unclip                       -> {
                     if not clips.isEmpty {
@@ -408,11 +426,11 @@ pub class GpuFrame {
         }
     }
 
-    // A picture scaled into `r`: packed into the frame's texture on
-    // shelves; one that does not fit is left out.
-    fun picture(r: Rect, img: Image) {
+    // A place for `img` in the frame's pictures' texture, on shelves
+    // (y * 4096 + x), or null when it does not fit.
+    fun place(img: Image): Int? {
         if img.width == 0 or img.height == 0 or img.width > GPU_PICTURES_SIDE {
-            return
+            return null
         }
         if shelfX + img.width > GPU_PICTURES_SIDE {
             shelfY += shelfH
@@ -420,13 +438,47 @@ pub class GpuFrame {
             shelfH = 0
         }
         if shelfY + img.height > GPU_PICTURES_SIDE {
-            return
+            return null
         }
         let at = shelfY * 4096 + shelfX
         pictures.add(img)
         pictureAt.add(at)
         shelfX += img.width
         shelfH = max(shelfH, img.height)
+        return at
+    }
+
+    // A 3D scene in `r`: a batch of its own for a back end that draws
+    // scenes, else the reference rasterizer's image of it as a picture.
+    fun scene(r: Rect, s: Scene3D) {
+        let box = GpuClip(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h))
+        if box.isEmpty {
+            return
+        }
+        if not canDrawScenes {
+            self.picture(r, sceneImage(s, box.x1 - box.x0, box.y1 - box.y0))
+            return
+        }
+        let c = self.window().meet(box)
+        if c.isEmpty {
+            return
+        }
+        var at: List<Int> = []
+        for m in s.meshes {
+            let t = m.texture
+            at.add(if t != null then self.place(t) ?? -1 else -1)
+        }
+        scenes.add(GpuScene(s, box, at))
+        let b = GpuBatch(instances.count / GPU_INSTANCE_FLOATS, 0, c)
+        b.scene = scenes.count - 1
+        batches.add(b)
+        self.newBatch()
+    }
+
+    // A picture scaled into `r`: packed into the frame's texture on
+    // shelves; one that does not fit is left out.
+    fun picture(r: Rect, img: Image) {
+        let at = self.place(img) ?? return
         let x0 = self.edge(r.x)
         let y0 = self.edge(r.y)
         let x1 = self.edge(r.x + r.w)

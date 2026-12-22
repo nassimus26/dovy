@@ -36,7 +36,7 @@ let edges = render(mesh, Camera.of(mesh), RenderOptions(mode = DrawMode.SolidWir
 
 ## Screen shapes for other renderers
 
-`project(mesh, camera, options)` does the same work up to the screen and stops there: it returns the visible triangles, each shaded with one colour and sorted from far to near, and the edges and points in screen coordinates. A renderer that fills polygons, a GPU or a vector format, draws them in order (the painter's algorithm). `Viewport3D` uses it on windows a GPU draws.
+`project(mesh, camera, options)` does the same work up to the screen and stops there: it returns the visible triangles, each shaded with one colour and sorted from far to near, and the edges and points in screen coordinates. A renderer that fills polygons, a vector format for one, draws them in order (the painter's algorithm, which cannot draw faces that cut through each other). `Viewport3D` uses it for points; its surfaces and edges go to the GPU as `Op.Scene`, which has a depth buffer (see [The viewport](viewport.md)).
 
 ## Golden images
 

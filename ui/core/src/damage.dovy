@@ -117,6 +117,7 @@ extend Window {
         Polygon(pts, _)              -> polygonBounds(pts)
         Icon(r, _, _)                -> grown(r, 2)
         Picture(r, _)                -> grown(r, 1)
+        Scene(r, _)                  -> grown(r, 1)
         Clip(r)                      -> grown(r, 1)
         Unclip                       -> null
     }
@@ -149,6 +150,7 @@ internal fun opKey(op: Op): String = match op {
     Polygon(pts, c)                -> "P${pts.map { "$it" }.join(",")}${colorKey(c)}"
     Icon(r, i, c)                  -> "I${rectKey(r)}${i.name}${colorKey(c)}"
     Picture(r, img)                -> "M${rectKey(r)}#${img.fingerprint()}"
+    Scene(r, s)                    -> "Z${rectKey(r)}#${s.key()}"
     Clip(r)                        -> "C${rectKey(r)}"
     Unclip                         -> "U"
 }

@@ -3545,9 +3545,28 @@ that compares their dumps.
    hand from a scratch venv, not in the suite). Viewer run under Xvfb with
    `DOVY_UI_RENDERER=vulkan` (GPU path) and without (CPU); needs
    libx11/libxi/libxtst/libxkbcommon/libwayland/libdbus dev packages to link.
-   Left: textures (MTL `map_Kd`, glTF images), a depth-buffered mesh pipeline
-   in the GPU back ends (now painter-sorted polygons, which mis-order
-   intersecting faces), the viewport on a Mac (Metal) and Windows.
+   GPU DEPTH (item 1 of the lane's second list, done): `Op.Scene(r,
+   Scene3D)` in ui/core (`scene.dovy`: SceneMesh/SceneLight/Scene3D, the
+   reference rasterizer `sceneImage`, drawn at `samples` 1 or 2 per pixel
+   side with its own depth buffer, opaque meshes then translucent ones
+   without depth writes; lines become screen-space quads in
+   `SceneMesh.gpuVertices` so both renderers draw them alike). ui/vulkan
+   `scene.dovy` + `shaders/scene.vert|frag` (built by `shaders/build.sh`,
+   glslang-tools from apt): per scene the main pass is ended, the scene is
+   drawn in its own pass (RGBA8 + D32_SFLOAT, cleared) at 2x and blitted
+   (linear) into its box clipped to the batch, then the main pass resumes
+   with LOAD. Records in a per-frame storage buffer (96 floats a scene: proj,
+   8 lights, params; 64 a mesh), two push constants; vertex/index buffers
+   cached per `SceneMesh.key`+colour, dropped 3 frames after last use;
+   mesh textures go into the pictures texture (texelFetch bilinear,
+   repeat). Front face is COUNTER_CLOCKWISE (the VS flips y, so the image
+   is not mirrored). Vulkan matches the reference within 1 level on lavapipe.
+   `DOVY_UI_GPU_SCENES=0` falls back to pictures. ui/metal, d3d12 and web
+   draw `sceneImage` as a picture (GpuFrame.canDrawScenes false): a Metal
+   scene pipeline is for the Mac lane. Viewport3D emits Op.Scene on GPU
+   windows (points still painter-sorted squares).
+   Left: textures (MTL `map_Kd`, glTF images), the viewport on a Mac
+   (Metal) and Windows.
    REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
    `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
    was outside this session's GitHub scope, so it is not published yet.
