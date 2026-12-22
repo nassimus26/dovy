@@ -113,6 +113,9 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             ("Serial", []) => t.serial = true,
             // Read before tests are, by the `@When` pass (12.7).
             ("When", _) => {}
+            // The file's, at its top: its tests see only the public API
+            // (19.2, `collect::public_api_only`).
+            ("PublicApiOnly", []) => {}
             ("Tag", tags) if !tags.is_empty() && tags.iter().all(|n| string(n).is_some()) => {
                 t.tags.extend(tags.iter().filter_map(string));
             }

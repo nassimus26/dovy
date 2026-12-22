@@ -271,6 +271,9 @@ pub(crate) struct Cx {
     pub incr: crate::incremental::Incr,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
+    /// Per file: marked `@PublicApiOnly` at its top (19.2), so even its
+    /// tests see only what is visible to any other package.
+    pub public_only: Vec<bool>,
     /// A test block's body is being checked: it sees every declaration of
     /// its project.
     pub in_test_body: bool,
@@ -566,7 +569,8 @@ impl Cx {
     /// Whether code in `file` is test code, which sees every declaration
     /// of its project whatever its visibility (chapter 19.2).
     pub fn test_access(&self, file: usize) -> bool {
-        self.in_test_body || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false))
+        !self.public_only.get(file).copied().unwrap_or(false)
+            && (self.in_test_body || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false)))
     }
 
     /// The runner `dovy test` generates.
@@ -1670,6 +1674,14 @@ pub(crate) struct AdtSyntax {
 
 /// The first pass, interning types in `tys` (kept across incremental
 /// checks, so that a type keeps its id).
+/// Whether a file starts with `@PublicApiOnly` (19.2): its first
+/// declaration carries it.
+fn public_api_only(file: &dovy_syntax::ast::SourceFile) -> bool {
+    file.decls().next().is_some_and(|d| {
+        d.children().any(|n| n.kind() == ANNOTATION && n.text().to_string().trim_start_matches('@').trim_start().starts_with("PublicApiOnly"))
+    })
+}
+
 pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
     // `@HttpClient` and `@Repository` traits get a generated class
     // (chapters 24.5 and 24.6).
@@ -1728,6 +1740,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         extensions: HashMap::new(),
         setters: HashMap::new(),
         tests: layout.tests.cloned(),
+        public_only: files.iter().map(|p| public_api_only(&p.tree())).collect(),
         in_test_body: false,
         in_generated_body: false,
         in_generated_code: false,

@@ -320,7 +320,8 @@ A page's `print` (and `page.write`) goes into the response.
   | `dovy serve DIR --fastcgi 127.0.0.1:9000` | A FastCGI responder for Apache (`mod_proxy_fcgi`) or nginx (`fastcgi_pass`), as PHP-FPM is |
   | `dovy-serve --cgi` | A CGI program: the web server starts it for each request, with the site from `DOCUMENT_ROOT`; for hosting that runs CGI but no long-lived process |
   | `dovy serve --sites DIR --listen ...` | Many sites, one folder each under DIR, chosen by the request's host name (`www.` and the port ignored) |
-  | `dovy serve DIR --check` | Checks every page of the site and exits with 1 if one fails |
+  | `dovy serve DIR --check` | Checks every page of the site and exits with 1 if one fails; warns when a site with a `cgi-bin/` has no `.htaccess`, or one that is not the deny-list `--init-cgi` writes |
+  | `dovy serve --init-cgi DIR [--keep-php] [--force]` | Writes the `.htaccess` files of shared hosting (CGI): a deny-list of hidden files, `data/`, `private/`, `logs/`, settings, databases, logs and backups, which Apache would otherwise serve itself, and the routes to `cgi-bin/dovy-serve`; with `--keep-php`, only addresses whose `.dhtml` or `.dovy` page exists go to Dovy |
 
   The server's own limits (`--time`, `--memory`, `--output`, `--max-body`, `--concurrency`, `--connections`) cap every site's.
 - **The program.** `dovy serve` runs `dovy-serve`, a separate static program (`hosting/serve`, about 15 MB) found beside `dovy`, through `DOVY_SERVE` or on `PATH`, so the compiler is not needed on the server: a host installs the one file, and a site is only its folder of sources.
