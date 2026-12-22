@@ -4,8 +4,8 @@
 // Tensors on a device (27.7): each operation of `gpu.tensor` and its
 // backward form against the same one of `Tensor`, on the CPU device, where
 // the kernels run as compiled code. crates/dovy_cli/tests/gpu.rs runs the
-// same program on Vulkan and on Metal (or its stand-in), named by
-// `DOVY_TEST_DEVICE`.
+// same program on Vulkan, and on CUDA and Metal or their stand-ins, named
+// by `DOVY_TEST_DEVICE`.
 
 import gpu.{Device}
 import gpu.tensor
@@ -15,6 +15,7 @@ import os
 import tensor.{Tensor, randn, zeros}
 
 fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda" -> Device.openCuda().orFail("CUDA")
     "vulkan" -> Device.openVulkan().orFail("Vulkan")
     "metal" -> Device.openMetal().orFail("Metal")
     "best" -> Device.best().orFail("a device")

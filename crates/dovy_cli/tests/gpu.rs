@@ -722,23 +722,100 @@ fn a_program_runs_its_kernels_on_metal() {
     assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
 }
 
+/// What `exe` prints on CUDA, played by tests/gpu/cuda/standin.c with the
+/// host form of the kernels in `emit`: `None` where there is no clang.
+fn on_cuda(dir: &Path, exe: &Path, emit: &Path, kernels: &[String]) -> Option<(String, String)> {
+    if !cfg!(target_os = "linux") || !have("clang", "--version") {
+        eprintln!("skipped: no clang for the stand-in CUDA");
+        return None;
+    }
+    // Each kernel's signature, from its IR, as C.
+    let mut declared = String::new();
+    let (mut calls, mut sizes, mut syncs) = (String::new(), String::new(), String::new());
+    for k in kernels {
+        let ir = std::fs::read_to_string(emit.join(format!("{k}.host.ll"))).unwrap();
+        let line = ir.lines().find(|l| l.starts_with(&format!("define void @\"{k}\"("))).expect("the kernel's entry");
+        let params = &line[line.find('(').unwrap() + 1..line.rfind(')').unwrap()];
+        let types: Vec<String> = params
+            .split(", ")
+            .map(|p| match p.split(' ').next().unwrap() {
+                "ptr" if p.contains("byval([") => {
+                    let n: usize = p[p.find('[').unwrap() + 1..p.find(" x i8").unwrap()].parse().unwrap();
+                    // One of two words or fewer would go in registers.
+                    assert!(n > 16 && n % 8 == 0, "{k}: {p}");
+                    format!("struct {{ long x[{}]; }}", n / 8)
+                }
+                "ptr" => "void *".into(),
+                "i64" => "long".into(),
+                "i32" => "int".into(),
+                "float" => "float".into(),
+                "double" => "double".into(),
+                other => panic!("{k}: a parameter of type {other}"),
+            })
+            .collect();
+        for (i, t) in types.iter().enumerate() {
+            declared += &format!("typedef {t} {k}_{i};\n");
+        }
+        let names: Vec<String> = (0..types.len()).map(|i| format!("{k}_{i}")).collect();
+        let passed: Vec<String> = (0..types.len()).map(|i| format!("*({k}_{i} *)a[{i}]")).collect();
+        let sized: Vec<String> = (0..types.len()).map(|i| format!("out[{i}] = sizeof({k}_{i});")).collect();
+        declared += &format!("void {k}({});\n", names.join(", "));
+        calls += &format!("    if (!strcmp(name, \"{k}\")) {{ {k}({}); return 1; }}\n", passed.join(", "));
+        sizes += &format!("    if (!strcmp(name, \"{k}\")) {{ {} return {}; }}\n", sized.join(" "), types.len());
+        if ir.contains("call void @dovy_barrier") {
+            syncs += &format!("    if (!strcmp(name, \"{k}\")) return 1;\n");
+        }
+    }
+    let header = format!(
+        "{declared}static int dispatch(const char *name, void **a) {{\n{calls}    return 0;\n}}\n\
+         static int sizes(const char *name, size_t *out) {{\n{sizes}    return -1;\n}}\n\
+         static int syncs(const char *name) {{\n{syncs}    return 0;\n}}\n"
+    );
+    std::fs::write(dir.join("dispatch.h"), header).unwrap();
+    let mut c = Command::new("clang");
+    c.args(["-O1", "-shared", "-fPIC", "-Wno-override-module", "-I"])
+        .arg(dir)
+        .arg(root().join("tests/gpu/cuda/standin.c"));
+    for k in kernels {
+        c.arg(emit.join(format!("{k}.host.ll")));
+    }
+    let o = c.args(["-lm", "-o"]).arg(dir.join("libcuda.so.1")).output().unwrap();
+    assert!(o.status.success(), "the stand-in CUDA does not build:\n{}", text(&o.stderr));
+    let run = Command::new(exe)
+        .env("DOVY_TEST_DEVICE", "cuda")
+        .env("LD_LIBRARY_PATH", dir)
+        .env("DOVY_CUDA_LOG", "1")
+        .output()
+        .expect("the program runs");
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    Some((text(&run.stdout), text(&run.stderr)))
+}
+
 /// The kernels a program of `gpu.tensor` launches have a form for every
 /// backend (the ones in tiles, which sync, for CUDA, ROCm and Metal only),
-/// and the program prints on Vulkan and on Metal what it does on the CPU.
+/// and the program prints on CUDA, on Metal and on Vulkan what it does on
+/// the CPU.
 fn runs_on_every_device(name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let emit = dir.path().join("kernels");
     let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), Some(&emit));
     let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
     let nvptx = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64"));
-    let mut kernels = 0;
+    let mut kernels = Vec::new();
     for file in std::fs::read_dir(&emit).unwrap() {
         let file = file.unwrap().path();
         let Some(k) = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".host.ll")) else {
             continue;
         };
-        kernels += 1;
-        assert!(!nvptx || emit.join(format!("{k}.ptx")).is_file(), "no PTX for `{k}`");
+        kernels.push(k.to_string());
+        let ptx = emit.join(format!("{k}.ptx"));
+        assert!(!nvptx || std::fs::metadata(&ptx).is_ok_and(|m| m.len() > 0), "no PTX for `{k}`");
+        if nvptx && have("ptxas", "--version") {
+            let o =
+                Command::new("ptxas").arg("-arch=sm_70").arg(&ptx).arg("-o").arg(dir.path().join("k.cubin")).output();
+            let o = o.unwrap();
+            assert!(o.status.success(), "ptxas refuses `{k}`:\n{}", text(&o.stderr));
+        }
         let syncs = k.ends_with("Tiles") || k.starts_with("attention");
         assert_eq!(emit.join(format!("{k}.spv")).is_file(), !syncs, "the SPIR-V of `{k}`");
         let metal = emit.join(format!("{k}.metal"));
@@ -755,7 +832,11 @@ fn runs_on_every_device(name: &str) {
             assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
         }
     }
-    assert!(kernels > 10, "{kernels} kernels");
+    assert!(kernels.len() > 10, "{kernels:?}");
+    if nvptx && let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels) {
+        assert_eq!(got, want, "on CUDA");
+        assert!(log.contains("dtProductTiles over"), "no product in tiles:\n{log}");
+    }
     if let Some((got, log)) = on_metal(dir.path(), &exe) {
         assert_eq!(got, want, "on Metal");
         // The product of SIMD groups is chosen once it has given what the
