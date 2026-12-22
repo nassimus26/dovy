@@ -2974,6 +2974,41 @@ that compares their dumps.
    puts the program's own functions under "C library and startup").
    Release conformance takes over two hours on this machine: only dev
    conformance, errors and selfhost were run for the 22 Dec merges.
+   Kernel math (22 Dec, `d1976b1`): `f32`/`f64` math methods inside
+   `@Kernel`. CUDA: `crates/dovy_codegen_gpu/math/math.c` (fdlibm in plain
+   arithmetic), compiled to `math.ll` by `math/generate.py` (rerun it after
+   editing math.c; needs clang with NVPTX), included in a kernel's IR only
+   for the functions it calls (`ptx::math_ir`, since `llc` keeps every
+   function). Metal: `precise::` plus `dovy_expm1/log1p/cbrt/erf/erfc` in
+   the MSL prelude. A C call is `FfiCall(thunk, pack)` in MIR: `flatten`
+   inlines a math thunk and turns its `Callee::Foreign` into `FStmt::Math`.
+   `f32.abs` now calls `fabsf` (it went through `f64`, which cost Metal).
+   `tests/gpu.rs` runs `tests/gpu/math_harness.c` against `run/gpu_math`
+   (4e-7 relative for f32, 1e-13 for f64). The interpreter refuses C calls,
+   so gpu_* programs fail `dovy interpret` (as on main). gpu row 36%,
+   5.4 at 80%.
+   Shared memory and `sync` (22 Dec): `thread.shared<T>(n)` and
+   `thread.sync()` (methods of `gpu.Thread`, which got a `cpuState`
+   field). CPU: the launcher (both compilers, `kernel::block_calls` /
+   `blockCallsOf`) sees `thread.sync()` / `thread.shared<` in the kernel's
+   text and calls `Device.runBlocks(name, threads, block, syncs, kernel)`,
+   which runs a block's threads as fibers meeting at `CpuBlock`'s barrier
+   when it syncs; `sync` reached through a helper fails on the CPU with a
+   message. GPU: `flatten` intercepts `Thread.sync`/`Thread.shared<T>` by
+   name (count must be a constant), skips `Poll` (calling something that
+   parks adds preemption points); PTX `addrspace(3)` globals and
+   `llvm.nvvm.barrier0`; MSL `threadgroup` arrays with
+   `msl::shared_arrays` tracking which pointer locals point into them.
+   `tests/gpu/shared_harness.c` runs blocks with POSIX threads and a real
+   barrier (`run/gpu_shared`). gpu row 44%, Phase 5 92%, overall 97.0.
+   Own kernels (22 Dec): `std/gpu/kernels.dovy` (`gpu.matmul`,
+   `softmaxRows`, `layerNormRows`; kernels declared in the gpu package
+   itself name its types without `__gpu.`, `gpu_prefix`/`gpuPrefixOf`),
+   `tests/gpu/own_harness.c` + `block_threads.h`. gpu row 50%, 5.4 81%,
+   overall 97.1.
+   Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
+   (attention next), vendor bindings;
+   then the MLIR backend row.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,

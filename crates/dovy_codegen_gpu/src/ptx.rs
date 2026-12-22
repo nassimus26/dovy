@@ -363,6 +363,55 @@ impl Writer<'_, '_> {
 }
 
 /// The kernel as LLVM IR for `nvptx64-nvidia-cuda`.
+/// The LLVM IR of `math/math.c`, the mathematical functions a kernel may
+/// call, written by `math/generate.py`.
+const MATH_LL: &str = include_str!("../math/math.ll");
+
+/// The functions of [`MATH_LL`] named `called` and those they call, with
+/// the constants they read: `llc` keeps every function it is given.
+fn math_ir(called: &[String]) -> String {
+    // Each definition and constant of the library, by its name.
+    let mut parts: Vec<(String, &str)> = Vec::new();
+    let mut rest = MATH_LL;
+    while let Some(at) = rest.find('@') {
+        let line_start = rest[..at].rfind('\n').map_or(0, |n| n + 1);
+        let line = &rest[line_start..];
+        let (name_start, end) = if line.starts_with("define ") {
+            (at + 1, line_start + line.find("\n}\n").map_or(line.len(), |e| e + 3))
+        } else if line.starts_with('@') {
+            (line_start + 1, line_start + line.find('\n').map_or(line.len(), |e| e + 1))
+        } else {
+            rest = &rest[at + 1..];
+            continue;
+        };
+        let name: String =
+            rest[name_start..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
+        parts.push((name, &rest[line_start..end]));
+        rest = &rest[end..];
+    }
+    let mut wanted: Vec<String> = called.to_vec();
+    let mut kept = std::collections::HashSet::new();
+    while let Some(n) = wanted.pop() {
+        if !kept.insert(n.clone()) {
+            continue;
+        }
+        let Some((_, text)) = parts.iter().find(|(p, _)| *p == n) else { continue };
+        for (i, _) in text.match_indices('@') {
+            let name: String =
+                text[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
+            wanted.push(name);
+        }
+    }
+    let mut out = String::new();
+    for (name, text) in &parts {
+        if kept.contains(name) {
+            out.push_str(text);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn llvm_ir(k: &Kernel) -> String {
     let mut w = Writer { k, out: String::new(), next: 0 };
     let flat = &k.flat;
@@ -458,6 +507,25 @@ pub fn llvm_ir(k: &Kernel) -> String {
                     let v = w.coerce(v, from, ty(p.ty));
                     w.store(*p, &v);
                 }
+                FStmt::Barrier => w.line("call void @llvm.nvvm.barrier0()".into()),
+                FStmt::Shared { dest, index, count } => {
+                    let p = w.ins(format!("addrspacecast ptr addrspace(3) @dovy_shared_{index} to ptr"));
+                    let (ptr_at, count_at) = k.slice_fields;
+                    let base = w.addr(*dest);
+                    let a = w.ins(format!("getelementptr i8, ptr {base}, i64 {ptr_at}"));
+                    w.line(format!("store ptr {p}, ptr {a}"));
+                    let c = w.ins(format!("getelementptr i8, ptr {base}, i64 {count_at}"));
+                    w.line(format!("store i64 {count}, ptr {c}"));
+                }
+                FStmt::Math { dest, symbol, args } => {
+                    let t = if crate::math_is_f32(symbol) { "float" } else { "double" };
+                    let vs: Vec<String> = args.iter().map(|a| format!("{t} {}", w.operand(a, t))).collect();
+                    let v = w.ins(format!("call {t} @dovy_gpu_{symbol}({})", vs.join(", ")));
+                    if let Some(p) = dest {
+                        let v = w.coerce(v, t, ty(p.ty));
+                        w.store(*p, &v);
+                    }
+                }
                 FStmt::Copy { dst, src } => {
                     if dst.ty.is_agg() {
                         let n = w.size_of(dst.ty);
@@ -494,8 +562,36 @@ pub fn llvm_ir(k: &Kernel) -> String {
     out.push_str("; A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n");
     out.push_str("target datalayout = \"e-i64:64-i128:128-v16:16-v32:32-n16:32:64\"\n");
     out.push_str("target triple = \"nvptx64-nvidia-cuda\"\n\n");
+    // The block's shared arrays, in the GPU's shared memory.
+    for (i, bytes) in flat.shared.iter().enumerate() {
+        let _ = writeln!(out, "@dovy_shared_{i} = internal addrspace(3) global [{bytes} x i8] undef, align 16");
+    }
     out.push_str(&body);
     out.push('\n');
+    // The mathematical functions, when the kernel calls one: LLVM keeps
+    // only those it calls.
+    let called: Vec<String> = flat
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .filter_map(|s| match s {
+            FStmt::Math { symbol, .. } => Some(format!("dovy_gpu_{symbol}")),
+            _ => None,
+        })
+        .collect();
+    if !called.is_empty() {
+        out.push_str(&math_ir(&called));
+        out.push('\n');
+        for d in [
+            "declare i32 @llvm.smax.i32(i32, i32)",
+            "declare i32 @llvm.smin.i32(i32, i32)",
+            "declare i1 @llvm.is.fpclass.f64(double, i32 immarg)",
+            "declare double @llvm.copysign.f64(double, double)",
+        ] {
+            out.push_str(d);
+            out.push('\n');
+        }
+    }
     for d in [
         "declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()",
         "declare i32 @llvm.nvvm.read.ptx.sreg.tid.y()",
@@ -510,6 +606,7 @@ pub fn llvm_ir(k: &Kernel) -> String {
         "declare i32 @llvm.nvvm.read.ptx.sreg.nctaid.y()",
         "declare i32 @llvm.nvvm.read.ptx.sreg.nctaid.z()",
         "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+        "declare void @llvm.nvvm.barrier0()",
         "declare float @llvm.sqrt.f32(float)",
         "declare double @llvm.sqrt.f64(double)",
         "declare float @llvm.fma.f32(float, float, float)",
@@ -541,6 +638,15 @@ pub fn host_ir(ir: &str) -> String {
             continue;
         }
         let mut l = line.to_string();
+        // Shared memory is ordinary memory on the host, and the barrier a
+        // function the harness defines.
+        if let Some(at) = l.find("addrspacecast ptr addrspace(3) ") {
+            let rest = &l[at + "addrspacecast ptr addrspace(3) ".len()..];
+            let g = rest.split(' ').next().unwrap_or("").to_string();
+            l = format!("{}getelementptr i8, ptr {g}, i64 0", &l[..at]);
+        }
+        l = l.replace("internal addrspace(3) global", "internal global");
+        l = l.replace("@llvm.nvvm.barrier0", "@dovy_barrier");
         while let Some(at) = l.find("@llvm.nvvm.read.ptx.sreg.") {
             let rest = &l[at + "@llvm.nvvm.read.ptx.sreg.".len()..];
             let end = rest.find('(').unwrap_or(rest.len());

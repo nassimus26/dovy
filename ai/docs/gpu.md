@@ -28,7 +28,7 @@ fun main(): Result<Unit> {
 ## How it is built
 
 - **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
-- **No hidden slow path.** A kernel may use value types, `Simd`, `Array`, `math` functions, `GpuSlice` and shared memory; allocation, class references, fibers and I/O are compile errors inside it.
+- **No hidden slow path.** A kernel may use value types, `Simd`, `Array`, the mathematical functions of `f32` and `f64`, `GpuSlice` and shared memory; allocation, class references, fibers and I/O are compile errors inside it.
 - **Control.** Thread, block and grid indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.
 - **Launch graphs.** `dev.capture { step(batch) }` records a training step's kernels, copies and collectives once, and `graph.replay(...)` runs them again with one call, through CUDA graphs or Metal indirect command buffers.
 - **Vendor libraries where they are faster.** cuBLAS, cuDNN and Metal Performance Shaders are bound and used where they beat Dovy's own kernels; NCCL for collectives across GPUs.
@@ -65,6 +65,96 @@ reference hopper
 ```
 
 `Device.planned` makes a device that answers but runs nothing, to test the choice on a machine without it.
+
+## Mathematical functions in kernels
+
+A kernel calls the mathematical functions of `f32` and `f64` as any code does: `exp`, `log`, `tanh`, `pow`, `erf`, `atan2`, `floor` and the others the C library has, but `gamma` and `lnGamma`. On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for `f64` (16 for `pow`) and 2 ulp for `f32`; only those a kernel calls go into its code. On Metal they are its `precise` functions. The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.
+
+```kotlin dovy
+import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun gelu(thread: Thread, xs: GpuSlice<f32>, ys: GpuSlice<f32>) {
+    let i = thread.global.x
+    let x = xs[i]
+    ys[i] = 0.5 * x * (1.0 + (x / f32(2.0).sqrt()).erf())
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let input: List<f32> = [-1.0, 0.0, 1.0, 2.0]
+    let xs = dev.upload(input)?
+    let ys = dev.allocate<f32>(4)?
+    launchGelu(xs.slice, ys.slice, on = dev, threads = 4)?
+    print(ys.download()?)
+    Ok(Unit)
+}
+```
+
+```text
+[-0.15865526, 0, 0.8413447, 1.9544997]
+```
+
+A call of another C function inside a kernel is a compile error that names it.
+
+## The package's own kernels
+
+The `gpu` package has its own kernels, written in Dovy with shared memory, for row-major `f32` matrices in `GpuSlice`s: `matmul(a, b, c, m, k, n, on = device)` computes `c = a @ b` with tiles of 16 by 16 (the sums of the plain loop, in its order), `softmaxRows(x, y, rows, cols, on = device)` and `layerNormRows(x, gamma, beta, y, rows, cols, eps, on = device)` work a block per row. Each returns `Result<Unit, GpuError>` and refuses slices shorter than the sizes given.
+
+```kotlin dovy
+import gpu.{Device, matmul, softmaxRows}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let av: List<f32> = [1, 2, 3, 4, 5, 6]
+    let bv: List<f32> = [1, 0, 0, 1, 1, 1]
+    let a = dev.upload(av)?
+    let b = dev.upload(bv)?
+    let c = dev.allocate<f32>(4)?
+    matmul(a.slice, b.slice, c.slice, 2, 3, 2, on = dev)?
+    print(c.download()?)
+    let p = dev.allocate<f32>(4)?
+    softmaxRows(c.slice, p.slice, 2, 2, on = dev)?
+    print(p.download()?)
+    Ok(Unit)
+}
+```
+
+```text
+[4, 5, 10, 11]
+[0.26894143, 0.7310586, 0.26894143, 0.7310586]
+```
+
+## Shared memory and barriers
+
+The threads of a block share memory: `thread.shared<T>(n)` is a `GpuSlice` of `n` elements that every thread of the block sees, and `thread.sync()` waits until every thread of the block has reached it. On CUDA the array is in shared memory and `sync` a barrier; on Metal they are `threadgroup` memory and `threadgroup_barrier`. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call `sync` and `shared` in the kernel's own body, and launch a multiple of the block size.
+
+```kotlin dovy
+import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun reverseEach4(thread: Thread, xs: GpuSlice<Int>, out: GpuSlice<Int>) {
+    let tile = thread.shared<Int>(4)
+    let t = thread.local.x
+    tile[t] = xs[thread.global.x]
+    thread.sync()
+    out[thread.global.x] = tile[3 - t]
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let input: List<Int> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let xs = dev.upload(input)?
+    let out = dev.allocate<Int>(8)?
+    launchReverseEach4(xs.slice, out.slice, on = dev, threads = 8, block = 4)?
+    print(out.download()?)
+    Ok(Unit)
+}
+```
+
+```text
+[4, 3, 2, 1, 8, 7, 6, 5]
+```
 
 ## Variants and operations, declared
 
