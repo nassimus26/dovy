@@ -125,6 +125,33 @@ fun main(): Result<Unit> {
 [0.26894143, 0.7310586, 0.26894143, 0.7310586]
 ```
 
+### Attention
+
+`attention(q, k, v, out, lse, batchHeads, seqQ, seqK, dim, causal, on = device)` is fused scaled-dot-product attention: for each head, `out = softmax(q kᵀ / sqrt(dim)) v`, the heads one after the other in each slice and head sizes up to 128. It never keeps the matrix of scores: the keys and values go through shared memory 16 at a time and the softmax is computed as they come. `lse` gets each query's log-sum-exp, which `attentionBackward(q, k, v, out, lse, dOut, dq, dk, dv, batchHeads, seqQ, seqK, dim, causal, on = device)` reads to give the gradients of `q`, `k` and `v` from `dOut`, the gradient of `out`. With `causal`, query `i` sees the keys up to `i + seqK - seqQ`.
+
+```kotlin dovy
+import gpu.{Device, attention}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let qv: List<f32> = [1, 0, 0, 1]
+    let kv: List<f32> = [1, 0, 0, 1]
+    let vv: List<f32> = [10, 0, 0, 20]
+    let q = dev.upload(qv)?
+    let k = dev.upload(kv)?
+    let v = dev.upload(vv)?
+    let out = dev.allocate<f32>(4)?
+    let lse = dev.allocate<f32>(2)?
+    attention(q.slice, k.slice, v.slice, out.slice, lse.slice, 1, 2, 2, 2, true, on = dev)?
+    print(out.download()?)
+    Ok(Unit)
+}
+```
+
+```text
+[10, 0, 3.3023844, 13.395231]
+```
+
 ## Shared memory and barriers
 
 The threads of a block share memory: `thread.shared<T>(n)` is a `GpuSlice` of `n` elements that every thread of the block sees, and `thread.sync()` waits until every thread of the block has reached it. On CUDA the array is in shared memory and `sync` a barrier; on Metal they are `threadgroup` memory and `threadgroup_barrier`. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call `sync` and `shared` in the kernel's own body, and launch a multiple of the block size.
