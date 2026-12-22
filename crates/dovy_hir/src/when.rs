@@ -59,7 +59,7 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
     let mut out: Option<Vec<Parse>> = None;
     for (file, parse) in files.iter().enumerate() {
         let root = parse.syntax();
-        if !root.text().to_string().contains("@When") {
+        if !parse.text().contains("@When") {
             continue;
         }
         let mut cut: Vec<TextRange> = Vec::new();
@@ -75,7 +75,7 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
                 errors.push((file, e.range, e.message.clone()));
             }
         }
-        let text = blanked(&root.text().to_string(), &cut);
+        let text = blanked(parse.text(), &cut);
         let files = out.get_or_insert_with(|| files.to_vec());
         files[file] = dovy_syntax::parse(&text);
     }

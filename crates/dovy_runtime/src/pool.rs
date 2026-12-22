@@ -415,6 +415,24 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
 /// over them never read across two.
 const BIG_PHASE: usize = 32;
 
+/// The size of a large page, from which blocks ask for them.
+const LARGE_PAGE: usize = 2 << 20;
+
+/// Whether large blocks ask for large pages: yes unless the program runs
+/// with `DOVY_LARGE_PAGES=0`. Read once.
+fn large_pages() -> bool {
+    static ASKED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    match ASKED.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let on = sys::env_value(b"DOVY_LARGE_PAGES\0") != Some(&b"0"[..]);
+            ASKED.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
 /// A block of more than `LARGEST` bytes from `malloc`, at an address
 /// `BIG_PHASE` past a multiple of 64, the address `malloc` gave stored in
 /// the word before it; null if no memory could be had.
@@ -422,6 +440,13 @@ fn big_alloc(size: usize) -> *mut u8 {
     let raw = sys::alloc(size + 64 + BIG_PHASE);
     if raw.is_null() {
         return raw;
+    }
+    // Two megabytes and more: ask for large pages. A tensor of 16 MiB is
+    // then 8 page faults and 8 entries of the address cache, not 4096.
+    // Linux gives them only to memory that asks; nothing changes where
+    // they are off, and a reused block keeps what it was given.
+    if size >= LARGE_PAGE && large_pages() {
+        sys::advise_large(raw, size + 64 + BIG_PHASE);
     }
     let at = raw as usize + core::mem::size_of::<usize>();
     let p = (at + 63 - BIG_PHASE).next_multiple_of(64) + BIG_PHASE - 64;

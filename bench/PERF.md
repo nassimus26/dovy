@@ -2095,3 +2095,71 @@ host (c3f7de58, then 2679f141, which has the chained failure handlers):
 |---|---|---|---|---|
 | `seq/seq_train` | 63.6, 69.5, 73.1 | 34.1, 39.2, 40.8 | 6.46 MB | 5.97 MB |
 | `dovy/lm` | 59.5, 65.3, 70.5 | 47.3, 51.8, 52.6 | 7.90 MB | 7.39 MB |
+
+## 22 December: the check phase of a build, 30 to 40% shorter
+
+With code generation cached, a dev build of a three-line program spent
+177 of its 215 ms checking, and `dovy check` of an ML program took
+0.87 s. A profile (callgrind) of the small one: 1.64 billion
+instructions, of which
+
+- half were passes that ask each file whether it mentions an annotation
+  (`@When`, `@HttpClient`, `@Differentiable`, `@Fused`, ..) by writing
+  the file's text again from its syntax tree, token by token, once per
+  question. A `Parse` now keeps the text it was parsed from
+  (`Parse::text`), and the passes read that;
+- a tenth was `Hir::shareable` copying the whole type table for each
+  capture of each closure. It answers without a copy when the type
+  shows the answer (anything but a generic value or shared class);
+- `inject::wire` walked every tree for calls to `wire`; it skips files
+  that do not contain the word.
+
+`dovy check`, best of 7, before and after:
+
+| program | before | after |
+|---|---|---|
+| three lines | 167 ms | 97 ms |
+| `ml_functional.dovy` | 871 ms | 578 ms |
+| `bench/ai/seq/seq_train.dovy` | 868 ms | 601 ms |
+| `autodiff_branch_calls.dovy` | 443 ms | 266 ms |
+| `relations.dovy` | 634 ms | 437 ms |
+| `websocket.dovy` | 503 ms | 332 ms |
+
+What is left in an ML program's check (4.8 billion instructions): a
+fifth is parsing, two thirds of that parsing std files a second time
+after derivatives and kernels are written after their text
+(`tensor.dovy` is parsed up to three times); the effects pass is 9%.
+Not done here.
+
+## 22 December: blocks of 2 MiB and more ask for large pages
+
+Transparent huge pages are set to `madvise` on these hosts (the usual
+Linux setting): memory gets 2 MiB pages only if it asks, and nothing
+asked. `big_alloc` now calls `madvise(MADV_HUGEPAGE)` on the block it
+takes from the system when the block is 2 MiB or more
+(`crates/dovy_runtime/src/pool.rs`, `sys::advise_large`); a kept block
+taken again keeps its pages. `DOVY_LARGE_PAGES=0` turns it off
+(decision of 22 December in `spec/decisions.md`).
+
+Same binary with and without, 7 interleaved runs each, CPU seconds
+(user + system), median, and page faults; peak memory is equal in
+every row:
+
+| program | without | with | faults |
+|---|---|---|---|
+| 48 MiB temporaries | 2.48 | 2.36 | 61.6k to 3.0k |
+| `dot` | 0.372 | 0.349 | equal |
+| `append` | 0.149 | 0.136 | 11.8k to 2.9k |
+| `set` | 0.566 | 0.547 | 23.2k to 10.0k |
+| `map` | 0.699 | 0.676 | 28.1k to 22.4k |
+| `sort` | 0.104 | 0.082 | 16.3k to 8.1k |
+| `json` | 0.395 | 0.416 | 49.2k to 45.1k |
+
+On the models the step times do not move outside the noise (decoder
+135 to 140 ms either way, larger transformer 7.2 to 7.6 s for 10 steps
+either way, cnn step 2.8 to 3.3 ms either way); their page faults fall
+(larger transformer 205k to 93k, decoder 67k to 43k, cnn 43k to 18k).
+The kept lists already spare them most first touches, so this is a
+gain for programs that take large blocks fresh, and none for a training
+loop. `json` is 5% the other way with nearly the same faults: noise as
+far as I can tell, not chased.
