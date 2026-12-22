@@ -882,7 +882,9 @@ pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
 /// method with modifiers, type parameters of its own, `Self`, or an
 /// `inout`, `lazy`, variadic or default parameter.
 pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
-    if decl.children().any(|n| matches!(n.kind(), ANNOTATION | MODIFIERS | HEADER | PARENTS | WHERE_CLAUSE)) {
+    // Parents are fine: a parent's required member makes the hidden class
+    // incomplete, which then says nothing and is not used.
+    if decl.children().any(|n| matches!(n.kind(), ANNOTATION | MODIFIERS | HEADER | WHERE_CLAUSE)) {
         return None;
     }
     let name = decl.children().find(|n| n.kind() == NAME)?.text().to_string();
@@ -908,6 +910,8 @@ pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
         }
     }
     let f = required?;
+    // A `mut fun` cannot be called through `any`, which is all a lambda
+    // gives; `Self` would be the hidden class, which a lambda cannot name.
     if f.children().any(|n| matches!(n.kind(), ANNOTATION | MODIFIERS | TYPE_PARAMS | WHERE_CLAUSE))
         || f.descendants_with_tokens().any(|t| t.kind() == SELF_TYPE_KW)
     {
