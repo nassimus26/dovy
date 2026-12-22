@@ -3298,6 +3298,25 @@ that compares their dumps.
    `errors/cpp_more`, cpp_more in `dovyc_binds_a_cpp_header_as_dovy_does`.
    Left in the row: the iOS xcframework (Mac), the AAR on a device; for C++,
    references written through, callbacks with bound classes, cross builds.
+   (o) Phase 8 row 1, ROCm (22 Dec; row 0% -> 10%, Phase 8 21% -> 23%,
+   overall 99.9 -> 100.2): crates/dovy_codegen_gpu/src/amdgpu.rs moves the
+   NVPTX IR to amdgcn-amd-amdhsa (text pass, like host_ir): sregs ->
+   llvm.amdgcn.workitem/workgroup.id and the dispatch packet (block size
+   i16 at 4/6/8, grid in threads i32 at 12/16/20), barrier0 -> s.barrier
+   between workgroup fences, allocas in addrspace(5) cast to flat, byval
+   params -> `ptr addrspace(4) byref`. llc + ld.lld per arch (ARCHS, on
+   threads), embedded as `gfx90a:<base64>;...` in a third stub
+   `__kernelHsaco_name` (both compilers' stubs; dovyc still writes no GPU
+   code, so selfhost_lower now skips the `__kernel*` stubs, which failed
+   there before). std/gpu: KernelCode.hsaco, `Cuda.openHip` (the same
+   class, HIP's names; table slot 16 = 1 marks HIP for describeStatus),
+   `Device.openRocm`, `best()` tries it after CUDA, `DOVY_HIP_LIBRARY`.
+   Test: `kernels_compile_to_amd_code_objects_and_run_through_rocm`
+   (tests/gpu/hip/standin.c plays a gfx90a GPU and runs the host form;
+   tests/gpu/hip/rocm.dovy + .out). Next on the row: WebGPU (WGSL writer,
+   run for real in headless Chromium's WebGPU on SwiftShader, as the UI
+   lane does), then Vulkan (SPIR-V: LLVM 18 here has no SPIR-V target;
+   no Vulkan driver installed, mesa-vulkan-drivers gives lavapipe).
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

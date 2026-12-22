@@ -128,6 +128,59 @@ fn kernels_compile_to_ptx_and_metal_and_their_gpu_form_matches_the_cpu() {
     assert_eq!(gpu[6], cpu[8]);
 }
 
+/// The kernels as AMD code objects, one per architecture, each an AMDGPU
+/// ELF with the kernel's descriptor; and launched through ROCm: the build
+/// embeds them, `Device.openRocm()` loads HIP (here the stand-in of
+/// tests/gpu/hip/standin.c, which plays a gfx90a GPU), tries each code
+/// object until one loads, and runs the kernels with the arguments packed
+/// as for CUDA. The stand-in runs their host form, so the results are the
+/// CPU's.
+#[test]
+fn kernels_compile_to_amd_code_objects_and_run_through_rocm() {
+    let llc_amd = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("amdgcn"));
+    if !llc_amd || !have("ld.lld", "--version") || !have("clang", "--version") || cfg!(windows) {
+        eprintln!("skipped: llc with the AMDGPU target, ld.lld or clang is missing");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let program = root().join("tests/gpu/hip/rocm.dovy");
+    let exe = dir.path().join("rocm");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let kernels = ["saxpy", "collatz", "rowSums", "places", "outOfRange"];
+    for k in kernels {
+        for arch in ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1100"] {
+            let code = std::fs::read(emit.join(format!("{k}.{arch}.hsaco"))).expect("a code object");
+            assert_eq!(&code[..4], b"\x7fELF", "{k} for {arch}");
+            assert_eq!(u16::from_le_bytes([code[0x12], code[0x13]]), 224, "{k} for {arch} is not an AMDGPU ELF");
+            let kd = format!("{k}.kd\0");
+            assert!(code.windows(kd.len()).any(|w| w == kd.as_bytes()), "no `{k}.kd` in the code object for {arch}");
+        }
+    }
+    // The stand-in HIP, with the kernels' host form.
+    let lib = dir.path().join("libstandin.so");
+    let mut c = Command::new("clang");
+    c.args(["-O1", "-shared", "-fPIC", "-Wno-override-module"]).arg(root().join("tests/gpu/hip/standin.c"));
+    for k in kernels {
+        c.arg(emit.join(format!("{k}.host.ll")));
+    }
+    let o = c.arg("-o").arg(&lib).output().unwrap();
+    assert!(o.status.success(), "the stand-in does not build:\n{}", text(&o.stderr));
+    let run = Command::new(&exe).env("DOVY_HIP_LIBRARY", &lib).output().expect("the program runs");
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    assert_eq!(text(&run.stdout), std::fs::read_to_string(root().join("tests/gpu/hip/rocm.out")).unwrap());
+    // Each launch went to the GPU, in blocks of the size asked.
+    let log = text(&run.stderr);
+    for line in ["saxpy over 3 blocks of 2", "collatz over 1 blocks of 256", "places over 3 blocks of 3"] {
+        assert!(log.contains(&format!("stand-in: {line}")), "no `{line}` in:\n{log}");
+    }
+    // Without HIP, `openRocm` says so.
+    let none = Command::new(&exe).env("DOVY_HIP_LIBRARY", dir.path().join("none.so")).output().unwrap();
+    assert!(!none.status.success());
+    assert!(text(&none.stderr).contains("no ROCm: libamdhip64 is not installed"), "{}", text(&none.stderr));
+}
+
 #[test]
 fn a_kernel_that_needs_the_runtime_is_refused_at_its_call() {
     let dir = tempfile::tempdir().unwrap();
