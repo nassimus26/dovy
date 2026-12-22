@@ -4,7 +4,8 @@
 // A top-level Win32 window holding a `ui.Window`: each message becomes an
 // `InputEvent` handed to `dispatch`, and each frame the window has changed
 // is drawn by the reference rasterizer and put on the screen with
-// `SetDIBitsToDevice`. Direct3D comes with the GPU renderer (design 11).
+// `SetDIBitsToDevice`, or drawn by the GPU with Direct3D 12 and presented
+// through a DXGI swapchain (gpu.dovy).
 
 @When(os = "windows")
 import ui.{Window, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
@@ -134,6 +135,8 @@ pub class AppWindow(internal var ui: Window) {
     internal var pixels: Ptr<u8>? = null
     internal var pixelBytes: Int = 0
     internal var drawnFrame: Int = -1
+    // The GPU renderer, when it draws this window (gpu.dovy).
+    internal var gpu: GpuFrames? = null
     internal var highSurrogate: Int = 0
     internal var down: Bool = false
     internal var spaceKey: Bool = false
@@ -216,6 +219,8 @@ pub class AppWindow(internal var ui: Window) {
             if hwnd != null {
                 // Screen readers let go of the window's elements.
                 uiaReturn(hwnd, 0, 0, null)
+                gpu?.close()
+                gpu = null
                 DestroyWindow(hwnd)
                 hwnd = null
                 free(msg)
@@ -385,7 +390,13 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         drawnFrame = ui.paintCount
-        let img = ui.drawn(scale)
+        // On the GPU, through the window's swapchain when it has one.
+        let g = gpu
+        if g != null and g.presentHwnd(ui, scale, hwnd) {
+            presented += 1
+            return
+        }
+        let img = self.frameImage(scale)
         let bytes = img.bgra()
         unsafe {
             if pixels == null or pixelBytes != bytes.count {
@@ -410,6 +421,12 @@ pub class AppWindow(internal var ui: Window) {
     /// The pixels of the window as Windows holds them, red, green, blue
     /// and alpha: what the person sees (30.12).
     pub fun screenshot(): List<u8> {
+        // A frame the swapchain presented never was in the shell's
+        // bitmap.
+        let direct = gpu?.presentedPixels()
+        if direct != null {
+            return direct
+        }
         var out: List<u8> = []
         let w = Int((ui.width * scale).ceil())
         let h = Int((ui.height * scale).ceil())
@@ -634,6 +651,7 @@ pub fun openWindow(
     ui.clipboard = cb
     ui.fileDialogs = WinFileDialogs(app)
     ui.settle()
+    app.gpu = openGpuFrames()
     app.present(true)
     return Ok(app)
 }

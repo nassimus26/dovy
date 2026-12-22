@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Direct3D 12 shaders: the Vulkan ones (`ui/vulkan/shaders`) in HLSL,
+// so every pixel is decided the same way. Written by `port.py` from
+// ui.frag (the part from "The coverage of each pixel" on) and
+// head.hlsl.in (this part): change those and run it, never this file.
+// Compiled when the renderer opens (`D3DCompile`, vs_5_0 and ps_5_0, IEEE
+// strictness).
+
+cbuffer Frame : register(b0) { float2 size; };
+
+// The shapes' lines, 4096 to a row of a float texture (the HLSL compiler
+// of Wine's vkd3d reads no buffers).
+Texture2D<float4> lines : register(t0);
+Texture2D<float> atlas : register(t1);
+Texture2D<float4> pictures : register(t2);
+
+struct VIn {
+    float4 box : BOX;
+    float4 color : COLOR;
+    float4 rect : RECT;
+    float4 params : PARAMS;
+    uint v : SV_VertexID;
+};
+
+struct PIn {
+    float4 pos : SV_Position;
+    nointerpolation float4 color : COLOR;
+    nointerpolation float4 rect : RECT;
+    nointerpolation float4 params : PARAMS;
+};
+
+// Every shape an instance of a quad in pixels, its six corners made here
+// from the instance's box: (x0, y0), (x1, y0), (x1, y1), (x0, y0),
+// (x1, y1), (x0, y1). Pixel rows go down, as in Vulkan.
+PIn vs(VIn i) {
+    uint v = i.v;
+    bool right = v == 1u || v == 2u || v == 4u;
+    bool down = v == 2u || v == 4u || v == 5u;
+    float2 at = float2(right ? i.box.z : i.box.x, down ? i.box.w : i.box.y);
+    PIn o;
+    float2 n = at / size * 2.0 - 1.0;
+    o.pos = float4(n.x, -n.y, 0.0, 1.0);
+    o.color = i.color;
+    o.rect = i.rect;
+    o.params = i.params;
+    return o;
+}
+

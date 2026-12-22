@@ -57,8 +57,96 @@ test "what the person sees is what the reference renderer drew" {
         }
         i += 1
     }
-    assert(differ == 0)
+    // The GPU draws shapes and shadows to a level or two of the
+    // reference rasterizer.
+    if app.renderer == "d3d12" {
+        assert(nearly(seen, drawn))
+    } else {
+        assert(differ == 0)
+    }
     app.close()
+}
+
+// Whether a GPU frame shows the reference rasterizer's pixels: each colour
+// channel within a level, except where two such roundings meet (a shadow
+// under a stroke), within two, on a few pixels.
+@When(os = "windows")
+fun nearly(a: List<u8>, b: List<u8>): Bool {
+    assert(a.count == b.count)
+    var two = 0
+    var i = 0
+    while i < a.count {
+        if i % 4 != 3 {
+            let d = Int(a[i]) - Int(b[i])
+            let far = if d < 0 then -d else d
+            if far > 2 {
+                return false
+            }
+            if far == 2 {
+                two += 1
+            }
+        }
+        i += 1
+    }
+    return two <= 16
+}
+
+// Opens a window drawn by Direct3D 12, presenting through a DXGI
+// swapchain when `direct`, else reading frames back, and checks that the
+// screen shows the reference rasterizer's pixels before and after a click.
+@When(os = "windows")
+fun gpuScreen(direct: Bool): Result<Unit, any Error> {
+    let shown = Clicks()
+    let app = openWindow("gpu", 400, 300, scale = 1) { Counter(shown) }?
+    // This test's own GPU renderer, in place of one the window may have.
+    app.gpu?.close()
+    app.gpu = null
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no Direct3D 12 device: test skipped")
+        app.close()
+        return Ok(())
+    }
+    g.direct = direct
+    app.gpu = g
+    assert(app.renderer == "d3d12")
+    app.present(true)
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    let before = g.frames
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    assert(until(app) { g.frames > before })
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    assert(app.renderer == "d3d12")
+    // Through the swapchain every frame, or none.
+    if direct {
+        assert(g.presentedDirect == g.frames)
+    } else {
+        assert(g.presentedDirect == 0)
+    }
+    app.close()
+    return Ok(())
+}
+
+@Serial
+@When(os = "windows")
+test "with the GPU renderer, frames presented through a DXGI swapchain show the reference rasterizer's pixels" {
+    gpuScreen(true)?
+}
+
+@Serial
+@When(os = "windows")
+test "with the GPU renderer and frames read back, the screen shows the reference rasterizer's pixels" {
+    gpuScreen(false)?
+}
+
+@Serial
+@When(os = "windows")
+test "DOVY_UI_RENDERER=cpu keeps the reference rasterizer" {
+    assert(openGpuFrames(false) == null)
 }
 
 @Serial
