@@ -184,6 +184,13 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         return if p != null { CudaInfo(p) } else { null }
     }
 
+    /// Whether this is a CUDA device of capability `major.minor` or a
+    /// later one: what a kernel variant's `minCapability` asks.
+    pub fun reaches(major: Int, minor: Int): Bool {
+        let info = cudaInfo() ?? return false
+        return info.computeCapability.atLeast(Capability(major, minor))
+    }
+
     /// Whether the device has `feature`.
     pub fun has(feature: Feature): Bool {
         match backend {
@@ -271,14 +278,14 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// GPU. The CPU runs kernels itself, so it is never asked.
     pub fun run(code: KernelCode, threads: Int, block: Int, args: Args): Result<Unit, GpuError> = match backend {
         Backend.Cuda -> {
-            let d = driver ?? return Err(GpuError("a planned device runs nothing"))
+            let d = driver ?? return Err(GpuError("a planned device runs nothing: kernel `${code.name}`"))
             d.launch(code, threads, blockOf(block), args)
         }
         Backend.Cpu -> Err(GpuError("the CPU runs kernels as compiled code, not through `run`"))
-        Backend.Metal -> Err(GpuError("Metal launches are not bound yet; the kernel's Metal source is `code.msl`"))
-        Backend.Rocm -> Err(GpuError("ROCm launches are not bound yet"))
-        Backend.Vulkan -> Err(GpuError("Vulkan launches are not bound yet"))
-        Backend.WebGpu -> Err(GpuError("WebGPU launches are not bound yet"))
+        Backend.Metal -> Err(GpuError("Metal launches are not bound yet: kernel `${code.name}`, whose Metal source is `code.msl`"))
+        Backend.Rocm -> Err(GpuError("ROCm launches are not bound yet: kernel `${code.name}`"))
+        Backend.Vulkan -> Err(GpuError("Vulkan launches are not bound yet: kernel `${code.name}`"))
+        Backend.WebGpu -> Err(GpuError("WebGPU launches are not bound yet: kernel `${code.name}`"))
     }
 
     /// Wait for everything started on the device.

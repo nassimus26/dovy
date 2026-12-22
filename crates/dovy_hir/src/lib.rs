@@ -2326,6 +2326,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
 fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
     annotations::must_use(&cx.hir, diags);
     consume::check(&cx.hir, diags);
+    kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {
             file: 0,

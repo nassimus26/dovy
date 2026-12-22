@@ -6460,8 +6460,35 @@ pub annotation Hot on Function
 
 /// A function that runs on a GPU (chapter 27.7): its first parameter is
 /// the `gpu.Thread` it runs as, and the compiler declares
-/// `launchName(..., on, threads, block)` next to it.
-pub annotation Kernel on Function
+/// `launchName(..., on, threads, block)` next to it. With `variantOf`,
+/// another kernel of the file with the same parameters, the function is
+/// that kernel's code on the backend `on` (`"Cuda"`, `"Metal"`...), of
+/// the capability `minCapability` (`"sm_90"`) or a later one, which the
+/// other kernel's launcher runs there.
+pub annotation Kernel(variantOf: String = "", on: String = "", minCapability: String = "") on Function
+
+/// A function that only one backend runs, such as one using its own
+/// instructions: callable only from a `@Kernel` variant `on` that
+/// backend, or another `@BackendOnly` function of it (chapter 27.7).
+pub annotation BackendOnly(on: String) on Function
+
+/// A tensor operation, or any function, with implementations per
+/// backend (chapter 27.7): the function is its reference, which runs
+/// where no implementation is registered and which tests compare them
+/// with. The compiler declares `nameOn(params..., on)`, which runs the
+/// most specific implementation the device has, and `nameOp()`, the
+/// operation as a `gpu.Op` (for `chosen`, `verify` and `backward`).
+pub annotation Op on Function
+
+/// An implementation of the `@Op` named `of` of the same file, with its
+/// parameters and result, for the backend `on` (`"Cuda"`, `"Metal"`...)
+/// and, on CUDA, from the capability `minCapability` (`"sm_80"`).
+pub annotation OpImpl(of: String, on: String, minCapability: String = "") on Function
+
+/// The derivative of the `@Op` named `of` of the same file: its
+/// parameters and the cotangent of its result, giving the cotangents of
+/// its parameters.
+pub annotation OpGrad(of: String) on Function
 
 /// Compile with the release backend even in dev builds (chapter 21.8).
 pub annotation Optimize on Function
