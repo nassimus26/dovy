@@ -45,6 +45,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// by name so that the same runtime archive serves both.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    sys::tune_allocator();
     start_counting();
     stats::init();
     counters::init();

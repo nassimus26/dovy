@@ -1484,3 +1484,87 @@ tile is not limited by. Removing a store and a load of every element from
 GroupNorm's forward pass (computing `x - mean` again instead) gave the same
 bits and no measurable time on [8, 32, 64, 64] (about 1 ms either way): not
 kept.
+
+## 22 December: large blocks come back without page faults
+
+The lane porting a multi-task model reported about 7% of its time in
+the kernel's page faults and memory accounting; the small decoder of
+`bench/ai/seq/seq_train` took 300,000 page faults in ten steps (0.65 s
+of system time). A block above 256 bytes comes from `malloc`, and on
+glibc one above the mapping threshold (128 KiB at first) is its own
+mapping: freed, it is unmapped, and the next tensor of that size faults
+every page in again. The threshold adapts, but only up and one freed
+block at a time, and a model's tensors come in many sizes; the runtime's
+own list of kept blocks holds 8 MiB or an eighth of the peak.
+
+Tried first, and dropped: keeping more blocks in the runtime's list (a
+quarter or half of the peak, 256 slots). Fewer faults on the decoder
+(300k to 176k, to 83k) but more on the image classifier and the larger
+transformer, and a higher peak.
+
+Kept: at the start of `dovy_rt_main`, on glibc, `mallopt` sets the
+mapping threshold to 32 MiB (the most it takes) and the trim threshold
+to 128 MiB, unless `GLIBC_TUNABLES` is set. Freed blocks then stay in
+the heap, mapped, and are found again by size.
+
+Not kept: a single arena (`M_ARENA_MAX` 1). It lowered the faults and
+the peak a little more (the classifier 162 to 143 MB), but a program of
+eight tasks making lists of 2 to 130 KiB at the same time went from
+2.2 s to 7.7 s on four carriers: every allocation above the thread
+cache took the one lock. With the two thresholds alone that program
+runs in 2.0 s.
+
+| page faults, thousands (peak MB) | before | after |
+|---|---|---|
+| decoder and GRU (`seq_train`, 10 steps) | 300 (254) | 63 (252) |
+| image (GroupNorm, strided convolutions) | 35 (98) | 23 (97) |
+| small transformer | 25 (39) | 10 (46) |
+| perceptron | 32 (60) | 23 (72) |
+| image classifier | 51 (157) | 40 (162) |
+| larger transformer, 6 steps | 238 (837) | 211 (831) |
+
+The price is in the second column of the small ones: 7 and 12 MB more
+at the peak on the small transformer and the perceptron (their workers'
+arenas keep what they freed).
+
+| ms a step, minimum of alternated runs | before | after |
+|---|---|---|
+| decoder, four threads (first step, then the rest) | 139.3, 127.3 | 129.3, 104.3 |
+| decoder, one thread | 385.9, 338.6 | 364.1, 306.4 |
+| GRU, four threads | 25.0 | 24.8 |
+| image, one thread | 79.1 | 77.2 |
+| the others | within the noise | |
+
+Tests: the whole dev conformance suite passed on the build kept. On the
+build with the single arena one program (`seq_inferred`) failed once in
+the full run with status 70; alone it passed 240 times under either
+setting (one and four carriers) and it passed in the second full run.
+Not explained: to watch.
+
+## 22 December: the last panel of a product in narrower registers
+
+The decoder of `bench/ai/seq/seq_train` is 104 wide: most of its
+products have 104 columns, and the tile of the product is 32 columns
+wide (two registers of 16), so the fourth panel summed 32 columns to
+keep 8. `blocks` now sums the panel past the last full one in registers
+of half or a quarter of the lanes when the columns left fit (16 or 8 of
+32; 8 or 4 of 16): the same products in the same order, so the same
+bits. Binary of the benchmark: 10.1 to 11.1 MB (the narrower tiles).
+
+| ms a step, minimum of alternated runs | before | after | PyTorch, same hour |
+|---|---|---|---|
+| decoder, one thread | 303.4 | 292.0 | |
+| decoder, one thread, plain runs | | 329.6, 348.9 | 334.9, 353.5 |
+| decoder, four threads | 117.9 to 142.2 | 110.1 to 124.8 | 106.7, 123.3 |
+| GRU, four threads | 30.4 | 27.2 | |
+| larger transformer | 547.2 | 516.6 | |
+| small transformer, perceptron | 6.4, 0.9 | 6.6, 0.9 | |
+
+Losses unchanged to the last digit (7.4139304, 0.07982194, 3.0666866,
+0.43997815). With the allocator's thresholds above, the decoder on one
+thread is level with PyTorch on this machine; on four threads it is
+about a tenth behind, where the main thread waits in the parallel loop.
+
+Tests: dev conformance `tensor,ml_,autodiff_tensor,learn,fused,simd` and
+release `tensor_matmul,tensor_product,ml_attention,ml_transformer,fused`
+passed.
