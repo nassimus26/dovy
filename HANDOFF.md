@@ -1919,12 +1919,16 @@ that compares their dumps.
      member_after_interp, checker.dovy memberAfterInterp; test also in
      tests/warnings). (9) defaults reading earlier params: the $default
      fn takes the earlier params (collect.rs earlier_params), calls give
-     them via check.rs dependent_defaults (dovyc: unported). Lambda as
-     trait: derive.rs lambda_impl_decl / derive.dovy lambdaImplText make a
-     hidden `class __Lambda_T` per single-method trait outside the prelude
-     (both compilers, signatures must match); check.rs lambda_as_trait
-     wraps the lambda (dovyc: unported). TRAITS WITH FIELDS NOT DONE (big:
-     layout, header args, init, both compilers). (10) benches/ is test code
+     them via check.rs dependent_defaults (dovyc dependentDefaults,
+     through finishCall's inoutPre/inoutPost wrapper, which also carries
+     inoutCopy for &xs[i] and &obj.field). Lambda as trait:
+     derive.rs lambda_impl_decl / derive.dovy lambdaImplText make a hidden
+     `class __Lambda_T` per single-method trait, prelude included, parents
+     allowed (an incomplete class is dropped quietly); check.rs
+     lambda_as_trait / checker.dovy lambdaAsTrait wrap the lambda. Not for
+     a required mut fun (any cannot call it) or Self. A no-parameter
+     lambda is `{ -> ... }`: a bare block stays a block. TRAITS WITH
+     FIELDS DONE (both compilers; see the lanes list, 5.3). (10) benches/ is test code
      (project.rs, test.rs, doc.rs, fmt.rs + dovyc project/test/unit);
      main(): Result<Unit, String> prints e not e.message (collect.rs
      entry_of + hir/collect.dovy); memory SQL: aggregates inside
