@@ -2880,7 +2880,7 @@ impl<'a> BodyCk<'a> {
                     self.error_help(
                         self.range(e),
                         "this `Result` is not used, so a failure would go unnoticed",
-                        "handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`",
+                        "handle it with `match`, `?` or `.ok()?`, or ignore it on purpose with `_ = ...`",
                     );
                 }
                 Some(Stmt::Expr(e))
@@ -6158,10 +6158,28 @@ impl<'a> BodyCk<'a> {
                 self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
             }
             _ => {
+                // The failure's message has the error's after the given
+                // text: its message and causes when it is an `Error`, its
+                // text otherwise (9.3).
                 let msg = self.expr(&exprs[0], Expect::Ty(Ty::Str));
-                let mrange = self.range(msg);
-                let default = self.alloc(ExprKind::Builtin(Builtin::Fail, vec![msg]), Ty::Never, mrange);
-                self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
+                let (_, err) = self.cx.hir.result_of(rt).unwrap();
+                let is_error = match self.cx.prelude_item("Error") {
+                    Some(Item::Trait(t)) => err != Ty::Error && self.implements(err, &TraitRef { trait_: t, args: Vec::new() }),
+                    _ => false,
+                };
+                let name = if is_error { "__orFailError" } else { "__orFailShown" };
+                let Some(Item::Func(f)) = self.cx.prelude_item(name) else { return self.error_expr(range) };
+                self.alloc(
+                    ExprKind::Call {
+                        func: f,
+                        receiver: None,
+                        args: vec![(0, recv), (1, msg)],
+                        defaults: Vec::new(),
+                        targs: vec![ok, err],
+                    },
+                    ok,
+                    range,
+                )
             }
         }
     }
@@ -6565,7 +6583,7 @@ impl<'a> BodyCk<'a> {
                     self.error_help(
                         range,
                         "`?` on a `Result` in a function returning a nullable type would drop the error",
-                        "handle the error with `match` or `??`",
+                        "drop the error on purpose with `.ok()?`, or handle it with `match`",
                     );
                     return self.error_expr(range);
                 }
@@ -6574,7 +6592,7 @@ impl<'a> BodyCk<'a> {
                     self.error_help(
                         range,
                         format!("`?` returns the error, and this function returns {}", a(self.show(ret).as_str())),
-                        "return a `Result`, or handle the error with `match` or `??`",
+                        "return a `Result`, or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`",
                     );
                     return self.error_expr(range);
                 }

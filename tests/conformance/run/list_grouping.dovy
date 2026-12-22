@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Collecting the elements of a list (28.5): `groupBy`, `partition`,
+// `distinct` and `distinctBy`, `chunked`, `windowed`, `associate`,
+// `associateBy` and `associateWith`, and `mapValues` on the map
+// `groupBy` gives.
+
+value Order(customer: String, total: Int, paid: Bool)
+
+fun main() {
+    let orders = [Order("ann", 10, true), Order("bob", 5, false), Order("ann", 7, true), Order("cy", 3, true)]
+    let revenue = orders.filter { it.paid }.groupBy { it.customer }.mapValues { os -> os.sumOf { it.total } }
+    print(revenue)
+    let (paid, unpaid) = orders.partition { it.paid }
+    print("${paid.count} paid, ${unpaid.count} not")
+    print([3, 1, 3, 2, 1].distinct())
+    print(orders.distinctBy { it.customer }.map { it.customer })
+    print([1, 2, 3, 4, 5].chunked(2))
+    print([1, 2, 3, 4, 5].windowed(3))
+    print([1, 2, 3, 4, 5].windowed(2, step = 2, partial = true))
+    print(orders.associate { (it.customer, it.total) })
+    print(orders.associateBy { it.customer }.keys)
+    print(["a", "bb"].associateWith { it.byteCount })
+    let empty: List<Int> = []
+    print("${empty.chunked(3)} ${empty.groupBy { it % 2 }} ${[1, 2].windowed(3)}")
+    let tried = catchFailure { [1].chunked(0) }
+    match tried {
+        Ok(_) -> print("chunked?")
+        Err(f) -> print(f.message)
+    }
+}

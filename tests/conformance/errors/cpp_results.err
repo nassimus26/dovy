@@ -11,7 +11,7 @@ error: this `Result` is not used, so a failure would go unnoticed
 13 |         res.checked(2)
    |         ^^^^^^^^^^^^^^
    |
-help: handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`
+help: handle it with `match`, `?` or `.ok()?`, or ignore it on purpose with `_ = ...`
 error: expected `Int`, found `Int?`
   --> cpp_results.dovy:14:22
    |
