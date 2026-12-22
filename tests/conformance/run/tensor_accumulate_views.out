@@ -1,0 +1,14 @@
+transposed 4x4: true true true true
+transposed 5x7: true true true true
+transposed 31x33: true true true true
+transposed 64x40: true true true true
+transposed 300x257: true true true true
+swapped axes: true true true true
+reversed axes: true true true true
+a slice of columns: true true true true
+a row: true true true true
+a column: true true true true
+a number: true true true true
+a middle axis: true true true true
+itself transposed: true
+part of a tensor: true true
