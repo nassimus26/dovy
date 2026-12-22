@@ -566,3 +566,39 @@ fn kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_cpu() {
     ];
     assert_eq!(&lines[1..], &want.iter().map(String::as_str).collect::<Vec<_>>()[..], "Vulkan:\n{got}");
 }
+
+/// A program launches its kernels on Vulkan itself (`Device.openVulkan`):
+/// the SPIR-V the build embeds runs on the first Vulkan device (lavapipe
+/// where there is no GPU) with the CPU's results, through buffers that
+/// live in one mapped heap; `f64` and an `Int` past 32 bits say why they
+/// do not run. Skipped without a Vulkan device.
+#[test]
+fn a_program_runs_its_kernels_on_vulkan() {
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let program = root().join("tests/gpu/vulkan/vulkan.dovy");
+    let exe = dir.path().join("vulkan");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], None);
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let run = Command::new(&exe).output().expect("the program runs");
+    let (stdout, stderr) = (text(&run.stdout), text(&run.stderr));
+    if !run.status.success() && (stdout + &stderr).contains("no Vulkan") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return;
+    }
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    let got = text(&run.stdout);
+    let (device, rest) = got.split_once('\n').unwrap();
+    assert!(!device.is_empty());
+    assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/vulkan/vulkan.out")).unwrap(), "on {device}");
+    // With no driver the loader finds no device, and `openVulkan` says so.
+    let none = Command::new(&exe)
+        .env("VK_ICD_FILENAMES", dir.path().join("none.json"))
+        .env("VK_DRIVER_FILES", dir.path().join("none.json"))
+        .output()
+        .unwrap();
+    assert!(!none.status.success());
+    assert!((text(&none.stdout) + &text(&none.stderr)).contains("Vulkan"), "{}", text(&none.stderr));
+}

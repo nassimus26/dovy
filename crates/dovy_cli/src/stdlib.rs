@@ -125,6 +125,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("gpu", "gpu/gpu.dovy", include_str!("../../../std/gpu/gpu.dovy")),
     ("gpu", "gpu/ops.dovy", include_str!("../../../std/gpu/ops.dovy")),
     ("gpu", "gpu/kernels.dovy", include_str!("../../../std/gpu/kernels.dovy")),
+    ("gpu", "gpu/vulkan.dovy", include_str!("../../../std/gpu/vulkan.dovy")),
     ("parquet", "parquet/parquet.dovy", include_str!("../../../std/parquet/parquet.dovy")),
     ("parquet", "parquet/snappy.dovy", include_str!("../../../std/parquet/snappy.dovy")),
     ("parquet", "parquet/nested.dovy", include_str!("../../../std/parquet/nested.dovy")),
