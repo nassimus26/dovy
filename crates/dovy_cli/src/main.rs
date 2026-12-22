@@ -1704,7 +1704,10 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
         select_target(&triple)?;
-        if for_run && targets::cross() {
+        // `dovy run --watch` runs a program of another system under the
+        // program that runs its tests (Wine for Windows, 19.12).
+        let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
+        if for_run && targets::cross() && !runs_here {
             return Err(format!(
                 "`dovy run` runs programs for this machine ({}); build for {name} with `dovy build --target {name}`, \
                  then run the program there",
@@ -1998,7 +2001,7 @@ fn emit(
     let mut libs = link_libs(unit)?;
     // A hot program (30.8) gives the patches it loads its symbols.
     if !release && hot::applies(unit) {
-        libs.push("-rdynamic".into());
+        libs.push(if hot::windows() { "-Wl,--export-all-symbols" } else { "-rdynamic" }.into());
     }
     timings::time("link", || link::link(&obj_path, &[], &runtime, exe, targets::current(), &libs, recording))
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
