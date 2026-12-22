@@ -18,6 +18,7 @@ Dovy-3D is row 7.6 of the [roadmap](../../spec/roadmap.md): about 85% done.
 
 Left:
 
+- Publishing `dovy3d` 0.1.0 to the registry: ready and rehearsed; the steps are in HANDOFF.md. `dovy3dui` follows once its dependencies are published.
 - A scene pipeline in ui/metal and ui/d3d12 (they draw the reference rasterizer's image of a scene for now).
 - The viewport checked on a Mac's Metal renderer and on Windows.
 
