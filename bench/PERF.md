@@ -1712,3 +1712,58 @@ against PyTorch's 1291 on one thread, 427 against 381 on four).
 Left for the products: `k` above 512 (eight blocks of `k`, each loading
 and storing `c`), the pack of a transposed `a` (a tile's 256 steps are
 256 lines 2 KiB apart), batches of small products.
+
+## 22 December: a release build carries only the kernels it uses
+
+A release build of `bench/ai/seq/seq_train.dovy` took 38 s (37.3 s of
+them in LLVM, 130 s of CPU) for a program of 110 lines, and 11.1 MB.
+The IR given to LLVM was 2.3 million lines, of which 1.9 million were
+the matrix product's tiles: every tile for `f32`, `f64`, `f16` and
+`bf16`, in each register width (the choice was a test of the element's
+size at run time, so each type carried the tiles of the three sizes) and
+for both the AVX-512 and the narrower layout, of which a build uses one.
+LLVM cannot drop them: the choice is made by values it does not see
+through, and in a build split into parts the functions are visible from
+the other parts.
+
+- The compiler: an `if` whose condition is known when an instance of a
+  generic function is lowered (a literal, a comparison of size
+  parameters and numbers, a constant the compiler computed such as
+  `Target.cpuHas(..)`, the prelude's `__sameType`, and those joined by
+  `and`, `or`, `not`) lowers only the branch taken, so what the other
+  branch calls is never made an instance of. Both compilers
+  (`crates/dovy_mir/src/lower.rs`, `compiler/src/lower/function.dovy`).
+  No change to what a program means: such a condition has no effect of
+  its own.
+- The library: the products choose registers by `__sameType<T, f32>()`
+  rather than by the size alone, and the callbacks of the parallel loop
+  are one per element type, each naming only the layout of the CPU.
+
+The same build: 22.7 s (22.1 s in LLVM, 74 s of CPU), 6.0 MB; the IR
+for the tiles falls by more than half. What remains is the half
+precision types, which a `Linear` reaches through its run-time
+`precision`, and `f64`. The step times and losses are the same.
+
+## 22 December: arrays of 32 MiB or more are found again
+
+The lane porting a multi-task model measured 3.4 million page faults
+per update on main bf49c2c2 (13 GB of pages first touched, for a peak
+of 2.1 GB), mostly in parallel jobs writing fresh outputs. The cause:
+32 MiB is the most glibc's `M_MMAP_THRESHOLD` takes, so a larger block
+is always mapped on its own and unmapped when freed, and the runtime's
+kept blocks took such a block only when it was a quarter or less of an
+eighth of the peak, which a few large arrays never are.
+
+Reproduced with three temporaries of 48 MiB made and freed 40 times
+(`a + b`, `* a`, `- b` on 4096x3072 `f32`): 1.5 million faults, 3.5 s
+of system time for 1.9 s of user time, 34.8 ms a round.
+
+The runtime (`pool.rs`) now keeps freed blocks of 32 MiB or more apart,
+by a rule that costs nothing at the peak: kept and live large blocks
+together stay within the most the program has held live at once, plus
+an eighth. A new block that finds none of its size makes the kept ones
+give way, oldest first, and one that nothing asked for in ten seconds
+goes back to the system the next time a block is kept or made.
+
+The same program: 62,000 faults, 0.14 s of system time, 12.7 ms a round
+(2.7 times faster), peak 242 MB before and after.
