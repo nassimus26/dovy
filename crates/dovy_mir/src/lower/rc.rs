@@ -889,7 +889,7 @@ impl FnLower<'_, '_> {
         }
     }
 
-    fn release_var(&mut self, l: LocalId, ty: Ty) {
+    pub(super) fn release_var(&mut self, l: LocalId, ty: Ty) {
         if let Some(close) = self.uses.get(&l).copied() {
             self.close_use(close);
         }
