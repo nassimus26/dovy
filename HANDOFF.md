@@ -3234,6 +3234,28 @@ that compares their dumps.
    callbacks (`std::function`), downcasts, write-through references and
    pointers, a diamond base (an ambiguous upcast would not compile in the
    shim), cross builds and macOS/Windows runs.
+   (l) C++ callbacks, overriding, downcasts (22 Dec; row 50% -> 58%, Phase 8
+   16% -> 18%, overall 99.5 -> 99.6; cache keys "dovy-cppbridge 4" and
+   "dovyc-cppbridge 4"), both compilers, same text: a `std::function<R(A..)>`
+   parameter (by value or const ref) is `shared (A..) -> R`; the package gets
+   per callback type k (`Found.sigs`, in first-use order) a `shared class
+   __Callbacks<k>` in a `lazy let` (add/get/drop by number) and trampolines
+   `__call<k>(id, ...)` / `__drop<k>(id)` passed as `@Convention(C)`; the shim
+   wraps them in `dovy_cpp_<pkg>_fn<k>(id, call, drop)`, a lambda holding a
+   `shared_ptr<dovy_cpp_keep>` whose destructor calls drop. Callback types:
+   Int/Bool/f64/String (strings out of Dovy via `cppbridge.__giveString`,
+   freed by `dovy_cpp_unstr`)/bound enums/Unit result. `implement`: for a
+   class with virtual functions (own and inherited, nearest first, pure ones
+   required, `final` ones skipped), a shim subclass `dovy_cpp_<pkg>_sub<i>`
+   (`using Base::Base;`, a `std::function` slot per method, the override
+   falls back to `Base::m` when the slot is empty) and one
+   `implement`/`implement2` per public constructor (an implicit default one
+   counts). Downcasts: `D.fromB(v: any BLike): D?` for polymorphic D and B,
+   via `std::dynamic_pointer_cast`. Tests: `run/cpp_callbacks`,
+   `errors/cpp_callbacks` (a `var` captured, a pure function missing, a
+   wrong result type), and `dovyc_binds_a_cpp_header_as_dovy_does` compares
+   the callbacks header too. Left: callbacks over bound classes, a failure
+   inside a callback aborts (it cannot cross into C++).
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
