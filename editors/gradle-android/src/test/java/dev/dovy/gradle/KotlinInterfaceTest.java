@@ -144,6 +144,102 @@ public class KotlinInterfaceTest {
         }
     }
 
+    @Test
+    public void kotlinCallsADovyJavaLibrary() throws Exception {
+        // A Java library (chapter 15.5) for release 17, so through its JNI glue on this JVM, called from Kotlin.
+        String dovy = System.getenv("DOVY");
+        Assume.assumeTrue("DOVY names no dovy", dovy != null && new File(dovy).canExecute());
+        Path pkg = dir.newFolder("shapes").toPath();
+        Files.writeString(pkg.resolve("dovy.toml"), """
+                [package]
+                name = "shapes"
+                version = "0.3.0"
+
+                [lib]
+                type = "java"
+
+                [lib.java]
+                group = "com.acme"
+                release = 17
+                """);
+        Files.createDirectories(pkg.resolve("src"));
+        Files.writeString(pkg.resolve("src/lib.dovy"), """
+                @Export
+                pub value Rect(w: Int, h: Int)
+
+                @Export
+                pub fun area(rs: List<Rect>): Int {
+                    var t = 0
+                    for r in rs {
+                        t += r.w * r.h
+                    }
+                    return t
+                }
+
+                @Export
+                pub fun sumAll(xs: List<Int>): Int {
+                    var t = 0
+                    for x in xs {
+                        t += x
+                    }
+                    return t
+                }
+
+                value Bad(pub message: String) : Error
+
+                @Export
+                pub fun check(n: Int): Result<Int> {
+                    if n < 0 {
+                        return Err(Bad("negative"))
+                    }
+                    return Ok(n)
+                }
+
+                @Export
+                pub shared class Tally(start: Int) {
+                    var n = start
+
+                    pub fun add(k: Int): Int {
+                        n += k
+                        return n
+                    }
+                }
+                """);
+        String home = System.getProperty("java.home");
+        ProcessBuilder pb = new ProcessBuilder(dovy, "build").directory(pkg.toFile()).redirectErrorStream(true);
+        pb.environment().put("JAVA_HOME", home);
+        Process build = pb.start();
+        String log = new String(build.getInputStream().readAllBytes());
+        assertEquals(log, 0, build.waitFor());
+        Path jar = pkg.resolve("target/dev/java/shapes-0.3.0.jar");
+        assertTrue(log, Files.isRegularFile(jar));
+        Path call = dir.getRoot().toPath().resolve("JCall.kt");
+        Files.writeString(call, """
+                package check
+                import com.acme.shapes.*
+                object JCall {
+                    @JvmStatic fun run(): String {
+                        val total = Shapes.area(listOf(Rect(2, 3), Rect(1, 1)))
+                        val sum = Shapes.sumAll(longArrayOf(1, 2, 3))
+                        val msg = try { Shapes.check(-1); "no" } catch (e: ShapesException) { e.message }
+                        val s = Tally(2).use { it.add(5); it.add(1) }
+                        return "$total $sum $msg $s"
+                    }
+                }
+                """);
+        Path classes = dir.newFolder("jclasses").toPath();
+        String stdlib = new File(kotlin.Unit.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getPath();
+        ExitCode code = new K2JVMCompiler().exec(System.err, "-no-reflect", "-jvm-target", "17", "-classpath",
+                stdlib + File.pathSeparator + jar, "-d", classes.toString(), call.toString());
+        assertEquals(ExitCode.OK, code);
+        System.setProperty("dovy.cache", dir.newFolder("cache").toString());
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL(), jar.toUri().toURL()},
+                getClass().getClassLoader())) {
+            Method m = loader.loadClass("check.JCall").getMethod("run");
+            assertEquals("7 6 negative 8", m.invoke(null));
+        }
+    }
+
     private static void run(File in, String... command) throws Exception {
         Process p = new ProcessBuilder(command).directory(in).redirectErrorStream(true).start();
         String output = new String(p.getInputStream().readAllBytes());
