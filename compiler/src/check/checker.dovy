@@ -718,6 +718,21 @@ internal class Infer(vars: List<Int>) {
 
     internal fun apply(types: TypeTable, ty: Type): Type = types.subst(ty, known())
 
+    // `ty` with the parameters still unsolved replaced by `Error`: a hint
+    // that says what is known of a type, and nothing of the rest
+    // (`known_part`).
+    internal fun knownPart(types: TypeTable, ty: Type): Type {
+        var holes: List<Bind> = []
+        var i = 0
+        while i < vars.count {
+            if sols[i] == null {
+                holes.add(Bind(vars[i], ERROR))
+            }
+            i += 1
+        }
+        return types.subst(apply(types, ty), holes)
+    }
+
     // Learn from `actual` being used where `pattern` is expected.
     internal fun unify(types: TypeTable, pattern: Type, actual: Type) {
         if actual.kind == TypeKind.Error or actual.kind == TypeKind.Never or actual.kind == TypeKind.Null {
@@ -4611,7 +4626,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if types.adtOf(h) == adt {
                 for b in adtSubst(h) {
-                    inf.set(b.param, b.ty)
+                    // A part of the hint not known yet (`knownPart`) is left
+                    // for the fields to solve.
+                    if b.ty.kind != TypeKind.Error {
+                        inf.set(b.param, b.ty)
+                    }
                 }
             }
         }
@@ -4968,6 +4987,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The `T` and `E` of a `Result<T, E>`, or null.
     internal fun resultArgs(t: Type): List<Type>? = if isResult(t) then types.argsOf(t) else null
 
+    // Whether the error type `f` implements `From<e>` (9.4).
+    internal fun errFrom(e: Type, f: Type): Bool {
+        let from = self.preludeTrait("From")
+        if from < 0 or self.preludeFunc("__errFrom") < 0 {
+            return false
+        }
+        let args = self.traitArgs(f, from) ?? return false
+        return args.count == 1 and args[0] == e
+    }
+
     internal fun tryExpr(node: Int, expect: Expect): Int {
         let inner = tree.firstNode(node)
         if inner < 0 {
@@ -5031,6 +5060,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                     t = va[0]
                 } else if f.kind == TypeKind.Dyn and self.implements(e, types.dynOf(f) ?? TraitRef(-1, [])) {
+                    t = va[0]
+                } else if self.errFrom(e, f) {
+                    // `F` implements `From<E>`: `__errFrom<T, E, F>(r)`
+                    // converts the error (9.4, `err_from`).
+                    let conv = self.preludeFunc("__errFrom")
+                    let c = alloc(E_CALL, types.app(program.result, [va[0], f]), tree.starts[node], tree.ends[node])
+                    c.a = conv
+                    c.b = -1
+                    c.items = [value]
+                    c.places = [0]
+                    c.tys = [va[0], e, f]
+                    value = body.exprs.count - 1
                     t = va[0]
                 } else {
                     let es = show(e)
@@ -5098,6 +5139,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var shared = false
         var wantParams: List<Type?>? = null
         var wantRet: Type? = null
+        var partialRet: Type? = null
         let open = openInf
         openInf = null
         if wantTy != null and isFn(wantTy) {
@@ -5111,6 +5153,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let r = types.resultOf(wantTy) ?? ERROR
             let unknown = open != null and open.open(types, r)
             wantRet = if unknown then null else r
+            // A `Result` of which only a part is known yet, as in
+            // `r.andThen { ... }`: a hint for the body.
+            if unknown and open != null and isResult(r) {
+                let known = open.knownPart(types, r)
+                if known.kind != TypeKind.Error {
+                    partialRet = known
+                }
+            }
         }
         let first = body.locals.count
         scopes.push()
@@ -5232,7 +5282,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if wr != null {
             b = block(node, want(wr))
         } else {
-            b = block(node, INFER)
+            let pr = partialRet
+            b = block(node, if pr != null then hintOf(pr) else INFER)
         }
         if parts.count > 0 {
             let whole = alloc(E_BLOCK, ty(b), start, end)
