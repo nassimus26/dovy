@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Golden images: a render compared with a PNG kept beside the tests, as
+// Dovy-UI's `toMatchGolden` does (`goldens/`, or `DOVY_GOLDENS`;
+// `dovy test --update-goldens`, which sets `DOVY_UPDATE_GOLDENS=1`,
+// writes them). Floating-point functions (`sin`, `pow`) may round
+// differently from one machine to another, so a pixel matches within
+// `tolerance` in every channel, and a few pixels may miss.
+
+import fs
+import os
+import image.{Image, encodePng, decodePng}
+
+/// How far two images are apart: the pixels whose channels differ by more
+/// than `tolerance`, and the largest difference of any channel; null when
+/// their sizes differ.
+pub value ImageDifference(pub pixels: Int, pub largest: Int) {}
+
+/// The difference of two RGBA images, or null when their sizes differ.
+pub fun imageDifference(a: Image, b: Image, tolerance: Int = 0): ImageDifference? {
+    if a.width != b.width or a.height != b.height or a.channels != b.channels {
+        return null
+    }
+    var pixels = 0
+    var largest = 0
+    let c = a.channels
+    for i in 0..<a.width * a.height {
+        var worst = 0
+        for k in 0..<c {
+            let diff = Int(a.data[i * c + k]) - Int(b.data[i * c + k])
+            let d = if diff < 0 then -diff else diff
+            worst = max(worst, d)
+        }
+        largest = max(largest, worst)
+        if worst > tolerance {
+            pixels += 1
+        }
+    }
+    return ImageDifference(pixels, largest)
+}
+
+/// Fails unless `img` matches the golden image `name` (within `tolerance`
+/// per channel, all but `misses` of its pixels, as a share of them); with
+/// `DOVY_UPDATE_GOLDENS=1`, writes it instead. A mismatch writes the image
+/// drawn under `goldens/failures/`.
+pub fun expectGolden(img: Image, name: String, tolerance: Int = 6, misses: f64 = 0.002) {
+    let dir = os.env("DOVY_GOLDENS") ?? "goldens"
+    let path = "$dir/$name"
+    let png = encodePng(img)
+    if os.env("DOVY_UPDATE_GOLDENS") == "1" {
+        _ = fs.createDir(dir, parents = true)
+        fs.writeBytes(path, png).ok() ?? fail("cannot write `$path`")
+        return
+    }
+    if not fs.exists(path) {
+        fail("no golden image `$path`: `dovy test --update-goldens` writes it")
+    }
+    let bytes = fs.readBytes(path).ok() ?? fail("cannot read `$path`")
+    let golden = decodePng(bytes).ok() ?? fail("`$path` is not a PNG image")
+    let d = imageDifference(img, golden, tolerance)
+    let allowed = Int((f64(img.width * img.height) * misses).floor())
+    if d != null and d.pixels <= allowed {
+        return
+    }
+    _ = fs.createDir("$dir/failures", parents = true)
+    _ = fs.writeBytes("$dir/failures/$name", png)
+    if d == null {
+        fail("the image is ${img.width} by ${img.height}, the golden `$path` ${golden.width} by ${golden.height}")
+    }
+    fail("the image differs from `$path` in ${d.pixels} pixels (at most $allowed allowed, largest difference ${d.largest}); see `$dir/failures/$name`")
+}
