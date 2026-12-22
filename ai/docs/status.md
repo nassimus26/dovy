@@ -1,6 +1,6 @@
 # Status
 
-Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 75% done (checked on 2026-12-20). Everything marked done is on `main` with its tests passing.
+Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 76% done (checked on 2026-12-22). Everything marked done is on `main` with its tests passing.
 
 | Item | Done | Weight |
 |---|---|---|
