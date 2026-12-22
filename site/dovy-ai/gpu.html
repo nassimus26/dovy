@@ -187,6 +187,26 @@ fun main(): Result&lt;Unit&gt; {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [-0.15865526, 0, 0.8413447, 1.9544997]</div></div>
 <p>A call of another C function inside a kernel is a compile error that names it.</p>
+<h2 id="the-packages-own-kernels">The package's own kernels</h2>
+<p>The <code>gpu</code> package has its own kernels, written in Dovy with shared memory, for row-major <code>f32</code> matrices in <code>GpuSlice</code>s: <code>matmul(a, b, c, m, k, n, on = device)</code> computes <code>c = a @ b</code> with tiles of 16 by 16 (the sums of the plain loop, in its order), <code>softmaxRows(x, y, rows, cols, on = device)</code> and <code>layerNormRows(x, gamma, beta, y, rows, cols, eps, on = device)</code> work a block per row. Each returns <code>Result&lt;Unit, GpuError&gt;</code> and refuses slices shorter than the sizes given.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, matmul, softmaxRows}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.cpu()
+    let av: List&lt;f32&gt; = [1, 2, 3, 4, 5, 6]
+    let bv: List&lt;f32&gt; = [1, 0, 0, 1, 1, 1]
+    let a = dev.upload(av)?
+    let b = dev.upload(bv)?
+    let c = dev.allocate&lt;f32&gt;(4)?
+    matmul(a.slice, b.slice, c.slice, 2, 3, 2, on = dev)?
+    print(c.download()?)
+    let p = dev.allocate&lt;f32&gt;(4)?
+    softmaxRows(c.slice, p.slice, 2, 2, on = dev)?
+    print(p.download()?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[4, 5, 10, 11]
+[0.26894143, 0.7310586, 0.26894143, 0.7310586]</div></div>
 <h2 id="shared-memory-and-barriers">Shared memory and barriers</h2>
 <p>The threads of a block share memory: <code>thread.shared&lt;T&gt;(n)</code> is a <code>GpuSlice</code> of <code>n</code> elements that every thread of the block sees, and <code>thread.sync()</code> waits until every thread of the block has reached it. On CUDA the array is in shared memory and <code>sync</code> a barrier; on Metal they are <code>threadgroup</code> memory and <code>threadgroup_barrier</code>. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call <code>sync</code> and <code>shared</code> in the kernel's own body, and launch a multiple of the block size.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
@@ -250,6 +270,7 @@ reference twiceHopper
 <li><a href="#targets">Targets</a></li>
 <li><a href="#choosing-code-for-the-device">Choosing code for the device</a></li>
 <li><a href="#mathematical-functions-in-kernels">Mathematical functions in kernels</a></li>
+<li><a href="#the-packages-own-kernels">The package's own kernels</a></li>
 <li><a href="#shared-memory-and-barriers">Shared memory and barriers</a></li>
 <li><a href="#variants-and-operations-declared">Variants and operations, declared</a></li>
 <li><a href="#order-of-work">Order of work</a></li>

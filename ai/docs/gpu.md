@@ -97,6 +97,34 @@ fun main(): Result<Unit> {
 
 A call of another C function inside a kernel is a compile error that names it.
 
+## The package's own kernels
+
+The `gpu` package has its own kernels, written in Dovy with shared memory, for row-major `f32` matrices in `GpuSlice`s: `matmul(a, b, c, m, k, n, on = device)` computes `c = a @ b` with tiles of 16 by 16 (the sums of the plain loop, in its order), `softmaxRows(x, y, rows, cols, on = device)` and `layerNormRows(x, gamma, beta, y, rows, cols, eps, on = device)` work a block per row. Each returns `Result<Unit, GpuError>` and refuses slices shorter than the sizes given.
+
+```kotlin dovy
+import gpu.{Device, matmul, softmaxRows}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let av: List<f32> = [1, 2, 3, 4, 5, 6]
+    let bv: List<f32> = [1, 0, 0, 1, 1, 1]
+    let a = dev.upload(av)?
+    let b = dev.upload(bv)?
+    let c = dev.allocate<f32>(4)?
+    matmul(a.slice, b.slice, c.slice, 2, 3, 2, on = dev)?
+    print(c.download()?)
+    let p = dev.allocate<f32>(4)?
+    softmaxRows(c.slice, p.slice, 2, 2, on = dev)?
+    print(p.download()?)
+    Ok(Unit)
+}
+```
+
+```text
+[4, 5, 10, 11]
+[0.26894143, 0.7310586, 0.26894143, 0.7310586]
+```
+
 ## Shared memory and barriers
 
 The threads of a block share memory: `thread.shared<T>(n)` is a `GpuSlice` of `n` elements that every thread of the block sees, and `thread.sync()` waits until every thread of the block has reached it. On CUDA the array is in shared memory and `sync` a barrier; on Metal they are `threadgroup` memory and `threadgroup_barrier`. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call `sync` and `shared` in the kernel's own body, and launch a multiple of the block size.

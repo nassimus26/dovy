@@ -331,3 +331,57 @@ fn shared_memory_and_sync_compile_for_cuda_and_metal_and_their_gpu_form_matches_
     assert_eq!(gpu[2], cpu[3]);
     assert_eq!(gpu[3], "failed 0");
 }
+
+#[test]
+fn the_gpu_package_own_kernels_compile_for_cuda_and_metal_and_their_gpu_form_matches_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let program = root().join("tests/conformance/run/gpu_own_kernels.dovy");
+    let exe = dir.path().join("gpu_own_kernels");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let cpu = text(&Command::new(&exe).output().expect("the program runs").stdout);
+    assert_eq!(cpu, std::fs::read_to_string(root().join("tests/conformance/run/gpu_own_kernels.out")).unwrap());
+    let kernels = ["matmulTiles", "softmaxRowTiles", "layerNormRowTiles"];
+    for k in kernels {
+        let ir = std::fs::read_to_string(emit.join(format!("{k}.ll"))).unwrap();
+        assert!(ir.contains("addrspace(3) global") && ir.contains("@llvm.nvvm.barrier0()"), "{k}:\n{ir}");
+        let p = emit.join(format!("{k}.ptx"));
+        if p.is_file() && have("ptxas", "--version") {
+            let o = Command::new("ptxas").arg("-arch=sm_70").arg(&p).arg("-o").arg(dir.path().join("k.cubin")).output();
+            let o = o.unwrap();
+            assert!(o.status.success(), "ptxas refuses {k}:\n{}", text(&o.stderr));
+        }
+        if have("clang++", "--version") {
+            let o = Command::new("clang++")
+                .args(["-std=c++17", "-fsyntax-only", "-Wall", "-Wno-unknown-attributes", "-Wno-unused-function"])
+                .args(["-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label"])
+                .arg("-I")
+                .arg(root().join("tests/gpu/metal"))
+                .args(["-x", "c++"])
+                .arg(emit.join(format!("{k}.metal")))
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
+        }
+    }
+    if !have("clang", "--version") || cfg!(windows) {
+        eprintln!("skipped: clang is missing");
+        return;
+    }
+    let harness = dir.path().join("own_harness");
+    let mut c = Command::new("clang");
+    c.args(["-O1", "-Wno-override-module", "-I"])
+        .arg(root().join("tests/gpu"))
+        .arg(root().join("tests/gpu/own_harness.c"));
+    for k in kernels {
+        c.arg(emit.join(format!("{k}.host.ll")));
+    }
+    let o = c.args(["-lpthread", "-lm", "-o"]).arg(&harness).output().unwrap();
+    assert!(o.status.success(), "the harness does not build:\n{}", text(&o.stderr));
+    let gpu = text(&Command::new(&harness).output().unwrap().stdout);
+    let gpu: Vec<&str> = gpu.lines().collect();
+    let cpu: Vec<&str> = cpu.lines().collect();
+    assert_eq!(gpu[..3], cpu[..3]);
+    assert_eq!(gpu[3], "failed 0");
+}

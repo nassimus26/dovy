@@ -400,6 +400,13 @@ pub fun launcherName(name: String): String {
 }
 
 extend Collector {
+    // How the generated functions of `file` name the `gpu` package's
+    // types: through `__gpu`, or directly in the package itself.
+    internal fun gpuPrefixOf(file: Int): String {
+        let pkg = pkgs.findFrom(file, "gpu")
+        return if pkg >= 0 and pkg == pkgs.pkgOf(file) then "" else "$GPU_ALIAS."
+    }
+
     // A file with kernels sees `gpu` as `__gpu`.
     internal fun importGpuForKernels(file: Int, tree: Tree) {
         for decl in tree.nodes(0) {
@@ -537,21 +544,21 @@ extend Collector {
                 grad = pname
             }
         }
-        let g = GPU_ALIAS
+        let g = gpuPrefixOf(file)
         let call = pass.join(", ")
         var onFn = StringBuilder()
-        onFn.append("fun ${name}On(${sig.join(", ")}, on: $g.Device): $ret {\n")
+        onFn.append("fun ${name}On(${sig.join(", ")}, on: ${g}Device): $ret {\n")
         var opFn = StringBuilder()
-        opFn.append("fun ${name}Op(): $g.Op<$argsTy, $ret> {\n    let __op: $g.Op<$argsTy, $ret> = $g.Op(\"$name\", { __a -> $name($unpack) })\n")
+        opFn.append("fun ${name}Op(): ${g}Op<$argsTy, $ret> {\n    let __op: ${g}Op<$argsTy, $ret> = ${g}Op(\"$name\", { __a -> $name($unpack) })\n")
         for v in impls {
-            var test = "on.backend == $g.Backend.${v.on}"
+            var test = "on.backend == ${g}Backend.${v.on}"
             var min = ""
             if v.cap > 0 {
-                test = "on.backend == $g.Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})"
-                min = ", minCapability = $g.Capability(${v.cap / 10}, ${v.cap % 10})"
+                test = "on.backend == ${g}Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})"
+                min = ", minCapability = ${g}Capability(${v.cap / 10}, ${v.cap % 10})"
             }
             onFn.append("    if $test {\n        return ${v.name}($call)\n    }\n")
-            opFn.append("    __op.impl($g.Backend.${v.on}, { __a -> ${v.name}($unpack) }$min, name = \"${v.name}\")\n")
+            opFn.append("    __op.impl(${g}Backend.${v.on}, { __a -> ${v.name}($unpack) }$min, name = \"${v.name}\")\n")
         }
         onFn.append("    return $name($call)\n}\n")
         if grad != "" {
@@ -693,7 +700,7 @@ extend Collector {
             let how = if isGpuType(file, p.ty, "GpuSlice") then "slice" else "value"
             pack.append("    __args.$how(${p.name})\n")
         }
-        let g = GPU_ALIAS
+        let g = gpuPrefixOf(file)
         let declVis = visOf(tree, decl)
         let vis = if declVis == Vis.Pub or declVis == Vis.PubRead then "pub " else if declVis == Vis.Internal then "internal " else ""
         let sep = if sig.count == 0 then "" else ", "
@@ -712,14 +719,14 @@ extend Collector {
             if v.on == "Cpu" {
                 continue
             }
-            let test = if v.cap > 0 then "on.backend == $g.Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})" else "on.backend == $g.Backend.${v.on}"
+            let test = if v.cap > 0 then "on.backend == ${g}Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})" else "on.backend == ${g}Backend.${v.on}"
             choose.append(if anyChoice then " else if" else "    if")
-            choose.append(" $test {\n        __code = $g.KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}())\n    }")
+            choose.append(" $test {\n        __code = ${g}KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}())\n    }")
             anyChoice = true
         }
         var launcher = StringBuilder()
-        launcher.append("${vis}fun $launch(${sig.join(", ")}${sep}on: $g.Device, threads: Int, block: Int = 0): Result<Unit, $g.GpuError> {\n")
-        launcher.append("    if on.backend == $g.Backend.Cpu {\n")
+        launcher.append("${vis}fun $launch(${sig.join(", ")}${sep}on: ${g}Device, threads: Int, block: Int = 0): Result<Unit, ${g}GpuError> {\n")
+        launcher.append("    if on.backend == ${g}Backend.Cpu {\n")
         // A kernel that calls `sync` or `shared` in its body runs on the
         // CPU block by block, its threads together when it syncs.
         let (syncs, shares) = blockCallsOf(tree.textOf(decl), def.params[0].name)
@@ -735,18 +742,18 @@ extend Collector {
             launcher.append("        }\n")
             launcher.append("        return match __run {\n")
             launcher.append("            Ok(_) -> Ok(Unit)\n")
-            launcher.append("            Err(e) -> Err($g.GpuError(\"kernel `$name` failed in thread \$__at: \${e.message}\"))\n")
+            launcher.append("            Err(e) -> Err(${g}GpuError(\"kernel `$name` failed in thread \$__at: \${e.message}\"))\n")
             launcher.append("        }\n")
         }
         launcher.append("    }\n")
-        launcher.append("    let __args = $g.Args()\n")
+        launcher.append("    let __args = ${g}Args()\n")
         launcher.append(pack.build())
         if anyChoice {
-            launcher.append("    var __code = $g.KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name())\n")
+            launcher.append("    var __code = ${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name())\n")
             launcher.append(choose.build())
             launcher.append("\n    return on.run(__code, threads, block, __args)\n")
         } else {
-            launcher.append("    return on.run($g.KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name()), threads, block, __args)\n")
+            launcher.append("    return on.run(${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name()), threads, block, __args)\n")
         }
         launcher.append("}\n")
         let ptx = "fun __kernelPtx_$name(): String = \"${kernelPlaceholder("ptx", name)}\"\n"

@@ -2977,8 +2977,13 @@ that compares their dumps.
    `msl::shared_arrays` tracking which pointer locals point into them.
    `tests/gpu/shared_harness.c` runs blocks with POSIX threads and a real
    barrier (`run/gpu_shared`). gpu row 44%, Phase 5 92%, overall 97.0.
+   Own kernels (22 Dec): `std/gpu/kernels.dovy` (`gpu.matmul`,
+   `softmaxRows`, `layerNormRows`; kernels declared in the gpu package
+   itself name its types without `__gpu.`, `gpu_prefix`/`gpuPrefixOf`),
+   `tests/gpu/own_harness.c` + `block_threads.h`. gpu row 50%, 5.4 81%,
+   overall 97.1.
    Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
-   (a tiled matmul with shared memory is now writable), vendor bindings;
+   (attention next), vendor bindings;
    then the MLIR backend row.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).

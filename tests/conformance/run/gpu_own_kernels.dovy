@@ -1,0 +1,91 @@
+// The gpu package's own kernels: the tiled matrix product, softmax by
+// rows and layer normalization by rows, compared with plain loops.
+import gpu.{Device, matmul, softmaxRows, layerNormRows}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let (m, k, n) = (37, 29, 21)
+    var av: List<f32> = []
+    for i in 0..<m * k {
+        av.add(f32(i % 11) * 0.25 - 1.0)
+    }
+    var bv: List<f32> = []
+    for i in 0..<k * n {
+        bv.add(f32(i % 5) * 0.5 - 0.75)
+    }
+    let a = dev.upload(av)?
+    let b = dev.upload(bv)?
+    let c = dev.allocate<f32>(m * n)?
+    matmul(a.slice, b.slice, c.slice, m, k, n, on = dev)?
+    let got = c.download()?
+    var same = true
+    for r in 0..<m {
+        for col in 0..<n {
+            var s: f32 = 0.0
+            for p in 0..<k {
+                s += av[r * k + p] * bv[p * n + col]
+            }
+            same = same and s == got[r * n + col]
+        }
+    }
+    print("matmul as a loop: $same, c[0] = ${got[0]}, c[last] = ${got[m * n - 1]}")
+
+    let (rows, cols) = (3, 150)
+    var xv: List<f32> = []
+    for i in 0..<rows * cols {
+        xv.add(f32(i % 13) * 0.3 - 2.0)
+    }
+    let x = dev.upload(xv)?
+    let y = dev.allocate<f32>(rows * cols)?
+    softmaxRows(x.slice, y.slice, rows, cols, on = dev)?
+    let p = y.download()?
+    var worst: f64 = 0.0
+    for r in 0..<rows {
+        var top = xv[r * cols]
+        for j in 0..<cols {
+            top = max(top, xv[r * cols + j])
+        }
+        var sum: f64 = 0.0
+        for j in 0..<cols {
+            sum += f64(xv[r * cols + j] - top).exp()
+        }
+        for j in 0..<cols {
+            let want = f64(xv[r * cols + j] - top).exp() / sum
+            worst = max(worst, (f64(p[r * cols + j]) - want).abs() / want)
+        }
+    }
+    print("softmax within 1e-5: ${worst < 1e-5}")
+
+    var gv: List<f32> = []
+    var bev: List<f32> = []
+    for j in 0..<cols {
+        gv.add(1.0 + f32(j % 3) * 0.5)
+        bev.add(f32(j % 4) * 0.25)
+    }
+    let gamma = dev.upload(gv)?
+    let beta = dev.upload(bev)?
+    let z = dev.allocate<f32>(rows * cols)?
+    layerNormRows(x.slice, gamma.slice, beta.slice, z.slice, rows, cols, 1e-5, on = dev)?
+    let q = z.download()?
+    var off: f64 = 0.0
+    for r in 0..<rows {
+        var mean: f64 = 0.0
+        for j in 0..<cols {
+            mean += f64(xv[r * cols + j])
+        }
+        mean /= f64(cols)
+        var v: f64 = 0.0
+        for j in 0..<cols {
+            let d = f64(xv[r * cols + j]) - mean
+            v += d * d
+        }
+        let inv = 1.0 / (v / f64(cols) + 1e-5).sqrt()
+        for j in 0..<cols {
+            let want = (f64(xv[r * cols + j]) - mean) * inv * f64(gv[j]) + f64(bev[j])
+            off = max(off, (f64(q[r * cols + j]) - want).abs())
+        }
+    }
+    print("layer norm within 1e-5: ${off < 1e-5}")
+    print(matmul(a.slice, b.slice, c.slice, m + 1, k, n, on = dev))
+    return Ok(())
+}
