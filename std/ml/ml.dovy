@@ -558,7 +558,9 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
         let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
         let b = if bias.value.isContiguous { bias.value } else { bias.value.contiguous() }
         var none: List<f32> = []
+        let begun = profileStart()
         layerNormRows(c.storage, c.storageStart, rows, size, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, 1, &normals, &inverses, &out, false, &none)
+        profileNote(begun, PROFILE_NORM, 1, c.count, 2, size)
         normal = tensor(normals, x.shape)
         inverse = tensor(inverses, [rows])
         return tensor(out, x.shape)
@@ -586,7 +588,9 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
         var gb: List<f32> = []
         gb.__addCopies(f32(0), size)
         let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
+        let begun = profileStart()
         layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, size, w.storage, w.storageStart, 1, 0, &gw, &gb, &out, false, g.storage, g.storageStart)
+        profileNote(begun, PROFILE_NORM_BACK, 1, g.count, 2, size)
         weight.accumulate(tensor(gw, [size]))
         bias.accumulate(tensor(gb, [size]))
         return tensor(out, grad.shape)
@@ -594,6 +598,35 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
 }
+
+// The profile of the operations, as `tensor` keeps it.
+internal const PROFILE_CONV = 28
+internal const PROFILE_CONV_BACK = 29
+internal const PROFILE_NORM = 32
+internal const PROFILE_NORM_BACK = 33
+
+internal lazy let PROFILED: Bool = unsafe { dovy_rt_profile_on() } != 0
+
+// An operation begins; 0 when it is not timed.
+@Inline
+internal fun profileStart(): Int = if PROFILED { Int(unsafe { dovy_rt_profile_start() }) } else { 0 }
+
+// The operation `begun` ends: `s` of them on the sizes `m`, `k` and `n`.
+@Inline
+internal fun profileNote(begun: Int, op: Int, s: Int, m: Int, k: Int, n: Int) {
+    if begun > 0 {
+        unsafe { dovy_rt_profile_note(begun, op, s, m, k, n) }
+    }
+}
+
+@Foreign
+unsafe fun dovy_rt_profile_on(): i64
+
+@Foreign
+unsafe fun dovy_rt_profile_start(): i64
+
+@Foreign
+unsafe fun dovy_rt_profile_note(begun: i64, op: i64, s: i64, m: i64, k: i64, n: i64)
 
 @Foreign
 unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg: Ptr<Unit>?, count: Int)

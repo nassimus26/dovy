@@ -1458,6 +1458,10 @@ fn help_job(w: *mut Worker) -> bool {
     ran
 }
 
+/// The parts of every loop shared out so far, for the profile of
+/// tensor operations.
+pub static PARTS: AtomicU64 = AtomicU64::new(0);
+
 /// `entry(arg, i)` for every `i` in `0..count`, shared between this
 /// fiber and the carriers that have nothing to run (chapter 11.1): no
 /// fiber is made, and an idle carrier that spins takes its first index
@@ -1489,6 +1493,7 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
         }
         return;
     }
+    PARTS.fetch_add(count as u64, Ordering::Relaxed);
     // Carriers spin for the parts of this loop and of the next ones, as
     // for a burst of tasks; those asleep are woken.
     BURST_UNTIL.store(sys::now() + BURST_NANOS, Ordering::Relaxed);

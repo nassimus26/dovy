@@ -2449,6 +2449,36 @@ stack (the dot products) is 2 to 3 times OpenBLAS's time on one
 thread; the short model's step is hardly faster on four threads than
 on one.
 
+## 22 December: a profile of the tensor operations
+
+`DOVY_TENSOR_PROFILE=1` (or a path) makes a program that uses `tensor` or
+`ml` write what each operation took, by kind and shape, with the parts its
+loops shared out and the multiply-adds a second (`docs/18-performance.md`;
+`crates/dovy_runtime/src/profile.rs`). Without it an operation looks at one
+flag: 12 shuffled rounds of the small transformer, the decoder and the GRU
+on one and four threads, median of the ratios to a build without it, 0.88 to
+0.97, noise. Such a program is 0.17 to 0.18 MB larger (2.5% to 2.8%).
+
+Not timed on their own: general convolutions (their products are), group and
+batch norm, `fill`; they are in the difference the first line shows.
+
+First finds, `seq_train`, 10 steps, four threads, slow host:
+
+- GRU: 45% of the time is outside tensor operations; inside, products of 24
+  rows run at 14 GMAC/s on one thread, and some 55,000 operations on 2496
+  elements take 2 to 6 us each.
+- Decoder: the bias gradients (sums of 2304x104 and 6240x104 by columns) run
+  on one thread, 6.2% of the tensor time: columns are shared out from 256 on
+  only. Weight gradients (`a.t @ b`) run at 25 to 45 GMAC/s, the forward
+  products of the same sizes at 56 to 85.
+
+Looked at and dropped: rows of `b` a power of two apart falling on the same
+sets of the first cache. One thread, `a` of 2048 rows, best of 12 shuffled
+runs of 20, ps a multiply-add, Dovy / PyTorch: `b` of 2048x504 18.7 / 17.0,
+x512 17.8 / 15.9, x520 18.4 / 16.7, x528 18.1 / 16.1; `b` of 512x2040
+18.3 / 15.9, x2048 17.8 / 15.7, x2056 18.5 / 15.8, x2080 18.3 / 15.7. The
+power of two is Dovy's cheapest of each four, not its dearest: with 2048 rows of
+`a`, `b` is packed, not read where it is.
 ## 22 December: small tensors (a recurrent cell's operations) and a handful of rows
 
 The tensor profiler (`DOVY_TENSOR_PROFILE=1`, the helper lane's) on the
