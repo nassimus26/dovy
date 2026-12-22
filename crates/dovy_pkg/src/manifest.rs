@@ -760,10 +760,10 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     let artifact = text("artifact", "a Maven artifact, like \"textkit\"")?;
                     let release = match j.get("release") {
                         None => 22,
-                        Some(toml::Value::Integer(n)) if *n >= 22 && *n < 1000 => *n as u32,
-                        Some(toml::Value::Integer(n)) if *n >= 8 && *n < 22 => {
+                        Some(toml::Value::Integer(n)) if *n >= 17 && *n < 1000 => *n as u32,
+                        Some(toml::Value::Integer(n)) if *n >= 8 && *n < 17 => {
                             return Err(format!(
-                                "[lib.java] release = {n}: the classes call through the Foreign Function and Memory API, final in Java 22; releases below 22, over JNI, are not built yet"
+                                "[lib.java] release = {n}: the classes use records, from Java 17 (below 22 they call through JNI)"
                             ));
                         }
                         Some(_) => return Err("[lib.java] release is a Java release, like 22".into()),

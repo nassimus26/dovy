@@ -13,12 +13,24 @@ use std::process::{Command, Output};
 /// A JDK 22 or newer: `DOVY_JAVA_HOME`, `JAVA_HOME`, or one under
 /// `/usr/lib/jvm`.
 pub fn jdk() -> Option<PathBuf> {
+    jdk_from(22)
+}
+
+/// A JDK of release `least` or newer, the oldest such first under
+/// `/usr/lib/jvm` when `least` is below 22 (the JNI path is then tested
+/// on a JDK without the Foreign Function and Memory API where one is
+/// installed).
+pub fn jdk_from(least: u32) -> Option<PathBuf> {
     let mut homes: Vec<PathBuf> =
         ["DOVY_JAVA_HOME", "JAVA_HOME"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     if let Ok(dirs) = std::fs::read_dir("/usr/lib/jvm") {
         let mut found: Vec<PathBuf> = dirs.flatten().map(|e| e.path()).collect();
         found.sort();
-        found.reverse();
+        if least >= 22 {
+            found.reverse();
+        } else {
+            homes.clear();
+        }
         homes.extend(found);
     }
     for home in homes {
@@ -31,11 +43,11 @@ pub fn jdk() -> Option<PathBuf> {
             .and_then(|v| v.split(['.', '-', '+']).next())
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(0);
-        if major >= 22 {
+        if major >= least {
             return Some(home);
         }
     }
-    eprintln!("skipped: no JDK 22 or newer");
+    eprintln!("skipped: no JDK {least} or newer");
     None
 }
 
@@ -257,10 +269,16 @@ pub fn run_program(home: &Path, jar: &Path, dir: &Path) -> Output {
 
 /// The project of the tests.
 pub fn project(dir: &Path) -> PathBuf {
+    project_for(dir, None)
+}
+
+/// The project of the tests, its classes for `release` when given.
+pub fn project_for(dir: &Path, release: Option<u32>) -> PathBuf {
     let project = dir.join("textkit");
+    let release = release.map(|r| format!("release = {r}\n")).unwrap_or_default();
     write(
         &project.join("dovy.toml"),
-        "[package]\nname = \"textkit\"\nversion = \"1.2.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"\n",
+        &format!("[package]\nname = \"textkit\"\nversion = \"1.2.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"\n{release}"),
     );
     write(&project.join("src/lib.dovy"), LIBRARY);
     project

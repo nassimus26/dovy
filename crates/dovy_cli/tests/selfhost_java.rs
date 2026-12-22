@@ -84,11 +84,25 @@ fn a_java_library_builds_the_same() {
     let built =
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&runtime).output().unwrap();
     assert!(built.status.success(), "{}", text(&built));
+    builds_the_same(&dir, &exe, &project, &home, &runtime, "lib");
+    // Release 17: the classes call through JNI glue, the same C file.
+    if let Some(old) = jdk_from(17) {
+        let project = project_for(&dir.join("jni"), Some(17));
+        builds_the_same(&dir, &exe, &project, &old, &runtime, "lib-jni");
+        let glue = std::fs::read_to_string(dir.join("lib-jni/dev/java/textkit_jni.c")).unwrap();
+        assert_eq!(glue, std::fs::read_to_string(project.join("target/dev/java/textkit_jni.c")).unwrap());
+        assert!(glue.contains("Java_com_acme_textkit_TextkitNative_callNative"), "{glue}");
+    }
+}
+
+/// `dovy` and dovyc build `project` alike, dev and release, and the Java
+/// program passes on dovyc's jar.
+fn builds_the_same(dir: &Path, exe: &Path, project: &Path, home: &Path, runtime: &Path, lib: &str) {
     for release in [false, true] {
         let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
         rust.arg("build").current_dir(&project).env("NO_COLOR", "1").env("JAVA_HOME", &home);
-        let out = dir.join(if release { "lib/release" } else { "lib/dev" });
-        let mut mine = Command::new(&exe);
+        let out = dir.join(lib).join(if release { "release" } else { "dev" });
+        let mut mine = Command::new(exe);
         mine.arg("build")
             .arg(".")
             .arg("-o")
@@ -114,7 +128,7 @@ fn a_java_library_builds_the_same() {
             std::fs::read_to_string(ours.join("textkit-1.2.0.pom")).unwrap()
         );
         let tag = if release { "release" } else { "dev" };
-        let run = run_program(&home, &ours.join("textkit-1.2.0.jar"), &dir.join(format!("java-{tag}")));
+        let run = run_program(home, &ours.join("textkit-1.2.0.jar"), &dir.join(format!("java-{lib}-{tag}")));
         assert!(run.status.success(), "{}", text(&run));
         assert_eq!(String::from_utf8_lossy(&run.stdout), EXPECTED);
     }
