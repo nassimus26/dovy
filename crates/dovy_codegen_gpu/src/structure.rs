@@ -411,3 +411,112 @@ impl Source<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FBlock;
+    use dovy_mir::{Const, MTy};
+    use std::fmt::Write as _;
+
+    /// Numbers that repeat from run to run.
+    struct Draw(u64);
+
+    impl Draw {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) % n
+        }
+    }
+
+    /// Blocks that end at random: mostly a little further on, at times back.
+    fn graph(draw: &mut Draw) -> Flat {
+        let n = 3 + draw.below(12);
+        let mut to = |i: u64| {
+            let near = if draw.below(4) == 0 { draw.below(n) } else { (i + 1 + draw.below(4)).min(n - 1) };
+            (near as u32, draw.below(6))
+        };
+        let blocks = (0..n)
+            .map(|i| {
+                let ((a, kind), (b, _)) = (to(i), to(i));
+                let term = match kind {
+                    _ if i == n - 1 => FTerm::Return,
+                    0 => FTerm::Goto(a),
+                    1 if i > 2 => FTerm::Fail,
+                    _ => FTerm::Branch(Operand::Const(Const::Int(1, MTy::I8)), a, b),
+                };
+                // Not empty: a jump to an empty block that returns
+                // is written as the return.
+                FBlock { stmts: vec![crate::FStmt::Barrier], term }
+            })
+            .collect();
+        Flat { name: "k".into(), locals: Vec::new(), params: Vec::new(), blocks, shared: Vec::new() }
+    }
+
+    /// Random graphs written with `goto` and nested, as C, go through the
+    /// same blocks for the same choices.
+    #[test]
+    fn nested_pieces_go_where_the_blocks_go() {
+        let mut draw = Draw(0x9e3779b97f4a7c15);
+        let mut c = String::from(
+            "#include <stdio.h>\n#include <stdbool.h>\nstatic unsigned long s, h; static int left;\n\
+             static int bit(void) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return (s >> 20) & 1; }\n\
+             #define AT(b) do { h = h * 1000003 + b + 1; if (--left < 0) return; } while (0)\n\
+             #define dovy_fail() do { h = h * 7 + 5; return; } while (0)\n",
+        );
+        let (mut nested, mut far, mut other) = (0, 0, 0);
+        let mut calls = String::new();
+        while nested < 400 {
+            let flat = graph(&mut draw);
+            let Some(pieces) = nest(&flat) else {
+                other += 1;
+                continue;
+            };
+            let mut source = Source {
+                code: &mut |b, indent| Ok(format!("{indent}AT({b});\n")),
+                condition: &mut |_| "bit()".into(),
+                real: broken(&pieces),
+                far: false,
+            };
+            let text = source.write(&pieces, "    ").unwrap();
+            far += u32::from(source.far);
+            let _ = writeln!(c, "static void n{nested}(void) {{\n    int dovy_to = 0; (void)dovy_to;\n{text}}}");
+            let _ = writeln!(c, "static void g{nested}(void) {{");
+            for (i, b) in flat.blocks.iter().enumerate() {
+                let end = match &b.term {
+                    FTerm::Goto(a) => format!("goto b{a};"),
+                    FTerm::Branch(_, a, b) if a == b => format!("goto b{a};"),
+                    FTerm::Branch(_, a, b) => format!("if (bit()) goto b{a}; else goto b{b};"),
+                    FTerm::Return => "return;".into(),
+                    FTerm::Fail => "dovy_fail();".into(),
+                };
+                let _ = writeln!(c, "b{i}: AT({i}); {end}");
+            }
+            c.push_str("}\n");
+            let _ = write!(calls, "{{n{nested}, g{nested}}},");
+            nested += 1;
+        }
+        assert!(far > 20 && other > 20, "{far} graphs with a jump out of several, {other} that do not nest");
+        let _ = write!(
+            c,
+            "static void (*all[][2])(void) = {{{calls}}};\nint main(void) {{ int wrong = 0;\n\
+             for (int i = 0; i < {nested}; i++) for (unsigned long d = 1; d < 200; d++) {{\n\
+             unsigned long got[2]; for (int v = 0; v < 2; v++) {{ s = d * 88172645463325252UL; h = 0; left = 300; all[i][v](); got[v] = h; }}\n\
+             if (got[0] != got[1]) {{ wrong++; printf(\"graph %d\\n\", i); break; }} }}\n return wrong != 0; }}\n"
+        );
+        let dir = std::env::temp_dir().join(format!("dovy-structure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.c"), c).unwrap();
+        let built = std::process::Command::new("cc").args(["-O1", "-w", "t.c", "-o", "t"]).current_dir(&dir).output();
+        let Ok(built) = built else {
+            eprintln!("skipped: no C compiler");
+            return;
+        };
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let run = std::process::Command::new(dir.join("t")).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(run.status.success(), "differ: {}", String::from_utf8_lossy(&run.stdout));
+    }
+}
