@@ -1864,11 +1864,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         declare_trait_nested(&mut cx, *file, decl, *id, &mut adts);
     }
     // A trait a lambda can implement (5.3): its hidden class, declared
-    // next to it. Not for the prelude's traits.
+    // next to it.
     for (id, file, decl) in &traits {
-        if cx.pkgs.pkg_of(*file) == cx.pkgs.prelude {
-            continue;
-        }
         let Some(text) = crate::derive::lambda_impl_decl(decl) else { continue };
         let parse = dovy_syntax::parse(&text);
         if !parse.errors().is_empty() {

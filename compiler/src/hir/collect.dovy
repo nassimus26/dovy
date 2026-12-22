@@ -1151,9 +1151,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The hidden class of the trait `id` declared at `decl`, when a lambda
     // can implement it (5.3, `lambdaImplText`).
     fun declareLambdaImpl(file: Int, tree: Tree, decl: Int, id: Int) {
-        if pkgs.pkgOf(file) == pkgs.prelude {
-            return
-        }
         let text = lambdaImplText(tree, decl)
         if text == "" {
             return
