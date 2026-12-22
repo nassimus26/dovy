@@ -1831,3 +1831,13 @@ d32371bf; same machine, same minute):
 Without the eighth above the peak the decoder took 454,000 faults and
 200 ms a step: near the top of a step every freed temporary pushed out
 the one kept before it.
+
+Looked at while there, not changed: the language benchmarks against C
+on this machine (CPU seconds, best of 7; C's time over Dovy's): `dot`
+1.04, `json` 1.05, `knucleotide` 1.03, `montecarlo` 1.11, `words` 0.98,
+`nbody` 0.97, `simd-dot` 0.97, `fft` 0.94, `spectral-norm` 0.93, `logs`
+0.90, `pipeline` 0.68. A program that prints one line starts in 1.2 ms
+against C's 0.9. `pipeline` is fused into one loop without lists in
+both; clang sees in the C text that `xs[i] * round + 1` is even only
+when both factors are odd and skips the five even rounds whole, which
+LLVM does not see through Dovy's overflow-checked multiplication.
