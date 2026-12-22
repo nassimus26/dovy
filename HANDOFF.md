@@ -3209,7 +3209,7 @@ that compares their dumps.
    KotlinInterfaceTest (needs DOVY=<path to dovy>, else 2 of 4 skip) calls the
    library from Kotlin, callbacks included; all 10 plugin tests pass.
    (k) C++ bindings, second part (22 Dec; mobile/C++ row 35% -> 50%, Phase 8
-   14% -> 16%, overall 99.0 -> 99.3 units), both compilers, same text:
+   14% -> 16%, overall +0.3 units: 99.5 on top of main's 99.2), both compilers, same text:
    every handle is now a heap `std::shared_ptr<T>*` (`dovy_cpp_hold`, which
    reports a null pointer given back; a message the shim reports itself
    starts with U+0001 and `cppbridge.__check` gives it without "the C++ code

@@ -72,7 +72,7 @@ Units changed as the plan grew: the compiler in Dovy was added on 2026-12-12, th
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 78%** (99.3 of 127.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 59% (74.9 of 127.2).
+**Overall: about 78%** (99.5 of 127.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 59% (74.9 of 127.2).
 
 ### Phase 0. Foundation: 100%
 
@@ -157,7 +157,7 @@ Five products written in Dovy, each a project of its own and a step of this phas
 | ✅ | 5.2 Distributed cache: Dovy-Cache | 100% | 7 |
 | ✅ | 5.3 Message broker: Dovy-Stream | 100% | 9 |
 | 🔄 | 5.4 Deep learning: Dovy-AI | 81% | 16.5 |
-| 🔄 | 5.5 User interfaces: Dovy-UI | 86% | 12 |
+| 🔄 | 5.5 User interfaces: Dovy-UI | 87% | 12 |
 
 #### 5.1 Database: Dovy-DB: 100%
 
@@ -230,7 +230,7 @@ The libraries data work is done with, bound with types so the compiler checks ea
 | 🔄 | Hugging Face and ONNX (`python.huggingface`, `python.onnx`): tokenizers with typed encodings, training and files, Hub downloads, pipelines with typed results; ONNX Runtime sessions on any model; Dovy's `ml` layers exported to ONNX and imported back with the same outputs; ONNX Runtime through its C API (the `onnxruntime` package in `packages/`: sessions from a file or from bytes, inputs and outputs with their element types and shapes, `f32` and `i64` feeds); Dovy's `ml` layers written as ONNX with no Python and no protobuf library, convolutions, pools, batch and layer normalization, self-attention (causal or not), GELU and SiLU besides the dense layers, each run by ONNX Runtime and compared with Dovy's own outputs. About 90% of this step is done; left: pipelines tested against a model with PyTorch (PyTorch and the Hub are out of this container's reach) | 90% | 15% |
 | ✅ | OpenCV, typed (`python.opencv`): images (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades) sharing their pixels as arrays, video read from files and cameras and written. This step is done | 100% | 10% |
 
-#### 5.5 User interfaces: Dovy-UI: 86%
+#### 5.5 User interfaces: Dovy-UI: 87%
 
 Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). Its desktop stage can start at any time; its web build needs the WebAssembly targets of Phase 7. It is built in two stages: first the desktop (macOS, Windows, Linux) and the web, which share the renderer and need no new targets; then mobile (iOS and Android), a large piece of work of its own (application targets, shells, touch, the keyboard, store packaging), brought forward from the stable release. The rows below are in that order.
 
@@ -256,7 +256,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). Its desktop 
 | ⬜ | A Java application on the embedded H2 database migrated with H2 replaced by Dovy's database in its embedded mode (Phase 5): H2's SQL dialect and JDBC calls mapped to the `sql` package, the schema and its data carried over by `dovy migrate`, the tests passing on the new database | 0% | 9% |
 | ⬜ | Benchmark of memory, startup and throughput against the original, published | 0% | 9% |
 
-### Phase 7. Usable 0.x: 41%
+### Phase 7. Usable 0.x: 42%
 
 | | Item | Done | Weight |
 |---|---|---|---|
