@@ -1,0 +1,428 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PLY, the Stanford polygon format (Greg Turk's specification), read and
+// written in ASCII and in binary, little- or big-endian. The reader takes
+// any element and property layout: the vertex properties `x y z`, `nx ny
+// nz`, `red green blue [alpha]` (bytes, or floats from 0 to 1), `s t` or
+// `u v` (also `texture_u texture_v`), and the faces' `vertex_indices` (or
+// `vertex_index`) list of any count and index type, polygons cut into
+// triangles as fans. Other elements and properties are skipped. The
+// writer writes trimesh's layout: `float x y z`, `float nx ny nz` when the
+// mesh has normals, `uchar red green blue alpha` when it has colours,
+// `float s t` when it has texture coordinates, and `list uchar int
+// vertex_indices` faces. A texture is the `comment TextureFile NAME` line
+// trimesh reads and writes: the file beside the PLY, whose image is the
+// base colour (white under it).
+
+import fs
+
+/// How a PLY file stores its data.
+pub enum PlyFormat {
+    Ascii
+    BinaryLittleEndian
+    BinaryBigEndian
+}
+
+// One property of an element: a scalar of `kind`, or a list whose count is
+// a `countKind` and whose items are `kind`s.
+internal value PlyProperty(name: String, kind: String, list: Bool, countKind: String) {}
+
+internal value PlyElement(name: String, count: Int, props: List<PlyProperty>) {}
+
+// The size in bytes of a PLY scalar type, 0 for an unknown one.
+internal fun plySize(kind: String): Int = match kind {
+    "char" | "int8" | "uchar" | "uint8"        -> 1
+    "short" | "int16" | "ushort" | "uint16"    -> 2
+    "int" | "int32" | "uint" | "uint32"        -> 4
+    "float" | "float32"                      -> 4
+    "double" | "float64"                     -> 8
+    else                                    -> 0
+}
+
+// Whether a PLY scalar type holds floating-point numbers.
+internal fun plyFloat(kind: String): Bool = kind == "float" or kind == "float32" or kind == "double" or kind == "float64"
+
+// Reads the scalars of a PLY body, binary or ASCII, one after another.
+internal class PlyReader(bytes: Bytes, format: PlyFormat, var at: Int) {
+    pub fun number(kind: String): Result<f64, MeshError> {
+        if format == PlyFormat.Ascii {
+            return token()
+        }
+        let size = plySize(kind)
+        if size == 0 {
+            return Err(MeshError("PLY: unknown property type `$kind`"))
+        }
+        if at + size > bytes.count {
+            return Err(MeshError("PLY: the file ends inside its data"))
+        }
+        let big = format == PlyFormat.BinaryBigEndian
+        let v: f64 = match kind {
+            "char" | "int8"      -> f64(bytes.readI8(at))
+            "uchar" | "uint8"    -> f64(bytes.readU8(at))
+            "short" | "int16"    -> f64(bytes.readI16(at, big))
+            "ushort" | "uint16"  -> f64(bytes.readU16(at, big))
+            "int" | "int32"      -> f64(bytes.readI32(at, big))
+            "uint" | "uint32"    -> f64(bytes.readU32(at, big))
+            "float" | "float32"  -> f64(__f32FromBits(bytes.readU32(at, big)))
+            else                -> __f64FromBits(bytes.readI64(at, big))
+        }
+        at += size
+        return Ok(v)
+    }
+
+    // The next number of an ASCII body.
+    fun token(): Result<f64, MeshError> {
+        while at < bytes.count and isSpace(bytes[at]) {
+            at += 1
+        }
+        let start = at
+        while at < bytes.count and not isSpace(bytes[at]) {
+            at += 1
+        }
+        if start == at {
+            return Err(MeshError("PLY: the file ends inside its data"))
+        }
+        let text = bytes.slice(start, at).decodeUtf8() ?? ""
+        let n = text.toFloat() ?? return Err(MeshError("PLY: `$text` is not a number"))
+        return Ok(n)
+    }
+}
+
+internal fun isSpace(b: u8): Bool = b == u8(32) or b == u8(10) or b == u8(13) or b == u8(9)
+
+/// The mesh in a PLY file's bytes.
+pub fun decodePly(bytes: Bytes): Result<Mesh, MeshError> {
+    if not bytes.startsWith("ply".bytes()) {
+        return Err(MeshError("PLY: the file does not start with `ply`"))
+    }
+    // The header: lines of ASCII up to `end_header`.
+    let marker = "end_header".bytes()
+    var end = -1
+    var i = 0
+    while i + marker.count <= bytes.count {
+        if bytes[i] == u8(101) and bytes.slice(i, i + marker.count) == marker {
+            end = i + marker.count
+            break
+        }
+        i += 1
+    }
+    if end < 0 {
+        return Err(MeshError("PLY: no `end_header`"))
+    }
+    // The body starts after the line's end (`\n`, or `\r\n`).
+    var body = end
+    while body < bytes.count and bytes[body] != u8(10) {
+        body += 1
+    }
+    body += 1
+    let header = bytes.slice(0, end).decodeUtf8() ?? return Err(MeshError("PLY: the header is not text"))
+    var format = PlyFormat.Ascii
+    var elements: List<PlyElement> = []
+    var textureFile = ""
+    for raw in header.split("\n") {
+        let words = raw.trim().split(" ").filter { not it.isEmpty }
+        if words.isEmpty {
+            continue
+        }
+        if words.count >= 3 and words[0] == "comment" and words[1] == "TextureFile" {
+            textureFile = words.drop(2).join(" ")
+            continue
+        }
+        match words[0] {
+            "format"   -> {
+                if words.count < 2 {
+                    return Err(MeshError("PLY: a `format` line without a format"))
+                }
+                format = match words[1] {
+                    "ascii"                -> PlyFormat.Ascii
+                    "binary_little_endian" -> PlyFormat.BinaryLittleEndian
+                    "binary_big_endian"    -> PlyFormat.BinaryBigEndian
+                    else                   -> return Err(MeshError("PLY: unknown format `${words[1]}`"))
+                }
+            }
+            "element"  -> {
+                if words.count < 3 {
+                    return Err(MeshError("PLY: `$raw` is not an element"))
+                }
+                let n = words[2].toInt() ?? return Err(MeshError("PLY: `${words[2]}` is not a count"))
+                elements.add(PlyElement(words[1], n, []))
+            }
+            "property" -> {
+                if elements.isEmpty {
+                    return Err(MeshError("PLY: a property before any element"))
+                }
+                var e = elements[elements.count - 1]
+                if words.count >= 5 and words[1] == "list" {
+                    e.props.add(PlyProperty(words[4], words[3], true, words[2]))
+                } else if words.count >= 3 {
+                    e.props.add(PlyProperty(words[2], words[1], false, ""))
+                } else {
+                    return Err(MeshError("PLY: `$raw` is not a property"))
+                }
+                elements[elements.count - 1] = e
+            }
+            else       -> {}
+        }
+    }
+    let r = PlyReader(bytes, format, body)
+    var ps: List<Vec3> = []
+    var ns: List<Vec3> = []
+    var cs: List<Rgba> = []
+    var ts: List<Vec2> = []
+    var fs: List<Face> = []
+    for e in elements {
+        if e.name == "vertex" {
+            readVertices(r, e, &ps, &ns, &cs, &ts)?
+        } else if e.name == "face" {
+            readFaces(r, e, &fs)?
+        } else {
+            // Skipped, but read through to reach what follows.
+            for _ in 0..<e.count {
+                for p in e.props {
+                    if p.list {
+                        let n = Int(r.number(p.countKind)?)
+                        for _ in 0..<n {
+                            r.number(p.kind)?
+                        }
+                    } else {
+                        r.number(p.kind)?
+                    }
+                }
+            }
+        }
+    }
+    var mesh = Mesh(positions = ps, faces = fs, colors = cs, normals = ns, uvs = ts)
+    if textureFile != "" {
+        mesh.materials = [Material(name = "texture", baseColor = Rgba.WHITE, baseColorTexture = Texture(textureFile))]
+    }
+    mesh.validate()?
+    return Ok(mesh)
+}
+
+internal fun readVertices(
+    r: PlyReader,
+    e: PlyElement,
+    ps: inout List<Vec3>,
+    ns: inout List<Vec3>,
+    cs: inout List<Rgba>,
+    ts: inout List<Vec2>,
+): Result<Unit, MeshError> {
+    let names = e.props.map { it.name }
+    let hasNormal = "nx" in names and "ny" in names and "nz" in names
+    let hasColor = ("red" in names and "green" in names and "blue" in names) or ("r" in names and "g" in names and "b" in names)
+    let hasUv = ("s" in names and "t" in names) or ("u" in names and "v" in names) or ("texture_u" in names and "texture_v" in names)
+    ps.reserve(e.count)
+    for _ in 0..<e.count {
+        var x = 0.0
+        var y = 0.0
+        var z = 0.0
+        var nx = 0.0
+        var ny = 0.0
+        var nz = 0.0
+        var cr = 255.0
+        var cg = 255.0
+        var cb = 255.0
+        var ca = 255.0
+        var u = 0.0
+        var v = 0.0
+        for p in e.props {
+            if p.list {
+                let n = Int(r.number(p.countKind)?)
+                for _ in 0..<n {
+                    r.number(p.kind)?
+                }
+                continue
+            }
+            let val = r.number(p.kind)?
+            // Colours stored as floats run from 0 to 1.
+            let c = if plyFloat(p.kind) then val * 255 else val
+            match p.name {
+                "x"                    -> {
+                    x = val
+                }
+                "y"                    -> {
+                    y = val
+                }
+                "z"                    -> {
+                    z = val
+                }
+                "nx"                   -> {
+                    nx = val
+                }
+                "ny"                   -> {
+                    ny = val
+                }
+                "nz"                   -> {
+                    nz = val
+                }
+                "red" | "r"             -> {
+                    cr = c
+                }
+                "green" | "g"           -> {
+                    cg = c
+                }
+                "blue" | "b"            -> {
+                    cb = c
+                }
+                "alpha" | "a"           -> {
+                    ca = c
+                }
+                "s" | "u" | "texture_u"  -> {
+                    u = val
+                }
+                "t" | "v" | "texture_v"  -> {
+                    v = val
+                }
+                else                   -> {}
+            }
+        }
+        ps.add(Vec3(x, y, z))
+        if hasNormal {
+            ns.add(Vec3(nx, ny, nz))
+        }
+        if hasColor {
+            cs.add(Rgba(byteOf(cr), byteOf(cg), byteOf(cb), byteOf(ca)))
+        }
+        if hasUv {
+            ts.add(Vec2(u, v))
+        }
+    }
+    return Ok(())
+}
+
+internal fun byteOf(v: f64): u8 = u8(clamp(v.round(), 0.0, 255.0))
+
+internal fun readFaces(r: PlyReader, e: PlyElement, fs: inout List<Face>): Result<Unit, MeshError> {
+    fs.reserve(e.count)
+    for _ in 0..<e.count {
+        for p in e.props {
+            if not p.list {
+                r.number(p.kind)?
+                continue
+            }
+            let n = Int(r.number(p.countKind)?)
+            var idx: List<Int> = []
+            for _ in 0..<n {
+                idx.add(Int(r.number(p.kind)?))
+            }
+            if p.name == "vertex_indices" or p.name == "vertex_index" {
+                // A polygon as a fan of triangles from its first vertex.
+                for k in 1..<max(1, n - 1) {
+                    fs.add(Face(idx[0], idx[k], idx[k + 1]))
+                }
+            }
+        }
+    }
+    return Ok(())
+}
+
+/// The bytes of `mesh` as a PLY file, in trimesh's layout.
+pub fun encodePly(mesh: Mesh, format: PlyFormat = PlyFormat.BinaryLittleEndian): Bytes {
+    let mesh = withTextureFiles(mesh)
+    let normals = mesh.hasNormals
+    let colors = mesh.hasColors
+    let uvs = mesh.hasUvs
+    var h = "ply\n"
+    h += match format {
+        PlyFormat.Ascii              -> "format ascii 1.0\n"
+        PlyFormat.BinaryLittleEndian -> "format binary_little_endian 1.0\n"
+        PlyFormat.BinaryBigEndian    -> "format binary_big_endian 1.0\n"
+    }
+    h += "comment written by Dovy-3D\n"
+    let t = mesh.material.baseColorTexture
+    if t != null {
+        h += "comment TextureFile ${t.name}\n"
+    }
+    h += "element vertex ${mesh.vertexCount}\n"
+    h += "property float x\nproperty float y\nproperty float z\n"
+    if normals {
+        h += "property float nx\nproperty float ny\nproperty float nz\n"
+    }
+    if colors {
+        h += "property uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\n"
+    }
+    if uvs {
+        h += "property float s\nproperty float t\n"
+    }
+    h += "element face ${mesh.faceCount}\n"
+    h += "property list uchar int vertex_indices\n"
+    h += "end_header\n"
+    let out = ByteBuffer()
+    out.addText(h)
+    if format == PlyFormat.Ascii {
+        for i in 0..<mesh.vertexCount {
+            let p = mesh.positions[i]
+            var line = "${num(p.x)} ${num(p.y)} ${num(p.z)}"
+            if normals {
+                let n = mesh.normals[i]
+                line += " ${num(n.x)} ${num(n.y)} ${num(n.z)}"
+            }
+            if colors {
+                let c = mesh.colors[i]
+                line += " ${c.r} ${c.g} ${c.b} ${c.a}"
+            }
+            if uvs {
+                let t = mesh.uvs[i]
+                line += " ${num(t.x)} ${num(t.y)}"
+            }
+            out.addText(line + "\n")
+        }
+        for f in mesh.faces {
+            out.addText("3 ${f.a} ${f.b} ${f.c}\n")
+        }
+        return out.toBytes()
+    }
+    let big = format == PlyFormat.BinaryBigEndian
+    for i in 0..<mesh.vertexCount {
+        let p = mesh.positions[i]
+        addF32(out, p.x, big)
+        addF32(out, p.y, big)
+        addF32(out, p.z, big)
+        if normals {
+            let n = mesh.normals[i]
+            addF32(out, n.x, big)
+            addF32(out, n.y, big)
+            addF32(out, n.z, big)
+        }
+        if colors {
+            let c = mesh.colors[i]
+            out.add(c.r)
+            out.add(c.g)
+            out.add(c.b)
+            out.add(c.a)
+        }
+        if uvs {
+            let t = mesh.uvs[i]
+            addF32(out, t.x, big)
+            addF32(out, t.y, big)
+        }
+    }
+    for f in mesh.faces {
+        out.add(u8(3))
+        out.addU32(f.a, big)
+        out.addU32(f.b, big)
+        out.addU32(f.c, big)
+    }
+    return out.toBytes()
+}
+
+// `v` as the 4 bytes of an IEEE single.
+internal fun addF32(out: ByteBuffer, v: f64, big: Bool = false) {
+    out.addU32(__f32Bits(f32(v)) & 0xFFFFFFFF, big)
+}
+
+// `v` as text with no more digits than an `f32` holds.
+internal fun num(v: f64): String = "${f32(v)}"
+
+/// The mesh in the PLY file at `path`.
+pub fun readPly(path: String): Result<Mesh, any Error> = Ok(resolveTextures(decodePly(fs.readBytes(path)?)?, path))
+
+/// Writes `mesh` to `path` as a PLY file, and its texture's image (the
+/// first material's) beside it as a PNG file.
+pub fun writePly(path: String, mesh: Mesh, format: PlyFormat = PlyFormat.BinaryLittleEndian): Result<Unit, any Error> {
+    fs.writeBytes(path, encodePly(mesh, format))?
+    let named = withTextureFiles(mesh)
+    writeTextures(named.copy(materials = [named.material]), path)?
+    return Ok(())
+}

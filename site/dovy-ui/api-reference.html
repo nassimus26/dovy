@@ -7,7 +7,7 @@
 <meta name="description" content="The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide. Names may still change while it is built, and the full set of components is settled as the toolkit is.">
 <link rel="canonical" href="https://dovy.cc/dovy-ui/api-reference.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/api-reference.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, API reference">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/dovy-ui/api-reference.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
   }, {
   "@type": "BreadcrumbList",
@@ -104,6 +104,7 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -155,6 +156,7 @@
 <tr><td>The system's services</td><td><code>Modifier.onDrop { dropped -&gt; }</code> (files or text dragged from other applications, <code>Dropped(files, text)</code>), <code>chooseFile</code>, <code>chooseFiles</code>, <code>chooseFolder</code>, <code>chooseSaveFile</code> with <code>FileFilter(name, patterns)</code> (the system's file dialogs; <code>window.fileDialogs</code>, <code>ScriptedFileDialogs</code> in tests), <code>window.clipboard</code></td></tr>
 <tr><td>Navigation</td><td><code>Tabs</code>, <code>NavigationRail</code> with <code>NavItem</code>s (a rail, or a sidebar when <code>expanded</code>, with badges), the router (<code>router</code>, <code>Routes</code>, <code>go</code>, <code>back</code>); bottom bars and sheets that adapt to the space are specified</td></tr>
 <tr><td>Images and status</td><td><code>Icon</code> with the built-in <code>Icons</code> (30 of them), <code>Picture</code> (an <code>Image</code>, from PNG or drawn), <code>Avatar</code>, <code>Badge</code>, <code>Spinner</code>, <code>ProgressBar</code></td></tr>
+<tr><td>Drawing and raw input</td><td><code>Canvas(label, draw = { area -&gt; ops })</code> (display-list operations for its bounds, <code>CanvasArea(bounds, scale, gpu)</code>, <code>gpu</code> true on a window a GPU renderer draws), <code>Modifier.onPointer { p -&gt; }</code> (press, move and release in the element's own coordinates, captured until the release, <code>PointerInput(x, y, phase)</code>), <code>Modifier.onWheel { w -&gt; }</code>, <code>Modifier.onKey { key, mods -&gt; taken }</code> (keys of the focused element before shortcuts), <code>Modifier.onPinch</code>, <code>Modifier.onPan</code>, <code>Modifier.onLongPress</code><details class="more"><summary>Details</summary><ul><li>Dovy-3D's <a href="../dovy-3d/viewport.html"><code>Viewport3D</code></a> is built on them</li></ul></details></td></tr>
 <tr><td>Text and fonts</td><td><code>Weight</code>, <code>textWidth(text, size)</code>, <code>addFont(name, bytes)</code> for scripts the bundled Inter lacks</td></tr>
 </table></div>
 <h2 id="layout-and-units">Layout and units</h2>
@@ -164,7 +166,7 @@
 <h2 id="testing">Testing</h2>
 <p><code>ui.test</code>: component tests with <code>render { }</code> and <code>@Variants</code>; application tests with <code>launch()</code>, <code>app.device</code>, <code>app.keyboard</code>, <code>app.pointer</code>, <code>app.touch</code>, <code>measureFrames</code>, <code>screenshot</code>; finders (<code>byText</code>, <code>byId</code>, <code>byType&lt;T&gt;()</code>, <code>byIcon</code>, <code>byTooltip</code>, <code>byLabel</code>, <code>byRole</code>, <code>byPredicate</code>, <code>inside</code>, <code>containing</code>, <code>near</code>, <code>app("label")</code>); actions (<code>click</code>, <code>longPress</code>, <code>type</code>, <code>drag</code>, <code>fling</code>, <code>scrollIntoView</code>); expectations (<code>toFindOne</code>, <code>toFindNone</code>, <code>toFind(n)</code>, <code>toHaveText</code>, <code>toBeDisabled</code>, <code>toBeChecked</code>, <code>toBeUnchecked</code>, <code>toHaveSemantics</code>, <code>toMatchGolden</code>, <code>toMeet(Guideline...)</code>, <code>toBeAccessible</code>); focus (<code>tabOrder()</code>, <code>pressTab()</code>, <code>pressArrow(dir)</code>, <code>focused()</code>); <code>advance(d)</code>, <code>frame()</code>.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="testing-and-tools.html"><small>Previous</small>Testing and tools</a><a class="next" href="status.html"><small>Next</small>Status</a></nav>
 </main>
@@ -186,7 +188,7 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

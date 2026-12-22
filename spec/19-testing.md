@@ -457,4 +457,4 @@ test "parsing time goes to the lexer, not to allocation" {
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

@@ -63,4 +63,4 @@ After a crash, the database opens with every acknowledged commit and no part of 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.

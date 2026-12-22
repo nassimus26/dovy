@@ -1,0 +1,23 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-3D's viewport for Dovy-UI: `Viewport3D`, a component that shows a
+# mesh and turns it with the mouse, touch and keys. A sub-package, so that
+# `dovy3d` itself never depends on the UI. On a window drawn by a GPU
+# renderer (ui/vulkan, ui/metal) the viewport hands the GPU depth-sorted
+# triangles to fill; elsewhere it draws with Dovy-3D's CPU rasterizer.
+[package]
+name = "dovy3dui"
+version = "0.1.0"
+description = "Dovy-3D's Viewport3D component for Dovy-UI: orbit, pan and zoom by mouse, touch and keys"
+keywords = ["3d", "ui", "viewer", "mesh"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovy3d = { path = ".." }
+ui = { path = "../../ui/core" }
+
+[dev-dependencies]
+# The viewport's triangles drawn by the Vulkan renderer in the tests
+# (lavapipe in the cloud; skipped without a Vulkan device).
+uivulkan = { path = "../../ui/vulkan" }

@@ -186,6 +186,7 @@ fun stmtGapA64(program: Program, s: Stmt, apple: Bool, win: Bool = false): Strin
                     Rvalue.Splat(o)              -> if operandSupported(o) then null else "vector operand"
                     Rvalue.Bin(op, num, a, b, _) -> if isVecCopy(a) and isVecCopy(b) and vectorOp(op, num) then null else "vector operation"
                     Rvalue.Un(op, _, a, _)       -> if isVecCopy(a) and (op == UnOp.Neg or op == UnOp.Sqrt) then null else "vector operation"
+                    Rvalue.Select(_, a, b, c)    -> if isVecCopy(a) and isVecCopy(b) and isVecCopy(c) then null else "vector operand"
                     Rvalue.Fma(_, a, b, c)       -> if isVecCopy(a) and isVecCopy(b) and isVecCopy(c) then null else "vector operand"
                     else                         -> "vector operation"
                 }
@@ -197,6 +198,7 @@ fun stmtGapA64(program: Program, s: Stmt, apple: Bool, win: Bool = false): Strin
                 Rvalue.Offset(a, b, _)       -> if operandSupported(a) and operandSupported(b) then null else "offset"
                 Rvalue.Cast(from, to, v, _)  -> if numSupported(from) and numSupported(to) and operandSupported(v) then null else "cast"
                 Rvalue.Splat(_)              -> "splat"
+                Rvalue.Select(_, a, b, c)    -> if operandSupported(a) and operandSupported(b) and operandSupported(c) then null else "select"
                 Rvalue.Fma(num, a, b, c)     -> if isFloatNum(num) and operandSupported(a) and operandSupported(b) and operandSupported(c) then null else "fma"
             }
         }
@@ -1357,8 +1359,18 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
                 operand(RD, c)
                 fma(isF64(num))
             }
+            Rvalue.Select(_, c, a, b) -> select(c, a, b)
             else -> asm.brk()
         }
+    }
+
+    // x9 = `a` where `c` is 1, else `b`, with no branch.
+    fun select(c: Operand, a: Operand, b: Operand) {
+        operand(RA, a)
+        operand(RC, b)
+        operand(RD, c)
+        asm.cmpImm(RD, 0)
+        asm.csel(A_NE, RA, RA, RC)
     }
 
     fun isF64(num: Num): Bool = match num {
@@ -1383,7 +1395,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         var i = 0
         while i < n {
             let at = i * ls
-            let lane = { o: Operand -> laneOperand(o, at, lt) }
+            let lane = { o: Operand -> laneOperand(o, i) }
             match rv {
                 Rvalue.Use(o) -> operand(RA, lane(o))
                 Rvalue.Splat(o) -> operand(RA, o)
@@ -1402,6 +1414,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
                     operand(RD, lane(c))
                     fma(isF64(num))
                 }
+                Rvalue.Select(_, c, a, b) -> select(lane(c), lane(a), lane(b))
                 else -> asm.brk()
             }
             asm.store(RA, XSP, sp(vecTemp + at), ls)
@@ -1415,9 +1428,13 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         }
     }
 
-    // Lane `at` (in bytes) of a vector operand, of type `lt`.
-    fun laneOperand(o: Operand, at: Int, lt: MTy): Operand = match o {
-        Operand.Copy(p) -> Operand.Copy(p.field(at, lt))
+    // Lane `i` of a vector operand, whose lanes may be of another type
+    // than the result's: a comparison's, a choice's condition.
+    fun laneOperand(o: Operand, i: Int): Operand = match o {
+        Operand.Copy(p) -> {
+            let (t, _) = laneOf(p.ty)
+            Operand.Copy(p.field(i * bytesOf(t), t))
+        }
         else            -> o
     }
 

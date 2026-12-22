@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// STL, binary and ASCII. STL keeps triangles only, each with its own three
+// corners: the reader welds corners at the same position into one vertex,
+// so the mesh it gives has shared vertices and smooth normals can be
+// computed; the writer writes each face's normal.
+
+import fs
+
+/// The mesh of an STL file's bytes, binary or ASCII.
+pub fun decodeStl(bytes: Bytes): Result<Mesh, MeshError> {
+    // An ASCII file starts with `solid` and holds `facet`; a binary file
+    // may start with `solid` too, so its size decides.
+    if bytes.count >= 84 {
+        let n = bytes.readU32(80)
+        if 84 + n * 50 == bytes.count {
+            return decodeBinaryStl(bytes, n)
+        }
+    }
+    let text = bytes.decodeUtf8() ?? return Err(MeshError("STL: neither binary nor ASCII"))
+    if not text.trimStart().startsWith("solid") {
+        return Err(MeshError("STL: neither binary nor ASCII"))
+    }
+    var ps: List<Vec3> = []
+    for raw in text.split("\n") {
+        let w = raw.trim().split(" ").filter { not it.isEmpty }
+        if w.count >= 4 and w[0] == "vertex" {
+            let x = w[1].toFloat() ?? return Err(MeshError("STL: `${w[1]}` is not a number"))
+            let y = w[2].toFloat() ?? return Err(MeshError("STL: `${w[2]}` is not a number"))
+            let z = w[3].toFloat() ?? return Err(MeshError("STL: `${w[3]}` is not a number"))
+            ps.add(Vec3(x, y, z))
+        }
+    }
+    if ps.count % 3 != 0 {
+        return Err(MeshError("STL: ${ps.count} vertices is not a whole number of triangles"))
+    }
+    return Ok(soup(ps))
+}
+
+internal fun decodeBinaryStl(bytes: Bytes, n: Int): Result<Mesh, MeshError> {
+    var ps: List<Vec3> = []
+    ps.reserve(n * 3)
+    for i in 0..<n {
+        let at = 84 + i * 50 + 12
+        for k in 0..<3 {
+            let p = at + k * 12
+            ps.add(Vec3(f64(__f32FromBits(bytes.readU32(p))), f64(__f32FromBits(bytes.readU32(p + 4))), f64(__f32FromBits(bytes.readU32(p + 8)))))
+        }
+    }
+    return Ok(soup(ps))
+}
+
+// Triangles given corner by corner, welded into a mesh.
+internal fun soup(ps: List<Vec3>): Mesh {
+    let faces = List<Face>.generate(ps.count / 3) { i -> Face(i * 3, i * 3 + 1, i * 3 + 2) }
+    return Mesh(positions = ps, faces = faces).welded(0)
+}
+
+/// The bytes of `mesh` as binary STL (`ascii` for the text form).
+pub fun encodeStl(mesh: Mesh, ascii: Bool = false): Bytes {
+    let name = if mesh.name == "" then "dovy3d" else mesh.name.replace(" ", "_")
+    if ascii {
+        var s = "solid $name\n"
+        for (i, f) in mesh.faces.indexed() {
+            let n = mesh.faceNormal(i)
+            s += "  facet normal ${num(n.x)} ${num(n.y)} ${num(n.z)}\n    outer loop\n"
+            for v in [f.a, f.b, f.c] {
+                let p = mesh.positions[v]
+                s += "      vertex ${num(p.x)} ${num(p.y)} ${num(p.z)}\n"
+            }
+            s += "    endloop\n  endfacet\n"
+        }
+        s += "endsolid $name\n"
+        return s.bytes()
+    }
+    let out = ByteBuffer()
+    var header = "binary STL written by Dovy-3D".bytes()
+    out.addBytes(header)
+    for _ in header.count..<80 {
+        out.add(u8(0))
+    }
+    out.addU32(mesh.faceCount)
+    for (i, f) in mesh.faces.indexed() {
+        let n = mesh.faceNormal(i)
+        addF32(out, n.x)
+        addF32(out, n.y)
+        addF32(out, n.z)
+        for v in [f.a, f.b, f.c] {
+            let p = mesh.positions[v]
+            addF32(out, p.x)
+            addF32(out, p.y)
+            addF32(out, p.z)
+        }
+        out.addU16(0)
+    }
+    return out.toBytes()
+}
+
+/// The mesh of the STL file at `path`.
+pub fun readStl(path: String): Result<Mesh, any Error> = Ok(decodeStl(fs.readBytes(path)?)?)
+
+/// Writes `mesh` to `path` as STL.
+pub fun writeStl(path: String, mesh: Mesh, ascii: Bool = false): Result<Unit, any Error> {
+    fs.writeBytes(path, encodeStl(mesh, ascii))?
+    return Ok(())
+}

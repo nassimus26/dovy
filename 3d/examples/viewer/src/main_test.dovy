@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import ui.{render, state, byLabel, expect, Role, byRole}
+import dovy3d.{cube}
+import dovy3dui.{OrbitCamera}
+
+test "the viewer shows the model, its size and the drawing modes" {
+    let m = cube()
+    let screen = render(width = 640, height = 480) {
+        ModelViewer(m, "cube", state(OrbitCamera.framing(m)))
+    }
+    expect(screen.find(byLabel("cube"))).toFindAtLeast(1)
+    expect(screen.find(byLabel("Draw") + byRole(Role.ComboBox))).toFindOne()
+}

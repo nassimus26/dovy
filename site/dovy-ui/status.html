@@ -7,7 +7,7 @@
 <meta name="description" content="Dovy-UI, step 5.5 of the roadmap, is being built (checked on 2026-12-17). It is fully specified in chapter 30, with the user interfaces guide and the Dovy-UI tutorial written against the design. Its core, ui/core (the ui package), runs headless, and every one of its tests runs in a plain dovy tes…">
 <link rel="canonical" href="https://dovy.cc/dovy-ui/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/status.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, Status">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/dovy-ui/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
   }, {
   "@type": "BreadcrumbList",
@@ -104,6 +104,7 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -133,7 +134,7 @@
 <tr><td>Dates, navigation and chips (30.5): <code>DatePicker</code> bound to a <code>State&lt;Date?&gt;</code> (a month in a popup, a grid of days named by their full date, arrows by day and week, Page Up and Down by month, Home and End to the week's ends, a <code>from</code>/<code>until</code> range, <code>pattern</code>, <code>locale</code> and <code>firstDay</code>), <code>NavigationRail</code> of <code>NavItem</code>s (icon over name, or beside it when <code>expanded</code>, badges, one Tab stop with Up and Down), <code>Chip</code> that filters, <code>InputChip</code> removed by its button or Backspace, <code>IconButton</code> named by its label and tooltip<details class="more"><summary>Details</summary><ul><li><code>toBeChecked</code>/<code>toBeUnchecked</code></li></ul></details></td><td><code>ui/core/src/datepicker.dovy</code>, <code>navigation.dovy</code></td><td><code>datepicker_test.dovy</code>, <code>navigation_test.dovy</code>, the <code>datepicker-open.png</code>, <code>navigation-rail.png</code> and <code>navigation-sidebar.png</code> goldens</td></tr>
 <tr><td>Data tables (30.5): <code>DataTable</code> of the program's rows under <code>TableColumn</code>s (fixed, automatic and fraction widths, aligned to start or end), lazy like <code>LazyColumn</code>, sorted by a click on a sortable header (again to reverse), a row chosen by click or Space and opened by Enter</td><td><code>ui/core/src/table.dovy</code></td><td><code>table_test.dovy</code>, the <code>table.png</code> golden</td></tr>
 <tr><td>Golden images (30.12): <code>expect(screen).toMatchGolden("name.png")</code> and the same for one element, with <code>mask = [...]</code>; <code>dovy test --update-goldens</code> writes them under <code>goldens/</code>, and a mismatch writes the image drawn and a difference image under <code>goldens/failures/</code></td><td><code>ui/core/src/testing.dovy</code></td><td><code>render_test.dovy</code></td></tr>
-<tr><td>Themes and ambient values (30.2, 30.5): <code>Theme</code> with light, dark and high-contrast palettes, read through <code>theme()</code><details class="more"><summary>Details</summary><ul><li><code>window.setTheme(...)</code> restyles the window, and <code>provide(Theme.dark) { }</code> restyles only what is built inside it; <code>provide(value) { }</code> and <code>ambient&lt;T&gt;()</code> (or <code>ambientOr</code>), with readers run again when a provided value changes, and a missing provider a compile error (30.11), or, for content passed as a value, reported at run time with the component's name; <code>ErrorBoundary</code> that shows its fallback when its content fails while the rest of the window keeps working</li></ul></details></td><td><code>ui/core/src/theme.dovy</code></td><td><code>theme_test.dovy</code>, <code>render_test.dovy</code></td></tr>
+<tr><td>Themes and ambient values (30.2, 30.5): <code>Theme</code> with light, dark and high-contrast palettes, read through <code>theme()</code><details class="more"><summary>Details</summary><ul><li><code>window.setTheme(...)</code> restyles the window, and <code>provide(Theme.dark) { }</code> restyles only what is built inside it; <code>provide(value) { }</code> and <code>ambient&lt;T&gt;()</code> (or <code>ambientOr</code>), with readers run again when a provided value changes, and a missing provider a compile error (30.11), or, for content passed as a value, reported at run time with the component's name; <code>ErrorBoundary</code> that shows its fallback when its content fails while the rest of the window keeps working.</li><li><code>Window.setTheme</code> is a member of the class, callable from any package; on <code>Theme.dark</code> every built-in component is drawn from the dark palette, with no white left (an avatar's initials take the theme's paper or ink), checked whole, after a change in the frames a shell draws, as a golden image and on the Linux shell's screen with both renderers</li></ul></details></td><td><code>ui/core/src/theme.dovy</code></td><td><code>theme_test.dovy</code>, <code>theme_dark_test.dovy</code>, <code>render_test.dovy</code></td></tr>
 <tr><td>The router (30.11, Navigation): routes are the program's own <code>enum</code> or values, the back stack is state; <code>router(start)</code>, <code>Routes(router) { route -&gt; ... }</code>, <code>go</code> and <code>back</code>; a covered route is dehydrated (its elements freed) while the state its program changed and its focus are kept by identity and given back on return; a route left by Back is gone with its state</td><td><code>ui/core/src/router.dovy</code></td><td><code>router_test.dovy</code></td></tr>
 <tr><td>Forms (30.11, Forms): <code>form { Value(...) }</code> binds a form to a value of the program's type, checked by the validation annotations of 24.1 (<code>@Range</code>, <code>@Length</code>, <code>@Email</code>...); <code>FormField(form, "field") { }</code> shows the field's error under it, as an alert, once the field changed or a submission was tried; <code>form.submit { value -&gt; }</code> runs only on a valid value, and otherwise focuses the first field in error</td><td><code>ui/core/src/form.dovy</code></td><td><code>form_test.dovy</code></td></tr>
 <tr><td>The accessibility audit (30.12): <code>window.audit()</code> and <code>expect(screen).toPassAudit()</code> check labels, tap targets of 44 by 44 dp, text and focus-ring contrast (WCAG 4.5:1 and 3:1) in the current theme, and a Tab order that runs against the reading order; <code>toMeet(Guideline...)</code> checks one, <code>toHaveFocusOrderMatchingLayout()</code> names the element out of order</td><td><code>ui/core/src/audit.dovy</code></td><td><code>audit_test.dovy</code></td></tr>
@@ -180,7 +181,7 @@
 <h2 id="done-when">Done when</h2>
 <p>In both stages, the application adapts from a phone to a desktop window, passes the accessibility checks, and meets the frame-rate, start-up and size targets of <a href="rendering.html#performance-targets">Rendering</a>.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="api-reference.html"><small>Previous</small>API reference</a></nav>
 </main>
@@ -199,7 +200,7 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

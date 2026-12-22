@@ -26,7 +26,7 @@ Dovy is a statically typed, compiled language for code that has to be quick to w
 
 > Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-eleven-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
 >
-> **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-SA 4.0 ([details](#licence)).
+> **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-ND 4.0 ([details](#licence)).
 
 ## Why another new language?
 
@@ -207,10 +207,12 @@ Each product is a project of its own in this repository, built only when asked f
 | [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
-| [Dovy-AI](ai/) | PyTorch | 🔄 79% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
-| [Dovy-UI](ui/) | Flutter | 🔄 84% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows and the web next |
+| [Dovy-AI](ai/) | PyTorch | 🔄 81% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
+| [Dovy-UI](ui/) | Flutter | 🔄 86% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows and the web next |
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
+
+Beside the products, libraries of their own: [Dovy-3D](3d/) (`dovy3d`) reads and writes PLY, OBJ, glTF and STL meshes, renders them on the CPU, and shows them in Dovy-UI's `Viewport3D` widget, on the GPU where the window has one ([docs](3d/docs/README.md)).
 
 ## The ambition: the best language for AI, the web and mathematics
 
@@ -320,18 +322,18 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 2.1 Container images | 1 day | 🔄 92% | Dovy and every product as images on ghcr.io, Quay.io and Docker Hub; static builds that run on the smallest images, Alpine or empty |
 | 3. Services | Done | ✅ 100% | A real web service in one binary, with release builds, SIMD, conveniences and REST, gRPC and GraphQL APIs |
 | 4. A Dovy compiler written in Dovy | Done | ✅ 100% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
-| 5. Ecosystem | the sum of its steps | 🔄 91% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
+| 5. Ecosystem | the sum of its steps | 🔄 92% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | 2 to 3 weeks | ✅ 100% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ✅ 100% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
 | 5.3 Message broker: Dovy-Stream | 2.5 to 4 weeks, after Phase 4 | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
-| 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 79% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
+| 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 81% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 86% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Usable 0.x | 2 to 4 weeks | 🔄 38% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
+| 7. Usable 0.x | 2 to 4 weeks | 🔄 41% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 11% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 1.0, code complete** | **about 6 to 7 months** | **about 77%** | Outside users and an outside security review set the final date |
+| **Total to 1.0, code complete** | **about 6 to 7 months** | **about 78%** | Outside users and an outside security review set the final date |
 
-Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
+Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways; Dovy-3D, a 3D library for meshes, formats and rendering. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
 ## The specification
 
@@ -376,7 +378,7 @@ Copyright (c) 2026 Nassim MOUALEK.
 | What | Licence | In short |
 |---|---|---|
 | Compiler, runtime, standard library, tools (`crates/`, `tests/`) | MIT or Apache 2.0, at your option | Use it for anything, commercial products included |
-| Specification and documentation (`SPEC.md`, `spec/`, `docs/`) | CC BY-NC-SA 4.0 | Read, share, translate and adapt freely for non-commercial use; a paid book, course or training built on them needs a commercial licence |
+| Specification and documentation (`SPEC.md`, `spec/`, `docs/`) | CC BY-NC-ND 4.0 | Read and share unchanged for non-commercial use; language models may learn from them; no book, article or course may be based on them without written permission |
 | Programs you write in Dovy | Yours | Your source code is yours, under any licence you choose. A compiled program contains Dovy's runtime and standard library, so distributing it means including Dovy's licence notice; `dovy build` writes that file for you |
 
 **A - The Dovy compiler, runtime, standard library and tools are licensed under:**
@@ -388,7 +390,7 @@ at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file
 
 **Distributing a program built with Dovy.** Every compiled Dovy program contains parts of the runtime and standard library. Whoever distributes the program, as a binary, a container image, an installer or embedded in a device, must include Dovy's copyright notice and licence text with it, as the MIT and Apache licences require. There is no runtime exception. `dovy build` writes a `THIRD-PARTY-NOTICES.txt` next to the program with Dovy's notice and those of every dependency built into it, and `dovy licences` prints it, so complying means shipping that file. A program that only runs on your own servers is not distributed, and needs nothing.
 
-**B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (12% royalty). Writing your own original material about Dovy needs no licence.
+**B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-ND 4.0](LICENSE-DOCS): free to read and to share unchanged for non-commercial use, and open to language models, which may learn from them, and from the code, to answer questions about Dovy and write Dovy code. They are the author's creative work: no book, article, course or other publication may be based on them, written by a person or generated by a model, without written permission. Commercial use needs a [commercial licence](COMMERCIAL-LICENSE.md) (12% royalty).
 
 Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
 

@@ -1,0 +1,519 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Meshes: vertices, triangles, optional per-vertex colours, normals and
+// texture coordinates, and the materials their faces use. A `Mesh` is a
+// value: its lists are shared until one copy changes (copy-on-write), so
+// passing one around costs nothing.
+
+import image.{Image}
+
+/// Why a mesh could not be read, written or used.
+pub value MeshError(pub detail: String) : Error {
+    get message = "dovy3d: $detail"
+}
+
+/// A colour in 8-bit sRGB with alpha.
+pub value Rgba(pub r: u8, pub g: u8, pub b: u8, pub a: u8 = 255) {
+    pub static const WHITE: Rgba = Rgba(255, 255, 255)
+    pub static const BLACK: Rgba = Rgba(0, 0, 0)
+    pub static const GREY: Rgba = Rgba(204, 204, 204)
+
+    /// The colour of components from 0 to 1, rounded and clamped.
+    pub static fun of(r: f64, g: f64, b: f64, a: f64 = 1): Rgba = Rgba(unit(r), unit(g), unit(b), unit(a))
+
+    /// The components from 0 to 1: red, green, blue, alpha in x, y, z, w.
+    pub fun unitComponents(): Vec4 = Vec4(f64(r) / 255, f64(g) / 255, f64(b) / 255, f64(a) / 255)
+
+    /// `#rrggbb`, or `#rrggbbaa` when not opaque.
+    pub fun hex(): String {
+        let s = "#${hex2(r)}${hex2(g)}${hex2(b)}"
+        return if a == 255 then s else s + hex2(a)
+    }
+}
+
+internal fun unit(v: f64): u8 = u8(clamp((v * 255).round(), 0.0, 255.0))
+
+internal fun hex2(v: u8): String = "${Int(v):02x}"
+
+/// A triangle: the indices of its three vertices, counter-clockwise seen
+/// from the side its normal points to.
+pub value Face(pub a: Int, pub b: Int, pub c: Int) {}
+
+/// An image a material is painted with, and the file name it is stored
+/// under beside a model (or inside a GLB). Readers that cannot reach the
+/// file keep the name with no image. Texture coordinates (`Mesh.uvs`)
+/// have their origin at the image's bottom-left corner, as in OBJ and PLY
+/// (glTF's, from the top, are flipped when read and written); they repeat
+/// outside 0 to 1.
+pub value Texture(pub name: String, pub image: Image? = null) {
+    pub fun show(): String {
+        let img = image
+        return if img == null then "Texture($name)" else "Texture($name, ${img.width}×${img.height}, #${self.digest()})"
+    }
+
+    /// A number that changes when the image does.
+    pub fun digest(): Int {
+        let img = image ?? return 0
+        var h = u64(1469598103934665603)
+        for b in img.data {
+            h = (h ^ u64(b)).wrappingMul(u64(1099511628211))
+        }
+        return Int(h / 2)
+    }
+
+    /// The colour at texture coordinate `uv`, bilinear, repeated: linear
+    /// red, green, blue and alpha.
+    pub fun sample(uv: Vec2): Vec4 {
+        let img = image ?? return Vec4(1, 1, 1, 1)
+        let w = img.width
+        let h = img.height
+        if w == 0 or h == 0 {
+            return Vec4(1, 1, 1, 1)
+        }
+        let x = uv.x * f64(w) - 0.5
+        let y = (1 - uv.y) * f64(h) - 0.5
+        let fx0 = x.floor()
+        let fy0 = y.floor()
+        let fx = x - fx0
+        let fy = y - fy0
+        let x0 = ((Int(fx0) % w) + w) % w
+        let y0 = ((Int(fy0) % h) + h) % h
+        let x1 = (x0 + 1) % w
+        let y1 = (y0 + 1) % h
+        let a = texel(img, x0, y0)
+        let b = texel(img, x1, y0)
+        let c = texel(img, x0, y1)
+        let d = texel(img, x1, y1)
+        let k0 = (1 - fx) * (1 - fy)
+        let k1 = fx * (1 - fy)
+        let k2 = (1 - fx) * fy
+        let k3 = fx * fy
+        return Vec4(
+            srgbToLinear(a.x * k0 + b.x * k1 + c.x * k2 + d.x * k3),
+            srgbToLinear(a.y * k0 + b.y * k1 + c.y * k2 + d.y * k3),
+            srgbToLinear(a.z * k0 + b.z * k1 + c.z * k2 + d.z * k3),
+            a.w * k0 + b.w * k1 + c.w * k2 + d.w * k3,
+        )
+    }
+}
+
+// A pixel of an image of 1 to 4 channels as sRGB components from 0 to 1.
+internal fun texel(img: Image, x: Int, y: Int): Vec4 {
+    let i = (y * img.width + x) * img.channels
+    let d = img.data
+    return match img.channels {
+        1 -> {
+            let g = f64(d[i]) / 255
+            Vec4(g, g, g, 1)
+        }
+        2 -> {
+            let g = f64(d[i]) / 255
+            Vec4(g, g, g, f64(d[i + 1]) / 255)
+        }
+        3 -> Vec4(f64(d[i]) / 255, f64(d[i + 1]) / 255, f64(d[i + 2]) / 255, 1)
+        else -> Vec4(f64(d[i]) / 255, f64(d[i + 1]) / 255, f64(d[i + 2]) / 255, f64(d[i + 3]) / 255)
+    }
+}
+
+/// How a surface looks: glTF's metallic-roughness model.
+pub value Material(
+    pub name: String = "default",
+    /// The base colour (albedo); its alpha is the surface's opacity.
+    pub baseColor: Rgba = Rgba.GREY,
+    /// 0 for a dielectric (plastic, stone), 1 for a metal.
+    pub metallic: f64 = 0,
+    /// 0 for a mirror, 1 for a fully rough surface.
+    pub roughness: f64 = 0.5,
+    /// Light the surface gives off, added to what it reflects.
+    pub emissive: Rgba = Rgba.BLACK,
+    /// The base colour's image, multiplied with `baseColor`, read at the
+    /// mesh's texture coordinates.
+    pub baseColorTexture: Texture? = null,
+) {}
+
+/// An axis-aligned box.
+pub value Box3(pub min: Vec3, pub max: Vec3) {
+    /// The box of nothing: `min` above `max`, so that adding any point to
+    /// it gives that point.
+    pub static const EMPTY: Box3 = Box3(Vec3(1e300, 1e300, 1e300), Vec3(-1e300, -1e300, -1e300))
+
+    pub get isEmpty: Bool = min.x > max.x or min.y > max.y or min.z > max.z
+
+    pub get center: Vec3 = (min + max) * 0.5
+
+    /// Its width, height and depth.
+    pub get size: Vec3 = if isEmpty then Vec3.ZERO else max - min
+
+    /// The length of its diagonal.
+    pub get diagonal: f64 = size.length
+
+    /// The box grown to hold `p`.
+    pub fun including(p: Vec3): Box3 = Box3(min.least(p), max.most(p))
+
+    /// The box holding both.
+    pub fun union(other: Box3): Box3 = Box3(min.least(other.min), max.most(other.max))
+
+    pub fun contains(p: Vec3): Bool =
+        p.x >= min.x and p.x <= max.x and p.y >= min.y and p.y <= max.y and p.z >= min.z and p.z <= max.z
+
+    /// Its eight corners.
+    pub fun corners(): List<Vec3> = [
+        Vec3(min.x, min.y, min.z), Vec3(max.x, min.y, min.z), Vec3(min.x, max.y, min.z), Vec3(max.x, max.y, min.z),
+        Vec3(min.x, min.y, max.z), Vec3(max.x, min.y, max.z), Vec3(min.x, max.y, max.z), Vec3(max.x, max.y, max.z),
+    ]
+
+    /// The box of the corners moved by `m`.
+    pub fun transformed(m: Mat4): Box3 {
+        var b = EMPTY
+        for c in corners() {
+            b = b.including(m.point(c))
+        }
+        return b
+    }
+}
+
+/// A sphere holding a mesh.
+pub value Sphere(pub center: Vec3, pub radius: f64) {
+    pub fun contains(p: Vec3, eps: f64 = 1e-9): Bool = p.distance(center) <= radius + eps
+}
+
+/// A triangle mesh. `colors`, `normals` and `uvs` are empty or hold one
+/// entry per vertex; `faceMaterials` is empty (every face uses material 0)
+/// or holds one index into `materials` per face.
+pub value Mesh(
+    pub positions: List<Vec3> = [],
+    pub faces: List<Face> = [],
+    pub colors: List<Rgba> = [],
+    pub normals: List<Vec3> = [],
+    pub uvs: List<Vec2> = [],
+    pub materials: List<Material> = [Material()],
+    pub faceMaterials: List<Int> = [],
+    pub name: String = "",
+) {
+    pub get vertexCount: Int = positions.count
+
+    pub get faceCount: Int = faces.count
+
+    pub get hasColors: Bool = not colors.isEmpty and colors.count == positions.count
+
+    pub get hasNormals: Bool = not normals.isEmpty and normals.count == positions.count
+
+    pub get hasUvs: Bool = not uvs.isEmpty and uvs.count == positions.count
+
+    /// The first material: the one a single-material mesh uses.
+    pub get material: Material = if materials.isEmpty then Material() else materials[0]
+
+    /// The material of face `i`.
+    pub fun materialOf(i: Int): Material {
+        if materials.isEmpty {
+            return Material()
+        }
+        let k = if faceMaterials.isEmpty then 0 else faceMaterials[i]
+        return materials[if k >= 0 and k < materials.count then k else 0]
+    }
+
+    /// The same mesh with one material for every face.
+    pub fun withMaterial(m: Material): Mesh = self.copy(materials = [m], faceMaterials = List<Int>())
+
+    /// The same mesh with every vertex the colour `c`.
+    pub fun withColor(c: Rgba): Mesh = self.copy(colors = List<Rgba>.generate(positions.count) { _ -> c })
+
+    /// Whether the lists agree with each other: what every reader checks
+    /// before giving a mesh.
+    pub fun validate(): Result<Unit, MeshError> {
+        let n = positions.count
+        for (i, f) in faces.indexed() {
+            if f.a < 0 or f.b < 0 or f.c < 0 or f.a >= n or f.b >= n or f.c >= n {
+                return Err(MeshError("face $i names a vertex outside the $n vertices"))
+            }
+        }
+        if not colors.isEmpty and colors.count != n {
+            return Err(MeshError("${colors.count} colours for $n vertices"))
+        }
+        if not normals.isEmpty and normals.count != n {
+            return Err(MeshError("${normals.count} normals for $n vertices"))
+        }
+        if not uvs.isEmpty and uvs.count != n {
+            return Err(MeshError("${uvs.count} texture coordinates for $n vertices"))
+        }
+        if not faceMaterials.isEmpty {
+            if faceMaterials.count != faces.count {
+                return Err(MeshError("${faceMaterials.count} face materials for ${faces.count} faces"))
+            }
+            for k in faceMaterials {
+                if k < 0 or k >= materials.count {
+                    return Err(MeshError("a face uses material $k of ${materials.count}"))
+                }
+            }
+        }
+        return Ok(())
+    }
+
+    /// The box holding every vertex.
+    pub fun bounds(): Box3 {
+        var b = Box3.EMPTY
+        for p in positions {
+            b = b.including(p)
+        }
+        return b
+    }
+
+    /// A sphere holding every vertex: Ritter's, then grown over each
+    /// vertex left outside, so it is at most a few percent larger than the
+    /// smallest.
+    pub fun boundingSphere(): Sphere {
+        if positions.isEmpty {
+            return Sphere(Vec3.ZERO, 0)
+        }
+        let p0 = positions[0]
+        let p1 = farthest(p0)
+        let p2 = farthest(p1)
+        var c = (p1 + p2) * 0.5
+        var r = p1.distance(p2) / 2
+        for p in positions {
+            let d = p.distance(c)
+            if d > r {
+                let nr = (r + d) / 2
+                c = c + (p - c) * ((nr - r) / d)
+                r = nr
+            }
+        }
+        return Sphere(c, r)
+    }
+
+    fun farthest(from: Vec3): Vec3 {
+        var best = from
+        var bd = -1.0
+        for p in positions {
+            let d = (p - from).lengthSquared
+            if d > bd {
+                bd = d
+                best = p
+            }
+        }
+        return best
+    }
+
+    /// The mesh with every vertex moved by `m`; normals turned by its
+    /// inverse transpose and normalized.
+    pub fun transformed(m: Mat4): Mesh {
+        let ps = positions.map { p -> m.point(p) }
+        var ns = normals
+        if not normals.isEmpty {
+            let nm = (m.inverse() ?? m).transposed()
+            ns = normals.map { n -> nm.direction(n).normalized() }
+        }
+        var out = self.copy(positions = ps, normals = ns)
+        // A mirror turns faces inside out: keep them counter-clockwise.
+        if m.determinant() < 0 {
+            out.faces = faces.map { f -> Face(f.a, f.c, f.b) }
+        }
+        return out
+    }
+
+    /// The mesh moved so that the centre of its bounding box is the origin.
+    pub fun centered(): Mesh {
+        let c = bounds().center
+        return self.copy(positions = positions.map { p -> p - c })
+    }
+
+    /// The mesh centred on the origin and scaled so that it fits in a
+    /// sphere of `radius`: what a viewer does before showing any model.
+    pub fun normalized(radius: f64 = 1): Mesh {
+        if positions.isEmpty {
+            return self
+        }
+        let c = bounds().center
+        var r = 0.0
+        for p in positions {
+            r = max(r, p.distance(c))
+        }
+        let k = if r > 0 then radius / r else 1.0
+        return self.copy(positions = positions.map { p -> (p - c) * k })
+    }
+
+    /// The normal of face `i`, of length 1 (zero for a degenerate face).
+    pub fun faceNormal(i: Int): Vec3 {
+        let f = faces[i]
+        return (positions[f.b] - positions[f.a]).cross(positions[f.c] - positions[f.a]).normalized()
+    }
+
+    /// The area of face `i`.
+    pub fun faceArea(i: Int): f64 {
+        let f = faces[i]
+        return (positions[f.b] - positions[f.a]).cross(positions[f.c] - positions[f.a]).length / 2
+    }
+
+    /// The total area of the faces.
+    pub fun area(): f64 {
+        var s = 0.0
+        for i in 0..<faces.count {
+            s += faceArea(i)
+        }
+        return s
+    }
+
+    /// The mesh with smooth vertex normals computed from its faces: each
+    /// vertex the sum of the normals of the faces around it, weighted by
+    /// their area, then normalized.
+    pub fun withNormals(): Mesh {
+        var acc = List<Vec3>.generate(positions.count) { _ -> Vec3.ZERO }
+        for f in faces {
+            let n = (positions[f.b] - positions[f.a]).cross(positions[f.c] - positions[f.a])
+            acc[f.a] = acc[f.a] + n
+            acc[f.b] = acc[f.b] + n
+            acc[f.c] = acc[f.c] + n
+        }
+        return self.copy(normals = acc.map { n -> if n.lengthSquared > 0 then n.normalized() else Vec3.Z })
+    }
+
+    /// The mesh with each face its own three vertices, so that flat
+    /// shading shows its facets; colours and texture coordinates are
+    /// carried over, normals are each face's.
+    pub fun flatShaded(): Mesh {
+        var ps: List<Vec3> = []
+        var cs: List<Rgba> = []
+        var ts: List<Vec2> = []
+        var ns: List<Vec3> = []
+        var fs: List<Face> = []
+        ps.reserve(faces.count * 3)
+        for (i, f) in faces.indexed() {
+            let n = faceNormal(i)
+            for v in [f.a, f.b, f.c] {
+                ps.add(positions[v])
+                ns.add(n)
+                if hasColors {
+                    cs.add(colors[v])
+                }
+                if hasUvs {
+                    ts.add(uvs[v])
+                }
+            }
+            fs.add(Face(i * 3, i * 3 + 1, i * 3 + 2))
+        }
+        return self.copy(positions = ps, faces = fs, colors = cs, normals = ns, uvs = ts)
+    }
+
+    /// This mesh and `other` as one: `other`'s vertices after this one's,
+    /// its materials after this one's.
+    pub fun merged(other: Mesh): Mesh {
+        let n = positions.count
+        let k = materials.count
+        var ps = positions
+        var fs = faces
+        for p in other.positions {
+            ps.add(p)
+        }
+        for f in other.faces {
+            fs.add(Face(f.a + n, f.b + n, f.c + n))
+        }
+        let cs = joined(colors, other.colors, n, other.positions.count, Rgba.WHITE)
+        let ns = joined(normals, other.normals, n, other.positions.count, Vec3.Z)
+        let ts = joined(uvs, other.uvs, n, other.positions.count, Vec2.ZERO)
+        var ms = materials
+        for m in other.materials {
+            ms.add(m)
+        }
+        var fm: List<Int> = []
+        if not (faceMaterials.isEmpty and other.faceMaterials.isEmpty and other.materials.count == 1 and k == 1 and materials[0] == other.materials[0]) {
+            for i in 0..<faces.count {
+                fm.add(if faceMaterials.isEmpty then 0 else faceMaterials[i])
+            }
+            for i in 0..<other.faces.count {
+                fm.add(k + (if other.faceMaterials.isEmpty then 0 else other.faceMaterials[i]))
+            }
+        } else {
+            ms = materials
+        }
+        return Mesh(ps, fs, cs, ns, ts, ms, fm, name)
+    }
+
+    /// The mesh with at most `faces` faces, by vertex clustering
+    /// (`simplified`).
+    pub fun simplify(faces: Int): Mesh = simplified(self, faces)
+
+    /// The edges of the faces, each once, as pairs of vertex indices
+    /// (smaller first): what wireframes draw.
+    pub fun edges(): List<(Int, Int)> {
+        var seen = Set<Int>()
+        var out: List<(Int, Int)> = []
+        let n = positions.count + 1
+        for f in faces {
+            for (a, b) in [(f.a, f.b), (f.b, f.c), (f.c, f.a)] {
+                let lo = min(a, b)
+                let hi = max(a, b)
+                if seen.add(lo * n + hi) {
+                    out.add((lo, hi))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The mesh with vertices at the same position (within `eps`, and with
+    /// the same colour) made one, and the faces left with fewer than three
+    /// distinct vertices dropped. A welded vertex keeps the texture
+    /// coordinates of the first vertex made into it; normals are computed
+    /// again from the faces when the mesh had them.
+    pub fun welded(eps: f64 = 1e-9): Mesh {
+        let q = if eps > 0 then 1 / eps else 1e9
+        var index = Map<String, Int>()
+        var remap: List<Int> = []
+        var ps: List<Vec3> = []
+        var cs: List<Rgba> = []
+        var ts: List<Vec2> = []
+        for (i, p) in positions.indexed() {
+            var key = "${(p.x * q).round()},${(p.y * q).round()},${(p.z * q).round()}"
+            if hasColors {
+                key = key + colors[i].hex()
+            }
+            let known = index[key]
+            if known != null {
+                remap.add(known)
+            } else {
+                index[key] = ps.count
+                remap.add(ps.count)
+                ps.add(p)
+                if hasColors {
+                    cs.add(colors[i])
+                }
+                if hasUvs {
+                    ts.add(uvs[i])
+                }
+            }
+        }
+        var fs: List<Face> = []
+        var fm: List<Int> = []
+        for (i, f) in faces.indexed() {
+            let a = remap[f.a]
+            let b = remap[f.b]
+            let c = remap[f.c]
+            if a != b and b != c and a != c {
+                fs.add(Face(a, b, c))
+                if not faceMaterials.isEmpty {
+                    fm.add(faceMaterials[i])
+                }
+            }
+        }
+        let out = Mesh(ps, fs, cs, [], ts, materials, fm, name)
+        return if normals.isEmpty then out else out.withNormals()
+    }
+}
+
+// `a` (for `na` vertices) then `b` (for `nb`), each padded with `fill`
+// when empty; empty when both are.
+internal fun joined<T>(a: List<T>, b: List<T>, na: Int, nb: Int, fill: T): List<T> {
+    if a.isEmpty and b.isEmpty {
+        return []
+    }
+    var out: List<T> = []
+    out.reserve(na + nb)
+    for i in 0..<na {
+        out.add(if a.isEmpty then fill else a[i])
+    }
+    for i in 0..<nb {
+        out.add(if b.isEmpty then fill else b[i])
+    }
+    return out
+}

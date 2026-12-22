@@ -23,6 +23,8 @@
 // Memory on a device is a `GpuBuffer<T>`, made by `upload` or `allocate`
 // and freed with its last reference; a kernel takes its `slice`.
 
+import sync.{ConcurrentMap}
+
 @Foreign
 unsafe fun malloc(size: c.Size): Ptr<u8>?
 @Foreign
@@ -47,7 +49,149 @@ pub value Dim3(pub x: Int, pub y: Int, pub z: Int) {
 /// Where a kernel's thread is: `global`, its index in the whole launch;
 /// `local`, its index in its block; `block`, its block's index;
 /// `blockSize`, the threads of a block; and `gridSize`, the blocks.
-pub value Thread(pub global: Dim3, pub local: Dim3, pub block: Dim3, pub blockSize: Dim3, pub gridSize: Dim3)
+/// `cpuState` is where the CPU keeps the thread's block (0 on a GPU,
+/// which never reads it).
+pub value Thread(
+    pub global: Dim3,
+    pub local: Dim3,
+    pub block: Dim3,
+    pub blockSize: Dim3,
+    pub gridSize: Dim3,
+    pub cpuState: Int = 0
+) {
+    /// Waits until every thread of the block has called it, so that what
+    /// each wrote to the block's shared memory before is seen by all after.
+    /// A thread that has returned no longer counts.
+    pub fun sync() {
+        let (state, _) = cpuBlockOf(cpuState, "sync")
+        if not state.fibers {
+            fail(SHARED_IN_BODY)
+        }
+        let (wait, wake) = state.arrive()
+        for w in wake {
+            w.send(1)
+        }
+        if wait != null {
+            let _ = wait.receive()
+        }
+    }
+
+    /// `count` elements of `T` shared by the threads of the block: the
+    /// same memory for every thread, as long as the block runs. Each call
+    /// in a kernel is its own array (on a GPU, `count` is a constant).
+    /// The memory starts as zeros on the CPU and as anything on a GPU.
+    pub fun shared<T: CLayout>(count: Int): GpuSlice<T> {
+        let (state, cell) = cpuBlockOf(cpuState, "shared")
+        let k = unsafe { cell.offset(1).read() }
+        unsafe { cell.offset(1).write(k + 1) }
+        let address = state.region(k, count * sizeOf<T>())
+        return GpuSlice(pointerAt<T>(address), count)
+    }
+}
+
+const SHARED_IN_BODY: String =
+    "a kernel calls `sync` and `shared` in its own body, not in a function it calls, so that the CPU runs its blocks together"
+
+/// The block a CPU thread runs in and the thread's own cell: the block's
+/// key, then the count of `shared` calls the thread has made.
+fun cpuBlockOf(state: Int, what: String): (CpuBlock, Ptr<Int>) {
+    if state == 0 {
+        fail(SHARED_IN_BODY)
+    }
+    let cell = pointerAt<Int>(state)
+    let key = unsafe { cell.read() }
+    let block = cpuBlocks.get(key) ?? fail("`$what` outside a kernel's launch")
+    return (block, cell)
+}
+
+/// A CPU thread's cell, two `Int`s.
+fun threadCell(): Ptr<Int> {
+    unsafe {
+        let p = malloc(u64(16)) ?? fail("out of memory")
+        return p.cast<Int>()
+    }
+}
+
+/// The blocks the CPU is running, by key.
+lazy let cpuBlocks = ConcurrentMap<Int, CpuBlock>()
+
+/// A block the CPU runs for a kernel that uses shared memory or `sync`:
+/// its shared arrays, in the order the kernel asks for them, and its
+/// barrier, when its threads run together (`fibers`).
+internal shared class CpuBlock(var size: Int, pub let fibers: Bool) {
+    var regions: List<Int> = []
+    var sizes: List<Int> = []
+    var arrived = 0
+    var waiting: List<Channel<Int>> = []
+
+    /// The address of shared array `k`, of `bytes` bytes, made the first
+    /// time a thread asks for it.
+    pub fun region(k: Int, bytes: Int): Int {
+        if k < regions.count {
+            if sizes[k] != bytes {
+                fail("shared array $k is ${sizes[k]} bytes in one thread and $bytes in another")
+            }
+            return regions[k]
+        }
+        let p = unsafe { malloc(u64(max(bytes, 1))) } ?? fail("out of memory")
+        for i in 0..<bytes {
+            unsafe { p.offset(i).write(u8(0)) }
+        }
+        regions.add(p.address)
+        sizes.add(bytes)
+        return p.address
+    }
+
+    /// A thread reaches the barrier: the channel it waits on, or, for the
+    /// last one, the threads to wake.
+    pub fun arrive(): (Channel<Int>?, List<Channel<Int>>) {
+        arrived += 1
+        if arrived >= size {
+            let wake = waiting
+            waiting = []
+            arrived = 0
+            return (null, wake)
+        }
+        let c = Channel<Int>(capacity = 1)
+        waiting.add(c)
+        return (c, [])
+    }
+
+    /// A thread has returned: the barrier waits for one fewer, and the
+    /// threads to wake if the others were all waiting.
+    pub fun leave(): List<Channel<Int>> {
+        size -= 1
+        if arrived > 0 and arrived >= size {
+            let wake = waiting
+            waiting = []
+            arrived = 0
+            return wake
+        }
+        return []
+    }
+
+    /// Frees the shared arrays.
+    pub fun release() {
+        for r in regions {
+            unsafe { free(pointerAt<u8>(r)) }
+        }
+        regions = []
+        sizes = []
+    }
+}
+
+/// Runs thread `thread` of a block for `runBlocks`: the failure it ended
+/// with, if any, and its index.
+fun runCpuThread(kernel: shared (Thread) -> Unit, thread: Thread, state: CpuBlock): (Int, String)? {
+    let run = catchFailure { kernel(thread) }
+    for w in state.leave() {
+        w.send(1)
+    }
+    return match run {
+        Ok(_) -> null
+        Err(e) -> (thread.global.x, e.message)
+    }
+}
 
 /// `count` elements of `T` in a device's memory, as a kernel sees them:
 /// `s[i]` reads and `s[i] = v` writes, failing out of range (on a GPU the
@@ -305,6 +449,67 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         let b = index / size
         let t = index - b * size
         return Thread(Dim3(index, 0, 0), Dim3(t, 0, 0), Dim3(b, 0, 0), Dim3(size, 1, 1), Dim3(blocks, 1, 1))
+    }
+
+    /// Runs kernel `name` on the CPU block by block, for a kernel that
+    /// uses shared memory or `sync` (the compiler's launcher calls it):
+    /// each block gets its shared arrays, and with `syncs` its threads run
+    /// together as fibers, meeting at each `sync`; without it they run one
+    /// after another. A failure names the first failing thread.
+    pub fun runBlocks(name: String, threads: Int, block: Int, syncs: Bool, kernel: shared (Thread) -> Unit): Result<Unit, GpuError> {
+        let size = blockOf(block)
+        let blocks = (threads + size - 1) / size
+        for b in 0..<blocks {
+            let count = min(size, threads - b * size)
+            let key = unsafe { malloc(u64(8)) } ?? fail("out of memory")
+            let state = CpuBlock(count, syncs)
+            cpuBlocks.set(key.address, state)
+            var failed: (Int, String)? = null
+            if syncs {
+                var tasks: List<Task<(Int, String)?>> = []
+                for t in 0..<count {
+                    let g = b * size + t
+                    tasks.add(async {
+                        let cell = threadCell()
+                        unsafe {
+                            cell.write(key.address)
+                            cell.offset(1).write(0)
+                        }
+                        let th = Thread(Dim3(g, 0, 0), Dim3(t, 0, 0), Dim3(b, 0, 0), Dim3(size, 1, 1), Dim3(blocks, 1, 1), cell.address)
+                        let r = runCpuThread(kernel, th, state)
+                        unsafe { free(cell.cast<u8>()) }
+                        r
+                    })
+                }
+                for task in tasks {
+                    let r = await task
+                    if r != null and (failed == null or r.0 < (failed?.0 ?? 0)) {
+                        failed = r
+                    }
+                }
+            } else {
+                let cell = threadCell()
+                unsafe { cell.write(key.address) }
+                for t in 0..<count {
+                    let g = b * size + t
+                    unsafe { cell.offset(1).write(0) }
+                    let th = Thread(Dim3(g, 0, 0), Dim3(t, 0, 0), Dim3(b, 0, 0), Dim3(size, 1, 1), Dim3(blocks, 1, 1), cell.address)
+                    failed = runCpuThread(kernel, th, state)
+                    if failed != null {
+                        break
+                    }
+                }
+                unsafe { free(cell.cast<u8>()) }
+            }
+            state.release()
+            let _ = cpuBlocks.remove(key.address)
+            unsafe { free(key) }
+            if failed != null {
+                let (at, message) = failed ?? (0, "")
+                return Err(GpuError("kernel `$name` failed in thread $at: $message"))
+            }
+        }
+        return Ok(Unit)
     }
 
     /// The threads of a launch over `threads` in blocks of `block`, in

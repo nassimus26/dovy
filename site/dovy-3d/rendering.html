@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rendering · Dovy-3D documentation</title>
+<meta name="description" content="render(mesh, camera, options) draws a mesh on the CPU and returns an image.Image (RGBA, 8 bits a channel). It needs no GPU and gives the same pixels on every machine, which is what golden-image tests want.">
+<link rel="canonical" href="https://dovy.cc/dovy-3d/rendering.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/rendering.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, Rendering">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Rendering · Dovy-3D documentation">
+<meta property="og:description" content="render(mesh, camera, options) draws a mesh on the CPU and returns an image.Image (RGBA, 8 bits a channel). It needs no GPU and gives the same pixels on every machine, which is what golden-image tests want.">
+<meta property="og:url" content="https://dovy.cc/dovy-3d/rendering.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Rendering",
+  "description": "render(mesh, camera, options) draws a mesh on the CPU and returns an image.Image (RGBA, 8 bits a channel). It needs no GPU and gives the same pixels on every machine, which is what golden-image tests want.",
+  "url": "https://dovy.cc/dovy-3d/rendering.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-3D documentation", "item": "https://dovy.cc/dovy-3d/index.html"}, {"@type": "ListItem", "position": 3, "name": "Rendering", "item": "https://dovy.cc/dovy-3d/rendering.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-3D documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-3D</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="meshes.html">Meshes</a></li>
+<li><a href="formats.html">Formats</a></li>
+<li><a href="rendering.html" aria-current="page">Rendering</a></li>
+<li><a href="viewport.html">The viewport</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-3d.html">Dovy-3D</a> / <a href="index.html">Documentation</a></p>
+<h1>Rendering</h1>
+<p class="hero-lead"><code>render(mesh, camera, options)</code> draws a mesh on the CPU and returns an <code>image.Image</code> (RGBA, 8 bits a channel). It needs no GPU and gives the same pixels on every machine, which is what golden-image tests want.</p>
+</header>
+<h2 id="the-camera">The camera</h2>
+<p>A <code>Camera</code> looks from <code>eye</code> at <code>target</code> with <code>up</code> as the up direction, with a vertical field of view <code>fovY</code> (radians) and <code>near</code> and <code>far</code> planes; <code>orthographic = true</code> with a view <code>height</code> gives a parallel projection.</p>
+<ul>
+<li><code>Camera.of(mesh)</code> frames the whole mesh from a three-quarter view.</li>
+<li><code>Camera.framing(sphere, yaw, pitch, margin)</code> frames a bounding sphere from a direction.</li>
+<li><code>Camera.orbit(target, distance, yaw, pitch)</code> places the eye on a sphere around the target.</li>
+</ul>
+<h2 id="options">Options</h2>
+<div class="table"><table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>width</code>, <code>height</code></td><td>512</td><td>The image's size in pixels</td></tr>
+<tr><td><code>background</code></td><td><code>Rgba(250, 250, 250)</code></td><td>Its colour; a transparent one gives a transparent image</td></tr>
+<tr><td><code>mode</code></td><td><code>DrawMode.Solid</code></td><td><code>Solid</code>, <code>Wireframe</code>, <code>Points</code>, or <code>SolidWireframe</code> (faces with their edges)</td></tr>
+<tr><td><code>shading</code></td><td><code>Shading.Pbr</code></td><td><code>Unlit</code> (base colour), <code>Lambert</code> (diffuse) or <code>Pbr</code> (Cook-Torrance: GGX distribution, Smith geometry, Schlick Fresnel)</td></tr>
+<tr><td><code>lights</code></td><td><code>Light.studio()</code></td><td>Directional lights; <code>fromCamera</code> lights turn with the camera, as in a viewer</td></tr>
+<tr><td><code>ambient</code></td><td>0.25</td><td>Light from everywhere, so that unlit sides are not black</td></tr>
+<tr><td><code>cullBackFaces</code></td><td>false</td><td>Skip faces seen from behind (two-sided otherwise)</td></tr>
+<tr><td><code>smooth</code></td><td>true</td><td>Interpolate vertex normals; faceted when false or when the mesh has none</td></tr>
+<tr><td><code>lineColor</code>, <code>pointColor</code>, <code>pointSize</code></td><td>Wireframe and point drawing</td></tr>
+<tr><td><code>samples</code></td><td>1</td><td>Supersampling: 2 draws at twice the size and averages, 4 at four times</td></tr>
+<tr><td><code>model</code></td><td>identity</td><td>A matrix applied to the mesh before drawing</td></tr>
+</table></div>
+<p>Shading is done in linear light and the result converted to sRGB; vertex colours stand in for the material's base colour, and a base colour texture multiplies it, sampled bilinear and repeated at the perspective-correct texture coordinate. Triangles are clipped at the near plane, rasterized with a depth buffer and perspective-correct interpolation, and edges shared by two triangles are filled exactly once, so there are no cracks or doubled pixels along them.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{render, Camera, RenderOptions, DrawMode, Shading}
+
+let edges = render(mesh, Camera.of(mesh), RenderOptions(mode = DrawMode.SolidWireframe, shading = Shading.Lambert, samples = 2))</code></pre></div>
+<h2 id="screen-shapes-for-other-renderers">Screen shapes for other renderers</h2>
+<p><code>project(mesh, camera, options)</code> does the same work up to the screen and stops there: it returns the visible triangles, each shaded with one colour and sorted from far to near, and the edges and points in screen coordinates. A renderer that fills polygons, a vector format for one, draws them in order (the painter's algorithm, which cannot draw faces that cut through each other). <code>Viewport3D</code> uses it for points; its surfaces and edges go to the GPU as <code>Op.Scene</code>, which has a depth buffer (see <a href="viewport.html">The viewport</a>).</p>
+<h2 id="golden-images">Golden images</h2>
+<p><code>expectGolden(img, name)</code> compares an image with <code>goldens/NAME</code> (the directory is <code>DOVY_GOLDENS</code>, <code>goldens</code> by default) and fails with the number of pixels that differ; a failing image is written to <code>goldens/failures/</code> beside it. <code>dovy test --update-goldens</code> writes the goldens instead. Its tolerance is per channel (6 levels by default) and a share of pixels allowed to miss (0.2%), so a change of floating-point order on another machine does not fail it. Dovy-3D's own goldens are a cube, a sphere, a metal sphere, a cube in wireframe and a textured cube; <code>dovy3dui</code>'s are the viewport drawn on the CPU and on the GPU path.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="formats.html"><small>Previous</small>Formats</a><a class="next" href="viewport.html"><small>Next</small>The viewport</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-camera">The camera</a></li>
+<li><a href="#options">Options</a></li>
+<li><a href="#screen-shapes-for-other-renderers">Screen shapes for other renderers</a></li>
+<li><a href="#golden-images">Golden images</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

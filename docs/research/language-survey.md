@@ -86,4 +86,4 @@ Ranked by gain for Dovy's users over cost. Gain names what improves; cost is S (
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the documentation.

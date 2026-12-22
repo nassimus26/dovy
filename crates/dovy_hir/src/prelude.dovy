@@ -4910,6 +4910,8 @@ unsafe fun __f64Pow(x: f64, y: f64): f64
 unsafe fun __f64Atan2(x: f64, y: f64): f64
 @Foreign("hypot")
 unsafe fun __f64Hypot(x: f64, y: f64): f64
+@Foreign("fabsf")
+unsafe fun __f32Abs(x: f32): f32
 @Foreign("expf")
 unsafe fun __f32Exp(x: f32): f32
 @Foreign("exp2f")
@@ -5566,7 +5568,7 @@ extend f32 {
 
     /// The absolute value; a NaN stays NaN.
     // Through `f64`, exactly: Windows' C library has no `fabsf` to link.
-    pub fun abs(): f32 = f32(unsafe { __f64Abs(f64(self)) })
+    pub fun abs(): f32 = unsafe { __f32Abs(self) }
 
     /// `self ** exponent`: this number raised to a power.
     pub fun pow(exponent: f32): f32 = unsafe { __f32Pow(self, exponent) }

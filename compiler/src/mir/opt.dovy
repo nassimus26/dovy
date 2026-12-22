@@ -124,6 +124,7 @@ fun readsOrWrites(s: Stmt, l: Int): Bool {
                 Rvalue.Bin(_, _, a, b, _) -> opUses(a, l) or opUses(b, l)
                 Rvalue.Offset(a, b, _) -> opUses(a, l) or opUses(b, l)
                 Rvalue.Fma(_, a, b, c) -> opUses(a, l) or opUses(b, l) or opUses(c, l)
+                Rvalue.Select(_, a, b, c) -> opUses(a, l) or opUses(b, l) or opUses(c, l)
             }
         }
         Stmt.Copy(dst, src) -> return uses(dst, l) or uses(src, l)
@@ -176,6 +177,11 @@ fun addressedLocals(f: Function): Set<Int> {
                         noteAddressed(c, &out)
                     }
                     Rvalue.Fma(_, a, b2, c) -> {
+                        noteAddressed(a, &out)
+                        noteAddressed(b2, &out)
+                        noteAddressed(c, &out)
+                    }
+                    Rvalue.Select(_, a, b2, c) -> {
                         noteAddressed(a, &out)
                         noteAddressed(b2, &out)
                         noteAddressed(c, &out)

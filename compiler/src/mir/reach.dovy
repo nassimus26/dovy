@@ -96,6 +96,11 @@ pub fun reach(program: Program): Reach {
                             reachOperand(program, out, b, &found)
                             reachOperand(program, out, c, &found)
                         }
+                        Rvalue.Select(_, a, b, c) -> {
+                            reachOperand(program, out, a, &found)
+                            reachOperand(program, out, b, &found)
+                            reachOperand(program, out, c, &found)
+                        }
                     }
                     Stmt.Copy(_, _) -> {}
                     Stmt.Call(_, callee, args) -> {

@@ -1897,9 +1897,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         }
                         crate::kernel::check_backend_only(&mut cx, file, &decl);
                         if crate::kernel::is_op_part(&decl) {
-                            if decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
-                                a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Op")
-                            }) {
+                            if decl
+                                .children()
+                                .filter(|n| n.kind() == ANNOTATION)
+                                .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Op"))
+                            {
                                 crate::kernel::expand_op(&mut cx, file, &decl, id);
                             }
                             crate::kernel::check_op_part(&mut cx, file, &decl);
@@ -2056,6 +2058,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     if let Some(Item::Adt(id)) = &cx.prelude_item("__Indirect") {
         cx.hir.indirect = Some(*id);
+    }
+    // A C function pointer is safe to share (chapter 15.3), which the
+    // check of shared classes needs to know before `foreign::collect`.
+    if let Some(Item::Adt(a)) = cx.prelude_item("CFunction") {
+        cx.hir.cfn = Some(a);
     }
     check_shared(&mut cx, &adts);
     cx.check_dyn();

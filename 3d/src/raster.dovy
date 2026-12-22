@@ -1,0 +1,463 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The CPU rasterizer: a mesh, a camera and lights to an image. Triangles
+// are clipped against the near plane, culled or lit from both sides,
+// rasterized with edge functions at pixel centres and a depth buffer, and
+// their attributes interpolated perspective-correctly. Shading is Lambert
+// or a simple PBR (Cook-Torrance: GGX distribution, Smith geometry,
+// Schlick Fresnel, metallic-roughness), in linear light, written as sRGB.
+// Wireframe and point modes draw edges and vertices with the same depth
+// test, alone or over the surface. `samples` > 1 renders that many times
+// larger and averages down: antialiasing.
+//
+// Everything is `f64` and the order of operations is fixed, so an image is
+// the same from one run to the next on a machine; golden tests compare
+// with a small tolerance for other machines' `sin` and `pow`.
+
+import math.{π}
+import image.{Image}
+
+/// How surfaces are lit.
+pub enum Shading {
+    /// The colour as it is, unlit.
+    Unlit
+    /// Diffuse only: the colour times the cosine of the light's angle.
+    Lambert
+    /// Metallic-roughness: diffuse and specular, as glTF's materials.
+    Pbr
+}
+
+/// What is drawn of the mesh.
+pub enum DrawMode {
+    Solid
+    Wireframe
+    Points
+    /// The surface with its edges drawn over it.
+    SolidWireframe
+}
+
+/// How `render` draws.
+pub value RenderOptions(
+    pub width: Int = 512,
+    pub height: Int = 512,
+    pub background: Rgba = Rgba(250, 250, 250),
+    pub mode: DrawMode = DrawMode.Solid,
+    pub shading: Shading = Shading.Pbr,
+    pub lights: List<Light> = Light.studio(),
+    /// Light from everywhere, as a share of the colour (0 to 1).
+    pub ambient: f64 = 0.25,
+    /// Drop faces seen from behind; else they are lit from their back.
+    pub cullBackFaces: Bool = false,
+    /// Interpolate vertex normals when the mesh has them; else (or
+    /// without them) each face is flat.
+    pub smooth: Bool = true,
+    pub lineColor: Rgba = Rgba(30, 30, 30),
+    pub pointColor: Rgba? = null,
+    /// The side of a point in pixels.
+    pub pointSize: f64 = 3,
+    /// Rendered `samples` times larger in each direction, then averaged.
+    pub samples: Int = 1,
+    /// Moves the mesh before the camera sees it.
+    pub model: Mat4 = Mat4.identity(),
+) {}
+
+// A light in view space, its colour times its intensity, linear.
+internal value ViewLight(dir: Vec3, rgb: Vec3) {}
+
+// A vertex on its way through the pipeline: clip position, view position,
+// view normal, linear colour with alpha, texture coordinate.
+internal value RVert(clip: Vec4, pos: Vec3, n: Vec3, col: Vec4, uv: Vec2 = Vec2.ZERO) {}
+
+internal fun lerpVert(a: RVert, b: RVert, t: f64): RVert = RVert(
+    Vec4(a.clip.x + (b.clip.x - a.clip.x) * t, a.clip.y + (b.clip.y - a.clip.y) * t, a.clip.z + (b.clip.z - a.clip.z) * t, a.clip.w + (b.clip.w - a.clip.w) * t),
+    a.pos.lerp(b.pos, t),
+    a.n.lerp(b.n, t),
+    Vec4(a.col.x + (b.col.x - a.col.x) * t, a.col.y + (b.col.y - a.col.y) * t, a.col.z + (b.col.z - a.col.z) * t, a.col.w + (b.col.w - a.col.w) * t),
+    Vec2(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t),
+)
+
+// The polygon left of a triangle in front of the near plane (z >= -w):
+// three, four or no vertices.
+internal fun clipNear(vs: List<RVert>): List<RVert> {
+    var out: List<RVert> = []
+    for i in 0..<vs.count {
+        let a = vs[i]
+        let b = vs[(i + 1) % vs.count]
+        let da = a.clip.z + a.clip.w
+        let db = b.clip.z + b.clip.w
+        if da >= 0 {
+            out.add(a)
+        }
+        if (da >= 0) != (db >= 0) {
+            out.add(lerpVert(a, b, da / (da - db)))
+        }
+    }
+    return out
+}
+
+/// sRGB to linear light, by the standard's curve.
+pub fun srgbToLinear(c: f64): f64 = if c <= 0.04045 then c / 12.92 else ((c + 0.055) / 1.055) ** 2.4
+
+/// Linear light to sRGB.
+pub fun linearToSrgb(c: f64): f64 = if c <= 0.0031308 then c * 12.92 else 1.055 * (c ** (1 / 2.4)) - 0.055
+
+internal fun linearRgb(c: Rgba): Vec3 = Vec3(srgbToLinear(f64(c.r) / 255), srgbToLinear(f64(c.g) / 255), srgbToLinear(f64(c.b) / 255))
+
+// The sRGB byte of a linear component.
+internal fun srgbByte(c: f64): u8 = u8(clamp((linearToSrgb(clamp(c, 0.0, 1.0)) * 255).round(), 0.0, 255.0))
+
+/// The light a surface of colour `albedo` (linear) with normal `n` sends
+/// towards `v` (both of length 1, in view space).
+internal fun shadePoint(albedo: Vec3, n: Vec3, v: Vec3, m: Material, lights: List<ViewLight>, ambient: f64, shading: Shading): Vec3 {
+    let emit = linearRgb(m.emissive)
+    match shading {
+        Shading.Unlit   -> return albedo + emit
+        Shading.Lambert -> {
+            var acc = albedo * ambient
+            for l in lights {
+                let d = n.dot(l.dir)
+                if d > 0 {
+                    acc = acc + albedo.scaled(l.rgb) * d
+                }
+            }
+            return acc + emit
+        }
+        Shading.Pbr     -> {
+            let metal = clamp(m.metallic, 0.0, 1.0)
+            let rough = clamp(m.roughness, 0.04, 1.0)
+            let f0 = Vec3(0.04, 0.04, 0.04).lerp(albedo, metal)
+            let a = rough * rough
+            let a2 = a * a
+            let k = (rough + 1) * (rough + 1) / 8
+            let ndv = max(n.dot(v), 1e-4)
+            // Light from everywhere: diffuse for dielectrics, the
+            // reflectance at normal incidence for metals.
+            var acc = albedo * ((1 - metal) * ambient) + f0 * (ambient * (0.3 + 0.7 * metal))
+            for l in lights {
+                let ndl = n.dot(l.dir)
+                if ndl <= 0 {
+                    continue
+                }
+                let h = (l.dir + v).normalized()
+                let ndh = max(n.dot(h), 0.0)
+                let vdh = max(v.dot(h), 0.0)
+                let dd = ndh * ndh * (a2 - 1) + 1
+                let d = a2 / (π * dd * dd)
+                let g = (ndv / (ndv * (1 - k) + k)) * (ndl / (ndl * (1 - k) + k))
+                let fw = (1 - vdh) ** 5
+                let f = f0 + (Vec3.ONE - f0) * fw
+                let spec = f * (d * g / (4 * ndv * ndl + 1e-4))
+                let kd = (Vec3.ONE - f) * (1 - metal)
+                // Radiance π × the light, so that a white Lambert surface
+                // facing a light of intensity 1 is white.
+                acc = acc + (kd.scaled(albedo) + spec * π).scaled(l.rgb) * ndl
+            }
+            return acc + emit
+        }
+    }
+}
+
+// The view-space lights of the options.
+internal fun viewLights(opts: RenderOptions, view: Mat4): List<ViewLight> = opts.lights.map { l ->
+    let d = if l.fromCamera then l.direction.normalized() else view.direction(l.direction).normalized()
+    ViewLight(d, linearRgb(l.color) * l.intensity)
+}
+
+// The edge function of the line from `a` to `b` at (`x`, `y`): twice the
+// signed area of the triangle they make. It is computed from the endpoint
+// that sorts first, so the two triangles sharing an edge get exactly
+// opposite values there: a pixel on the edge is in one, or both, never in
+// neither.
+internal fun edgeAt(a: Vec4, b: Vec4, x: f64, y: f64): f64 {
+    if a.x < b.x or (a.x == b.x and a.y < b.y) {
+        return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+    }
+    return -((a.x - b.x) * (y - b.y) - (a.y - b.y) * (x - b.x))
+}
+
+// What every triangle of a frame shares, and its buffers.
+internal class Frame(
+    internal let w: Int,
+    internal let h: Int,
+    internal let opts: RenderOptions,
+    internal let lights: List<ViewLight>,
+    internal let ortho: Bool,
+) {
+    internal var color: List<f64> = []
+    internal var alpha: List<f64> = []
+    internal var depth: List<f64> = []
+
+    init {
+        let bg = linearRgb(opts.background)
+        color = List<f64>.generate(w * h * 3) { i -> if i % 3 == 0 then bg.x else if i % 3 == 1 then bg.y else bg.z }
+        alpha = List<f64>.generate(w * h) { _ -> f64(opts.background.a) / 255 }
+        depth = List<f64>.generate(w * h) { _ -> 1e300 }
+    }
+
+    // The screen position of a clip-space point: x, y in pixels, z the
+    // depth from -1 to 1, w its 1/w.
+    internal fun screen(c: Vec4): Vec4 = Vec4((c.x / c.w + 1) / 2 * f64(w), (1 - c.y / c.w) / 2 * f64(h), c.z / c.w, 1 / c.w)
+
+    internal fun put(i: Int, c: Vec3, a: f64) {
+        // Source-over: a surface with alpha below 1 lets what is behind
+        // it show (drawn earlier; no sorting).
+        if a >= 1 {
+            color[i * 3] = c.x
+            color[i * 3 + 1] = c.y
+            color[i * 3 + 2] = c.z
+            alpha[i] = 1
+        } else {
+            color[i * 3] = c.x * a + color[i * 3] * (1 - a)
+            color[i * 3 + 1] = c.y * a + color[i * 3 + 1] * (1 - a)
+            color[i * 3 + 2] = c.z * a + color[i * 3 + 2] * (1 - a)
+            alpha[i] = a + alpha[i] * (1 - a)
+        }
+    }
+
+    // Fills a triangle of the pipeline, already in front of the near plane.
+    internal fun triangle(v0: RVert, v1: RVert, v2: RVert, m: Material, flat: Vec3?, textured: Bool = false) {
+        let tex = if textured then m.baseColorTexture else null
+        let s0 = screen(v0.clip)
+        let s1 = screen(v1.clip)
+        let s2 = screen(v2.clip)
+        let area = (s1.x - s0.x) * (s2.y - s0.y) - (s1.y - s0.y) * (s2.x - s0.x)
+        if area == 0 or area.isNaN {
+            return
+        }
+        // Counter-clockwise in clip space is clockwise on the screen, whose
+        // y goes down: a negative area faces the camera.
+        let front = area < 0
+        if opts.cullBackFaces and not front {
+            return
+        }
+        let side = if front then 1.0 else -1.0
+        let x0 = max(0, Int(min(s0.x, min(s1.x, s2.x)).floor()))
+        let x1 = min(w - 1, Int(max(s0.x, max(s1.x, s2.x)).floor()))
+        let y0 = max(0, Int(min(s0.y, min(s1.y, s2.y)).floor()))
+        let y1 = min(h - 1, Int(max(s0.y, max(s1.y, s2.y)).floor()))
+        if x0 > x1 or y0 > y1 {
+            return
+        }
+        let inv = 1 / area
+        for py in y0..y1 {
+            let cy = f64(py) + 0.5
+            for px in x0..x1 {
+                let cx = f64(px) + 0.5
+                let b0 = edgeAt(s1, s2, cx, cy) * inv
+                let b1 = edgeAt(s2, s0, cx, cy) * inv
+                let b2 = edgeAt(s0, s1, cx, cy) * inv
+                if b0 < 0 or b1 < 0 or b2 < 0 {
+                    continue
+                }
+                let z = b0 * s0.z + b1 * s1.z + b2 * s2.z
+                let i = py * w + px
+                if z >= depth[i] or z < -1 or z > 1 {
+                    continue
+                }
+                // Perspective-correct weights.
+                let q0 = b0 * s0.w
+                let q1 = b1 * s1.w
+                let q2 = b2 * s2.w
+                let qs = q0 + q1 + q2
+                let p0 = q0 / qs
+                let p1 = q1 / qs
+                let p2 = q2 / qs
+                var col = Vec4(
+                    v0.col.x * p0 + v1.col.x * p1 + v2.col.x * p2,
+                    v0.col.y * p0 + v1.col.y * p1 + v2.col.y * p2,
+                    v0.col.z * p0 + v1.col.z * p1 + v2.col.z * p2,
+                    v0.col.w * p0 + v1.col.w * p1 + v2.col.w * p2,
+                )
+                if tex != null {
+                    let t = tex.sample(Vec2(v0.uv.x * p0 + v1.uv.x * p1 + v2.uv.x * p2, v0.uv.y * p0 + v1.uv.y * p1 + v2.uv.y * p2))
+                    col = Vec4(col.x * t.x, col.y * t.y, col.z * t.z, col.w * t.w)
+                }
+                let n0 = flat ?? (v0.n * p0 + v1.n * p1 + v2.n * p2).normalized()
+                let n = n0 * side
+                let viewDir = if ortho then Vec3.Z else (-(v0.pos * p0 + v1.pos * p1 + v2.pos * p2)).normalized()
+                let c = shadePoint(Vec3(col.x, col.y, col.z), n, viewDir, m, lights, opts.ambient, opts.shading)
+                // The weights sum to 1 only within rounding.
+                let alpha = if col.w > 0.999999 then 1.0 else col.w
+                if alpha >= 1 {
+                    depth[i] = z
+                }
+                put(i, c, alpha)
+            }
+        }
+    }
+
+    // A line of `width` pixels between two pipeline vertices, depth-tested
+    // with a small bias so that edges over their own faces show.
+    internal fun line(a: RVert, b: RVert, c: Vec3, width: Int) {
+        var va = a
+        var vb = b
+        let da = a.clip.z + a.clip.w
+        let db = b.clip.z + b.clip.w
+        if da < 0 and db < 0 {
+            return
+        }
+        if da < 0 {
+            va = lerpVert(a, b, da / (da - db))
+        } else if db < 0 {
+            vb = lerpVert(b, a, db / (db - da))
+        }
+        let s0 = screen(va.clip)
+        let s1 = screen(vb.clip)
+        let dx = s1.x - s0.x
+        let dy = s1.y - s0.y
+        let steps = max(1, Int(max(dx.abs(), dy.abs()).ceil()))
+        let half = (width - 1) / 2
+        for k in 0..steps {
+            let t = f64(k) / f64(steps)
+            let x = Int((s0.x + dx * t).floor())
+            let y = Int((s0.y + dy * t).floor())
+            let z = s0.z + (s1.z - s0.z) * t - 0.0005
+            for oy in -half..(width - 1 - half) {
+                for ox in -half..(width - 1 - half) {
+                    let px = x + ox
+                    let py = y + oy
+                    if px < 0 or py < 0 or px >= w or py >= h {
+                        continue
+                    }
+                    let i = py * w + px
+                    if z <= depth[i] {
+                        put(i, c, 1)
+                    }
+                }
+            }
+        }
+    }
+
+    // A square point of `size` pixels at a pipeline vertex.
+    internal fun point(v: RVert, c: Vec3, size: f64) {
+        if v.clip.z + v.clip.w < 0 or v.clip.w <= 0 {
+            return
+        }
+        let s = screen(v.clip)
+        let r = max(size / 2, 0.5)
+        let x0 = max(0, Int((s.x - r).round()))
+        let x1 = min(w - 1, Int((s.x + r).round()) - 1)
+        let y0 = max(0, Int((s.y - r).round()))
+        let y1 = min(h - 1, Int((s.y + r).round()) - 1)
+        let z = s.z - 0.0005
+        if z < -1 or z > 1 {
+            return
+        }
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let i = py * w + px
+                if z <= depth[i] {
+                    depth[i] = z
+                    put(i, c, 1)
+                }
+            }
+        }
+    }
+}
+
+// The vertices of `mesh` through the camera: clip and view positions, view
+// normals and linear colours.
+internal fun pipelineVertices(mesh: Mesh, camera: Camera, opts: RenderOptions, aspect: f64): List<RVert> {
+    let mv = camera.view() * opts.model
+    let mvp = camera.projection(aspect) * mv
+    let nm = (mv.inverse() ?? mv).transposed()
+    let base = linearRgb(mesh.material.baseColor)
+    let baseA = f64(mesh.material.baseColor.a) / 255
+    var out: List<RVert> = []
+    out.reserve(mesh.vertexCount)
+    for (i, p) in mesh.positions.indexed() {
+        let n = if mesh.hasNormals then nm.direction(mesh.normals[i]).normalized() else Vec3.Z
+        var col = Vec4(base.x, base.y, base.z, baseA)
+        if mesh.hasColors {
+            let c = mesh.colors[i]
+            let l = linearRgb(c)
+            col = Vec4(l.x, l.y, l.z, f64(c.a) / 255)
+        }
+        let uv = if mesh.hasUvs then mesh.uvs[i] else Vec2.ZERO
+        out.add(RVert(mvp.clip(p), mv.point(p), n, col, uv))
+    }
+    return out
+}
+
+/// `mesh` seen through `camera`, drawn as `options` say, as an RGBA image
+/// of `options.width` × `options.height` pixels.
+pub fun render(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOptions()): Image {
+    let s = max(1, options.samples)
+    let w = max(1, options.width) * s
+    let h = max(1, options.height) * s
+    let aspect = f64(w) / f64(h)
+    let view = camera.view()
+    let frame = Frame(w, h, options, viewLights(options, view * options.model), camera.orthographic)
+    let verts = pipelineVertices(mesh, camera, options, aspect)
+    let solid = options.mode == DrawMode.Solid or options.mode == DrawMode.SolidWireframe
+    let flat = not (options.smooth and mesh.hasNormals)
+    let several = mesh.materials.count > 1 and not mesh.faceMaterials.isEmpty
+    let textured = mesh.hasUvs
+    if solid {
+        for (fi, f) in mesh.faces.indexed() {
+            let m = if several then mesh.materialOf(fi) else mesh.material
+            var a = verts[f.a]
+            var b = verts[f.b]
+            var c = verts[f.c]
+            if several and not mesh.hasColors {
+                let l = linearRgb(m.baseColor)
+                let col = Vec4(l.x, l.y, l.z, f64(m.baseColor.a) / 255)
+                a.col = col
+                b.col = col
+                c.col = col
+            }
+            var fn: Vec3? = null
+            if flat {
+                fn = (b.pos - a.pos).cross(c.pos - a.pos).normalized()
+            }
+            let poly = clipNear([a, b, c])
+            for k in 1..<max(1, poly.count - 1) {
+                frame.triangle(poly[0], poly[k], poly[k + 1], m, fn, textured)
+            }
+        }
+    }
+    if options.mode == DrawMode.Wireframe or options.mode == DrawMode.SolidWireframe {
+        let lc = linearRgb(options.lineColor)
+        for (x, y) in mesh.edges() {
+            frame.line(verts[x], verts[y], lc, s)
+        }
+    }
+    if options.mode == DrawMode.Points {
+        let fixed = options.pointColor
+        for v in verts {
+            let c = if fixed != null then linearRgb(fixed) else Vec3(v.col.x, v.col.y, v.col.z)
+            frame.point(v, c, options.pointSize * f64(s))
+        }
+    }
+    return downsample(frame, s, max(1, options.width), max(1, options.height))
+}
+
+// The frame averaged over `s` × `s` blocks, as sRGB bytes.
+internal fun downsample(f: Frame, s: Int, ow: Int, oh: Int): Image {
+    var data: List<u8> = []
+    data.reserve(ow * oh * 4)
+    let n = f64(s * s)
+    for y in 0..<oh {
+        for x in 0..<ow {
+            var r = 0.0
+            var g = 0.0
+            var b = 0.0
+            var a = 0.0
+            for dy in 0..<s {
+                for dx in 0..<s {
+                    let i = (y * s + dy) * f.w + x * s + dx
+                    r += f.color[i * 3]
+                    g += f.color[i * 3 + 1]
+                    b += f.color[i * 3 + 2]
+                    a += f.alpha[i]
+                }
+            }
+            data.add(srgbByte(r / n))
+            data.add(srgbByte(g / n))
+            data.add(srgbByte(b / n))
+            data.add(u8(clamp((a / n * 255).round(), 0.0, 255.0)))
+        }
+    }
+    return Image(ow, oh, 4, data)
+}

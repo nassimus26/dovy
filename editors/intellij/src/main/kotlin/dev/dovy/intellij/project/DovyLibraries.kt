@@ -31,7 +31,7 @@ data class DovyDependency(val name: String, val version: String?, val root: Stri
 class DovyLibraries : AdditionalLibraryRootsProvider() {
     override fun getAdditionalProjectLibraries(project: Project): Collection<SyntheticLibrary> {
         val base = project.basePath ?: return emptyList()
-        return DovyDependencies.of(Path.of(base)).mapNotNull { dep ->
+        return DovyDependencies.of(Path.of(base), project).mapNotNull { dep ->
             LocalFileSystem.getInstance().findFileByPath(dep.root)?.let { DovyLibrary(dep, it) }
         }
     }
@@ -58,18 +58,18 @@ object DovyDependencies {
     private val cache = ConcurrentHashMap<Path, Entry>()
 
     /** The dependencies of the project at [base]; none when it has no `dovy.lock`. */
-    fun of(base: Path): List<DovyDependency> {
+    fun of(base: Path, project: Project? = null): List<DovyDependency> {
         val lock = base.resolve("dovy.lock")
         if (!Files.isRegularFile(lock)) return emptyList()
         val stamp = Files.getLastModifiedTime(lock).toMillis()
         cache[base]?.let { if (it.stamp == stamp) return it.deps }
-        val deps = read(base)
+        val deps = read(base, project)
         cache[base] = Entry(stamp, deps)
         return deps
     }
 
-    private fun read(base: Path): List<DovyDependency> = try {
-        val command = GeneralCommandLine(DovySettings.dovyExecutable(), "--offline", "tree", "--json")
+    private fun read(base: Path, project: Project?): List<DovyDependency> = try {
+        val command = GeneralCommandLine(DovySettings.dovyExecutable(project), "--offline", "tree", "--json")
             .withWorkingDirectory(base)
             .withCharset(Charsets.UTF_8)
         val out = ExecUtil.execAndGetOutput(command, 20_000)

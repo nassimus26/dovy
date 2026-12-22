@@ -30,6 +30,9 @@ pub enum Op {
     Icon(r: Rect, icon: Icons, color: Color)
     /// An image scaled into `r`, smoothly.
     Picture(r: Rect, image: Image)
+    /// A 3D scene drawn into `r` with a depth buffer of its own
+    /// (`scene.dovy`).
+    Scene(r: Rect, scene: Scene3D)
     Clip(r: Rect)
     Unclip
 }
@@ -376,6 +379,7 @@ pub class Image(pub width: Int, pub height: Int) {
                 Polygon(pts, c)                -> polygon(pts, c)
                 Icon(r, i, c)                  -> icon(r, i, c)
                 Picture(r, img)                -> picture(r, img)
+                Scene(r, s)                    -> picture(r, sceneImage(s, edge(r.x + r.w) - edge(r.x), edge(r.y + r.h) - edge(r.y)))
                 Clip(r)                        -> clip(r)
                 Unclip                   -> {
                     if not clips.isEmpty {

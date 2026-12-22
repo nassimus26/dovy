@@ -134,7 +134,7 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
                 args += extra
             }
         }
-        return GeneralCommandLine(DovySettings.dovyExecutable())
+        return GeneralCommandLine(DovySettings.dovyExecutable(project))
             .withParameters(args)
             .withWorkingDirectory(effectiveWorkingDirectory())
             .withParentEnvironmentType(

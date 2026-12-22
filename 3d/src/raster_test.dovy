@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The CPU rasterizer: golden images of a cube and a sphere, and what each
+// mode and option changes.
+
+import image.{Image}
+
+fun pixel(img: Image, x: Int, y: Int): Rgba {
+    let i = (y * img.width + x) * 4
+    return Rgba(img.data[i], img.data[i + 1], img.data[i + 2], img.data[i + 3])
+}
+
+fun painted(img: Image, bg: Rgba): Int {
+    var n = 0
+    for y in 0..<img.height {
+        for x in 0..<img.width {
+            if pixel(img, x, y) != bg {
+                n += 1
+            }
+        }
+    }
+    return n
+}
+
+test "golden: a cube, PBR, from above and to the side" {
+    let m = cube().withMaterial(Material(baseColor = Rgba(70, 130, 220), roughness = 0.4))
+    let img = render(m, Camera.of(m), RenderOptions(width = 160, height = 160, samples = 2))
+    expectGolden(img, "cube.png")
+}
+
+test "golden: a smooth sphere with vertex colours, Lambert" {
+    let s = sphere(1, 48, 24)
+    let m = s.copy(colors = s.positions.map { p -> Rgba.of((p.x + 1) / 2, (p.y + 1) / 2, (p.z + 1) / 2) })
+    let img = render(m, Camera.of(m, yaw = 0, pitch = 0), RenderOptions(width = 160, height = 160, shading = Shading.Lambert, samples = 2))
+    expectGolden(img, "sphere.png")
+}
+
+test "golden: a metallic sphere and the cube's wireframe" {
+    let s = sphere(1, 32, 16).withMaterial(Material(baseColor = Rgba(220, 170, 60), metallic = 1, roughness = 0.3))
+    expectGolden(render(s, Camera.of(s), RenderOptions(width = 128, height = 128, samples = 2)), "sphere-metal.png")
+    let c = cube()
+    expectGolden(render(c, Camera.of(c), RenderOptions(width = 128, height = 128, mode = DrawMode.SolidWireframe)), "cube-wireframe.png")
+}
+
+test "the image is the size asked for, with the background around the model" {
+    let m = cube()
+    let bg = Rgba(10, 20, 30)
+    let img = render(m, Camera.of(m), RenderOptions(width = 64, height = 48, background = bg))
+    assert img.width == 64 and img.height == 48 and img.channels == 4
+    assert pixel(img, 0, 0) == bg
+    assert pixel(img, 32, 24) != bg
+}
+
+test "a framed mesh fills the view without leaving it" {
+    let m = sphere()
+    let bg = Rgba(0, 0, 0)
+    let img = render(m, Camera.of(m), RenderOptions(width = 100, height = 100, background = bg))
+    for i in 0..<100 {
+        assert pixel(img, i, 0) == bg and pixel(img, 0, i) == bg and pixel(img, i, 99) == bg and pixel(img, 99, i) == bg
+    }
+    let n = painted(img, bg)
+    assert n > 3000 and n < 7854, "$n pixels painted"
+}
+
+test "the depth buffer hides the far cube behind the near one" {
+    let near = cube().withMaterial(Material(baseColor = Rgba(255, 0, 0))).transformed(Mat4.translation(Vec3(0, 0, 1)))
+    let far = cube(3).withMaterial(Material(baseColor = Rgba(0, 0, 255))).transformed(Mat4.translation(Vec3(0, 0, -3)))
+    let both = far.merged(near)
+    let cam = Camera(eye = Vec3(0, 0, 6), target = Vec3.ZERO)
+    let opts = RenderOptions(width = 64, height = 64, shading = Shading.Unlit)
+    let a = render(both, cam, opts)
+    let b = render(near.merged(far), cam, opts)
+    let centre = pixel(a, 32, 32)
+    assert centre.r == u8(255) and centre.b == u8(0), "$centre"
+    // Drawn in either order, the same image.
+    assert imageDifference(a, b)?.pixels == 0
+}
+
+test "back faces are culled when asked, lit from behind otherwise" {
+    // A plane seen from below.
+    let p = plane(2)
+    let cam = Camera(eye = Vec3(0, -3, 0.001), target = Vec3.ZERO)
+    let bg = Rgba(0, 0, 0)
+    let culled = render(p, cam, RenderOptions(width = 32, height = 32, background = bg, cullBackFaces = true))
+    assert painted(culled, bg) == 0
+    let shown = render(p, cam, RenderOptions(width = 32, height = 32, background = bg))
+    assert painted(shown, bg) > 100
+}
+
+test "wireframe and point modes draw lines and dots, not surfaces" {
+    let m = cube()
+    let bg = Rgba(255, 255, 255)
+    let solid = painted(render(m, Camera.of(m), RenderOptions(width = 96, height = 96, background = bg)), bg)
+    let wire = painted(render(m, Camera.of(m), RenderOptions(width = 96, height = 96, background = bg, mode = DrawMode.Wireframe)), bg)
+    let dots = painted(render(m, Camera.of(m), RenderOptions(width = 96, height = 96, background = bg, mode = DrawMode.Points, pointSize = 4)), bg)
+    assert wire > 100 and wire < solid / 2, "wire $wire, solid $solid"
+    // 8 corners of 4 × 4 pixels (24 vertices on them).
+    assert dots > 0 and dots <= 8 * 16, "$dots"
+}
+
+test "a mesh behind the camera or cut by the near plane draws what is in front" {
+    let m = cube(2)
+    let inside = render(m, Camera(eye = Vec3(0, 0, 0.5), target = Vec3(0, 0, -1), near = 0.1), RenderOptions(width = 32, height = 32))
+    assert pixel(inside, 16, 16) != Rgba(250, 250, 250)
+    let behind = render(m, Camera(eye = Vec3(0, 0, 5), target = Vec3(0, 0, 10)), RenderOptions(width = 32, height = 32))
+    assert painted(behind, Rgba(250, 250, 250)) == 0
+}
+
+test "an orthographic camera keeps parallel edges parallel" {
+    let m = cube()
+    var cam = Camera(eye = Vec3(0, 0, 5), target = Vec3.ZERO, orthographic = true, height = 2)
+    let img = render(m, cam, RenderOptions(width = 40, height = 40, background = Rgba(0, 0, 0), shading = Shading.Unlit))
+    // The front face covers the middle half exactly.
+    assert painted(img, Rgba(0, 0, 0)) == 400
+}
+
+test "the painter's projection sorts faces from far to near" {
+    let m = cube()
+    let shapes = project(m, Camera.of(m), RenderOptions(width = 100, height = 100, cullBackFaces = true))
+    assert shapes.triangles.count == 6, "${shapes.triangles.count} front triangles"
+    for i in 1..<shapes.triangles.count {
+        assert shapes.triangles[i - 1].depth >= shapes.triangles[i].depth
+    }
+    let wire = project(m, Camera.of(m), RenderOptions(mode = DrawMode.Wireframe))
+    assert wire.triangles.isEmpty and wire.lines.count == 30
+}
+
+test "sRGB conversions invert each other" {
+    for i in 0..<256 {
+        let c = f64(i) / 255
+        assert (linearToSrgb(srgbToLinear(c)) - c).abs() < 1e-9
+    }
+}

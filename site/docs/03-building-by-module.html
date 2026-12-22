@@ -7,7 +7,7 @@
 <meta name="description" content="Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…">
 <link rel="canonical" href="https://dovy.cc/docs/03-building-by-module.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/03-building-by-module.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Building by module">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/docs/03-building-by-module.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -117,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -136,6 +137,7 @@
 <tr><td><code>stream</code></td><td><code>stream/</code></td><td>Dovy-Stream (<a href="../dovy-stream/index.html">docs</a>), Phase 5: <code>stream/broker</code> (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), <code>stream/server</code> (the <code>dovy-stream</code> command)</td><td><code>dovy</code></td></tr>
 <tr><td><code>ui</code></td><td><code>ui/</code></td><td>Dovy-UI (<a href="../spec/30-user-interfaces.html">chapter 30</a>), Phase 5</td><td><code>dovy</code></td></tr>
 <tr><td><code>ai</code></td><td><code>ai/</code></td><td>Dovy-AI, Phase 5</td><td><code>dovy</code></td></tr>
+<tr><td><code>3d</code></td><td><code>3d/</code></td><td>Dovy-3D (<a href="../dovy-3d/index.html">docs</a>): <code>3d</code> (the <code>dovy3d</code> package: meshes, transforms, PLY, OBJ, glTF and STL, a CPU rasterizer), <code>3d/ui</code> (<code>dovy3dui</code>, the <code>Viewport3D</code> widget), <code>3d/examples/viewer</code> (a model viewer)</td><td><code>dovy</code></td></tr>
 <tr><td><code>hosting</code></td><td><code>hosting/</code></td><td>Shared hosting (<a href="../spec/31-scripting.html">chapter 31.11</a>): <code>hosting/serve</code>, the <code>dovy-serve</code> program behind <code>dovy serve</code>, which serves a folder of <code>.dovy</code> pages over HTTP, FastCGI or CGI</td><td><code>dovy</code></td></tr>
 <tr><td><code>kafka</code></td><td><code>packages/kafka*</code></td><td>The Kafka client</td><td><code>dovy</code></td></tr>
 <tr><td><code>keystores</code></td><td><code>packages/keystore-*</code></td><td>Key stores (Java key stores)</td><td><code>dovy</code></td></tr>
@@ -148,6 +150,8 @@
 <tr><td><code>db-drivers</code></td><td><code>core</code></td></tr>
 <tr><td><code>db</code></td><td><code>db-drivers</code>, and the Kafka client of <code>packages</code> (only <code>db/replicate-stream</code>, so only programs that use it link librdkafka); its tests also use <code>stream</code></td></tr>
 <tr><td><code>ai</code></td><td><code>db</code></td></tr>
+<tr><td><code>hosting</code></td><td><code>db-drivers</code> (the MySQL driver, for sites' databases)</td></tr>
+<tr><td><code>3d</code></td><td><code>ui</code> (only <code>3d/ui</code> and its examples: the <code>dovy3d</code> package depends on <code>core</code> alone)</td></tr>
 </table></div>
 <p>Building or testing the <code>db</code> group needs librdkafka (<code>sudo apt install librdkafka-dev</code>, <code>brew install librdkafka</code>). The <code>ml-native</code> group needs the three libraries it binds (<code>brew install xgboost lightgbm onnxruntime</code>; on Linux, the distribution's packages or the shared libraries of the official releases in <code>/usr/local/lib</code>).</p>
 <h2 id="2-building">2. Building</h2>
@@ -188,7 +192,7 @@ postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", ve
 </ul>
 <p>Where one package has optional parts that do not deserve packages of their own, it declares them as <code>[features]</code> (<a href="../spec/12-modules-and-packages.html#127-features-and-conditional-compilation">chapter 12.7</a>) and the program enables the ones it wants, such as the Dovy-DB server's data models (<code>--features sql,documents</code>) or Dovy-UI's targets.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="05-dovy-for-python-developers.html"><small>Previous</small>Dovy for Python developers</a></nav>
 </main>
@@ -206,7 +210,7 @@ postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", ve
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

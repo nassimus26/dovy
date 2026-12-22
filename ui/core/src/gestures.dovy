@@ -24,10 +24,28 @@ pub value Pinch(pub x: f32, pub y: f32, pub scale: f32, pub phase: GesturePhase)
 /// A pan at (x, y), moved by (dx, dy) dp since it began.
 pub value Pan(pub x: f32, pub y: f32, pub dx: f32, pub dy: f32, pub phase: GesturePhase) {}
 
+/// Where a press of the pointer is.
+pub enum PointerPhase {
+    Down
+    Move
+    Up
+}
+
+/// The pointer pressed, moved while pressed, or released, at (x, y) from
+/// the top-left corner of the element that takes it (`Modifier.onPointer`).
+pub value PointerInput(pub x: f32, pub y: f32, pub phase: PointerPhase) {}
+
+/// A turn of the wheel or a two-finger scroll of `dy` dp at (x, y) from
+/// the top-left corner of the element that takes it (`Modifier.onWheel`).
+pub value WheelInput(pub x: f32, pub y: f32, pub dy: f32) {}
+
 internal enum GestureHandler {
     OnPinch(f: (Pinch) -> Unit)
     OnPan(f: (Pan) -> Unit)
     OnLongPress(f: (f32, f32) -> Unit)
+    OnPointer(f: (PointerInput) -> Unit)
+    OnWheel(f: (WheelInput) -> Unit)
+    OnKey(f: (Key, KeyMods) -> Bool)
 }
 
 // The gestures one element takes.
@@ -35,6 +53,9 @@ internal class Gestures(
     internal var pinch: ((Pinch) -> Unit)? = null,
     internal var pan: ((Pan) -> Unit)? = null,
     internal var longPress: ((f32, f32) -> Unit)? = null,
+    internal var pointer: ((PointerInput) -> Unit)? = null,
+    internal var wheel: ((WheelInput) -> Unit)? = null,
+    internal var key: ((Key, KeyMods) -> Bool)? = null,
 ) {}
 
 internal fun gestureCallbacksOf(m: Modifier): Gestures? {
@@ -53,6 +74,15 @@ internal fun gestureCallbacksOf(m: Modifier): Gestures? {
                     }
                     OnLongPress(f) -> {
                         g.longPress = f
+                    }
+                    OnPointer(f)   -> {
+                        g.pointer = f
+                    }
+                    OnWheel(f)     -> {
+                        g.wheel = f
+                    }
+                    OnKey(f)       -> {
+                        g.key = f
                     }
                 }
             }
@@ -109,6 +139,62 @@ extend Window {
         let g = gestureCallbacks[at] ?? return
         let f = g.pan ?? return
         f(p)
+    }
+
+    // A press of the pointer at (x, y): the element there (or around it)
+    // that takes the pointer has it until the release, wherever the
+    // pointer goes meanwhile.
+    internal fun pointerDown(x: f32, y: f32) {
+        pointerCapture = self.gestureTargetAt(x, y) { it.pointer != null }
+        self.pointerTo(x, y, PointerPhase.Down)
+    }
+
+    // The pointer moved or released while pressed: to the element that
+    // took the press, in its own coordinates.
+    internal fun pointerTo(x: f32, y: f32, phase: PointerPhase) {
+        let at = pointerCapture
+        if phase == PointerPhase.Up {
+            pointerCapture = 0
+        }
+        if at == 0 or arena.kind[Int(at)] == 0 {
+            return
+        }
+        let g = gestureCallbacks[at] ?? return
+        let f = g.pointer ?? return
+        let b = boundsOf(at)
+        f(PointerInput(x - b.x, y - b.y, phase))
+    }
+
+    // The wheel at (x, y): whether an element there took it.
+    internal fun wheelAt(x: f32, y: f32, dy: f32): Bool {
+        let at = self.gestureTargetAt(x, y) { it.wheel != null }
+        if at == 0 {
+            return false
+        }
+        let g = gestureCallbacks[at] ?? return false
+        let f = g.wheel ?? return false
+        let b = boundsOf(at)
+        f(WheelInput(x - b.x, y - b.y, dy))
+        return true
+    }
+
+    // A key: whether the focused element, or one around it, took it.
+    internal fun keyTaken(s: Shortcut): Bool {
+        if gestureCallbacks.isEmpty {
+            return false
+        }
+        var c = focusedEl
+        while c != 0 {
+            let g = gestureCallbacks[c]
+            if g != null and isEnabled(c) {
+                let f: (Key, KeyMods) -> Bool = g.key ?? { _, _ -> false }
+                if f(s.key, s.mods) {
+                    return true
+                }
+            }
+            c = arena.parent[Int(c)]
+        }
+        return false
     }
 
     // A finger resting at (x, y): the element's own long press, else the

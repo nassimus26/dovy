@@ -7,7 +7,7 @@
 <meta name="description" content="Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of dovy: dovy lsp answers ev…">
 <link rel="canonical" href="https://dovy.cc/docs/24-tools-and-plugins.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/24-tools-and-plugins.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Tools and plugins">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/docs/24-tools-and-plugins.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -117,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -207,12 +208,29 @@ dovy --version</code></pre></div>
 <h2 id="vs-code">VS Code</h2>
 <p>Download <code>dovy.vsix</code>, then in VS Code open the Extensions view, choose the <code>...</code> menu at its top, then <strong>Install from VSIX...</strong>, and pick the file. From a terminal:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">code --install-extension dovy.vsix</code></pre></div>
-<p>The extension runs the <code>dovy</code> on the <code>PATH</code>; the <code>dovy.path</code> setting names another one, such as <code>~/.dovy/bin/dovy</code>. It colours Dovy code, runs <code>dovy lsp</code> for errors, completion, navigation and formatting, debugs with F5 through <code>dovy dap</code> (no <code>launch.json</code> needed for a single file), and adds tasks to build, run, test and check each project with a <code>dovy.toml</code>. Its other settings are <code>dovy.server.enable</code>, <code>dovy.server.extraEnv</code> and <code>dovy.trace.server</code>.</p>
+<p>The extension runs the <code>dovy</code> on the <code>PATH</code>; the <code>dovy.path</code> setting names another one, such as <code>~/.dovy/bin/dovy</code>. <strong>Dovy: Select Toolchain</strong> (also a click on the Dovy version in the status bar) lists the toolchains as described in <a href="#toolchains-download-a-version-of-dovy">Toolchains</a> and sets <code>dovy.path</code> to the one chosen: for the workspace when it sets <code>dovy.path</code> already, else for the user. It colours Dovy code, runs <code>dovy lsp</code> for errors, completion, navigation and formatting, debugs with F5 through <code>dovy dap</code> (no <code>launch.json</code> needed for a single file), and adds tasks to build, run, test and check each project with a <code>dovy.toml</code>. Its other settings are <code>dovy.server.enable</code>, <code>dovy.server.extraEnv</code> and <code>dovy.trace.server</code>.</p>
 <p>To update it, install the newer <code>dovy.vsix</code> the same way.</p>
 <h2 id="android-studio-and-intellij-idea">Android Studio and IntelliJ IDEA</h2>
 <p>Download <code>dovy-intellij.zip</code> and leave it zipped. In the IDE open <strong>Settings</strong> (<strong>Preferences</strong> on older macOS versions), then <strong>Plugins</strong>, choose the gear icon, then <strong>Install Plugin from Disk...</strong>, pick the zip and restart the IDE when asked. The plugin needs that restart: the Plugins page shows <strong>Restart IDE</strong> instead of enabling it on the spot, because the colouring and the language server of files already open only start with the IDE.</p>
-<p>Then <strong>Settings &gt; Languages &amp; Frameworks &gt; Dovy</strong> sets the paths to <code>dovy</code> and <code>lldb-dap</code>; left empty, the plugin looks on the <code>PATH</code>, then in <code>~/.dovy/bin</code> and <code>~/.cargo/bin</code>. When no <code>dovy</code> runs, or the project's <code>dovy.toml</code> asks for another version (<code>[package] dovy = "0.1"</code>), a notification offers to download one: the newest release that fits, checked against the release's <code>SHA256SUMS</code> and kept in <code>~/.dovy/toolchains/VERSION</code>. <strong>Tools &gt; Download Dovy Toolchain</strong> does the same at any time. The plugin colours Dovy code from the same grammar as VS Code, runs <code>dovy lsp</code> through the IDE's language server client, adds run configurations for <code>dovy run</code>, <code>build</code>, <code>test</code> and <code>check</code> from the gutter icons on <code>main</code> and on each <code>test</code>, links errors to their lines, and debugs a <code>run</code> configuration through <code>dovy dap</code>.</p>
+<p>Then <strong>Settings &gt; Languages &amp; Frameworks &gt; Dovy</strong> lists the toolchains: the downloaded ones, the <code>dovy</code> on the <code>PATH</code> (and <code>~/.dovy/bin</code>, <code>~/.cargo/bin</code>), local builds of the compiler (<code>target/release/dovy</code> in or above the project) and those added with <strong>Add Local…</strong>. <strong>+</strong> opens the <strong>Download Dovy</strong> dialog described in <a href="#toolchains-download-a-version-of-dovy">Toolchains</a>, <strong>−</strong> deletes a downloaded one, and two choices below say which toolchain the IDE uses ("Automatic" is the <code>dovy</code> on the <code>PATH</code>) and which one this project uses ("Same as the IDE" by default; kept on this machine only). <strong>Tools &gt; Download Dovy Toolchain…</strong> and the notification shown when no <code>dovy</code> runs, or when it does not fit the project's <code>dovy.toml</code>, open the same dialog. The path to <code>lldb-dap</code> is set on the same page. The plugin colours Dovy code from the same grammar as VS Code, runs <code>dovy lsp</code> through the IDE's language server client, adds run configurations for <code>dovy run</code>, <code>build</code>, <code>test</code> and <code>check</code> from the gutter icons on <code>main</code> and on each <code>test</code>, links errors to their lines, and debugs a <code>run</code> configuration through <code>dovy dap</code>.</p>
 <p>To update it, install the newer zip the same way; the IDE replaces the old version.</p>
+<h2 id="toolchains-download-a-version-of-dovy">Toolchains: download a version of Dovy</h2>
+<p>As IntelliJ IDEA and Android Studio download a JDK, the plugins and the <code>dovy</code> command list the releases of Dovy and download the one you choose:</p>
+<div class="table"><table>
+<tr><th>Where</th><th>How</th></tr>
+<tr><td>Android Studio, IntelliJ IDEA</td><td><strong>Settings &gt; Languages &amp; Frameworks &gt; Dovy</strong>, <strong>+</strong>; <strong>Tools &gt; Download Dovy Toolchain…</strong>; the toolchain notification</td></tr>
+<tr><td>VS Code</td><td><strong>Dovy: Select Toolchain</strong>, or the Dovy version in the status bar; the toolchain notification</td></tr>
+<tr><td>The command line</td><td><code>dovy toolchain list</code>, <code>dovy toolchain install [VERSION]</code>, <code>dovy toolchain use [VERSION]</code></td></tr>
+<tr><td>Android builds</td><td><code>dovy { toolchain = "0.4.0" }</code> in the module's <code>build.gradle.kts</code> uses that downloaded version</td></tr>
+</table></div>
+<p>The list shows every release, newest first, with its version, date and size, where it is listed, whether it is downloaded already, and whether it fits the project's <code>[package] dovy</code> requirement (<code>dovy = "0.3"</code> in <code>dovy.toml</code>); pre-releases and nightly builds show when you ask for them (the eye button in VS Code, <code>--all</code> on the command line). The line that fits the project is chosen first. The chosen release downloads with its progress shown, is checked against its SHA-256 (the digest the source lists, or the release's <code>SHA256SUMS</code>), and is unpacked into <code>~/.dovy/toolchains/VERSION</code> (<code>$DOVY_HOME/toolchains</code>); a download that does not match is thrown away. The IDE, or only the project, then uses it.</p>
+<p>All of them share that folder: a version downloaded by Android Studio is in VS Code's list and in <code>dovy toolchain list</code>, and deleting it in one deletes it for all. <code>dovy toolchain use VERSION</code> makes it the <code>dovy</code> in <code>~/.dovy/bin</code>, where the install scripts put it, so a plugin left on "Automatic" follows. <code>dovy toolchain remove VERSION</code> deletes one, and <code>dovy toolchain which VERSION</code> prints its path.</p>
+<p>The releases come from two sources, read at once, so either one is enough:</p>
+<ul>
+<li><strong>GitHub</strong>: the <a href="https://github.com/nassimus26/dovy/releases">releases</a> of <code>nassimus26/dovy</code>.</li>
+<li><strong>dovy.cc</strong>: <a href="https://dovy.cc/releases/index.json">dovy.cc/releases/index.json</a>, for networks that block GitHub. It lists every release with its archives, sizes and SHA-256, and dovy.cc serves the newest release's archives itself. It is written each time the site is published after a release (<code>tools/site/release_index.py</code>). <code>DOVY_RELEASES_MIRROR</code> names another index with the same layout, such as a copy inside a company network.</li>
+</ul>
+<p>A release listed by both is one line, with the source shown as "GitHub + dovy.cc"; its download tries GitHub first, then dovy.cc.</p>
 <h3 id="code-that-dovy-migrate-wrote">Code that <code>dovy migrate</code> wrote</h3>
 <p>A file that <code>dovy migrate</code> translated starts with a comment saying so, and each part with its source map, <code>// ../app/shop.py:12-30</code>: the original file, from the project's directory, and the lines the part translates. In both editors, hovering the comment shows those lines, and going to its definition (Ctrl or Cmd and click) opens them. <strong>Dovy: Show Original Source</strong> in VS Code, and <strong>Code &gt; Show Original Source</strong> or the gutter icon beside the comment in Android Studio and IntelliJ IDEA, open the original of the part at the cursor beside it, its lines selected. Other editors ask <code>dovy lsp</code> with the <code>dovy/originalSource</code> request.</p>
 <h2 id="building-them-yourself">Building them yourself</h2>
@@ -222,7 +240,7 @@ cd editors/vscode &amp;&amp; npm ci &amp;&amp; npm run package         # dovy.vs
 cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distributions/dovy-intellij-VERSION.zip</code></pre></div>
 <p>The release workflow, <code>.github/workflows/release.yml</code>, builds the <code>dovy</code> binaries, the Linux packages (<code>tools/packaging</code>) and the VS Code extension when a release is published, then asks <a href="https://github.com/nassimus26/homebrew-dovy">the Homebrew tap</a> and <a href="https://github.com/nassimus26/dovy-packages">the package repositories</a> to publish it; the IntelliJ plugin is built against an installed Android Studio and attached with <code>editors/release-intellij.sh</code>.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="01-getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="25-container-images.html"><small>Next</small>Container images</a></nav>
 </main>
@@ -233,6 +251,7 @@ cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distribut
 <li><a href="#install-the-dovy-command">Install the dovy command</a></li>
 <li><a href="#vs-code">VS Code</a></li>
 <li><a href="#android-studio-and-intellij-idea">Android Studio and IntelliJ IDEA</a></li>
+<li><a href="#toolchains-download-a-version-of-dovy">Toolchains: download a version of Dovy</a></li>
 <li><a href="#building-them-yourself">Building them yourself</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -242,7 +261,7 @@ cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distribut
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

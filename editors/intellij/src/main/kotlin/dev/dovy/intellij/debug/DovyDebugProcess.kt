@@ -63,7 +63,7 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
     private var stoppedThread: Int? = null
 
     init {
-        val command = GeneralCommandLine(DovySettings.dovyExecutable(), "dap")
+        val command = GeneralCommandLine(DovySettings.dovyExecutable(configuration.project), "dap")
             .withWorkDirectory(configuration.effectiveWorkingDirectory().toFile())
             .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
             .withCharset(Charsets.UTF_8)
