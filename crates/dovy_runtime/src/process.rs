@@ -854,7 +854,8 @@ mod imp {
         fn _NSGetEnviron() -> *mut *const *const c_char;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+        #[cfg_attr(target_os = "freebsd", link_name = "__error")]
+        #[cfg_attr(target_os = "android", link_name = "__errno")]
         fn errno_location() -> *mut c_int;
     }
 

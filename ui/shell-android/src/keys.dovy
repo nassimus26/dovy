@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Hardware keys (a Bluetooth or USB keyboard, the emulator's) and the keys
+// an input method sends as KeyEvents, from Android's key codes to
+// Dovy-UI's keys. Printable characters come as text, through the input
+// method or a KeyEvent's Unicode character.
+
+import ui.{Key, KeyMods}
+
+// KeyEvent's meta state bits.
+internal const META_SHIFT: Int = 0x1
+internal const META_ALT: Int = 0x2
+internal const META_CTRL: Int = 0x1000
+internal const META_META: Int = 0x10000
+
+/// Dovy-UI's key for an Android key code, or null.
+pub fun keyOf(code: Int): Key? = match code {
+    61  -> Key.Tab
+    66  -> Key.Enter
+    160 -> Key.Enter
+    62  -> Key.Space
+    111 -> Key.Escape
+    21  -> Key.Left
+    22  -> Key.Right
+    19  -> Key.Up
+    20  -> Key.Down
+    122 -> Key.Home
+    123 -> Key.End
+    92  -> Key.PageUp
+    93  -> Key.PageDown
+    112 -> Key.Delete
+    67  -> Key.Backspace
+    82  -> Key.ContextMenu
+    131 -> Key.F1
+    132 -> Key.F2
+    133 -> Key.F3
+    134 -> Key.F4
+    135 -> Key.F5
+    136 -> Key.F6
+    137 -> Key.F7
+    138 -> Key.F8
+    139 -> Key.F9
+    140 -> Key.F10
+    141 -> Key.F11
+    142 -> Key.F12
+    else -> letterKey(code)
+}
+
+// KEYCODE_A (29) to KEYCODE_Z (54): the letters, for shortcuts.
+internal fun letterKey(code: Int): Key? {
+    if code < 29 or code > 54 {
+        return null
+    }
+    let letters = [Key.A, Key.B, Key.C, Key.D, Key.E, Key.F, Key.G, Key.H, Key.I, Key.J, Key.K, Key.L, Key.M, Key.N, Key.O, Key.P, Key.Q, Key.R, Key.S, Key.T, Key.U, Key.V, Key.W, Key.X, Key.Y, Key.Z]
+    return letters[code - 29]
+}
+
+/// The modifiers of a KeyEvent's meta state: Ctrl (or Meta, a Chromebook's
+/// search key) is the primary modifier, as on Linux and Windows.
+pub fun modsOf(meta: Int): KeyMods =
+    KeyMods(primary = (meta & (META_CTRL | META_META)) != 0, shift = (meta & META_SHIFT) != 0, alt = (meta & META_ALT) != 0)
+
+/// Whether the shell takes a key: a key Dovy-UI knows, or one that types a
+/// character. Others (Back, volume, media) go to Android.
+pub fun takesKey(code: Int, unicode: Int): Bool = keyOf(code) != null or unicode >= 32

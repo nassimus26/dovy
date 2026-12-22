@@ -84,6 +84,9 @@ pub struct JavaConfig {
     pub group: Option<String>,
     pub artifact: Option<String>,
     pub release: u32,
+    /// `repository`: where `dovy publish --maven` deploys, a URL or a
+    /// directory; the local Maven repository when not given.
+    pub repository: Option<String>,
 }
 
 /// A Python package: `numpy = ">=2.0"`, or
@@ -735,7 +738,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             // `[lib.java]`: the Maven coordinates of a Java library
             // (chapter 15.5).
             match t.get("java") {
-                None if kind == "java" => lib_java = Some(JavaConfig { group: None, artifact: None, release: 22 }),
+                None if kind == "java" => lib_java = Some(JavaConfig { group: None, artifact: None, release: 22, repository: None }),
                 None => {}
                 Some(_) if kind != "java" => {
                     return Err("[lib.java] describes a Java library; it goes with type = \"java\"".into());
@@ -744,9 +747,9 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     let j = v
                         .as_table()
                         .ok_or("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")?;
-                    if let Some(k) = j.keys().find(|k| !["group", "artifact", "release"].contains(&k.as_str())) {
+                    if let Some(k) = j.keys().find(|k| !["group", "artifact", "release", "repository"].contains(&k.as_str())) {
                         return Err(format!(
-                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact` and `release`"
+                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact`, `release` and `repository`"
                         ));
                     }
                     let text = |key: &str, what: &str| -> Result<Option<String>, String> {
@@ -760,15 +763,16 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     let artifact = text("artifact", "a Maven artifact, like \"textkit\"")?;
                     let release = match j.get("release") {
                         None => 22,
-                        Some(toml::Value::Integer(n)) if *n >= 22 && *n < 1000 => *n as u32,
-                        Some(toml::Value::Integer(n)) if *n >= 8 && *n < 22 => {
+                        Some(toml::Value::Integer(n)) if *n >= 17 && *n < 1000 => *n as u32,
+                        Some(toml::Value::Integer(n)) if *n >= 8 && *n < 17 => {
                             return Err(format!(
-                                "[lib.java] release = {n}: the classes call through the Foreign Function and Memory API, final in Java 22; releases below 22, over JNI, are not built yet"
+                                "[lib.java] release = {n}: the classes use records, from Java 17 (below 22 they call through JNI)"
                             ));
                         }
                         Some(_) => return Err("[lib.java] release is a Java release, like 22".into()),
                     };
-                    lib_java = Some(JavaConfig { group, artifact, release });
+                    let repository = text("repository", "a Maven repository, a URL or a directory")?;
+                    lib_java = Some(JavaConfig { group, artifact, release, repository });
                 }
             }
             Some(kind)
@@ -1318,7 +1322,7 @@ mod tests {
         let java = m("[lib]\ntype = \"java\"\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"").unwrap();
         assert_eq!(
             java.lib_java,
-            Some(JavaConfig { group: Some("com.acme".into()), artifact: Some("textkit".into()), release: 22 })
+            Some(JavaConfig { group: Some("com.acme".into()), artifact: Some("textkit".into()), release: 22, repository: None })
         );
         assert_eq!(m("[lib]\ntype = \"java\"").unwrap().lib_java.map(|j| j.release), Some(22));
         assert!(m("[lib]\ntype = \"c\"\n[lib.java]\ngroup = \"g\"").unwrap_err().contains("goes with type = \"java\""));

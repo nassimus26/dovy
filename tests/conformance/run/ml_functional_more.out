@@ -1,0 +1,26 @@
+normalize p 2, dim 1: true true
+normalize p 1, dim 0: true true
+normalize p 3, dim -1: true true
+cosineSimilarity dim 1: true true true
+cosineSimilarity dim 0: true true true
+pairwiseDistance p 2, keepdim false: true true true true
+pairwiseDistance p 1, keepdim false: true true true true
+pairwiseDistance p 3, keepdim true: true true true true
+gumbelSoftmax tau 0.7, hard false, dim -1: true true
+gumbelSoftmax tau 1.5, hard true, dim -1: true true
+gumbelSoftmax tau 1, hard false, dim 0: true true
+affineGrid alignCorners false: true true true
+affineGrid alignCorners true: true true true
+gridSample Bilinear, Zeros, alignCorners false: true true true
+gridSample Bilinear, Zeros, alignCorners true: true true true
+gridSample Bilinear, Border, alignCorners false: true true true
+gridSample Bilinear, Border, alignCorners true: true true true
+gridSample Bilinear, Reflection, alignCorners false: true true true
+gridSample Bilinear, Reflection, alignCorners true: true true true
+gridSample Nearest, Zeros, alignCorners false: true true true
+gridSample Nearest, Reflection, alignCorners true: true true true
+dropout1d: true true
+dropout2d unbatched: true true
+dropout3d: true true
+dropout2d not training: true
+functionalCall: true true

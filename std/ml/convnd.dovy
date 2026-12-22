@@ -1,0 +1,744 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Convolutions of any number of spatial dimensions with PyTorch's options
+// (14.10): `dilation`, `groups` (depthwise when `groups` is the channel
+// count), `padding = SAME`, the padding modes `Reflect`, `Replicate` and
+// `Circular`, and `outputPadding` for transposed convolutions. `Conv3d`,
+// `ConvTranspose1d`, `ConvTranspose3d`, `Unfold` and `Fold` are built on
+// it, and so are `Conv1d`, `Conv2d` and `ConvTranspose2d` when one of
+// these options is set. It loops over the elements in `f64`: the
+// unfolded matrix products of `Conv2d` stay the fast path.
+
+import tensor.{Tensor, tensor, zeros}
+
+// How a convolution pads its input (PyTorch's `padding_mode`).
+pub enum PaddingMode {
+    Zeros
+    Reflect
+    Replicate
+    Circular
+}
+
+// `padding = SAME`: the output keeps the input's size (stride 1), the odd
+// element of padding after, as PyTorch's `padding="same"`.
+pub const SAME: Int = -1
+
+fun convWide(t: Tensor<f32>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(t.count)
+    for v in t.contiguous().toList() {
+        out.add(f64(v))
+    }
+    return out
+}
+
+fun convNarrow(data: List<f64>, shape: List<Int>): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(data.count)
+    for v in data {
+        out.add(f32(v))
+    }
+    return tensor(out, shape)
+}
+
+fun convZeros(n: Int): List<f64> {
+    var out: List<f64> = []
+    out.reserve(n)
+    for _ in 0..<n {
+        out.add(0.0)
+    }
+    return out
+}
+
+fun volume(shape: List<Int>, from: Int): Int {
+    var v = 1
+    for d in from..<shape.count {
+        v *= shape[d]
+    }
+    return v
+}
+
+// The offset within a plane of `sizes` (row-major) of each multi-index of
+// `extent`, each coordinate times `scale`.
+fun offsets(extent: List<Int>, sizes: List<Int>, scale: List<Int>): List<Int> {
+    let dims = extent.count
+    var out: List<Int> = []
+    var total = 1
+    for e in extent {
+        total *= e
+    }
+    for flat in 0..<total {
+        var rest = flat
+        var at = 0
+        var step = 1
+        var d = dims - 1
+        while d >= 0 {
+            let coord = rest % extent[d]
+            rest /= extent[d]
+            at += coord * scale[d] * step
+            step *= sizes[d]
+            d -= 1
+        }
+        out.add(at)
+    }
+    return out
+}
+
+// What the core of a convolution needs: input `[N, Cin, *S]`, weight
+// `[Cout, Cin / groups, *K]`, no padding.
+value ConvShape(
+    x: List<Int>,
+    w: List<Int>,
+    y: List<Int>,
+    stride: List<Int>,
+    dilation: List<Int>,
+    groups: Int,
+)
+
+fun spatial(shape: List<Int>): List<Int> = shape.slice(2)
+
+fun repeatedInt(v: Int, n: Int): List<Int> {
+    var out: List<Int> = []
+    for _ in 0..<n {
+        out.add(v)
+    }
+    return out
+}
+
+fun convShapeOf(
+    xs: List<Int>,
+    ws: List<Int>,
+    stride: List<Int>,
+    dilation: List<Int>,
+    groups: Int,
+    layer: String,
+): ConvShape {
+    var ys: List<Int> = [xs[0], ws[0]]
+    for d in 0..<(xs.count - 2) {
+        let o = (xs[d + 2] - dilation[d] * (ws[d + 2] - 1) - 1) / stride[d] + 1
+        if xs[d + 2] - dilation[d] * (ws[d + 2] - 1) - 1 < 0 or o < 1 {
+            fail(
+                "$layer: a kernel of ${ws[d + 2]} (dilation ${dilation[d]}) does not fit ${xs[d + 2]}",
+            )
+        }
+        ys.add(o)
+    }
+    return ConvShape(xs, ws, ys, stride, dilation, groups)
+}
+
+// The convolution of `x` by `w`, for every output element: sum over the
+// group's input channels and the kernel of input times weight.
+fun convCore(x: List<f64>, w: List<f64>, s: ConvShape): List<f64> {
+    let (cin, cout) = (s.x[1], s.w[0])
+    let (cinG, coutG) = (cin / s.groups, cout / s.groups)
+    let px = volume(s.x, 2)
+    let py = volume(s.y, 2)
+    let kv = volume(s.w, 2)
+    let kOff = offsets(spatial(s.w), spatial(s.x), s.dilation)
+    let oBase = offsets(spatial(s.y), spatial(s.x), s.stride)
+    var y = convZeros(s.y[0] * cout * py)
+    for n in 0..<s.x[0] {
+        for co in 0..<cout {
+            let g = co / coutG
+            for oo in 0..<py {
+                var sum = 0.0
+                for cil in 0..<cinG {
+                    let plane = (n * cin + g * cinG + cil) * px + oBase[oo]
+                    let wb = (co * cinG + cil) * kv
+                    for kk in 0..<kv {
+                        sum += x[plane + kOff[kk]] * w[wb + kk]
+                    }
+                }
+                y[(n * cout + co) * py + oo] = sum
+            }
+        }
+    }
+    return y
+}
+
+// The gradient of the convolution's input, from its output's `gy`.
+fun convInputGrad(gy: List<f64>, w: List<f64>, s: ConvShape): List<f64> {
+    let (cin, cout) = (s.x[1], s.w[0])
+    let (cinG, coutG) = (cin / s.groups, cout / s.groups)
+    let px = volume(s.x, 2)
+    let py = volume(s.y, 2)
+    let kv = volume(s.w, 2)
+    let kOff = offsets(spatial(s.w), spatial(s.x), s.dilation)
+    let oBase = offsets(spatial(s.y), spatial(s.x), s.stride)
+    var dx = convZeros(s.x[0] * cin * px)
+    for n in 0..<s.x[0] {
+        for co in 0..<cout {
+            let g = co / coutG
+            for oo in 0..<py {
+                let d = gy[(n * cout + co) * py + oo]
+                if d == 0.0 {
+                    continue
+                }
+                for cil in 0..<cinG {
+                    let plane = (n * cin + g * cinG + cil) * px + oBase[oo]
+                    let wb = (co * cinG + cil) * kv
+                    for kk in 0..<kv {
+                        dx[plane + kOff[kk]] += d * w[wb + kk]
+                    }
+                }
+            }
+        }
+    }
+    return dx
+}
+
+// The gradient of the convolution's weight, from its output's `gy`.
+fun convWeightGrad(gy: List<f64>, x: List<f64>, s: ConvShape): List<f64> {
+    let (cin, cout) = (s.x[1], s.w[0])
+    let (cinG, coutG) = (cin / s.groups, cout / s.groups)
+    let px = volume(s.x, 2)
+    let py = volume(s.y, 2)
+    let kv = volume(s.w, 2)
+    let kOff = offsets(spatial(s.w), spatial(s.x), s.dilation)
+    let oBase = offsets(spatial(s.y), spatial(s.x), s.stride)
+    var dw = convZeros(cout * cinG * kv)
+    for n in 0..<s.x[0] {
+        for co in 0..<cout {
+            let g = co / coutG
+            for oo in 0..<py {
+                let d = gy[(n * cout + co) * py + oo]
+                if d == 0.0 {
+                    continue
+                }
+                for cil in 0..<cinG {
+                    let plane = (n * cin + g * cinG + cil) * px + oBase[oo]
+                    let wb = (co * cinG + cil) * kv
+                    for kk in 0..<kv {
+                        dw[wb + kk] += d * x[plane + kOff[kk]]
+                    }
+                }
+            }
+        }
+    }
+    return dw
+}
+
+// --- Padding ---
+
+// The source of padded position `q` along a dimension of `size` padded by
+// `left` first, or -1 for a zero.
+fun padSource(q: Int, size: Int, left: Int, mode: PaddingMode): Int {
+    let t = q - left
+    return match mode {
+        Zeros     -> if t >= 0 and t < size { t } else { -1 }
+        Reflect   -> {
+            var u = if t < 0 { -t } else { t }
+            if u >= size {
+                u = 2 * (size - 1) - u
+            }
+            u
+        }
+        Replicate -> min(max(t, 0), size - 1)
+        Circular  -> ((t % size) + size) % size
+    }
+}
+
+// For each element of `shape` padded by `lefts` and `rights` on its
+// spatial dimensions, the index of its source in the unpadded tensor, or
+// -1 for a zero; and the padded shape.
+internal fun padMap(shape: List<Int>, lefts: List<Int>, rights: List<Int>, mode: PaddingMode): (List<Int>, List<Int>) {
+    var padded: List<Int> = [shape[0], shape[1]]
+    for d in 0..<(shape.count - 2) {
+        padded.add(shape[d + 2] + lefts[d] + rights[d])
+    }
+    let dims = shape.count - 2
+    let pv = volume(padded, 2)
+    let sv = volume(shape, 2)
+    var sources: List<Int> = []
+    sources.reserve(padded[0] * padded[1] * pv)
+    for plane in 0..<(padded[0] * padded[1]) {
+        for flat in 0..<pv {
+            var rest = flat
+            var at = 0
+            var step = 1
+            var zero = false
+            var d = dims - 1
+            while d >= 0 {
+                let q = rest % padded[d + 2]
+                rest /= padded[d + 2]
+                let src = padSource(q, shape[d + 2], lefts[d], mode)
+                if src < 0 {
+                    zero = true
+                }
+                at += src * step
+                step *= shape[d + 2]
+                d -= 1
+            }
+            sources.add(if zero { -1 } else { plane * sv + at })
+        }
+    }
+    return (sources, padded)
+}
+
+fun gathered(data: List<f64>, sources: List<Int>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(sources.count)
+    for s in sources {
+        out.add(if s < 0 { 0.0 } else { data[s] })
+    }
+    return out
+}
+
+fun scattered(data: List<f64>, sources: List<Int>, count: Int): List<f64> {
+    var out = convZeros(count)
+    for (i, s) in sources.indexed() {
+        if s >= 0 {
+            out[s] += data[i]
+        }
+    }
+    return out
+}
+
+// --- Convolution layers' passes ---
+
+// A convolution's options, the same along every spatial dimension.
+internal value ConvOptions(
+    kernel: Int,
+    stride: Int,
+    padding: Int,
+    dilation: Int,
+    groups: Int,
+    mode: PaddingMode,
+    outputPadding: Int,
+)
+
+fun padsOf(o: ConvOptions, dims: Int): (List<Int>, List<Int>) {
+    if o.padding == SAME {
+        let total = o.dilation * (o.kernel - 1)
+        return (repeatedInt(total / 2, dims), repeatedInt(total - total / 2, dims))
+    }
+    return (repeatedInt(o.padding, dims), repeatedInt(o.padding, dims))
+}
+
+internal fun checkConvOptions(layer: String, channels: Int, filters: Int, o: ConvOptions) {
+    if o.groups < 1 or channels % o.groups != 0 or filters % o.groups != 0 {
+        fail("$layer: $channels channels and $filters filters do not divide into ${o.groups} groups")
+    }
+    if o.padding == SAME and o.stride != 1 {
+        fail("$layer: padding = SAME needs a stride of 1")
+    }
+}
+
+// The output of a convolution of `x` by `w` (plus `b`) with `o`.
+internal fun convNdForward(x: Tensor<f32>, w: Tensor<f32>, b: Tensor<f32>?, o: ConvOptions, layer: String): Tensor<f32> {
+    let dims = x.shape.count - 2
+    let (lefts, rights) = padsOf(o, dims)
+    let (sources, padded) = padMap(x.shape, lefts, rights, o.mode)
+    let s = convShapeOf(padded, w.shape, repeatedInt(o.stride, dims), repeatedInt(o.dilation, dims), o.groups, layer)
+    var y = convCore(gathered(convWide(x), sources), convWide(w), s)
+    if b != null {
+        let bias = convWide(b)
+        let py = volume(s.y, 2)
+        for i in 0..<y.count {
+            y[i] += bias[(i / py) % s.y[1]]
+        }
+    }
+    return convNarrow(y, s.y)
+}
+
+// The gradients of a convolution's input (empty unless `withInput`),
+// weight and bias, from its output's.
+internal fun convNdBackward(
+    grad: Tensor<f32>,
+    x: Tensor<f32>,
+    w: Tensor<f32>,
+    o: ConvOptions,
+    withInput: Bool,
+    layer: String,
+): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let dims = x.shape.count - 2
+    let (lefts, rights) = padsOf(o, dims)
+    let (sources, padded) = padMap(x.shape, lefts, rights, o.mode)
+    let s = convShapeOf(padded, w.shape, repeatedInt(o.stride, dims), repeatedInt(o.dilation, dims), o.groups, layer)
+    let gy = convWide(grad)
+    let dw = convWeightGrad(gy, gathered(convWide(x), sources), s)
+    var db = convZeros(s.y[1])
+    let py = volume(s.y, 2)
+    for i in 0..<gy.count {
+        db[(i / py) % s.y[1]] += gy[i]
+    }
+    let dx = if withInput {
+        convNarrow(scattered(convInputGrad(gy, convWide(w), s), sources, x.count), x.shape)
+    } else {
+        zeros([0])
+    }
+    return (dx, convNarrow(dw, w.shape), convNarrow(db, [s.y[1]]))
+}
+
+// A transposed convolution: the input's gradient of the convolution that
+// would take its output to its input. The full output is cropped by
+// `padding` on each side and grown by `outputPadding` at the end.
+fun transposedShapes(x: List<Int>, w: List<Int>, o: ConvOptions, layer: String): (ConvShape, List<Int>) {
+    let dims = x.count - 2
+    var full: List<Int> = [x[0], w[1] * o.groups]
+    var out: List<Int> = [x[0], w[1] * o.groups]
+    for d in 0..<dims {
+        let f = (x[d + 2] - 1) * o.stride + o.dilation * (w[d + 2] - 1) + 1
+        full.add(f)
+        let size = f - 2 * o.padding + o.outputPadding
+        if size < 1 {
+            fail("$layer: ${x[d + 2]} with a kernel of ${w[d + 2]} and padding ${o.padding} gives no output")
+        }
+        out.add(size)
+    }
+    // As a convolution: from `full` (`Cout` channels) to `x` (`Cin`), by
+    // the weight `[Cin, Cout / groups, *K]` as it is stored.
+    return (ConvShape(full, w, x, repeatedInt(o.stride, dims), repeatedInt(o.dilation, dims), o.groups), out)
+}
+
+// The index in the full output of each element of the cropped one, or -1.
+fun cropMap(full: List<Int>, out: List<Int>, crop: Int): List<Int> {
+    let dims = full.count - 2
+    let fv = volume(full, 2)
+    let ov = volume(out, 2)
+    var map: List<Int> = []
+    for plane in 0..<(out[0] * out[1]) {
+        for flat in 0..<ov {
+            var rest = flat
+            var at = 0
+            var step = 1
+            var outside = false
+            var d = dims - 1
+            while d >= 0 {
+                let q = rest % out[d + 2] + crop
+                rest /= out[d + 2]
+                if q >= full[d + 2] {
+                    outside = true
+                }
+                at += q * step
+                step *= full[d + 2]
+                d -= 1
+            }
+            map.add(if outside { -1 } else { plane * fv + at })
+        }
+    }
+    return map
+}
+
+internal fun convTNdForward(x: Tensor<f32>, w: Tensor<f32>, b: Tensor<f32>?, o: ConvOptions, layer: String): Tensor<f32> {
+    let (s, out) = transposedShapes(x.shape, w.shape, o, layer)
+    let full = convInputGrad(convWide(x), convWide(w), s)
+    var y = gathered(full, cropMap(s.x, out, o.padding))
+    if b != null {
+        let bias = convWide(b)
+        let py = volume(out, 2)
+        for i in 0..<y.count {
+            y[i] += bias[(i / py) % out[1]]
+        }
+    }
+    return convNarrow(y, out)
+}
+
+internal fun convTNdBackward(
+    grad: Tensor<f32>,
+    x: Tensor<f32>,
+    w: Tensor<f32>,
+    o: ConvOptions,
+    layer: String,
+): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let (s, out) = transposedShapes(x.shape, w.shape, o, layer)
+    let gy = convWide(grad)
+    let gfull = scattered(gy, cropMap(s.x, out, o.padding), volume(s.x, 0))
+    let dx = convCore(gfull, convWide(w), s)
+    let dw = convWeightGrad(convWide(x), gfull, s)
+    var db = convZeros(out[1])
+    let py = volume(out, 2)
+    for i in 0..<gy.count {
+        db[(i / py) % out[1]] += gy[i]
+    }
+    return (convNarrow(dx, x.shape), convNarrow(dw, w.shape), convNarrow(db, [out[1]]))
+}
+
+// --- Layers ---
+
+// A convolution over volumes (PyTorch's `Conv3d`): `[batch, channels,
+// depth, height, width]` in, weight `[filters, channels / groups, kernel,
+// kernel, kernel]`, initialized as `Conv2d`'s; `useBias` is PyTorch's
+// `bias` argument.
+pub class Conv3d(
+    channels: Int,
+    filters: Int,
+    kernel: Int,
+    stride: Int = 1,
+    padding: Int = 0,
+    dilation: Int = 1,
+    groups: Int = 1,
+    useBias: Bool = true,
+    paddingMode: PaddingMode = PaddingMode.Zeros,
+    seed: Int = 0,
+) : Layer {
+    let options: ConvOptions = ConvOptions(kernel, stride, padding, dilation, groups, paddingMode, 0)
+    pub let weight: Parameter = Parameter(
+        scaledNormal(
+            [filters, channels / groups, kernel, kernel, kernel],
+            (2.0 / f64(channels / groups * kernel * kernel * kernel)).sqrt(),
+            seed,
+        ),
+    )
+    pub let bias: Parameter = Parameter(zeros([filters]))
+    var input: Tensor<f32> = zeros([0])
+
+    init {
+        checkConvOptions("Conv3d", channels, filters, options)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 5 or x.shape[1] != channels {
+            fail("Conv3d takes [batch, ${channels}, depth, height, width], not ${x.shape}")
+        }
+        input = x
+        return convNdForward(x, weight.value, if useBias { bias.value } else { null }, options, "Conv3d")
+    }
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>, withInput: Bool): Tensor<f32> {
+        let (dx, dw, db) = convNdBackward(grad, x, weight.value, options, withInput, "Conv3d")
+        weight.accumulate(dw)
+        if useBias {
+            bias.accumulate(db)
+        }
+        return dx
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input, true)
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        _ = back(grad, input, false)
+    }
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        return (y, { g -> back(g, x, true) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
+}
+
+// A transposed convolution over sequences (PyTorch's `ConvTranspose1d`):
+// `[batch, channels, length]` in, weight `[channels, filters / groups,
+// kernel]`.
+pub class ConvTranspose1d(
+    channels: Int,
+    filters: Int,
+    kernel: Int,
+    stride: Int = 1,
+    padding: Int = 0,
+    outputPadding: Int = 0,
+    groups: Int = 1,
+    useBias: Bool = true,
+    dilation: Int = 1,
+    seed: Int = 0,
+) : Layer {
+    let options: ConvOptions = ConvOptions(kernel, stride, padding, dilation, groups, PaddingMode.Zeros, outputPadding)
+    pub let weight: Parameter = Parameter(
+        scaledNormal([channels, filters / groups, kernel], (2.0 / f64(channels * kernel)).sqrt(), seed),
+    )
+    pub let bias: Parameter = Parameter(zeros([filters]))
+    var input: Tensor<f32> = zeros([0])
+
+    init {
+        checkConvOptions("ConvTranspose1d", channels, filters, options)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 3 or x.shape[1] != channels {
+            fail("ConvTranspose1d takes [batch, ${channels}, length], not ${x.shape}")
+        }
+        input = x
+        return convTNdForward(x, weight.value, if useBias { bias.value } else { null }, options, "ConvTranspose1d")
+    }
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let (dx, dw, db) = convTNdBackward(grad, x, weight.value, options, "ConvTranspose1d")
+        weight.accumulate(dw)
+        if useBias {
+            bias.accumulate(db)
+        }
+        return dx
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        return (y, { g -> back(g, x) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
+}
+
+// A transposed convolution over volumes (PyTorch's `ConvTranspose3d`),
+// as `ConvTranspose1d`.
+pub class ConvTranspose3d(
+    channels: Int,
+    filters: Int,
+    kernel: Int,
+    stride: Int = 1,
+    padding: Int = 0,
+    outputPadding: Int = 0,
+    groups: Int = 1,
+    useBias: Bool = true,
+    dilation: Int = 1,
+    seed: Int = 0,
+) : Layer {
+    let options: ConvOptions = ConvOptions(kernel, stride, padding, dilation, groups, PaddingMode.Zeros, outputPadding)
+    pub let weight: Parameter = Parameter(
+        scaledNormal([channels, filters / groups, kernel, kernel, kernel], (2.0 / f64(channels * kernel * kernel * kernel)).sqrt(), seed),
+    )
+    pub let bias: Parameter = Parameter(zeros([filters]))
+    var input: Tensor<f32> = zeros([0])
+
+    init {
+        checkConvOptions("ConvTranspose3d", channels, filters, options)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 5 or x.shape[1] != channels {
+            fail("ConvTranspose3d takes [batch, ${channels}, depth, height, width], not ${x.shape}")
+        }
+        input = x
+        return convTNdForward(x, weight.value, if useBias { bias.value } else { null }, options, "ConvTranspose3d")
+    }
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let (dx, dw, db) = convTNdBackward(grad, x, weight.value, options, "ConvTranspose3d")
+        weight.accumulate(dw)
+        if useBias {
+            bias.accumulate(db)
+        }
+        return dx
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        return (y, { g -> back(g, x) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
+}
+
+// --- Unfold and Fold ---
+
+// The windows of `[batch, channels, height, width]`, padded by zeros:
+// `[batch, channels * kernel * kernel, windows]` (PyTorch's `Unfold`).
+pub class Unfold(kernelSize: Int, dilation: Int = 1, padding: Int = 0, stride: Int = 1) : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 {
+            fail("Unfold takes [batch, channels, height, width], not ${x.shape}")
+        }
+        shape = x.shape
+        return unfoldWindows(convWide(x), x.shape, kernelSize, dilation, padding, stride)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> =
+        foldWindows(convWide(grad), grad.shape, [shape[2], shape[3]], kernelSize, dilation, padding, stride)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let was = x.shape
+        return (y, { g -> foldWindows(convWide(g), g.shape, [was[2], was[3]], kernelSize, dilation, padding, stride) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// The windows `[batch, channels * kernel * kernel, windows]` added back
+// into `[batch, channels, outputSize...]` (PyTorch's `Fold`, `Unfold`'s
+// adjoint).
+pub class Fold(outputSize: List<Int>, kernelSize: Int, dilation: Int = 1, padding: Int = 0, stride: Int = 1) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 3 {
+            fail("Fold takes [batch, channels * kernel * kernel, windows], not ${x.shape}")
+        }
+        return foldWindows(convWide(x), x.shape, outputSize, kernelSize, dilation, padding, stride)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> =
+        unfoldWindows(convWide(grad), grad.shape, kernelSize, dilation, padding, stride)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (forward(x), { g -> backward(g) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// The windows of each image: the index in the image of each element of
+// `[channels * kernel * kernel, windows]`, or -1 in the padding.
+fun windowMap(c: Int, h: Int, w: Int, k: Int, dilation: Int, padding: Int, stride: Int): (List<Int>, Int) {
+    let rows = (h + 2 * padding - dilation * (k - 1) - 1) / stride + 1
+    let cols = (w + 2 * padding - dilation * (k - 1) - 1) / stride + 1
+    if rows < 1 or cols < 1 {
+        fail("Unfold: a kernel of $k (dilation $dilation) does not fit $h x $w with padding $padding")
+    }
+    var map: List<Int> = []
+    for ch in 0..<c {
+        for ky in 0..<k {
+            for kx in 0..<k {
+                for r in 0..<rows {
+                    for q in 0..<cols {
+                        let y = r * stride - padding + ky * dilation
+                        let x = q * stride - padding + kx * dilation
+                        map.add(if y >= 0 and y < h and x >= 0 and x < w { (ch * h + y) * w + x } else { -1 })
+                    }
+                }
+            }
+        }
+    }
+    return (map, rows * cols)
+}
+
+fun unfoldWindows(data: List<f64>, shape: List<Int>, k: Int, dilation: Int, padding: Int, stride: Int): Tensor<f32> {
+    let (c, h, w) = (shape[1], shape[2], shape[3])
+    let (map, windows) = windowMap(c, h, w, k, dilation, padding, stride)
+    var out: List<f64> = []
+    for n in 0..<shape[0] {
+        for m in map {
+            out.add(if m < 0 { 0.0 } else { data[n * c * h * w + m] })
+        }
+    }
+    return convNarrow(out, [shape[0], c * k * k, windows])
+}
+
+fun foldWindows(
+    data: List<f64>,
+    shape: List<Int>,
+    size: List<Int>,
+    k: Int,
+    dilation: Int,
+    padding: Int,
+    stride: Int,
+): Tensor<f32> {
+    if shape[1] % (k * k) != 0 {
+        fail("Fold: ${shape[1]} rows are not channels times a kernel of $k x $k")
+    }
+    let c = shape[1] / (k * k)
+    let (h, w) = (size[0], size[1])
+    let (map, windows) = windowMap(c, h, w, k, dilation, padding, stride)
+    if windows != shape[2] {
+        fail("Fold: ${shape[2]} windows, and $h x $w gives $windows")
+    }
+    var out = convZeros(shape[0] * c * h * w)
+    for n in 0..<shape[0] {
+        for (i, m) in map.indexed() {
+            if m >= 0 {
+                out[n * c * h * w + m] += data[n * map.count + i]
+            }
+        }
+    }
+    return convNarrow(out, [shape[0], c, h, w])
+}
+
+// Zeros: the padding the unfolded fast paths take.
+internal fun plainPadding(mode: PaddingMode): Bool = match mode {
+    Zeros -> true
+    else  -> false
+}

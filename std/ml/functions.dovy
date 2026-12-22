@@ -1,0 +1,624 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The functions of PyTorch's `torch.nn.functional` that are no layer's
+// `apply` (14.10): `normalize`, `cosineSimilarity`, `pairwiseDistance`,
+// `dropout1d`, `dropout2d` and `dropout3d`, `gumbelSoftmax`, `affineGrid`
+// and `gridSample`, each with its pullback, and `functionalCall`, which
+// runs a model on parameters given by name, as `torch.func`'s
+// `functional_call`. Every layer's `apply(x)` is its function form, and
+// `pad` is in the pooling file.
+
+import tensor.{Tensor, tensor, uniform}
+
+// --- Shared ---
+
+// The lines of a tensor of `shape` along `dim` (negative counts from the
+// end): how many lines come before the axis, its length, and the stride
+// of its elements.
+internal fun lineSplit(shape: List<Int>, dim: Int): (Int, Int, Int) {
+    let d = if dim < 0 { shape.count + dim } else { dim }
+    if d < 0 or d >= shape.count {
+        fail("dim $dim is out of range for ${shape.count} axes")
+    }
+    var outer = 1
+    for i in 0..<d {
+        outer *= shape[i]
+    }
+    var inner = 1
+    for i in (d + 1)..<shape.count {
+        inner *= shape[i]
+    }
+    return (outer, shape[d], inner)
+}
+
+internal fun shapeWithout(shape: List<Int>, dim: Int, keep: Bool): List<Int> {
+    let d = if dim < 0 { shape.count + dim } else { dim }
+    var out: List<Int> = []
+    for (i, n) in shape.indexed() {
+        if i != d {
+            out.add(n)
+        } else if keep {
+            out.add(1)
+        }
+    }
+    return out
+}
+
+internal fun lineSign(v: f64): f64 = if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 }
+
+// The `p`-norm of `values[at + k * stride]`, `k` below `size`.
+internal fun lineNorm(values: List<f64>, at: Int, size: Int, stride: Int, p: f64): f64 {
+    var sum = 0.0
+    if p == 1.0 / 0.0 {
+        for k in 0..<size {
+            sum = max(sum, values[at + k * stride].abs())
+        }
+        return sum
+    }
+    for k in 0..<size {
+        sum += values[at + k * stride].abs().pow(p)
+    }
+    return sum.pow(1.0 / p)
+}
+
+// The derivative of the `p`-norm `n` of a line with respect to its element
+// `v`.
+internal fun normSlope(v: f64, n: f64, p: f64): f64 {
+    if n == 0.0 {
+        return 0.0
+    }
+    if p == 2.0 {
+        return v / n
+    }
+    if p == 1.0 {
+        return lineSign(v)
+    }
+    return lineSign(v) * v.abs().pow(p - 1.0) / n.pow(p - 1.0)
+}
+
+internal fun doubles(x: Tensor<f32>): List<f64> = x.contiguous().toList().map { f64(it) }
+
+internal fun floats(values: List<f64>, shape: List<Int>): Tensor<f32> = tensor(values.map { f32(it) }, shape)
+
+// --- Norms and distances ---
+
+// Each line of `x` along `dim` divided by its `p`-norm, or by `eps` when
+// the norm is smaller: PyTorch's `F.normalize`.
+pub fun normalize(x: Tensor<f32>, p: f64 = 2.0, dim: Int = 1, eps: f64 = 1e-12): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+    let (outer, size, inner) = lineSplit(x.shape, dim)
+    let v = doubles(x)
+    var norms: List<f64> = []
+    var out: List<f64> = []
+    out.__addCopies(0.0, v.count)
+    for o in 0..<outer {
+        for i in 0..<inner {
+            let at = o * size * inner + i
+            let n = lineNorm(v, at, size, inner, p)
+            norms.add(n)
+            let d = max(n, eps)
+            for k in 0..<size {
+                out[at + k * inner] = v[at + k * inner] / d
+            }
+        }
+    }
+    let shape = x.shape
+    return (floats(out, shape), { grad ->
+        let g = doubles(grad)
+        var dx: List<f64> = []
+        dx.__addCopies(0.0, v.count)
+        for o in 0..<outer {
+            for i in 0..<inner {
+                let at = o * size * inner + i
+                let n = norms[o * inner + i]
+                if n < eps {
+                    for k in 0..<size {
+                        dx[at + k * inner] = g[at + k * inner] / eps
+                    }
+                    continue
+                }
+                var dot = 0.0
+                for k in 0..<size {
+                    dot += g[at + k * inner] * v[at + k * inner]
+                }
+                for k in 0..<size {
+                    let j = at + k * inner
+                    dx[j] = g[j] / n - dot / (n * n) * normSlope(v[j], n, p)
+                }
+            }
+        }
+        floats(dx, shape)
+    })
+}
+
+// The cosine of the angle between the lines of `x1` and `x2` along `dim`,
+// each divided by its norm held at least `eps`: PyTorch's
+// `F.cosine_similarity`. The pullback gives the gradients of both inputs.
+pub fun cosineSimilarity(
+    x1: Tensor<f32>,
+    x2: Tensor<f32>,
+    dim: Int = 1,
+    eps: f64 = 1e-8,
+): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)) {
+    if x1.shape != x2.shape {
+        fail("cosineSimilarity: shapes ${x1.shape} and ${x2.shape} differ")
+    }
+    let (outer, size, inner) = lineSplit(x1.shape, dim)
+    let a = doubles(x1)
+    let b = doubles(x2)
+    var na: List<f64> = []
+    var nb: List<f64> = []
+    var out: List<f64> = []
+    for o in 0..<outer {
+        for i in 0..<inner {
+            let at = o * size * inner + i
+            let n1 = max(lineNorm(a, at, size, inner, 2.0), eps)
+            let n2 = max(lineNorm(b, at, size, inner, 2.0), eps)
+            na.add(n1)
+            nb.add(n2)
+            var dot = 0.0
+            for k in 0..<size {
+                dot += a[at + k * inner] * b[at + k * inner]
+            }
+            out.add(dot / (n1 * n2))
+        }
+    }
+    let shape = x1.shape
+    let outShape = shapeWithout(shape, dim, false)
+    return (floats(out, outShape), { grad ->
+        let g = doubles(grad)
+        var da: List<f64> = []
+        var db: List<f64> = []
+        da.__addCopies(0.0, a.count)
+        db.__addCopies(0.0, b.count)
+        for o in 0..<outer {
+            for i in 0..<inner {
+                let at = o * size * inner + i
+                let line = o * inner + i
+                let n1 = na[line]
+                let n2 = nb[line]
+                let c = out[line]
+                for k in 0..<size {
+                    let j = at + k * inner
+                    da[j] = g[line] * (b[j] / (n1 * n2) - c * a[j] / (n1 * n1))
+                    db[j] = g[line] * (a[j] / (n1 * n2) - c * b[j] / (n2 * n2))
+                }
+            }
+        }
+        (floats(da, shape), floats(db, shape))
+    })
+}
+
+// The `p`-norm of `x1 - x2 + eps` along the last axis: PyTorch's
+// `F.pairwise_distance`. The pullback gives the gradients of both inputs.
+pub fun pairwiseDistance(
+    x1: Tensor<f32>,
+    x2: Tensor<f32>,
+    p: f64 = 2.0,
+    eps: f64 = 1e-6,
+    keepdim: Bool = false,
+): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)) {
+    if x1.shape != x2.shape {
+        fail("pairwiseDistance: shapes ${x1.shape} and ${x2.shape} differ")
+    }
+    let a = doubles(x1)
+    let b = doubles(x2)
+    var d: List<f64> = []
+    for (i, v) in a.indexed() {
+        d.add(v - b[i] + eps)
+    }
+    let shape = x1.shape
+    let size = shape[shape.count - 1]
+    let lines = d.count / size
+    var out: List<f64> = []
+    for l in 0..<lines {
+        out.add(lineNorm(d, l * size, size, 1, p))
+    }
+    return (floats(out, shapeWithout(shape, -1, keepdim)), { grad ->
+        let g = doubles(grad)
+        var da: List<f64> = []
+        var db: List<f64> = []
+        for l in 0..<lines {
+            for k in 0..<size {
+                let s = g[l] * normSlope(d[l * size + k], out[l], p)
+                da.add(s)
+                db.add(-s)
+            }
+        }
+        (floats(da, shape), floats(db, shape))
+    })
+}
+
+// --- Dropout of whole channels ---
+
+// Each channel of `x` (`[N, C, ...]`, or `[C, ...]` with `batched` false)
+// zeroed with probability `p`, the others scaled by `1 / (1 - p)`.
+internal fun channelDropout(x: Tensor<f32>, p: f64, training: Bool, seed: Int, spatial: Int, name: String): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+    if p < 0.0 or p > 1.0 {
+        fail("$name: the probability $p is not between 0 and 1")
+    }
+    if not training or p == 0.0 {
+        return (x, { g -> g })
+    }
+    let batched = x.shape.count == spatial + 2
+    if not batched and x.shape.count != spatial + 1 {
+        fail("$name: ${x.shape.count} axes, not ${spatial + 1} or ${spatial + 2}")
+    }
+    let channels = if batched { x.shape[0] * x.shape[1] } else { x.shape[0] }
+    let each = x.count / channels
+    let draw: Tensor<f32> = uniform([channels], seed = seed)
+    let keep = if p == 1.0 { 0.0 } else { 1.0 / (1.0 - p) }
+    let scales = draw.toList().map { if f64(it) < p { f32(0) } else { f32(keep) } }
+    var m: List<f32> = []
+    m.reserve(x.count)
+    for c in 0..<channels {
+        m.__addCopies(scales[c], each)
+    }
+    let mask = tensor(m, x.shape)
+    return (x.contiguous() * mask, { g -> g * mask })
+}
+
+// PyTorch's `F.dropout1d`: whole channels of `[N, C, L]` or `[C, L]`.
+pub fun dropout1d(x: Tensor<f32>, p: f64 = 0.5, training: Bool = true, seed: Int = 0): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+    channelDropout(x, p, training, seed, 1, "dropout1d")
+
+// PyTorch's `F.dropout2d`: whole channels of `[N, C, H, W]` or `[C, H, W]`.
+pub fun dropout2d(x: Tensor<f32>, p: f64 = 0.5, training: Bool = true, seed: Int = 0): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+    channelDropout(x, p, training, seed, 2, "dropout2d")
+
+// PyTorch's `F.dropout3d`: whole channels of `[N, C, D, H, W]` or
+// `[C, D, H, W]`.
+pub fun dropout3d(x: Tensor<f32>, p: f64 = 0.5, training: Bool = true, seed: Int = 0): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+    channelDropout(x, p, training, seed, 3, "dropout3d")
+
+// --- Gumbel-softmax ---
+
+// The softmax of `(logits + g) / tau` along `dim`, `g` being Gumbel noise
+// (`noise`, or drawn from `seed`): PyTorch's `F.gumbel_softmax`. With
+// `hard`, the result is the one-hot of each line's largest value, and its
+// gradient that of the soft result (the straight-through estimator).
+pub fun gumbelSoftmax(
+    logits: Tensor<f32>,
+    tau: f64 = 1.0,
+    hard: Bool = false,
+    dim: Int = -1,
+    seed: Int = 0,
+    noise: Tensor<f32>? = null,
+): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+    let x = doubles(logits)
+    var g: List<f64> = []
+    if noise != null {
+        g = doubles(noise)
+    } else {
+        let u: Tensor<f32> = uniform(logits.shape, seed = seed)
+        g = u.toList().map { -(-(max(f64(it), 1e-20)).log()).log() }
+    }
+    let (outer, size, inner) = lineSplit(logits.shape, dim)
+    var soft: List<f64> = []
+    soft.__addCopies(0.0, x.count)
+    var out: List<f64> = []
+    out.__addCopies(0.0, x.count)
+    for o in 0..<outer {
+        for i in 0..<inner {
+            let at = o * size * inner + i
+            var top = -1.0 / 0.0
+            var best = 0
+            for k in 0..<size {
+                let v = (x[at + k * inner] + g[at + k * inner]) / tau
+                if v > top {
+                    top = v
+                    best = k
+                }
+            }
+            var sum = 0.0
+            for k in 0..<size {
+                let e = ((x[at + k * inner] + g[at + k * inner]) / tau - top).exp()
+                soft[at + k * inner] = e
+                sum += e
+            }
+            for k in 0..<size {
+                let j = at + k * inner
+                soft[j] = soft[j] / sum
+                out[j] = if hard { if k == best { 1.0 } else { 0.0 } } else { soft[j] }
+            }
+        }
+    }
+    let shape = logits.shape
+    return (floats(out, shape), { grad ->
+        let gr = doubles(grad)
+        var dx: List<f64> = []
+        dx.__addCopies(0.0, x.count)
+        for o in 0..<outer {
+            for i in 0..<inner {
+                let at = o * size * inner + i
+                var dot = 0.0
+                for k in 0..<size {
+                    dot += gr[at + k * inner] * soft[at + k * inner]
+                }
+                for k in 0..<size {
+                    let j = at + k * inner
+                    dx[j] = soft[j] * (gr[j] - dot) / tau
+                }
+            }
+        }
+        floats(dx, shape)
+    })
+}
+
+// --- Sampling grids ---
+
+// Where the `i`th of `n` pixels sits between -1 and 1.
+internal fun gridCoordinate(i: Int, n: Int, alignCorners: Bool): f64 {
+    if alignCorners {
+        return if n <= 1 { 0.0 } else { -1.0 + 2.0 * f64(i) / f64(n - 1) }
+    }
+    return (2.0 * f64(i) + 1.0) / f64(n) - 1.0
+}
+
+// The sampling grid `[N, H, W, 2]` of the affine maps `theta` (`[N, 2,
+// 3]`) for an output of `size` `[N, C, H, W]`: PyTorch's `F.affine_grid`.
+// The pullback gives the gradient of `theta`.
+pub fun affineGrid(theta: Tensor<f32>, size: List<Int>, alignCorners: Bool = false): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+    if size.count != 4 or theta.shape != [size[0], 2, 3] {
+        fail("affineGrid: theta ${theta.shape} and size $size; only 2-D grids, theta [N, 2, 3]")
+    }
+    let n = size[0]
+    let h = size[2]
+    let w = size[3]
+    let t = doubles(theta)
+    var out: List<f64> = []
+    out.reserve(n * h * w * 2)
+    for b in 0..<n {
+        for y in 0..<h {
+            let gy = gridCoordinate(y, h, alignCorners)
+            for x in 0..<w {
+                let gx = gridCoordinate(x, w, alignCorners)
+                for r in 0..<2 {
+                    out.add(t[b * 6 + r * 3] * gx + t[b * 6 + r * 3 + 1] * gy + t[b * 6 + r * 3 + 2])
+                }
+            }
+        }
+    }
+    return (floats(out, [n, h, w, 2]), { grad ->
+        let g = doubles(grad)
+        var dt: List<f64> = []
+        dt.__addCopies(0.0, n * 6)
+        for b in 0..<n {
+            for y in 0..<h {
+                let gy = gridCoordinate(y, h, alignCorners)
+                for x in 0..<w {
+                    let gx = gridCoordinate(x, w, alignCorners)
+                    for r in 0..<2 {
+                        let v = g[((b * h + y) * w + x) * 2 + r]
+                        dt[b * 6 + r * 3] += v * gx
+                        dt[b * 6 + r * 3 + 1] += v * gy
+                        dt[b * 6 + r * 3 + 2] += v
+                    }
+                }
+            }
+        }
+        floats(dt, [n, 2, 3])
+    })
+}
+
+// How `gridSample` reads between pixels.
+pub enum SampleMode {
+    Bilinear
+    Nearest
+}
+
+// What `gridSample` reads outside the input.
+pub enum GridPadding {
+    Zeros
+    Border
+    Reflection
+}
+
+// A coordinate held in `[0, limit - 1]`, and its slope.
+internal fun clipSlope(v: f64, limit: Int): (f64, f64) {
+    if v <= 0.0 {
+        return (0.0, 0.0)
+    }
+    let top = f64(limit - 1)
+    if v >= top {
+        return (top, 0.0)
+    }
+    return (v, 1.0)
+}
+
+// A coordinate reflected into `[low / 2, high / 2]`, and its slope, as
+// PyTorch's `reflect_coordinates_set_grad`.
+internal fun reflectSlope(v: f64, twiceLow: Int, twiceHigh: Int): (f64, f64) {
+    if twiceLow == twiceHigh {
+        return (0.0, 0.0)
+    }
+    var sign = 1.0
+    let low = f64(twiceLow) / 2.0
+    let span = f64(twiceHigh - twiceLow) / 2.0
+    var u = v - low
+    if u < 0.0 {
+        sign = -1.0
+        u = -u
+    }
+    let flips = (u / span).floor()
+    let extra = u - flips * span
+    if flips % 2.0 == 0.0 {
+        return (extra + low, sign)
+    }
+    return (span - extra + low, -sign)
+}
+
+// A grid value as a pixel coordinate of an axis of `n` pixels, and its
+// slope, as PyTorch's `grid_sampler_compute_source_index_set_grad`.
+internal fun sourceIndex(coord: f64, n: Int, padding: GridPadding, alignCorners: Bool): (f64, f64) {
+    var v = if alignCorners { (coord + 1.0) / 2.0 * f64(n - 1) } else { ((coord + 1.0) * f64(n) - 1.0) / 2.0 }
+    var slope = if alignCorners { f64(n - 1) / 2.0 } else { f64(n) / 2.0 }
+    match padding {
+        Zeros -> {}
+        Border -> {
+            let (c, s) = clipSlope(v, n)
+            v = c
+            slope *= s
+        }
+        Reflection -> {
+            let (r, s) = if alignCorners { reflectSlope(v, 0, 2 * (n - 1)) } else { reflectSlope(v, -1, 2 * n - 1) }
+            let (c, s2) = clipSlope(r, n)
+            v = c
+            slope *= s * s2
+        }
+    }
+    return (v, slope)
+}
+
+// Python's and PyTorch's `nearbyint`: halves to the even neighbour.
+internal fun nearestEven(x: f64): f64 {
+    let f = x.floor()
+    let d = x - f
+    if d > 0.5 {
+        return f + 1.0
+    }
+    if d < 0.5 {
+        return f
+    }
+    return if (f / 2.0).floor() * 2.0 == f { f } else { f + 1.0 }
+}
+
+// `input` (`[N, C, H, W]`) read at the points of `grid` (`[N, Ho, Wo, 2]`,
+// x then y, from -1 to 1): PyTorch's `F.grid_sample`. The pullback gives
+// the gradients of the input and of the grid.
+pub fun gridSample(
+    input: Tensor<f32>,
+    grid: Tensor<f32>,
+    mode: SampleMode = SampleMode.Bilinear,
+    padding: GridPadding = GridPadding.Zeros,
+    alignCorners: Bool = false,
+): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)) {
+    if input.shape.count != 4 or grid.shape.count != 4 or grid.shape[3] != 2 or grid.shape[0] != input.shape[0] {
+        fail("gridSample: input ${input.shape} and grid ${grid.shape}; only 2-D sampling")
+    }
+    let n = input.shape[0]
+    let c = input.shape[1]
+    let h = input.shape[2]
+    let w = input.shape[3]
+    let ho = grid.shape[1]
+    let wo = grid.shape[2]
+    let src = doubles(input)
+    let pts = doubles(grid)
+    // Reads a pixel, or 0 outside.
+    fun at(b: Int, ch: Int, y: Int, x: Int): f64 =
+        if y < 0 or y >= h or x < 0 or x >= w { 0.0 } else { src[((b * c + ch) * h + y) * w + x] }
+    var out: List<f64> = []
+    out.__addCopies(0.0, n * c * ho * wo)
+    for b in 0..<n {
+        for oy in 0..<ho {
+            for ox in 0..<wo {
+                let p = ((b * ho + oy) * wo + ox) * 2
+                let (ix, _) = sourceIndex(pts[p], w, padding, alignCorners)
+                let (iy, _) = sourceIndex(pts[p + 1], h, padding, alignCorners)
+                for ch in 0..<c {
+                    let o = ((b * c + ch) * ho + oy) * wo + ox
+                    match mode {
+                        Nearest -> {
+                            out[o] = at(b, ch, Int(nearestEven(iy)), Int(nearestEven(ix)))
+                        }
+                        Bilinear -> {
+                            let x0 = ix.floor()
+                            let y0 = iy.floor()
+                            let fx = ix - x0
+                            let fy = iy - y0
+                            let xi = Int(x0)
+                            let yi = Int(y0)
+                            out[o] = at(b, ch, yi, xi) * (1.0 - fx) * (1.0 - fy)
+                                + at(b, ch, yi, xi + 1) * fx * (1.0 - fy)
+                                + at(b, ch, yi + 1, xi) * (1.0 - fx) * fy
+                                + at(b, ch, yi + 1, xi + 1) * fx * fy
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let inShape = input.shape
+    let gridShape = grid.shape
+    return (floats(out, [n, c, ho, wo]), { grad ->
+        let g = doubles(grad)
+        var dIn: List<f64> = []
+        dIn.__addCopies(0.0, src.count)
+        var dGrid: List<f64> = []
+        dGrid.__addCopies(0.0, pts.count)
+        for b in 0..<n {
+            for oy in 0..<ho {
+                for ox in 0..<wo {
+                    let p = ((b * ho + oy) * wo + ox) * 2
+                    let (ix, sx) = sourceIndex(pts[p], w, padding, alignCorners)
+                    let (iy, sy) = sourceIndex(pts[p + 1], h, padding, alignCorners)
+                    var gx = 0.0
+                    var gy = 0.0
+                    for ch in 0..<c {
+                        let go = g[((b * c + ch) * ho + oy) * wo + ox]
+                        match mode {
+                            Nearest -> {
+                                let y = Int(nearestEven(iy))
+                                let x = Int(nearestEven(ix))
+                                if y >= 0 and y < h and x >= 0 and x < w {
+                                    dIn[((b * c + ch) * h + y) * w + x] += go
+                                }
+                            }
+                            Bilinear -> {
+                                let x0 = ix.floor()
+                                let y0 = iy.floor()
+                                let fx = ix - x0
+                                let fy = iy - y0
+                                let xi = Int(x0)
+                                let yi = Int(y0)
+                                let corners = [(yi, xi, (1.0 - fx) * (1.0 - fy)), (yi, xi + 1, fx * (1.0 - fy)), (yi + 1, xi, (1.0 - fx) * fy), (yi + 1, xi + 1, fx * fy)]
+                                for (y, x, weight) in corners {
+                                    if y >= 0 and y < h and x >= 0 and x < w {
+                                        dIn[((b * c + ch) * h + y) * w + x] += weight * go
+                                    }
+                                }
+                                let nw = at(b, ch, yi, xi)
+                                let ne = at(b, ch, yi, xi + 1)
+                                let sw = at(b, ch, yi + 1, xi)
+                                let se = at(b, ch, yi + 1, xi + 1)
+                                gx += go * ((ne - nw) * (1.0 - fy) + (se - sw) * fy)
+                                gy += go * ((sw - nw) * (1.0 - fx) + (se - ne) * fx)
+                            }
+                        }
+                    }
+                    dGrid[p] = gx * sx
+                    dGrid[p + 1] = gy * sy
+                }
+            }
+        }
+        (floats(dIn, inShape), floats(dGrid, gridShape))
+    })
+}
+
+// --- Calling a model on other parameters ---
+
+// `model.forward(x)` with the parameters named in `parameters` (by the
+// names of `named()`, as a checkpoint has them) put in place for the call
+// and the model's own put back after: `torch.func.functional_call`. A
+// name the model does not have is an error.
+pub fun functionalCall(model: any Layer, parameters: Map<String, Tensor<f32>>, x: Tensor<f32>): Tensor<f32> {
+    let named = model.named()
+    var byName: Map<String, Parameter> = [:]
+    for (name, p) in named {
+        byName[name] = p
+    }
+    var saved: List<(Parameter, Tensor<f32>)> = []
+    for (name, value) in parameters {
+        let p = byName[name] ?? fail("functionalCall: the model has no parameter `$name`")
+        if p.value.shape != value.shape {
+            fail("functionalCall: `$name` is ${p.value.shape}, not ${value.shape}")
+        }
+        saved.add((p, p.value))
+        p.value = value
+    }
+    let y = model.forward(x)
+    for (p, value) in saved {
+        p.value = value
+    }
+    return y
+}

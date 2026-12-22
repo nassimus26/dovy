@@ -15,6 +15,12 @@
 // The file of a kernel sees the `gpu` package as `__gpu`, which the
 // generated functions name, whatever the file imports itself. It follows
 // crates/dovy_hir/src/kernel.rs and writes the same text.
+//
+// `@Kernel(variantOf = base, on = Cuda, minCapability = sm_90)` declares
+// a variant of another kernel of the same file, with the same
+// parameters: it has no launcher of its own, and `base`'s launcher runs
+// it on a device of that backend (of that capability or a later one),
+// the most specific variant first, and `base` on any other.
 
 import syntax.{Tree, Kind, parse}
 import types.{Type, TypeKind}
@@ -27,19 +33,348 @@ internal const GPU_ALIAS: String = "__gpu"
 pub fun kernelPlaceholder(what: String, kernel: String): String = "@@dovy-kernel:$what:$kernel@@"
 
 // Whether `decl` is a `fun` marked `@Kernel`.
-internal fun isKernelDecl(tree: Tree, decl: Int): Bool {
+internal fun isKernelDecl(tree: Tree, decl: Int): Bool = annotatedWith(tree, decl, "Kernel")
+
+// Whether `decl` is a `fun` marked with the annotation `ann`.
+internal fun annotatedWith(tree: Tree, decl: Int, ann: String): Bool {
     if tree.kinds[decl] != Kind.FUN_DECL {
         return false
     }
     for a in tree.nodes(decl) {
         if tree.kinds[a] == Kind.ANNOTATION {
             let path = tree.child(a, Kind.PATH)
-            if path >= 0 and tree.textOf(path) == "Kernel" {
+            if path >= 0 and tree.textOf(path) == ann {
                 return true
             }
         }
     }
     return false
+}
+
+// Whether `decl` is a `fun` marked `@Op`, `@OpImpl` or `@OpGrad`.
+internal fun isOpPart(tree: Tree, decl: Int): Bool = annotatedWith(tree, decl, "Op") or annotatedWith(tree, decl, "OpImpl") or annotatedWith(tree, decl, "OpGrad")
+
+// Whether the file of `decl` needs `gpu` as `__gpu`: a kernel or an
+// operation's.
+internal fun usesGpu(tree: Tree, decl: Int): Bool = isKernelDecl(tree, decl) or annotatedWith(tree, decl, "Op")
+
+// The written result type of the function `decl`, `""` for none.
+fun resultType(tree: Tree, decl: Int): String {
+    let retAt = tree.child(decl, Kind.RET_TYPE)
+    if retAt < 0 {
+        return ""
+    }
+    let t = typeNode(tree, retAt)
+    return if t < 0 then "" else tree.textOf(t)
+}
+
+// The `@Op` `name` of the file.
+fun opDecl(tree: Tree, name: String): Int {
+    for d in tree.nodes(0) {
+        if annotatedWith(tree, d, "Op") and kernelNameOf(tree, d) == name {
+            return d
+        }
+    }
+    return -1
+}
+
+// The arguments of an operation as one value: the parameter's type, or
+// a tuple of them.
+fun opArgsType(types: List<String>): String = if types.count == 1 then types[0] else "(${types.join(", ")})"
+
+// Whether `decl` takes the parameters of the operation `op` and the
+// cotangent of its result, and gives the cotangents of its parameters.
+fun gradShaped(tree: Tree, op: Int, decl: Int): Bool {
+    let types = paramsFrom(tree, op, 0)
+    var want = types
+    want.add(resultType(tree, op))
+    return paramsFrom(tree, decl, 0) == want and resultType(tree, decl) == opArgsType(types)
+}
+
+fun opNamedBy(tree: Tree, decl: Int, ann: String): String {
+    for (k, v) in annotationArgs(tree, decl, ann) {
+        if k == "of" {
+            return v
+        }
+    }
+    return ""
+}
+
+// Why the `@OpImpl` or `@OpGrad` `decl` is wrong, `""` if it is not.
+fun opPartProblem(tree: Tree, decl: Int, name: String, grad: Bool): String {
+    var of = ""
+    if grad {
+        of = opNamedBy(tree, decl, "OpGrad")
+    } else {
+        let v = backendArgs(tree, decl, "OpImpl", "of")
+        if v.problem != "" {
+            return v.problem
+        }
+        of = v.base
+    }
+    let which = if grad then "OpGrad" else "OpImpl"
+    if of == "" {
+        return "`@$which` names its operation: `@$which(of = \"name\")`"
+    }
+    let op = opDecl(tree, of)
+    if op < 0 {
+        return "`$name` belongs to `$of`, which is no `@Op` of this file"
+    }
+    let types = paramsFrom(tree, op, 0)
+    let ret = resultType(tree, op)
+    if grad {
+        if not gradShaped(tree, op, decl) {
+            return "`$name`, the derivative of `$of`, takes its parameters and the cotangent of its result, a `$ret`, and returns the cotangents of its parameters, a `${opArgsType(types)}`"
+        }
+        // The first derivative of the right shape is the operation's.
+        for d in tree.nodes(0) {
+            if annotatedWith(tree, d, "OpGrad") and opNamedBy(tree, d, "OpGrad") == of and gradShaped(tree, op, d) {
+                if d != decl {
+                    return "operation `$of` has one derivative"
+                }
+                break
+            }
+        }
+    } else if paramsFrom(tree, decl, 0) != types or resultType(tree, decl) != ret {
+        return "`$name` takes the parameters of the operation `$of` and returns its result"
+    }
+    return ""
+}
+
+// The backends a kernel variant may name with `on`.
+pub const BACKENDS: List<String> = ["Cpu", "Cuda", "Rocm", "Metal", "Vulkan", "WebGpu"]
+
+// What `@Kernel` says of a kernel: the kernel it is a variant of, the
+// backend and the capability (0 for none), or why it is wrong.
+internal value KernelVariant(base: String, on: String, cap: Int, problem: String)
+
+// One variant of a kernel, for its launcher.
+internal value VariantOf(name: String, on: String, cap: Int)
+
+fun trimQuotesOf(text: String): String {
+    var t = text
+    while t.startsWith("\"") {
+        t = t.drop(1)
+    }
+    while t.endsWith("\"") {
+        t = t.take(t.byteCount - 1)
+    }
+    return t
+}
+
+// `sm_90` as 90, the major version times ten plus the minor.
+pub fun capabilityNumber(text: String): Int? {
+    if not text.startsWith("sm_") {
+        return null
+    }
+    let digits = text.drop(3)
+    if digits.byteCount < 2 {
+        return null
+    }
+    for c in digits.chars() {
+        if c < '0' or c > '9' {
+            return null
+        }
+    }
+    return digits.toInt()
+}
+
+internal fun kernelVariant(tree: Tree, decl: Int): KernelVariant = backendArgs(tree, decl, "Kernel", "variantOf")
+
+// The arguments of the annotation `ann` on `decl`, as written: each
+// name and its value, a string without its quotes.
+fun annotationArgs(tree: Tree, decl: Int, ann: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let path = tree.child(a, Kind.PATH)
+        if path < 0 or tree.textOf(path) != ann {
+            continue
+        }
+        let list = tree.child(a, Kind.ARG_LIST)
+        if list < 0 {
+            continue
+        }
+        for arg in tree.nodes(list) {
+            if tree.kinds[arg] != Kind.ARG {
+                continue
+            }
+            var name = ""
+            var value = ""
+            var gotValue = false
+            for n in tree.nodes(arg) {
+                if tree.kinds[n] == Kind.NAME {
+                    if name == "" {
+                        name = tree.textOf(n)
+                    }
+                } else if not gotValue {
+                    value = trimQuotesOf(tree.textOf(n))
+                    gotValue = true
+                }
+            }
+            out.add((name, value))
+        }
+    }
+    return out
+}
+
+// The base named by `key`, the backend and the capability of the
+// annotation `ann` on `decl`, as `kernelVariant`.
+fun backendArgs(tree: Tree, decl: Int, ann: String, key: String): KernelVariant {
+    var base = ""
+    var on = ""
+    var cap = ""
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let path = tree.child(a, Kind.PATH)
+        if path < 0 or tree.textOf(path) != ann {
+            continue
+        }
+        let list = tree.child(a, Kind.ARG_LIST)
+        if list < 0 {
+            continue
+        }
+        for arg in tree.nodes(list) {
+            if tree.kinds[arg] != Kind.ARG {
+                continue
+            }
+            var name = ""
+            var value = ""
+            var gotValue = false
+            for n in tree.nodes(arg) {
+                if tree.kinds[n] == Kind.NAME {
+                    if name == "" {
+                        name = tree.textOf(n)
+                    }
+                } else if not gotValue {
+                    value = trimQuotesOf(tree.textOf(n))
+                    gotValue = true
+                }
+            }
+            if name == key {
+                base = value
+            } else if name == "on" {
+                on = value
+            } else if name == "minCapability" {
+                cap = value
+            }
+        }
+    }
+    if base == "" {
+        if on != "" or cap != "" {
+            return KernelVariant(base, on, 0, "`on` and `minCapability` go with `$key`")
+        }
+        return KernelVariant(base, on, 0, "")
+    }
+    if not BACKENDS.contains(on) {
+        return KernelVariant(base, on, 0, "`on = $on` names no backend: write `Cpu`, `Cuda`, `Rocm`, `Metal`, `Vulkan` or `WebGpu`")
+    }
+    var number = 0
+    if cap != "" {
+        let n = capabilityNumber(cap)
+        if n == null or on != "Cuda" {
+            return KernelVariant(base, on, 0, "`minCapability` goes with `on = Cuda`, written as `sm_90`")
+        }
+        number = n
+    }
+    return KernelVariant(base, on, number, "")
+}
+
+// The written types of the parameters of `decl` after its first.
+fun kernelParamTypes(tree: Tree, decl: Int): List<String> = paramsFrom(tree, decl, 1)
+
+// The written types of the parameters of `decl`, from the one at `skip`.
+fun paramsFrom(tree: Tree, decl: Int, skip: Int): List<String> {
+    var out: List<String> = []
+    let list = tree.child(decl, Kind.PARAM_LIST)
+    if list < 0 {
+        return out
+    }
+    var seen = 0
+    for p in tree.nodes(list) {
+        if tree.kinds[p] != Kind.PARAM {
+            continue
+        }
+        seen += 1
+        if seen <= skip {
+            continue
+        }
+        let ty = writtenType(tree, p)
+        out.add(if ty < 0 then "" else tree.textOf(ty))
+    }
+    return out
+}
+
+fun kernelNameOf(tree: Tree, decl: Int): String {
+    let at = tree.child(decl, Kind.NAME)
+    return if at < 0 then "" else tree.textOf(at)
+}
+
+// The kernel `base` of the file, not itself a variant.
+fun baseKernel(tree: Tree, base: String): Int {
+    for d in tree.nodes(0) {
+        if isKernelDecl(tree, d) and kernelNameOf(tree, d) == base {
+            let v = kernelVariant(tree, d)
+            if v.problem == "" and v.base == "" {
+                return d
+            }
+        }
+    }
+    return -1
+}
+
+// Why the variant `decl` of `base` is wrong, if it is.
+fun variantProblem(tree: Tree, decl: Int, name: String, base: String): String {
+    let b = baseKernel(tree, base)
+    if b < 0 {
+        return "kernel `$name` is a variant of `$base`, which is no other `@Kernel` of this file"
+    }
+    if kernelParamTypes(tree, b) != kernelParamTypes(tree, decl) {
+        return "kernel `$name` takes the parameters of `$base`, the kernel it is a variant of"
+    }
+    return ""
+}
+
+fun variantRank(v: VariantOf): Int {
+    var i = 0
+    while i < BACKENDS.count and BACKENDS[i] != v.on {
+        i += 1
+    }
+    if i == BACKENDS.count {
+        i = 0
+    }
+    return i * 100000 - v.cap
+}
+
+// The variants of kernel `name` in the file, the most specific first: by
+// backend, then the highest capability.
+fun kernelVariants(tree: Tree, name: String): List<VariantOf> {
+    var out: List<VariantOf> = []
+    for d in tree.nodes(0) {
+        if not isKernelDecl(tree, d) {
+            continue
+        }
+        let vname = kernelNameOf(tree, d)
+        if vname == "" {
+            continue
+        }
+        let v = kernelVariant(tree, d)
+        if v.problem != "" or v.base != name or variantProblem(tree, d, vname, v.base) != "" {
+            continue
+        }
+        // Insert after every variant ranked the same or before.
+        let item = VariantOf(vname, v.on, v.cap)
+        var at = out.count
+        while at > 0 and variantRank(out[at - 1]) > variantRank(item) {
+            at -= 1
+        }
+        out.insert(at, item)
+    }
+    return out
 }
 
 // The name of the launch function of kernel `name`: `launchSaxpy`.
@@ -55,7 +390,7 @@ extend Collector {
     // A file with kernels sees `gpu` as `__gpu`.
     internal fun importGpuForKernels(file: Int, tree: Tree) {
         for decl in tree.nodes(0) {
-            if isKernelDecl(tree, decl) {
+            if usesGpu(tree, decl) {
                 let pkg = pkgs.findFrom(file, "gpu")
                 if pkg >= 0 and pkg != pkgs.pkgOf(file) {
                     pushImport(file, IMPORT_PACKAGE, pkg, "", GPU_ALIAS, false, tree, decl)
@@ -80,6 +415,202 @@ extend Collector {
         return item.kind == ADT and item.id == adt
     }
 
+    // Report what is wrong with the `@OpImpl` or `@OpGrad` `decl`.
+    internal fun checkOpPart(file: Int, tree: Tree, decl: Int) {
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        for grad in [false, true] {
+            if annotatedWith(tree, decl, if grad then "OpGrad" else "OpImpl") {
+                let why = opPartProblem(tree, decl, name, grad)
+                if why != "" {
+                    problem(file, tree, at, why)
+                }
+            }
+        }
+    }
+
+    // Declare `nameOn(params..., on)` and `nameOp()` next to the `@Op`
+    // function `id`, declared at `decl` in `file`.
+    internal fun expandOp(file: Int, tree: Tree, decl: Int, id: Int) {
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        // Without the `gpu` package there is no `gpu.Op` to declare.
+        let gpuPkg = pkgs.findFrom(file, "gpu")
+        if gpuPkg < 0 or gpuPkg == pkgs.pkgOf(file) {
+            return
+        }
+        let def = program.funcs[id]
+        if def.generics.count > 0 {
+            problem(file, tree, at, "operation `$name` cannot be generic")
+            return
+        }
+        let ret = resultType(tree, decl)
+        if ret == "" {
+            problem(file, tree, at, "operation `$name` returns a value")
+            return
+        }
+        var nodes: List<Int> = []
+        let list = tree.child(decl, Kind.PARAM_LIST)
+        if list >= 0 {
+            for p in tree.nodes(list) {
+                if tree.kinds[p] == Kind.PARAM {
+                    nodes.add(p)
+                }
+            }
+        }
+        if def.params.count == 0 {
+            problem(file, tree, at, "operation `$name` takes at least one parameter")
+            return
+        }
+        var sig: List<String> = []
+        var pass: List<String> = []
+        var k = 0
+        while k < def.params.count and k < nodes.count {
+            let p = def.params[k]
+            let node = nodes[k]
+            k += 1
+            if p.isInout or p.isLazy or p.variadic or p.fallback >= 0 or p.name == "on" or p.name.startsWith("__") {
+                problem(file, tree, node, "a parameter of operation `$name` is a plain value, not named `on`")
+                return
+            }
+            let ty = writtenType(tree, node)
+            if ty < 0 {
+                return
+            }
+            sig.add("${p.name}: ${tree.textOf(ty)}")
+            pass.add(p.name)
+        }
+        let types = paramsFrom(tree, decl, 0)
+        let argsTy = opArgsType(types)
+        var unpack = "__a"
+        if pass.count != 1 {
+            var parts: List<String> = []
+            var i = 0
+            while i < pass.count {
+                parts.add("__a.$i")
+                i += 1
+            }
+            unpack = parts.join(", ")
+        }
+        // The implementations, the most specific first, and the derivative.
+        var impls: List<VariantOf> = []
+        var grad = ""
+        for d in tree.nodes(0) {
+            if not isOpPart(tree, d) {
+                continue
+            }
+            let pname = kernelNameOf(tree, d)
+            if pname == "" {
+                continue
+            }
+            if annotatedWith(tree, d, "OpImpl") and opPartProblem(tree, d, pname, false) == "" {
+                let v = backendArgs(tree, d, "OpImpl", "of")
+                if v.base == name {
+                    let item = VariantOf(pname, v.on, v.cap)
+                    var at2 = impls.count
+                    while at2 > 0 and variantRank(impls[at2 - 1]) > variantRank(item) {
+                        at2 -= 1
+                    }
+                    impls.insert(at2, item)
+                }
+            }
+            if annotatedWith(tree, d, "OpGrad") and grad == "" and opNamedBy(tree, d, "OpGrad") == name and opPartProblem(tree, d, pname, true) == "" {
+                grad = pname
+            }
+        }
+        let g = GPU_ALIAS
+        let call = pass.join(", ")
+        var onFn = StringBuilder()
+        onFn.append("fun ${name}On(${sig.join(", ")}, on: $g.Device): $ret {\n")
+        var opFn = StringBuilder()
+        opFn.append("fun ${name}Op(): $g.Op<$argsTy, $ret> {\n    let __op: $g.Op<$argsTy, $ret> = $g.Op(\"$name\", { __a -> $name($unpack) })\n")
+        for v in impls {
+            var test = "on.backend == $g.Backend.${v.on}"
+            var min = ""
+            if v.cap > 0 {
+                test = "on.backend == $g.Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})"
+                min = ", minCapability = $g.Capability(${v.cap / 10}, ${v.cap % 10})"
+            }
+            onFn.append("    if $test {\n        return ${v.name}($call)\n    }\n")
+            opFn.append("    __op.impl($g.Backend.${v.on}, { __a -> ${v.name}($unpack) }$min, name = \"${v.name}\")\n")
+        }
+        onFn.append("    return $name($call)\n}\n")
+        if grad != "" {
+            opFn.append("    __op.grad { __a, __r -> $grad($unpack, __r) }\n")
+        }
+        opFn.append("    return __op\n}\n")
+        let declVis = visOf(tree, decl)
+        let vis = if declVis == Vis.Pub or declVis == Vis.PubRead then "pub " else if declVis == Vis.Internal then "internal " else ""
+        let fnames = ["${name}On", "${name}Op"]
+        let texts = ["$vis${onFn.build()}", "$vis${opFn.build()}"]
+        var i = 0
+        while i < fnames.count {
+            let fname = fnames[i]
+            let text = texts[i]
+            i += 1
+            let written = parse(text)
+            var node = -1
+            for n in written.nodes(0) {
+                if written.kinds[n] == Kind.FUN_DECL {
+                    node = n
+                    break
+                }
+            }
+            if node < 0 or not declare(file, tree, fname, at) {
+                continue
+            }
+            let names = namesOf(file)
+            if not names.declared.containsKey(fname) {
+                names.declared[fname] = Declared(declVis, file)
+            }
+            let f = funSignature(file, written, node, fname, FuncKind.Free, -1)
+            if f < 0 {
+                continue
+            }
+            program.generated.add(written)
+            genAt[f] = tree.starts[at]
+            genEnd[f] = tree.ends[at]
+            names.items[fname] = Item(FUNC, f)
+        }
+    }
+
+    // The backend of `@BackendOnly` on the function `decl`, when it names
+    // none.
+    internal fun checkBackendOnly(file: Int, tree: Tree, decl: Int) {
+        for a in tree.nodes(decl) {
+            if tree.kinds[a] != Kind.ANNOTATION {
+                continue
+            }
+            let path = tree.child(a, Kind.PATH)
+            if path < 0 or tree.textOf(path) != "BackendOnly" {
+                continue
+            }
+            let list = tree.child(a, Kind.ARG_LIST)
+            if list < 0 {
+                continue
+            }
+            let arg = tree.child(list, Kind.ARG)
+            if arg < 0 {
+                continue
+            }
+            for n in tree.nodes(arg) {
+                if tree.kinds[n] != Kind.NAME {
+                    let on = trimQuotesOf(tree.textOf(n))
+                    if not BACKENDS.contains(on) {
+                        problem(file, tree, n, "`on = $on` names no backend: write `Cpu`, `Cuda`, `Rocm`, `Metal`, `Vulkan` or `WebGpu`")
+                    }
+                    break
+                }
+            }
+        }
+    }
+
     // Declare the launcher and the code stubs of kernel `id`, declared at
     // `decl` in `file`.
     internal fun expandKernel(file: Int, tree: Tree, decl: Int, id: Int) {
@@ -89,6 +620,19 @@ extend Collector {
         }
         let name = tree.textOf(at)
         let def = program.funcs[id]
+        let variant = kernelVariant(tree, decl)
+        if variant.problem != "" {
+            problem(file, tree, at, variant.problem)
+            return
+        }
+        let base = variant.base
+        if base != "" {
+            let why = variantProblem(tree, decl, name, base)
+            if why != "" {
+                problem(file, tree, at, why)
+                return
+            }
+        }
         if def.generics.count > 0 {
             problem(file, tree, at, "kernel `$name` cannot be generic", "write one kernel per element type")
             return
@@ -141,6 +685,25 @@ extend Collector {
         let vis = if declVis == Vis.Pub or declVis == Vis.PubRead then "pub " else if declVis == Vis.Internal then "internal " else ""
         let sep = if sig.count == 0 then "" else ", "
         let args = if pass.count == 0 then "" else ", ${pass.join(", ")}"
+        let found = if base == "" then kernelVariants(tree, name) else []
+        var onCpu = name
+        for v in found {
+            if v.on == "Cpu" {
+                onCpu = v.name
+                break
+            }
+        }
+        var choose = StringBuilder()
+        var anyChoice = false
+        for v in found {
+            if v.on == "Cpu" {
+                continue
+            }
+            let test = if v.cap > 0 then "on.backend == $g.Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})" else "on.backend == $g.Backend.${v.on}"
+            choose.append(if anyChoice then " else if" else "    if")
+            choose.append(" $test {\n        __code = $g.KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}())\n    }")
+            anyChoice = true
+        }
         var launcher = StringBuilder()
         launcher.append("${vis}fun $launch(${sig.join(", ")}${sep}on: $g.Device, threads: Int, block: Int = 0): Result<Unit, $g.GpuError> {\n")
         launcher.append("    if on.backend == $g.Backend.Cpu {\n")
@@ -148,7 +711,7 @@ extend Collector {
         launcher.append("        let __run = catchFailure {\n")
         launcher.append("            for __i in 0..<threads {\n")
         launcher.append("                __at = __i\n")
-        launcher.append("                $name(on.threadAt(__i, threads, block)$args)\n")
+        launcher.append("                $onCpu(on.threadAt(__i, threads, block)$args)\n")
         launcher.append("            }\n")
         launcher.append("        }\n")
         launcher.append("        return match __run {\n")
@@ -158,13 +721,25 @@ extend Collector {
         launcher.append("    }\n")
         launcher.append("    let __args = $g.Args()\n")
         launcher.append(pack.build())
-        launcher.append("    return on.run($g.KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name()), threads, block, __args)\n")
+        if anyChoice {
+            launcher.append("    var __code = $g.KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name())\n")
+            launcher.append(choose.build())
+            launcher.append("\n    return on.run(__code, threads, block, __args)\n")
+        } else {
+            launcher.append("    return on.run($g.KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name()), threads, block, __args)\n")
+        }
         launcher.append("}\n")
         let ptx = "fun __kernelPtx_$name(): String = \"${kernelPlaceholder("ptx", name)}\"\n"
         let msl = "fun __kernelMsl_$name(): String = \"${kernelPlaceholder("msl", name)}\"\n"
-        let fnames = [launch, "__kernelPtx_$name", "__kernelMsl_$name"]
-        let texts = [launcher.build(), ptx, msl]
-        let visOfMade = [declVis, Vis.Private, Vis.Private]
+        var fnames = ["__kernelPtx_$name", "__kernelMsl_$name"]
+        var texts = [ptx, msl]
+        var visOfMade = [Vis.Private, Vis.Private]
+        // A variant runs through its base's launcher.
+        if base == "" {
+            fnames.insert(0, launch)
+            texts.insert(0, launcher.build())
+            visOfMade.insert(0, declVis)
+        }
         var i = 0
         while i < fnames.count {
             let fname = fnames[i]

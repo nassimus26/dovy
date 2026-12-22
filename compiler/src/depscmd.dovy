@@ -4,7 +4,7 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeDependency, removeGoDependency, removeRustDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
+import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeDependency, removeGoDependency, removeRustDependency, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
 import fs
 
 const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features]] [--offline]"
@@ -270,10 +270,25 @@ internal fun publishCommand(args: List<String>): Int {
     var registry: String? = null
     var index: String? = null
     var offline = false
+    var maven = false
+    var repository: String? = null
+    var sign = false
+    var build = true
     var i = 1
     while i < args.count {
         let a = args[i]
-        if a == "--offline" {
+        if a == "--maven" {
+            maven = true
+        } else if a == "--sign" {
+            sign = true
+        } else if a == "--no-build" {
+            build = false
+        } else if a == "--repository" and i + 1 < args.count {
+            i += 1
+            repository = args[i]
+        } else if a.startsWith("--repository=") {
+            repository = a.__slice(13, a.byteCount)
+        } else if a == "--offline" {
             offline = true
         } else if (a == "--registry" or a == "--index") and i + 1 < args.count {
             i += 1
@@ -287,9 +302,24 @@ internal fun publishCommand(args: List<String>): Int {
         } else if a.startsWith("--index=") {
             index = a.__slice(8, a.byteCount)
         } else {
-            return misused("unexpected `$a`", "usage: dovyc publish [--registry NAME] [--index CLONE]")
+            return misused("unexpected `$a`", "usage: dovyc publish [--registry NAME] [--index CLONE] | --maven [--repository URL|DIR] [--sign] [--no-build]")
         }
         i += 1
+    }
+    if maven {
+        match publishMaven(".", repository, sign, build) {
+            Ok(said) -> {
+                let _ = fs.stdout().write(said)
+                return 0
+            }
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    if repository != null or sign or not build {
+        return misused("--repository, --sign and --no-build go with --maven", "usage: dovyc publish --maven [--repository URL|DIR] [--sign] [--no-build]")
     }
     match publishProject(".", registry, index, offline) {
         Ok(said) -> {

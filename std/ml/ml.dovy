@@ -19,10 +19,15 @@ import json.{JsonValue, JsonMember}
 // A trained value and the gradient gathered for it.
 pub class Parameter(pub var value: Tensor<f32>) {
     pub var grad: Tensor<f32> = zerosLike(value)
+    // False once frozen (`freeze`): the gradient is not gathered.
+    pub var requiresGrad: Bool = true
 
     // Adds `g` to the gradient, in place (27.8): a training step makes
     // no new tensor for its gradients.
     pub fun accumulate(g: Tensor<f32>) {
+        if not requiresGrad {
+            return
+        }
         grad.accumulate(g)
     }
 
@@ -450,15 +455,34 @@ pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer 
 // holds ids as numbers, of any shape `[...]`; the output is `[..., size]`.
 // Initialized normal with variance 1, as in PyTorch. With `padding`, that
 // id's row starts at zero and gets no gradient, as PyTorch's
-// `padding_idx`: the vector of a padded position stays zero.
-pub class Embedding(count: Int, size: Int, seed: Int = 0, padding: Int? = null) : Layer {
+// `padding_idx`: the vector of a padded position stays zero. PyTorch's
+// other options: `maxNorm` scales each row read whose `normType` norm is
+// above it down to it, in the table; `scaleGradByFreq` divides each
+// row's gradient by how often the batch read it; `sparse` gathers the
+// gradient as the rows read, in `sparseGrad` (a `RowGradient`), for
+// `SparseAdam`, instead of in `weight.grad`.
+pub class Embedding(
+    count: Int,
+    size: Int,
+    seed: Int = 0,
+    padding: Int? = null,
+    maxNorm: f32? = null,
+    normType: f32 = f32(2),
+    scaleGradByFreq: Bool = false,
+    pub sparse: Bool = false,
+) : Layer {
     pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
+    pub var sparseGrad: RowGradient? = null
     var ids: List<Int> = []
     var shape: List<Int> = []
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         ids = x.toList().map { Int(it) }
         shape = x.shape
+        let limit = maxNorm
+        if limit != null {
+            renormRows(weight, ids, limit, normType)
+        }
         var out = shape
         out.add(size)
         return weight.value.rows(ids).reshaped(out)
@@ -475,7 +499,23 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0, padding: Int? = null) 
     }
 
     fun backThrough(grad: Tensor<f32>, ids: List<Int>, shape: List<Int>): Tensor<f32> {
-        let g = grad.reshaped([ids.count, size]).toList()
+        var g = grad.reshaped([ids.count, size]).toList()
+        if scaleGradByFreq {
+            var seen: Map<Int, Int> = [:]
+            for id in ids {
+                seen[id] = (seen[id] ?? 0) + 1
+            }
+            for (r, id) in ids.indexed() {
+                let n = f32(seen[id] ?? 1)
+                for k in 0..<size {
+                    g[r * size + k] = g[r * size + k] / n
+                }
+            }
+        }
+        if sparse {
+            sparseGrad = rowSums(sparseGrad, ids, g, size, padding)
+            return zeros(shape)
+        }
         var sums: List<f32> = []
         sums.reserve(count * size)
         for i in 0..<(count * size) {
@@ -1138,8 +1178,20 @@ pub fun huber(prediction: Tensor<f32>, target: Tensor<f32>, delta: f32 = f32(1))
 }
 
 // Cross-entropy of the softmax of `logits` (`[batch, classes]`) against
-// the right class of each row.
-pub fun crossEntropy(logits: Tensor<f32>, labels: List<Int>): Loss {
+// the right class of each row. As PyTorch's `CrossEntropyLoss`, `weight`
+// (one per class) scales each row by its label's weight and the mean
+// divides by their sum, rows labelled `ignoreIndex` count for nothing,
+// and `labelSmoothing` mixes the uniform distribution into the target.
+pub fun crossEntropy(
+    logits: Tensor<f32>,
+    labels: List<Int>,
+    weight: Tensor<f32>? = null,
+    ignoreIndex: Int = -100,
+    labelSmoothing: f32 = f32(0),
+): Loss {
+    if weight != null or labelSmoothing != f32(0) or labels.contains(ignoreIndex) {
+        return smoothedCrossEntropy(logits, labels, weight, ignoreIndex, labelSmoothing)
+    }
     let rows = logits.shape[0]
     let classes = logits.shape[1]
     if labels.count != rows {
@@ -1282,7 +1334,7 @@ pub value OptimizerRecipe(pub kind: String, pub settings: List<f32>) {
 
 // `wanted`'s tensors found in `state` with the same shapes, or the first
 // that is not.
-fun stateFor(wanted: List<(String, Tensor<f32>)>, state: Map<String, Tensor<f32>>): Result<List<Tensor<f32>>> {
+internal fun stateFor(wanted: List<(String, Tensor<f32>)>, state: Map<String, Tensor<f32>>): Result<List<Tensor<f32>>> {
     var out: List<Tensor<f32>> = []
     for (name, t) in wanted {
         let got = state[name] ?? return Err(CheckpointError("the optimizer's state has no `${name}`"))
@@ -1295,19 +1347,25 @@ fun stateFor(wanted: List<(String, Tensor<f32>)>, state: Map<String, Tensor<f32>
 }
 
 // A step count as two tensor elements (each exact in `f32`).
-fun countTensor(n: Int): Tensor<f32> = tensor([f32(n / 16777216), f32(n % 16777216)], [2])
+internal fun countTensor(n: Int): Tensor<f32> = tensor([f32(n / 16777216), f32(n % 16777216)], [2])
 
-fun countOf(t: Tensor<f32>): Int {
+internal fun countOf(t: Tensor<f32>): Int {
     let v = t.toList()
     return Int(v[0]) * 16777216 + Int(v[1])
 }
 
 // Gradient descent, with momentum when `momentum` > 0.
 // `rate` can change between steps, for a schedule such as `cosineRate`.
-pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) : ParameterUpdater<Tensor<f32>>, Optimizer {
+pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
     let velocity: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
 
     pub override fun recipe(): OptimizerRecipe? = OptimizerRecipe("sgd", [rate, momentum])
+
+    pub fun currentRate(): f32 = rate
+
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
 
     pub fun stateTensors(): List<(String, Tensor<f32>)> {
         var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1]))]
@@ -1365,12 +1423,18 @@ pub class Adam(
     beta2: f32 = f32(0.999),
     epsilon: f32 = f32(1e-8),
     weightDecay: f32 = f32(0),
-) : ParameterUpdater<Tensor<f32>>, Optimizer {
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
     let first: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     let second: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     var steps: Int = 0
 
     pub override fun recipe(): OptimizerRecipe? = OptimizerRecipe("adam", [rate, beta1, beta2, epsilon, weightDecay])
+
+    pub fun currentRate(): f32 = rate
+
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
 
     pub fun stateTensors(): List<(String, Tensor<f32>)> {
         var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1])), ("steps", countTensor(steps))]

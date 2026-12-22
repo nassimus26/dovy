@@ -27,6 +27,7 @@ mod fmt;
 mod fused;
 mod gobridge;
 mod java;
+mod maven;
 mod jupyter;
 mod kernels;
 mod link;

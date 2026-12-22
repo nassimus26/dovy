@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Avro on Kafka (`avro.registry`, 17.2): messages framed with the id of their
+// schema, a schema registry asked over its REST API, a reader of a newer
+// version of a type reading what an older one wrote, and records sealed
+// by their writer (`crypto.records`) so that the broker stores
+// ciphertext.
+
+import avro
+import avro.{frame, unframe}
+import avro.registry.{SchemaRegistry}
+import crypto.records.{RecordCipher}
+import crypto
+import json
+import http.{Server, Router, Response}
+
+value PaymentV1(pub id: Int, pub amount: f64)
+
+// The type one release later: a field added, with a default.
+value Payment(pub id: Int, pub amount: f64, pub currency: String = "EUR")
+
+fun main(): Result<Unit> {
+    // A schema registry of two answers: every schema registered gets the
+    // id 7, and the id 3 is the first version of the type.
+    let v1 = avro.schemaOf<PaymentV1>().json()
+    let router = Router().post("/subjects/{subject}/versions") { req ->
+        print("registered under ${req.param("subject") ?? "?"}")
+        Response.jsonText("{\"id\":7}")
+    }.get("/schemas/ids/{id}") { req ->
+        if req.param("id") == "3" {
+            Response.jsonText("{\"schema\":${json.encode(v1)}}")
+        } else {
+            Response.jsonText("{\"error_code\":40403,\"message\":\"Schema not found\"}", status = 404)
+        }
+    }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 1).bind()?
+    let serving = async { server.serve(router, connections = 1) }
+    let registry = SchemaRegistry("http://127.0.0.1:${server.port}")
+
+    // Framed: a zero byte, the schema's id, the Avro bytes.
+    let framed = avro.serialize(registry, "payments", Payment(1, 9.5))?
+    print(framed.hex())
+    print((unframe(framed)?).0)
+    print(avro.deserialize<Payment>(registry, framed)?)
+    // A second message of the same type asks the registry nothing.
+    print((avro.serialize(registry, "payments", Payment(2, 1.0))?).count)
+
+    // What the first version wrote, under schema 3: the field it did not
+    // have takes the type's default.
+    let old = frame(3, avro.encode(PaymentV1(2, 4.0)))
+    print(avro.deserialize<Payment>(registry, old)?)
+    // A schema the registry does not have.
+    print(avro.deserialize<Payment>(registry, frame(9, Bytes.empty())).ok() == null)
+    print(avro.deserialize<Payment>(registry, "plain".bytes()))
+    registry.client.close()
+    _ = await serving
+
+    // Sealed by the writer: the broker stores ciphertext.
+    let cipher = RecordCipher.of("payments-2026", crypto.random(32))?
+    let topic = "payments".bytes()
+    let sealed = cipher.seal(framed, topic)
+    print(sealed.count - framed.count)
+    print(RecordCipher.keyId(sealed))
+    print(cipher.open(sealed, topic)? == framed)
+    // Two seals of one record differ.
+    print(cipher.seal(framed, topic) == sealed)
+    // Another topic, a changed byte, another key: refused.
+    print(cipher.open(sealed, "refunds".bytes()))
+    let bent = ByteBuffer()
+    bent.addBytes(sealed)
+    bent.set(sealed.count - 1, u8(Int(sealed[sealed.count - 1]) ^ 1))
+    print(cipher.open(bent.toBytes(), topic).ok() == null)
+    let stranger = RecordCipher.of("payments-2026", crypto.random(32))?
+    print(stranger.open(sealed, topic).ok() == null)
+    // Rotation: new records under the new key, the old ones still open.
+    let rotated = cipher.rotatedTo("payments-2027", crypto.random(32))?
+    print(RecordCipher.keyId(rotated.seal(framed)))
+    print(rotated.open(sealed, topic)? == framed)
+    print(cipher.open(rotated.seal(framed)))
+    // Not a sealed record, and a key of the wrong size.
+    print(RecordCipher.keyId(framed))
+    print(RecordCipher.of("k", crypto.random(16)).ok() == null)
+    let chacha = RecordCipher.of("c", crypto.random(32), crypto.Aead.ChaCha20Poly1305)?
+    print(chacha.open(chacha.seal(framed))? == framed)
+    return Ok(())
+}

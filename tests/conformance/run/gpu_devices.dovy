@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Asking what a device has, and operations with implementations per
+// backend (27.7): `dev.backend`, `dev.has(Feature...)`,
+// `dev.cuda?.computeCapability` on the CPU and on planned devices (which
+// answer but run nothing), and an `Op` whose call picks the most specific
+// implementation a device has, its derivative, and `verify`, which
+// checks each implementation against the reference.
+
+import gpu.{Device, Backend, Feature, Capability, Op, GpuBuffer, GpuError}
+import tensor.{Tensor, tensor}
+
+fun features(dev: Device): String {
+    var out: List<String> = []
+    for f in [Feature.TensorCores, Feature.Fp8, Feature.Bf16, Feature.Tma, Feature.UnifiedMemory, Feature.SubgroupMatrix] {
+        if dev.has(f) {
+            out.add("$f")
+        }
+    }
+    return out.join(" ")
+}
+
+fun rms(a: (Tensor<f32>, f32)): Tensor<f32> {
+    let (x, eps) = a
+    return x / ((x * x).mean() + eps).sqrt()
+}
+
+fun main() {
+    let cpu = Device.cpu()
+    print("${cpu.name} ${cpu.backend} cuda ${cpu.cuda == null} [${features(cpu)}]")
+    for cc in ["sm_70", "sm_80", "sm_89", "sm_90"] {
+        let dev = Device.planned(Backend.Cuda, Capability.parse(cc))
+        print("${dev.name} ${dev.cuda?.computeCapability?.name ?? "none"} [${features(dev)}]")
+    }
+    let mac = Device.planned(Backend.Metal)
+    print("${mac.name} cuda ${mac.cuda == null} [${features(mac)}]")
+    print("${Capability.parse("9.0")} ${Capability.parse("86")?.name} ${Capability.parse("x")}")
+    let buffer: Result<GpuBuffer<f32>, GpuError> = mac.allocate(4)
+    print("allocate on a planned device: ${buffer.ok() == null}")
+
+    let op = Op<(Tensor<f32>, f32), Tensor<f32>>("rmsNorm", rms)
+    op.impl(Backend.Cpu, { a -> rms(a) * f32(1) })
+    op.impl(Backend.Cuda, { a -> rms(a) }, minCapability = Capability(8, 0))
+    op.impl(Backend.Cuda, { a -> rms(a) * f32(2) }, minCapability = Capability(9, 0), name = "hopper")
+    op.impl(Backend.Cuda, { a -> rms(a) }, minCapability = Capability(7, 0))
+    op.grad({ a, g -> (g / ((a.0 * a.0).mean() + a.1).sqrt(), f32(0)) })
+    for dev in [cpu, Device.planned(Backend.Cuda, Capability(6, 1)), Device.planned(Backend.Cuda, Capability(7, 5)), Device.planned(Backend.Cuda, Capability(8, 6)), Device.planned(Backend.Cuda, Capability(9, 0)), mac] {
+        print("${dev.name} ${dev.cuda?.computeCapability?.name ?? "-"}: ${op.chosen(dev)}")
+    }
+    let x = tensor([f32(3), f32(4)], [2])
+    let close = { a: Tensor<f32>, b: Tensor<f32> -> (a - b).abs().max().item() < f32(1e-6) }
+    print(op.call((x, f32(0)), on = cpu).toList())
+    print("verify on the CPU: ${op.verify((x, f32(0)), close, on = cpu)}")
+    print("verify on sm_90: ${op.verify((x, f32(0)), close, on = Device.planned(Backend.Cuda, Capability(9, 0)))}")
+    let (dx, _) = op.backward((x, f32(0)), tensor([f32(1), f32(1)], [2]))
+    print(dx.toList())
+}

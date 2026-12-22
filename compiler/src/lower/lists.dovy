@@ -1293,6 +1293,16 @@ extend FnLower {
         } else if name == "__rehashFrom" {
             reserve(slot, lt, 0)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rehash)), [current, Operand.Copy(params[0])]))
+        } else if name == "__prefetch" {
+            // The address of element `i`, unchecked, since a prefetch
+            // reads nothing, handed to the hint.
+            let emty = l.mty(elem)
+            if emty != null {
+                let size = l.program.sizeOf(emty)
+                let at = compute(MTy.Ptr, Rvalue.Offset(current, Operand.Copy(params[0]), size))
+                let addr = compute(MTy.Ptr, Rvalue.Offset(at, intOp(LIST_ELEMS, MTy.Ptr), 1))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Prefetch)), [addr]))
+            }
         } else if name == "__crc32c" {
             let out = temp(MTy.I64)
             push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.Crc32c)), [current, Operand.Copy(params[0])]))

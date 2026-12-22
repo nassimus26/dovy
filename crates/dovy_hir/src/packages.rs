@@ -358,7 +358,7 @@ pub(crate) fn read_imports(cx: &mut Cx, files: &[Parse]) {
         }
         // A file with kernels sees `gpu` as `__gpu`, which the functions
         // generated next to them name (`kernel.rs`).
-        if let Some(k) = parse.tree().decls().find(crate::kernel::is_kernel)
+        if let Some(k) = parse.tree().decls().find(crate::kernel::uses_gpu)
             && let Some(pkg) = cx.pkgs.find_from(file, "gpu")
             && pkg != cx.pkgs.pkg_of(file)
         {

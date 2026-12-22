@@ -1828,6 +1828,11 @@ that compares their dumps.
      glyph instead of 1 MB).
      SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
      .filledTo getters (read-only, nothing else uses them yet).
+     D3D12 TWO FRAMES IN FLIGHT (22 Dec): Gpu.allocators[2] + slotFence,
+     Gpu.slot flips in begin() (waits for slotFence[slot] only); idle()
+     still waits for everything (read, close). Renderer.uploads[2]
+     (Uploads: vertices + 3 staging buffers), `up` = the slot's set. Any
+     new CPU-written buffer must go in Uploads too.
      WINDOWS SHELL UNDER WINE: 10/10 now (22 Dec): the UIA test's nameOf
      called slot 4 (GetPatternProvider) instead of 5 (GetPropertyValue);
      the shell's own table was right.
@@ -2858,14 +2863,93 @@ that compares their dumps.
    `run/tensor_shared_parts`): 2048x512x2048 at 200 GMAC/s on 4 cores vs
    130 (PyTorch 238). Left for G21: one thread runs at ~50 GMAC/s against
    PyTorch's 86. The 6x32 kernel alone reaches ~80 on data in cache (C
-   with the same loop: 90), so the loss is in feeding it: `c` tiles
-   loaded from memory at every call (there is no prefetch intrinsic: a
-   `List.__prefetch` in both compilers would be the fix), and a power-of-
-   two row stride of `c`. Also serial: `Tensor.accumulate`, LayerNorm and
+   with the same loop: 90), so the loss is in feeding it. Second part
+   done: `List.__prefetch(i)` in both compilers (`llvm.prefetch`;
+   `run/list_prefetch`), and `gemmRows` fetches the next `c` tile: one
+   thread 45 -> 56 GMAC/s. Still left: a power-of-two row stride of `c`,
+   packing and edges (the C copy of the loop reaches 70). Also serial: `Tensor.accumulate`, LayerNorm and
    the copies in `Conv2d`'s parts (`writeRun` is private to `std/tensor`).
    Measure on a quiet machine only: the suites double every time.
    Tools: `bench/ai/memory/run.py`; one product: a scratch program timing
    `x @ w.t`, `g.t @ x`, `g @ w` at 2048x512x2048.
+   14.10 families (Layer library row): 1 activations done
+   (`std/ml/activations.dovy`, `run/ml_activations`: 27 layers against
+   PyTorch outputs and gradients, PReLU's checkpoint name), 2 losses done
+   (`std/ml/losses.dovy`, `run/ml_losses`: 34 cases; `Reduction`,
+   `MultiLoss` for several inputs; `crossEntropy` gained `weight`,
+   `ignoreIndex`, `labelSmoothing`). Each new std file is listed in
+   `crates/dovy_cli/src/stdlib.rs` and `compiler/src/driver/stdlib.dovy`.
+   Private top-level names clash across the files of a package: check
+   `grep "fun NAME" std/ml` first. Expected values come from a scratch
+   Python script over `/opt/torchenv` that writes the whole test file.
+   3 optimizers and schedules done (`std/ml/optim.dovy`, `run/ml_optim`:
+   AdamW to LBFGS, Lion, LAMB, each resuming from `stateTensors`; the
+   `Schedule`s over a `Rated` optimizer, CyclicLR, OneCycleLR without
+   momentum cycling, ReduceLROnPlateau). Left in the spec rows: LBFGS
+   line search, parameter groups, fused update, 8-bit state, chained
+   schedules (they need a shared starting rate, PyTorch's `initial_lr`).
+   Updates loop over `f64` lists, copying each tensor once a step.
+   Also fixed on the way: autodiff found `@Derivative` targets by bare
+   name across all files (a program's `softplus` took `ml.softplus`'s).
+   4 normalization done (`std/ml/norms.dovy`, `run/ml_norms`; weight and
+   spectral normalization left). 5 convolution options done
+   (`std/ml/convnd.dovy`: a general N-d loop in `f64`, used by `Conv3d`,
+   the transposed ones and by `Conv1d/2d` only when an option is set;
+   `run/ml_conv_options`). Left: per-dimension kernel tuples, and a fast
+   path for groups and dilation.
+   6 pooling and resizing done (`std/ml/pooling.dovy`: per-dimension
+   window lists in `f64`; `MaxPool2d`/`AvgPool2d` keep their fast path and
+   go to it only for the new options; `run/ml_pooling`). Left: fractional
+   max pooling, `area`/`nearest-exact`, `antialias`.
+   7 attention as one call done (`std/ml/sdpa.dovy`:
+   `scaledDotProductAttention` on batched products, GQA, rotary, ALiBi,
+   sliding windows, `KVCache`, `GroupedQueryAttention`;
+   `run/ml_attention_fused`). Left: the fused kernel itself, block-sparse
+   masks, `Transformer`/`TransformerEncoder`/`TransformerDecoder`, MoE.
+   8 recurrent done (`std/ml/rnn.dovy`: one engine for every layer and
+   direction of `RNN`, `GRU`, `LSTM`; a finished row keeps its state, so
+   packed sequences need no sorting; `run/ml_recurrent`). Left: dropout
+   between layers, `proj_size`.
+   9 embeddings done (`std/ml/embeddings.dovy`: `EmbeddingBag`,
+   `oneHot`, `RowGradient`, `SparseAdam`; `Embedding` gained `maxNorm`,
+   `scaleGradByFreq`, `sparse`; `run/ml_embeddings`). Left: sparse
+   gradients for SGD and Adagrad.
+   10 model tools done (`std/ml/tools.dovy`; `Parameter.requiresGrad`;
+   `run/ml_model_tools`). Left: `model.to(device)`, hooks that replace.
+   11 quantization done (`std/ml/quant.dovy`; `run/ml_quantization`).
+   Left: FP8 on FP8 units, reading GPTQ/AWQ files directly.
+   12 ml.functional done (`std/ml/functions.dovy`; `run/ml_functional_more`).
+   Left: weight-taking layer functions, 3-D grids, bicubic.
+   27.7 portable parts done: `dev.has`, `dev.cuda`, `Device.planned`,
+   `gpu.Op` dispatch (`std/gpu/ops.dovy`; `run/gpu_devices`). Then, in both
+   compilers (`crates/dovy_hir/src/kernel.rs` = `compiler/src/hir/kernels.dovy`,
+   check in `kernel::check_backends` = `backendOnly` of
+   `compiler/src/check/finish.dovy`): `@Kernel(variantOf = "k", on = "Cuda",
+   minCapability = "sm_90")` (no launcher; the base's launcher picks the
+   most specific variant with `on.reaches(major, minor)`;
+   `run/gpu_kernel_variants`), `@Op` + `@OpImpl(of, on, minCapability)` +
+   `@OpGrad(of)` declaring `nameOn(..., on)` and `nameOp()`
+   (`run/gpu_ops`), `@BackendOnly(on)` with its call error
+   (`errors/gpu_kernel_variants`, `errors/gpu_ops`). Arguments are
+   strings; decision of 22 Dec. Roadmap row 35%. A planned device's
+   refusal names the kernel it got. Next: the per-backend packages with
+   their intrinsics marked `@BackendOnly`, vendor modules,
+   `dovy test --device`; then the MLIR backend and `gpu` package rows.
+   22 Dec merges: main's faster GRU/LSTM (input gates as one product) is
+   `fastApply`, used when a layer is one-directional and has no lengths;
+   the general engine (`runRecurrence`) does the rest. Main's
+   `recurrent.rowsOf` made `losses.rowsOf` `rowCountOf`.
+   The Avro branch was redone on 22 Dec: `claude/avro-record-encryption`
+   with main merged and its files (avro, avro.typed, avro.registry,
+   crypto.records) added to `compiler/src/driver/stdlib.dovy` (51bc4a0),
+   merged into this branch (cab9b29), so it reaches main from here.
+   Known failures on main itself, not this lane's: `selfhost_unit`
+   `dovyc_lays_out_the_units_of_dovy` (`ui/shell-linux` `GpuFrames.draw`
+   against `frame`, the UI lane's) and
+   `dovyc_writes_the_bill_of_materials_as_dovy_does` (`--size-report`
+   puts the program's own functions under "C library and startup").
+   Release conformance takes over two hours on this machine: only dev
+   conformance, errors and selfhost were run for the 22 Dec merges.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
@@ -2903,13 +2987,34 @@ that compares their dumps.
    Exported enums without payloads are Java enums (the ordinal as an `i32`
    on the wire). On 20 Dec the coordinator moved this lane to Dovy-UI
    (5.5) before the rest; this work is committed and merged as it stands.
-   Left (recommended order): other exported classes as handles (`AutoCloseable` + `Cleaner`,
-   a handle table in `javalib`); callbacks (`(String) -> Bool` as generated
-   functional interfaces through FFM upcall stubs); primitive arrays for
-   `List<Int>`/`List<f64>` and `ByteBuffer` for read-only `Bytes`; the
+   22 Dec (the Android lane's session, `claude/compassionate-goldberg-6n6pn1`), in both
+   compilers: (a) JNI glue: `release` 17 to 21, or an Android target, makes `<Class>Native`
+   the `NATIVE_JNI` template (loading `lib<name>` then `lib<name>_jni`, from
+   `dovy.library.<artifact>`'s directory, the jar's cache directory, or `System.loadLibrary`
+   on Dalvik) plus the shared wire classes (`WIRE_START` splits the FFM template); the C
+   glue (`jni_glue`/`jniGlueOf`, one native `callNative(index, byte[], size)`) is built by
+   `jni_library`/`jniLibraryOf` with the target's C compiler beside the library
+   (`-l<name>`, rpath `$ORIGIN`/`@loader_path`) and put in the jar; Dovy code never sees a
+   JNIEnv (a Dovy export runs on a fiber of a pool thread). `tests/java.rs` runs it on the
+   oldest JDK (`jdk_from(17)`, JDK 21 here). (b) Exported `shared class`es (`Ty::Class`,
+   `Kind::{Constructor, Method, StaticOf, Drop}`): a `shared class __JavaHandles<C>` per
+   class in the glue, the Java class `AutoCloseable` with a `Cleaner` (`<Class>Native.Cleaning`),
+   drop functions after all others. Non-shared classes are refused (a shared table cannot
+   hold them), as are methods named close/handle/read/write. (c) Lists of `Int`, `i64`,
+   `i32`, `i16`, `f64`, `f32` have an array form (`java_methods`/`javaMethodsOf`), the same
+   wire, bulk copies in `In`/`Out`. (d) `dovy publish --maven` (`maven.rs` =
+   `driver/maven.dovy`; `--repository`, `--sign`, `--no-build`; `[lib.java] repository`;
+   `dovy_pkg::http` for GET/PUT; MD5 through `aws_lc_sys::MD5`, `crypto.legacy` in Dovy);
+   tests publish to a directory (gpg-signed too), to a local HTTP server in the test
+   (`javacommon::maven_server`), and compare both compilers' layouts. (e) A Kotlin caller:
+   `editors/gradle-android` `kotlinCallsADovyJavaLibrary` (release 17, JNI, JDK 21).
+   Row 30% -> 70%.
+   Left (recommended order): callbacks (`(String) -> Bool` as generated
+   functional interfaces through FFM upcall stubs);
+   `ByteBuffer` for read-only `Bytes`; the
    targets of `[lib.java] targets` in one jar (cross builds of the C library
-   per target); JNI glue for release < 22 and Android AARs;
-   `dovy publish --maven`; a Kotlin caller and macOS/Windows runs.
+   per target); Android AARs; Maven Central's portal upload (a bundle
+   POST, not PUTs); macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3209,6 +3314,84 @@ that compares their dumps.
    convolutions on the direct path). Not done: the self-host tests and the
    release conformance suite in full after today's changes; the published
    tables and charts (`bench/results`, README) still show 20 December.
+
+21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
+   `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
+   Done: targets `android-arm64`/`android-x64` in both compilers
+   (crates/dovy_cli targets.rs + toolchain.rs, compiler/src/driver
+   toolchain.dovy; NDK found via DOVY_ANDROID_NDK, ANDROID_NDK_HOME,
+   ANDROID_NDK_ROOT, the SDK's ndk/; API 26, `-z max-page-size=16384`,
+   `-ldl -lm -llog`); `os == "android"` in @When (both compilers, the
+   conditional_compilation .err lists it); the runtime builds for Bionic
+   (`__errno`, Linux constants under `any(linux, android)`; valgrind,
+   the fault handler and the TLS pool slot stay linux-only, and the LLVM
+   pool slot is off for Android in both codegens). A dovy that carries the
+   runtimes: `DOVY_RUNTIME_TARGETS=aarch64-linux-android,x86_64-linux-android`
+   (rustup targets of those names). Release builds carry them (22 Dec:
+   release.yml's Build step sets that variable and adds the rustup
+   targets on every runner, and the smoke test fails if `dovy targets`
+   says an Android runtime is not carried; +11 MB uncompressed).
+   SHELL DESIGN: a Dovy function C calls runs on a Dovy pool thread while
+   the caller waits, so a JNIEnv must never be used from Dovy (it crashed
+   HotSpot in GetDirectBufferAddress). `jni/dovyjni.c` holds the
+   Java_cc_dovy_ui_DovyNative_* natives, makes every JNI call on the Java
+   thread (direct buffer, ANativeWindow_fromSurface), dlopens the app's
+   library and calls `dovy_shell_*` (src/jni.dovy) with plain numbers and
+   pointers; it is built by the same NDK clang into libdovyjni.so (apk.sh,
+   the Gradle plugin; host-check.sh with cc). Java: DovyActivity
+   (meta-data cc.dovy.ui.lib, intent extra `dovy.env`), DovyView
+   (SurfaceView, Choreographer beats, insets, InputConnection,
+   AccessibilityNodeProvider). Notes go to the Dovy loop through the
+   `inbox` channel; Java reads published state from the `Mirror` shared
+   class (beat flags). The app exports `dovy_android_main`, run on a Java
+   thread "dovy-main". exitNow closes fds 1/2 and waits 300 ms so the log
+   pipe drains.
+   SHARED RENDERER CHANGE: ui/vulkan only: `vkCreateAndroidSurfaceKHR`,
+   VK_KHR_android_surface in the instance extensions, and
+   `Swapchain.android(...)` with `upright` (identity preTransform when
+   supported). Nothing in ui/core gpuframe, GpuBackend or the instance
+   layout changed.
+   TESTS (all pass in the container): `dovy test` in ui/shell-android (14);
+   `ui/shell-android/host-check.sh [dovy]` (JVM + glue + stand-in
+   libandroid: tap, IME compose/commit/delete, TalkBack nodes and click,
+   keys, surface lost and given, CPU fallback note, then the example's own
+   DOVY_UI_TEST=1 check to "passed"); `gradle test` in
+   editors/gradle-android (TestKit, offline, Gradle 8.14 in /opt);
+   `cargo test -p dovy_cli --test android` (NDK builds skip with a reason).
+   LEFT: a link with a real NDK and a run on an emulator or phone. The
+   NDK and SDK come from dl.google.com, which the Default cloud
+   environment's proxy refuses (maven.google.com, Maven Central work);
+   moving to the "dovy" environment and adding dl.google.com was asked and
+   left unanswered: left for the owner. No /dev/kvm here, so an emulator
+   needs another machine. With an SDK: `ui/shell-android/apk.sh` then
+   `emulator-check.sh`; the Gradle sample is
+   ui/examples/hello-android/android (AGP 8.13, untried). KOTLIN
+   INTERFACE (done 22 Dec): editors/gradle-android KotlinInterface.java
+   parses dovy's C header (target/<t>/<profile>/include/<name>.h), task
+   dovyKotlin writes build/dovy/kotlin/<pkg>/<Object>.kt, and each
+   dovyBuild<Abi> compiles the JNI glue into lib<name>_kt.so linked with
+   -l<name>. KotlinInterfaceTest compiles the Kotlin with
+   kotlin-compiler-embeddable and calls a host-built Dovy library when
+   DOVY names a dovy (`DOVY=$PWD/target/release/dovy gradle test`).
+   AAB AND PLAY SIGNING (done 22 Dec): the plugin builds per build type
+   (dovyBuild<Type><Abi>, build/dovy/<type>/jniLibs into
+   sourceSets.<type>, hooked on pre<Type>Build; debug dev, others
+   --release; `release = true` forces it); AGP's bundleRelease and its
+   signingConfig do the rest (sample: -PdovyUploadStore=...). apk.sh -b
+   (BUNDLETOOL jar) -k keystore (DOVY_ANDROID_KEY_ALIAS,
+   DOVY_ANDROID_STORE_PASS, DOVY_ANDROID_KEY_PASS); aab-check.py checks
+   layout, ELF machine, 16 KiB p_align, APK zip alignment, signature
+   (hostcheck/test_aab_check.py, 6 tests). bundletool and aapt2 come from
+   dl.google.com too (maven.google.com redirects there), so apk.sh -b is
+   untried here.
+   Also left: the iOS toolchain in the Dovy compiler (it never got one
+   either), the macOS shell's safe-area/keyboard facts.
+   FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
+   incremental` fails on main too (`DOVY_INCR_PROGRAM=inject_profiles`,
+   seed 7): after an edit renames `Failure` to `xFailure` in a return
+   type, the incremental check keeps `Report`/`Job` typed and misses the
+   two "`?` needs a value that may be null or a `Result`" errors the
+   check from scratch reports. Owner of the incremental checker: fix there.
 
 ## Deploying dovy.cc
 

@@ -70,7 +70,55 @@ pub value GpuSlice<T: CLayout>(pub ptr: Ptr<T>, pub count: Int) {
 
 
 /// The kinds of device.
-pub enum Backend { Cpu, Cuda, Metal }
+pub enum Backend { Cpu, Cuda, Rocm, Metal, Vulkan, WebGpu }
+
+/// What a device may have beyond the portable operations, asked with
+/// `dev.has(feature)`.
+pub enum Feature {
+    /// Matrix units: CUDA tensor cores (`sm_70` on), ROCm matrix cores.
+    TensorCores
+    /// 8-bit floating-point products (`sm_89` on).
+    Fp8
+    /// `bf16` arithmetic in hardware (`sm_80` on, ROCm, Apple GPUs).
+    Bf16
+    /// The tensor memory accelerator (`sm_90` on).
+    Tma
+    /// Memory the CPU and the device share without copies.
+    UnifiedMemory
+    /// Matrix operations across a SIMD group (Metal's `simdgroup_matrix`).
+    SubgroupMatrix
+}
+
+/// A CUDA GPU's compute capability: `sm_90` is 9.0.
+pub value Capability(major: Int, minor: Int) {
+    /// As CUDA writes it: `sm_90`.
+    pub get name: String = "sm_$major$minor"
+
+    /// Whether this capability is `other` or a later one.
+    pub fun atLeast(other: Capability): Bool = major > other.major or (major == other.major and minor >= other.minor)
+
+    /// `sm_90` (or `90`, `9.0`) as a capability, `null` when it is none.
+    pub static fun parse(text: String): Capability? {
+        let t = if text.startsWith("sm_") { text.replace("sm_", "") } else { text }
+        if t.contains(".") {
+            let parts = t.split(".")
+            if parts.count != 2 {
+                return null
+            }
+            let major = parts[0].toInt() ?? return null
+            let minor = parts[1].toInt() ?? return null
+            return Capability(major, minor)
+        }
+        let n = t.toInt() ?? return null
+        if n < 10 {
+            return null
+        }
+        return Capability(n / 10, n % 10)
+    }
+}
+
+/// What only a CUDA device has: `dev.cuda?.computeCapability`.
+pub value CudaInfo(computeCapability: Capability)
 
 /// The size of one `T` in bytes.
 fun sizeOf<T: CLayout>(): Int {
@@ -107,11 +155,72 @@ fun cString(text: String): Ptr<u8> {
 
 /// A device kernels run on.
 pub class Device(pub backend: Backend, driver: Cuda?) {
+    // The capability of a planned CUDA device.
+    var plannedCapability: Capability? = null
+
     /// The device's name: `CPU`, or the GPU's.
     pub get name: String = match backend {
         Backend.Cpu -> "CPU"
-        Backend.Cuda -> driverOf().name
+        Backend.Cuda -> driver?.name ?? "CUDA (planned)"
+        Backend.Rocm -> "ROCm"
         Backend.Metal -> "Metal"
+        Backend.Vulkan -> "Vulkan"
+        Backend.WebGpu -> "WebGPU"
+    }
+
+    /// What only a CUDA device has; `null` on any other, so code checks
+    /// before it uses CUDA-only calls.
+    pub get cuda: CudaInfo? = cudaInfo()
+
+    internal fun cudaInfo(): CudaInfo? {
+        if backend != Backend.Cuda {
+            return null
+        }
+        let d = driver
+        if d != null {
+            return CudaInfo(Capability(d.major, d.minor))
+        }
+        let p = plannedCapability
+        return if p != null { CudaInfo(p) } else { null }
+    }
+
+    /// Whether this is a CUDA device of capability `major.minor` or a
+    /// later one: what a kernel variant's `minCapability` asks.
+    pub fun reaches(major: Int, minor: Int): Bool {
+        let info = cudaInfo() ?? return false
+        return info.computeCapability.atLeast(Capability(major, minor))
+    }
+
+    /// Whether the device has `feature`.
+    pub fun has(feature: Feature): Bool {
+        match backend {
+            Backend.Cpu -> return feature == Feature.UnifiedMemory
+            Backend.Cuda -> {
+                let info = cudaInfo() ?? return false
+                let cc = info.computeCapability
+                return match feature {
+                    Feature.TensorCores -> cc.atLeast(Capability(7, 0))
+                    Feature.Bf16 -> cc.atLeast(Capability(8, 0))
+                    Feature.Fp8 -> cc.atLeast(Capability(8, 9))
+                    Feature.Tma -> cc.atLeast(Capability(9, 0))
+                    Feature.UnifiedMemory -> true
+                    Feature.SubgroupMatrix -> false
+                }
+            }
+            Backend.Rocm -> return feature == Feature.TensorCores or feature == Feature.Bf16
+            Backend.Metal -> return feature == Feature.UnifiedMemory or feature == Feature.SubgroupMatrix or feature == Feature.Bf16
+            Backend.Vulkan -> return false
+            Backend.WebGpu -> return false
+        }
+    }
+
+    /// A device that answers what it is and what it has but runs nothing:
+    /// for choosing code, and testing that choice, on a machine without
+    /// it. `capability` is a CUDA device's.
+    pub static fun planned(backend: Backend, capability: Capability? = null): Device {
+        let d = Device(backend, null)
+        d.plannedCapability = capability
+        return d
     }
 
     internal fun driverOf(): Cuda = driver ?? fail("not a CUDA device")
@@ -123,14 +232,14 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// The first CUDA GPU, through the CUDA driver (`libcuda`), loaded
     /// when this is called, so that a program built with kernels runs
     /// where there is none. `Err` when there is no driver or no GPU.
-    pub static fun cuda(): Result<Device, GpuError> {
+    pub static fun openCuda(): Result<Device, GpuError> {
         let c = Cuda.open()?
         return Ok(Device(Backend.Cuda, c))
     }
 
     /// The fastest device here: a CUDA GPU, then the CPU.
     pub static fun best(): Result<Device, GpuError> {
-        match Device.cuda() {
+        match Device.openCuda() {
             Ok(d) -> return Ok(d)
             Err(_) -> {}
         }
@@ -140,6 +249,9 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// A buffer of `count` elements of `T` on the device, set to zero.
     pub fun allocate<T: CLayout>(count: Int): Result<GpuBuffer<T>, GpuError> {
         let bytes = count * sizeOf<T>()
+        if backend != Backend.Cpu and driver == null {
+            return Err(GpuError("$name is planned or not bound: it holds no memory"))
+        }
         if backend == Backend.Cuda {
             let address = driverOf().alloc(bytes)?
             return Ok(GpuBuffer<T>(self, address, count))
@@ -165,15 +277,22 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// arguments `args`: what the generated `launch` functions call for a
     /// GPU. The CPU runs kernels itself, so it is never asked.
     pub fun run(code: KernelCode, threads: Int, block: Int, args: Args): Result<Unit, GpuError> = match backend {
-        Backend.Cuda -> driverOf().launch(code, threads, blockOf(block), args)
+        Backend.Cuda -> {
+            let d = driver ?? return Err(GpuError("a planned device runs nothing: kernel `${code.name}`"))
+            d.launch(code, threads, blockOf(block), args)
+        }
         Backend.Cpu -> Err(GpuError("the CPU runs kernels as compiled code, not through `run`"))
-        Backend.Metal -> Err(GpuError("Metal launches are not bound yet; the kernel's Metal source is `code.msl`"))
+        Backend.Metal -> Err(GpuError("Metal launches are not bound yet: kernel `${code.name}`, whose Metal source is `code.msl`"))
+        Backend.Rocm -> Err(GpuError("ROCm launches are not bound yet: kernel `${code.name}`"))
+        Backend.Vulkan -> Err(GpuError("Vulkan launches are not bound yet: kernel `${code.name}`"))
+        Backend.WebGpu -> Err(GpuError("WebGPU launches are not bound yet: kernel `${code.name}`"))
     }
 
     /// Wait for everything started on the device.
     pub fun synchronize(): Result<Unit, GpuError> {
-        if backend == Backend.Cuda {
-            return driverOf().synchronize()
+        let d = driver
+        if d != null {
+            return d.synchronize()
         }
         return Ok(Unit)
     }
@@ -353,15 +472,16 @@ type CuMemcpyDtoHFn = @Convention(C) (Ptr<u8>, u64, c.Size) -> c.Int
 type CuMemsetFn = @Convention(C) (u64, u8, c.Size) -> c.Int
 type CuLaunchFn = @Convention(C) (Ptr<Unit>?, u32, u32, u32, u32, u32, u32, u32, Ptr<Unit>?, Ptr<u8>, Ptr<u8>?) -> c.Int
 type CuErrorStringFn = @Convention(C) (c.Int, Ptr<u8>) -> c.Int
+type CuDeviceGetAttributeFn = @Convention(C) (Ptr<u8>, c.Int, c.Int) -> c.Int
 
 const cuNames: List<String> = [
     "cuInit", "cuDeviceGet", "cuDeviceGetName", "cuCtxCreate_v2", "cuCtxSetCurrent", "cuCtxSynchronize",
     "cuModuleLoadData", "cuModuleGetFunction", "cuMemAlloc_v2", "cuMemFree_v2", "cuMemcpyHtoD_v2",
-    "cuMemcpyDtoH_v2", "cuMemsetD8_v2", "cuLaunchKernel", "cuGetErrorString",
+    "cuMemcpyDtoH_v2", "cuMemsetD8_v2", "cuLaunchKernel", "cuGetErrorString", "cuDeviceGetAttribute",
 ]
 
 /// The CUDA driver, a context on its first GPU, and the modules loaded.
-class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String) {
+class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int, pub minor: Int) {
     var modules: Map<String, Ptr<Unit>?> = [:]
 
     internal static fun open(): Result<Cuda, GpuError> {
@@ -390,11 +510,17 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String) {
             let deviceName = table.cast<CuDeviceGetNameFn>().offset(2).read()
             check(table, deviceName(cell, 256, device), "cuDeviceGetName")?
             let name = String.fromC(cell)
+            // The compute capability: attributes 75 and 76.
+            let attribute = table.cast<CuDeviceGetAttributeFn>().offset(15).read()
+            check(table, attribute(cell, 75, device), "cuDeviceGetAttribute")?
+            let major = Int(cell.cast<c.Int>().read())
+            check(table, attribute(cell, 76, device), "cuDeviceGetAttribute")?
+            let minor = Int(cell.cast<c.Int>().read())
             let create = table.cast<CuCtxCreateFn>().offset(3).read()
             check(table, create(cell, u32(0), device), "cuCtxCreate")?
             let context = cell.cast<Ptr<Unit>?>().read()
             free(cell)
-            return Ok(Cuda(table, context, name))
+            return Ok(Cuda(table, context, name, major, minor))
         }
     }
 
