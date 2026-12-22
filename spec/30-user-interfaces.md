@@ -127,6 +127,8 @@ fun Mail(model: Inbox) = Adaptive { size ->
 | Android | `SurfaceView` in an activity, built by the Gradle plugin (18.5) | Vulkan | Android accessibility |
 | Web (`wasm32-web`) | A `<canvas>` with a hidden DOM layer (30.7) | WebGPU, WebGL 2 fallback | ARIA through the DOM layer |
 
+On Wayland the window draws at the compositor's scale, whole or fractional (wp-fractional-scale-v1, the frame shown at the window's size through wp-viewporter), and where the compositor draws no borders (GNOME), the window draws its own title bar: its title and buttons to minimize, maximize and close, a press on the bar moving the window and a double press maximizing it (`Window.drawTitleBar`, whose `WindowAction`s the shell turns into the compositor's requests).
+
 Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree.
 
 ## 30.7 The web

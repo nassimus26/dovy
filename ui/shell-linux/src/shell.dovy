@@ -590,16 +590,16 @@ pub fun openWindow(
     }
     if wayland {
         app.scale = if scale > 0 then scale else waylandScale()
-        let opened = openWayland(app, title, width, height)
+        let opened = openWayland(app, title, width, height, scale > 0 or (os.env("DOVY_UI_SCALE") ?? "") != "")
         match opened {
-            // Without window borders from the compositor (GNOME draws
-            // none for its clients), a window chosen automatically goes
-            // to X11 through XWayland, until the shell draws its own.
-            Ok(way) if backend == Backend.Auto and way.decorations == null and chosen != "wayland" and (os.env("DISPLAY") ?? "") != "" -> {
-                way.close()
-            }
             Ok(way) -> {
                 app.wl = way
+                // Without window borders from the compositor (GNOME draws
+                // none for its clients), the window draws its own title
+                // bar (30.6).
+                if way.decorations == null {
+                    ui.drawTitleBar { a -> way.windowAction(a) }
+                }
                 ui.fileDialogs = PortalDialogs(app)
                 ui.clipboard = WlClipboard(way)
                 ui.settle()

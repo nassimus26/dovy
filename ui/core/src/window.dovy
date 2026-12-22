@@ -40,6 +40,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var hotLookedAt: Instant = Instant.now()
     internal var hotLoaded: Int = 0
     internal var hotPatched: Int = 0
+    // A title bar the window draws itself (titlebar.dovy): where its
+    // requests go, and its last press, which a second one within 400 ms
+    // makes a double press.
+    internal var titleBarAction: ((WindowAction) -> Unit)? = null
+    internal var titleBarPressedAt: Instant = Instant.now() - 1s
     // Per function replaced, by its name in the program, the slots it is
     // called through: the program's, then each patch's that replaced it.
     internal var hotSlots: Map<String, List<Ptr<u8>>> = [:]
@@ -921,7 +926,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         root = arena.alloc(K_ROOT, 0, 1)
         rootScope = newScope(title, hashText(title), 0)
         let sc = scopeAt(rootScope)
-        sc.body = content
+        sc.body = { self.rootBody() }
         sc.parentEl = root
         sc.ambients[ambientName<Theme>()] = themeState
         sc.ambients[ambientName<Device>()] = deviceState
@@ -1000,6 +1005,19 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     /// How many functions the patches loaded so far replaced.
     pub get hotReplaced: Int = hotPatched
+
+    /// Draws a title bar above the content (30.6), each of its requests
+    /// given to `on`; `null` takes it away. The bar is part of the
+    /// window: its height is in the window's size.
+    pub fun drawTitleBar(on: ((WindowAction) -> Unit)?) {
+        titleBarAction = on
+        if rootScope != 0 {
+            markDirty(rootScope)
+        }
+    }
+
+    /// Whether the window draws its own title bar.
+    pub get drawsTitleBar: Bool = titleBarAction != null
 
     internal fun rebuild() {
         while not dirty.isEmpty {
