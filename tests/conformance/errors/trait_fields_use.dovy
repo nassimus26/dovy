@@ -1,0 +1,34 @@
+trait Entity(pub id: Int, var version: Int = 0) {
+    fun table(): String
+
+    mut fun touch() {
+        version += 1
+    }
+
+    init {
+        require(id > 0, "invalid id")
+    }
+}
+
+value Sku(id: Int) : Entity(id) {
+    fun table() = "skus"
+}
+
+class Again(id: Int) : Entity(id) {
+    fun table() = "a"
+    fun bump() {
+        version += 10
+    }
+}
+
+fun main() {
+    let c = Again(1)
+    c.version = 2
+    print(c.version)
+    c.id = 3
+    let s = Sku(1)
+    s.touch()
+    let e: any Entity = s
+    e.version = 4
+    print(Sku(0).id)
+}

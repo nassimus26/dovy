@@ -2371,3 +2371,80 @@ blocks together within `n` percent of the peak of live ones (unset:
 213). A program of blocks of 1 to 32 MiB of changing sizes: peak 290 MB
 unset, 270 at 150, 249 at 125. The default follows from that lane's
 measurements at 150, 125 and 100.
+
+## 22 December: the check phase, parsing
+
+Where `dovy check bench/ai/seq/seq_train.dovy` parses, before (one core, slow
+host, mean of 5): the 43 files of the program and `std` 191 ms, the prelude
+74 ms, files parsed again for their generated text 33 ms, members written for
+types 11 ms. `tensor.dovy` is parsed once here, not two or three times: the
+reparse was a tenth of the parsing, the first parse nine tenths.
+
+- A token's text is borrowed from the source; each was a string of its own.
+- Files are parsed on as many threads as the machine runs, the prelude among
+  them (`parse_all`, `parse_files`); under 32 KiB in all, on one.
+- Text generated for a file (derivatives, kernels, clients, repositories)
+  no longer parses the file again: `Parse::edited` keeps the trees of the
+  declarations that did not change, parses the edited ones and the new text,
+  and joins them. A part that does not stand alone (an error, an import, blanks that
+  meet) makes it parse the whole, as before. A debug build asserts that the
+  tree is the one a full parse gives.
+
+Instructions (callgrind, all threads):
+
+| Program | Before | Borrowed text, threads | And `edited` |
+|---|---|---|---|
+| `seq/seq_train` | 4.807 G | 4.592 G | 4.494 G (-6.5%) |
+| `large/large` | 4.709 G | 4.484 G | 4.387 G (-6.8%) |
+
+Wall time on four cores, 20 shuffled rounds, median of the ratios within a
+round: 0.93 and 0.82 (medians 1158 to 1040 ms, 1299 to 1089 ms; a noisy
+host). In an earlier 20 rounds with the first two only: 0.87 and 0.89, and
+`json.dovy`, which imports little, 1.00.
+
+Checked: the debug assertion on the 71 programs of the repository that
+generate code; the same output as before, positions included, on those and
+the programs of `tests/conformance/errors`.
+## 22 December: small products go to the tiles (attention over short sequences)
+
+Measured against NumPy on OpenBLAS in this container (PyTorch's CPU
+wheel cannot be fetched here), products of 4 to 128 on a side, alone
+and in stacks of 256: anything under 65,536 multiply-adds, and any
+right operand under 16 columns, went to `gemm`, the first kernel (lanes
+of 8, `b` copied an element at a time), and ran 5 to 46 times slower
+than OpenBLAS. A model 64 wide with 4 heads over 24 or 32 tokens is
+made of such products: `[b, 4, 32, 16] @ [b, 4, 16, 32]`.
+
+`packs` now sends every product of 2048 multiply-adds or more to the
+tiles, whatever its columns (`PACK_WORK`; 8 by 8 by 8 stays in `gemm`,
+where it is as fast). `--cpu native`, microseconds, stacks of 256
+unless one product is named:
+
+| product | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[16,16] @ [16,16]` | 862 | 45 | 34 | 615 | 91 | 33 |
+| `[32,16] @ [16,32]` | 2153 | 55 | 100 | 1441 | 192 | 98 |
+| `[32,32] @ [32,16]` | 1956 | 60 | 113 | 2038 | 181 | 103 |
+| `[32,32] @ [32,32]` | 2590 | 97 | 155 | 2532 | 232 | 190 |
+| `[3,64] @ [64,64]` | 1752 | 93 | 179 | 1752 | 424 | 213 |
+| `[64,64] @ [64,3]` | 8661 | 149 | 224 | 8629 | 780 | 258 |
+| `[10,100] @ [100,10]` | 1964 | 78 | 128 | 1908 | 377 | 140 |
+| one `[32,32] @ [32,32]` | 9.5 | 1.8 | 1.1 | 9.5 | 1.0 | 1.4 |
+| one `[64,64] @ [64,3]` | 31.3 | 2.7 | 1.3 | 31.3 | 3.7 | 1.3 |
+| `[64,64] @ [64,64]` (not reached) | 478 | 446 | 1144 | 1543 | 1551 | 1332 |
+
+A training step of `bench/ai/seq/seq_train.dovy` with its constants
+set to a short model (64 wide, 4 heads, 4 layers, 24 tokens, batch
+64), median of 12, same loss: decoder 118 to 135 ms before, 46 to 60
+after on four threads; 115 to 167 before, 69 to 70 after on one. The
+same shapes against OpenBLAS at the model's larger sizes (`[2048, 64] @
+[64, 32768]` and its three gradients, heads over 128 tokens): Dovy is
+between 0.3 and 1.5 times OpenBLAS's time, faster on most.
+
+Left: on one thread a stack of small products costs 0.4 to 0.7
+microseconds a product over the arithmetic (OpenBLAS: 0.13); a product
+under 2048 multiply-adds is 5 times OpenBLAS's time (0.2 to 0.4
+microseconds each); a transposed `b` of a few rows or columns in a
+stack (the dot products) is 2 to 3 times OpenBLAS's time on one
+thread; the short model's step is hardly faster on four threads than
+on one.
