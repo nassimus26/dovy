@@ -21,7 +21,8 @@ import java.io.InputStreamReader;
 /**
  * The activity of a Dovy-UI application: one {@link DovyView} edge to edge,
  * and the Dovy library, named by the meta-data {@code cc.dovy.ui.lib} of the
- * activity (default {@code main}), loaded and started once per process. The
+ * activity (default {@code main}), loaded with the shell's JNI glue
+ * ({@code libdovyjni.so}) and started once per process. The
  * Dovy window outlives the activity: a new activity (after a configuration
  * change the manifest does not take, or coming back) shows the same window.
  */
@@ -79,11 +80,16 @@ public class DovyActivity extends Activity {
         started = true;
         String lib = libraryName();
         System.loadLibrary(lib);
-        String text = lib + "\n" + getCacheDir().getAbsolutePath() + "\n" + getFilesDir().getAbsolutePath();
+        System.loadLibrary("dovyjni");
+        // Variables for the Dovy program, from the intent: `--es dovy.env "DOVY_UI_TEST=1;DOVY_UI_RENDERER=cpu"`.
+        String env = getIntent() == null ? null : getIntent().getStringExtra("dovy.env");
+        String text = lib + "\n" + getCacheDir().getAbsolutePath() + "\n" + getFilesDir().getAbsolutePath()
+                + "\n" + (env == null ? "" : env.replace('\n', ';'));
         int n = DovyNative.put(text);
-        int out = DovyNative.start(DovyNative.buffer, DovyNative.BUFFER_BYTES, n);
+        String path = getApplicationInfo().nativeLibraryDir + "/lib" + lib + ".so";
+        int out = DovyNative.start(DovyNative.buffer, DovyNative.BUFFER_BYTES, n, lib, path);
         if (out == -2) {
-            throw new IllegalStateException("lib" + lib + ".so has no dovy_android_main: export the function that calls uishellandroid.run");
+            throw new IllegalStateException("lib" + lib + ".so cannot be used (the log says why): it needs dovy_android_main, the exported function that calls uishellandroid.run, and the shell's dovy_shell_* entry points");
         }
         if (out >= 0) {
             copyToLog(out);

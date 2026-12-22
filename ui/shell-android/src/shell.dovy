@@ -579,6 +579,30 @@ pub class AppWindow(internal var ui: Window) {
         return ui.drawn(scale)
     }
 
+    /// One MotionEvent, its fingers in dp, through the path the Java side's
+    /// touches take: for tests, and checks on the emulator, where a script
+    /// cannot put two fingers on the screen.
+    pub fun touches(action: Int, pointerId: Int, fingers: List<Finger>, time: Int) {
+        let px = fingers.map { Finger(it.id, it.x * scale, it.y * scale) }
+        self.handle(Note.Touch(action, pointerId, px, time))
+        ui.settle()
+    }
+
+    /// The first finger resting at (x, y) dp since `since` ms: the beats
+    /// that follow find the long press, as on the device.
+    pub fun holdFor(x: f32, y: f32, since: Int) {
+        for e in mapper.poll(since + LONG_PRESS_MS) {
+            self.send(e)
+        }
+        self.touches(ACTION_UP, 0, [Finger(0, x, y)], since + LONG_PRESS_MS + 10)
+    }
+
+    /// An edit of the input method, through the path the Java side's
+    /// InputConnection takes: for tests.
+    pub fun imeEdit(edit: ImeEdit) {
+        self.handle(Note.Ime(edit))
+    }
+
     /// A touch at (x, y) dp, down then up, through the path MotionEvents
     /// take: for tests.
     pub fun tap(x: f32, y: f32) {
@@ -640,11 +664,9 @@ pub fun run(
     ready: ((AppWindow) -> Unit)? = null,
     @AmbientRoot content: () -> Unit,
 ): Result<Unit, ShellError> {
-    if not onAndroid() {
-        return Err(ShellError("the Android shell runs only on Android (build with --target android-arm64 or android-x64)"))
-    }
+    // Elsewhere only with a stand-in libandroid (the host check).
     if android == null {
-        return Err(ShellError("no libandroid"))
+        return Err(ShellError(if onAndroid() then "no libandroid" else "the Android shell runs only on Android (build with --target android-arm64 or android-x64)"))
     }
     let w = AppWindow(Window(title, content))
     w.ready = ready

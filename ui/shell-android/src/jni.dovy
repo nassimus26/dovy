@@ -1,20 +1,17 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The native methods of cc.dovy.ui.DovyNative (java/cc/dovy/ui), called
-// by the Java side on Android's main thread. Each runs on a fiber of
-// Dovy's for the length of the call. Data too long for arguments (the
-// fingers of a touch, text) goes through one direct ByteBuffer in native
-// order that the Java side made and gave to `start`; only the main thread
-// uses it, so it needs no lock.
+// The shell's entry points, `dovy_shell_*`, called by its JNI glue
+// (jni/dovyjni.c) for the native methods of cc.dovy.ui.DovyNative
+// (java/cc/dovy/ui) on Android's main thread. A function C calls runs on a
+// fiber of Dovy's, on a thread of Dovy's, while the Java thread waits: the
+// JNIEnv belongs to the Java thread, so the glue makes every JNI call
+// itself and gives these plain numbers and pointers. Data too long for
+// arguments (the fingers of a touch, text) goes through one buffer, a
+// direct ByteBuffer in native order that the Java side made and the glue
+// gave to `start`; only the main thread uses it, so it needs no lock.
 
 import ui.{Insets}
-
-// RegisterNatives, entry 215 of JNIEnv's function table.
-internal type RegisterNatives = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?, Ptr<u8>?, i32) -> i32
-internal const JNI_REGISTER_NATIVES: Int = 215
-// RTLD_NOW | RTLD_NOLOAD on Android: the library that is already loaded.
-internal const RTLD_NOW_NOLOAD: c.Int = 6
 
 // The shared buffer, or null before `start`.
 internal fun shared(): Ptr<u8>? {
@@ -22,43 +19,17 @@ internal fun shared(): Ptr<u8>? {
     return if at == 0 then null else bytePointer(at)
 }
 
-// The application's entry, `dovy_android_main` in its library, becomes the
-// Java method `appMain()`, which the Java side calls on a thread of its
-// own: Java calls it directly, so `run` waits on that thread like any
-// call from it.
-internal fun registerMain(env: Ptr<Unit>?, cls: Ptr<Unit>?, library: String): Bool {
-    unsafe {
-        let lib = dlopen("lib$library.so".toC(), RTLD_NOW_NOLOAD) ?? return false
-        let entry = dlsym(lib, "dovy_android_main".toC()) ?? return false
-        let e = env ?? return false
-        let table = e.cast<Ptr<u8>?>().read() ?? return false
-        let register = table.offset(JNI_REGISTER_NATIVES * 8).cast<RegisterNatives>().read()
-        // JNINativeMethod: the name, the signature, the function.
-        let method = calloc(3, 8) ?? return false
-        let name = calloc(16, 1) ?? return false
-        let sig = calloc(8, 1) ?? return false
-        let _ = writeText(name, 0, 15, "appMain")
-        let _ = writeText(sig, 0, 7, "()V")
-        method.cast<Ptr<u8>?>().write(name)
-        method.offset(8).cast<Ptr<u8>?>().write(sig)
-        method.offset(16).cast<Ptr<Unit>?>().write(entry)
-        // The strings and the record stay: the method is the process's.
-        return register(env, cls, method, 1) == 0
-    }
-}
-
-/// `start(ByteBuffer buffer, int size, int textLength)`: the buffer, then
-/// the library's name, the cache and the files directories, a line each,
-/// in it. Points standard output and error at a pipe and gives its reading
-/// end for the Java side to copy into the log (-1 when it could not), or
-/// -2 when the library has no `dovy_android_main`.
-@Export("Java_cc_dovy_ui_DovyNative_start")
-fun jniStart(env: Ptr<Unit>?, cls: Ptr<Unit>?, buffer: Ptr<Unit>?, size: i32, textLength: i32): i32 {
-    let at = directAddress(env, buffer)
-    mirror.setBuffer(at, Int(size))
+/// `start(ByteBuffer buffer, int size, int textLength)`: the buffer's
+/// address and size, and in it the library's name, the cache and the files
+/// directories and the variables to set, a line each. Points standard
+/// output and error at a pipe and gives its reading end for the Java side
+/// to copy into the log (-1 when it could not).
+@Export("dovy_shell_start")
+fun shellStart(buffer: Ptr<u8>?, size: i32, textLength: i32): i32 {
+    let b = buffer ?? return -1
+    mirror.setBuffer(u64(b.address), Int(size))
     let p = shared() ?? return -1
     let lines = readText(p, 0, Int(textLength)).split("\n")
-    let library = if lines.count > 0 then lines[0] else "main"
     if lines.count > 2 {
         // Where the renderer keeps its pipeline cache, and the home and
         // temporary directories a program expects.
@@ -66,41 +37,44 @@ fun jniStart(env: Ptr<Unit>?, cls: Ptr<Unit>?, buffer: Ptr<Unit>?, size: i32, te
         setEnv("TMPDIR", lines[1])
         setEnv("HOME", lines[2])
     }
-    if not registerMain(env, cls, library) {
-        return -2
+    // The variables the intent gave (`dovy.env`), `NAME=value;...`.
+    if lines.count > 3 {
+        for pair in lines[3].split(";") {
+            let parts = pair.split("=")
+            if parts.count >= 2 and parts[0] != "" {
+                setEnv(parts[0], parts.slice(1).join("="))
+            }
+        }
     }
     return i32(pipeOutput())
 }
 
 /// `surface(Surface surface, int width, int height)`: the SurfaceView's
-/// surface was made or changed size.
-@Export("Java_cc_dovy_ui_DovyNative_surface")
-fun jniSurface(env: Ptr<Unit>?, cls: Ptr<Unit>?, surface: Ptr<Unit>?, width: i32, height: i32) {
-    let a = android ?? return
-    let win = unsafe { a.fromSurface(env, surface) }
-    if win == null {
-        return
-    }
+/// surface was made or changed size; `window` is its ANativeWindow, with a
+/// reference the shell now holds.
+@Export("dovy_shell_surface")
+fun shellSurface(window: Ptr<Unit>?, width: i32, height: i32) {
+    let win = window ?? return
     let _ = ask(Note.Surface(u64(win.address), Int(width), Int(height)))
 }
 
 /// `surfaceLost()`: the surface is going; it returns once the shell let go
 /// of it, as SurfaceHolder.Callback.surfaceDestroyed must.
-@Export("Java_cc_dovy_ui_DovyNative_surfaceLost")
-fun jniSurfaceLost(env: Ptr<Unit>?, cls: Ptr<Unit>?) {
+@Export("dovy_shell_surfaceLost")
+fun shellSurfaceLost() {
     let _ = ask(Note.SurfaceLost, 3s)
 }
 
 /// `size(int width, int height, float density, float fontScale)`.
-@Export("Java_cc_dovy_ui_DovyNative_size")
-fun jniSize(env: Ptr<Unit>?, cls: Ptr<Unit>?, width: i32, height: i32, density: f32, fontScale: f32) {
+@Export("dovy_shell_size")
+fun shellSize(width: i32, height: i32, density: f32, fontScale: f32) {
     post(Note.Size(Int(width), Int(height), density, fontScale))
 }
 
 /// `insets(...)`: the system bars, the display cutout (top, right, bottom,
 /// left each) and the input method's bottom, in pixels.
-@Export("Java_cc_dovy_ui_DovyNative_insets")
-fun jniInsets(env: Ptr<Unit>?, cls: Ptr<Unit>?, bt: i32, br: i32, bb: i32, bl: i32, ct: i32, cr: i32, cb: i32, cl: i32, ime: i32) {
+@Export("dovy_shell_insets")
+fun shellInsets(bt: i32, br: i32, bb: i32, bl: i32, ct: i32, cr: i32, cb: i32, cl: i32, ime: i32) {
     post(Note.Inset(SystemInsets(
         Insets(f32(bt), f32(br), f32(bb), f32(bl)),
         Insets(f32(ct), f32(cr), f32(cb), f32(cl)),
@@ -111,8 +85,8 @@ fun jniInsets(env: Ptr<Unit>?, cls: Ptr<Unit>?, bt: i32, br: i32, bb: i32, bl: i
 /// `touch(int action, int pointerId, int count, long timeMs)`: a
 /// MotionEvent, its `count` fingers in the buffer as (id int, x float, y
 /// float) in pixels.
-@Export("Java_cc_dovy_ui_DovyNative_touch")
-fun jniTouch(env: Ptr<Unit>?, cls: Ptr<Unit>?, action: i32, pointerId: i32, count: i32, time: i64) {
+@Export("dovy_shell_touch")
+fun shellTouch(action: i32, pointerId: i32, count: i32, time: i64) {
     let p = shared() ?? return
     var fingers: List<Finger> = []
     for i in 0..<Int(count) {
@@ -123,8 +97,8 @@ fun jniTouch(env: Ptr<Unit>?, cls: Ptr<Unit>?, action: i32, pointerId: i32, coun
 
 /// `key(int code, int meta, int unicode, boolean down)`: true when the
 /// shell takes the key (Android handles the others: Back, volume).
-@Export("Java_cc_dovy_ui_DovyNative_key")
-fun jniKey(env: Ptr<Unit>?, cls: Ptr<Unit>?, code: i32, meta: i32, unicode: i32, down: u8): u8 {
+@Export("dovy_shell_key")
+fun shellKey(code: i32, meta: i32, unicode: i32, down: u8): u8 {
     let takes = takesKey(Int(code), Int(unicode))
     if takes and down != 0 {
         post(Note.KeyPress(Int(code), Int(meta), Int(unicode)))
@@ -134,27 +108,27 @@ fun jniKey(env: Ptr<Unit>?, cls: Ptr<Unit>?, code: i32, meta: i32, unicode: i32,
 
 /// `beat(long frameTimeNanos)`: Choreographer's beat. Gives the flags the
 /// Java side watches (`Mirror.flags`).
-@Export("Java_cc_dovy_ui_DovyNative_beat")
-fun jniBeat(env: Ptr<Unit>?, cls: Ptr<Unit>?, nanos: i64): i32 {
+@Export("dovy_shell_beat")
+fun shellBeat(nanos: i64): i32 {
     if mirror.takeBeat() {
         post(Note.Beat(Int(nanos / 1000000)))
     }
     return i32(mirror.flags())
 }
 
-@Export("Java_cc_dovy_ui_DovyNative_pause")
-fun jniPause(env: Ptr<Unit>?, cls: Ptr<Unit>?) {
+@Export("dovy_shell_pause")
+fun shellPause() {
     post(Note.Pause)
 }
 
-@Export("Java_cc_dovy_ui_DovyNative_resume")
-fun jniResume(env: Ptr<Unit>?, cls: Ptr<Unit>?) {
+@Export("dovy_shell_resume")
+fun shellResume() {
     post(Note.Resume)
 }
 
 /// `trim(int level)`: ComponentCallbacks2.onTrimMemory.
-@Export("Java_cc_dovy_ui_DovyNative_trim")
-fun jniTrim(env: Ptr<Unit>?, cls: Ptr<Unit>?, level: i32) {
+@Export("dovy_shell_trim")
+fun shellTrim(level: i32) {
     post(Note.Trim(Int(level)))
 }
 
@@ -162,8 +136,8 @@ fun jniTrim(env: Ptr<Unit>?, cls: Ptr<Unit>?, level: i32) {
 /// method (0 commit, 1 compose with the caret at `a`, 2 finish, 3 delete
 /// `a` before and `b` after, 4 select, 5 composing region), its text in
 /// the buffer. Returns once the field shows it.
-@Export("Java_cc_dovy_ui_DovyNative_ime")
-fun jniIme(env: Ptr<Unit>?, cls: Ptr<Unit>?, op: i32, a: i32, b: i32, textLength: i32): u8 {
+@Export("dovy_shell_ime")
+fun shellIme(op: i32, a: i32, b: i32, textLength: i32): u8 {
     let p = shared() ?? return 0
     let text = readText(p, 0, Int(textLength))
     let edit = imeEdit(Int(op), Int(a), Int(b), text) ?? return 0
@@ -185,8 +159,8 @@ pub fun imeEdit(op: Int, a: Int, b: Int, text: String): ImeEdit? = match op {
 /// selection start and end, composing start and end (-1 without one),
 /// multiline (0 or 1), as ints, then the text in UTF-8 from byte 20.
 /// Gives the text's length in bytes.
-@Export("Java_cc_dovy_ui_DovyNative_textState")
-fun jniTextState(env: Ptr<Unit>?, cls: Ptr<Unit>?): i32 {
+@Export("dovy_shell_textState")
+fun shellTextState(): i32 {
     let p = shared() ?? return 0
     let m = mirror.read()
     writeI32(p, 0, m.selStart)
@@ -199,15 +173,15 @@ fun jniTextState(env: Ptr<Unit>?, cls: Ptr<Unit>?): i32 {
 
 /// `accessibility(boolean on)`: whether an accessibility service is on;
 /// the nodes are made only then.
-@Export("Java_cc_dovy_ui_DovyNative_accessibility")
-fun jniAccessibility(env: Ptr<Unit>?, cls: Ptr<Unit>?, on: u8) {
+@Export("dovy_shell_accessibility")
+fun shellAccessibility(on: u8) {
     post(Note.A11yOn(on != 0))
 }
 
 /// `a11yNodes()`: the nodes TalkBack reads, as text in the buffer; gives
 /// its length in bytes.
-@Export("Java_cc_dovy_ui_DovyNative_a11yNodes")
-fun jniA11yNodes(env: Ptr<Unit>?, cls: Ptr<Unit>?): i32 {
+@Export("dovy_shell_a11yNodes")
+fun shellA11yNodes(): i32 {
     let p = shared() ?? return 0
     let m = mirror.read()
     return i32(writeText(p, 0, m.bufferSize, m.nodes))
@@ -215,8 +189,8 @@ fun jniA11yNodes(env: Ptr<Unit>?, cls: Ptr<Unit>?): i32 {
 
 /// `a11yAction(int id, int action, int textLength)`: an accessibility
 /// action on a node (its text, for ACTION_SET_TEXT, in the buffer).
-@Export("Java_cc_dovy_ui_DovyNative_a11yAction")
-fun jniA11yAction(env: Ptr<Unit>?, cls: Ptr<Unit>?, id: i32, action: i32, textLength: i32): u8 {
+@Export("dovy_shell_a11yAction")
+fun shellA11yAction(id: i32, action: i32, textLength: i32): u8 {
     let p = shared() ?? return 0
     let text = readText(p, 0, Int(textLength))
     return if ask(Note.A11y(Int(id), Int(action), text)) then 1 else 0

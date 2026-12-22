@@ -8,8 +8,9 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The native methods of the Dovy-UI shell (ui/shell-android/src/jni.dovy),
- * and the one buffer they share with it. Every call is made on the main
+ * The native methods of the Dovy-UI shell, in its JNI glue libdovyjni.so
+ * (ui/shell-android/jni/dovyjni.c, which calls src/jni.dovy), and the one
+ * buffer they share with it. Every call is made on the main
  * thread, so the buffer needs no lock.
  */
 final class DovyNative {
@@ -38,8 +39,12 @@ final class DovyNative {
         return new String(b, StandardCharsets.UTF_8);
     }
 
-    static native int start(ByteBuffer buffer, int size, int textLength);
-    /** The application's {@code dovy_android_main}, registered by {@code start}: it never returns. */
+    /**
+     * Binds the application's library {@code lib<library>.so} (by its
+     * {@code path} when it is not loaded yet) and starts the shell.
+     */
+    static native int start(ByteBuffer buffer, int size, int textLength, String library, String path);
+    /** The application's {@code dovy_android_main}: it never returns. */
     static native void appMain();
     static native void surface(Object surface, int width, int height);
     static native void surfaceLost();
