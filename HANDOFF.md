@@ -2878,18 +2878,36 @@ that compares their dumps.
    Left: FP8 on FP8 units, reading GPTQ/AWQ files directly.
    12 ml.functional done (`std/ml/functions.dovy`; `run/ml_functional_more`).
    Left: weight-taking layer functions, 3-D grids, bicubic.
-   27.7 portable parts started: `dev.has`, `dev.cuda`, `Device.planned`,
-   `gpu.Op` dispatch (`std/gpu/ops.dovy`; `run/gpu_devices`). Next: the
-   `@Op`/`variantOf` annotations and the compile error for intrinsics
-   outside a variant (both compilers).
-   PAUSED 21 Dec at merge 1adaf25 (origin/main merged in; only roadmap
-   figures conflicted). Its full conformance and selfhost run was stopped
-   for the pause: rerun both before main takes it. The earlier merge
-   b4ce73f passed conformance (run) and the site bless. The
-   `claude/avro-record-encryption` merge with main, plus Avro and
-   crypto.records added to compiler/src/driver/stdlib.dovy (selfhost_unit
-   checks the two lists match), was only in a local worktree: not pushed,
-   since this session may push only its own branch. Redo it there.
+   27.7 portable parts done: `dev.has`, `dev.cuda`, `Device.planned`,
+   `gpu.Op` dispatch (`std/gpu/ops.dovy`; `run/gpu_devices`). Then, in both
+   compilers (`crates/dovy_hir/src/kernel.rs` = `compiler/src/hir/kernels.dovy`,
+   check in `kernel::check_backends` = `backendOnly` of
+   `compiler/src/check/finish.dovy`): `@Kernel(variantOf = "k", on = "Cuda",
+   minCapability = "sm_90")` (no launcher; the base's launcher picks the
+   most specific variant with `on.reaches(major, minor)`;
+   `run/gpu_kernel_variants`), `@Op` + `@OpImpl(of, on, minCapability)` +
+   `@OpGrad(of)` declaring `nameOn(..., on)` and `nameOp()`
+   (`run/gpu_ops`), `@BackendOnly(on)` with its call error
+   (`errors/gpu_kernel_variants`, `errors/gpu_ops`). Arguments are
+   strings; decision of 22 Dec. Roadmap row 35%. A planned device's
+   refusal names the kernel it got. Next: the per-backend packages with
+   their intrinsics marked `@BackendOnly`, vendor modules,
+   `dovy test --device`; then the MLIR backend and `gpu` package rows.
+   22 Dec merges: main's faster GRU/LSTM (input gates as one product) is
+   `fastApply`, used when a layer is one-directional and has no lengths;
+   the general engine (`runRecurrence`) does the rest. Main's
+   `recurrent.rowsOf` made `losses.rowsOf` `rowCountOf`.
+   The Avro branch was redone on 22 Dec: `claude/avro-record-encryption`
+   with main merged and its files (avro, avro.typed, avro.registry,
+   crypto.records) added to `compiler/src/driver/stdlib.dovy` (51bc4a0),
+   merged into this branch (cab9b29), so it reaches main from here.
+   Known failures on main itself, not this lane's: `selfhost_unit`
+   `dovyc_lays_out_the_units_of_dovy` (`ui/shell-linux` `GpuFrames.draw`
+   against `frame`, the UI lane's) and
+   `dovyc_writes_the_bill_of_materials_as_dovy_does` (`--size-report`
+   puts the program's own functions under "C library and startup").
+   Release conformance takes over two hours on this machine: only dev
+   conformance, errors and selfhost were run for the 22 Dec merges.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
