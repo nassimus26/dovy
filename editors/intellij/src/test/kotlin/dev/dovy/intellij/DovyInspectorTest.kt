@@ -26,6 +26,13 @@ class DovyInspectorTest : TestCase() {
         assertEquals("\"Name\"  0,0 400x300  disabled", roots[0].children[1].children[0].entry.details)
     }
 
+    fun testRunsStatesAndRedrawsAreShown() {
+        val json = "[" + el("1_0", 0, "Column", ""","runs":4,"redraws":7,"states":["3","\"kept\""]""") + "]"
+        val e = Inspector.parse(json)[0].entry
+        assertEquals(4, e.runs)
+        assertEquals("0,0 400x300  runs 4  states 3, \"kept\"  redraws 7", e.details)
+    }
+
     fun testAFileHalfWrittenIsAnEmptyTree() {
         assertTrue(Inspector.parse("[{\"key\"").isEmpty())
         assertTrue(Inspector.parse("").isEmpty())

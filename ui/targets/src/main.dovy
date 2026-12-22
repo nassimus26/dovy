@@ -1,0 +1,336 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One measure of Dovy-UI's targets per run, named by the first argument;
+// each prints `name value` lines that `run.py` reads:
+//
+// - startup: a window with a moderate screen; the time from `DOVY_T0`
+//   (the wall clock in ns when run.py started the process) to the first
+//   frame on the screen;
+// - empty: a window with nothing in it, its resident set after a second;
+// - scroll: a list of 10,000 rows scrolled 3 dp a frame for 300 frames,
+//   frames started on a 60 Hz grid; the time of each frame's work;
+// - screens: a screen of 60 elements opened and closed 1,000 times;
+//   the resident set after the first 20 and after the last;
+// - lazy N: a lazy list of N rows; the resident set with its data built,
+//   then once the window shows it and it scrolled;
+// - elements [rows|texts|shared]: a column of ROWS rows (2,000) without
+//   a window; the arena's record and the process's growth per element;
+// - probe: each step of opening the Vulkan renderer, timed, with the
+//   resident set after it (PROBE_MAPS=1: by mapping).
+
+import ui.{Window, displayList, Column, Row, Text, TextField, Switch, Button, Card, Avatar, Checkbox, Select, LazyColumn, Modifier, InputEvent, state, View, dp}
+import uishell.{openWindow, AppWindow}
+import uivulkan.{Gpu, Renderer, Target}
+import os
+import fs
+import time.{Instant}
+
+@Foreign
+unsafe fun clock_gettime(clock: c.Int, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun calloc(n: u64, size: u64): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+// The wall clock, in nanoseconds.
+fun wallNs(): Int {
+    unsafe {
+        let ts = calloc(16, 1) ?? fail("out of memory")
+        clock_gettime(0, ts)
+        let ns = ts.cast<i64>().read() * 1000000000 + ts.offset(8).cast<i64>().read()
+        free(ts)
+        return Int(ns)
+    }
+}
+
+// The process's resident set, in KiB.
+fun rssKb(): Int {
+    let text = fs.readText("/proc/self/status").ok() ?? return 0
+    for line in text.split("\n") {
+        if line.startsWith("VmRSS:") {
+            let parts = line.split(" ").filter { not it.isEmpty }
+            return parts[1].toInt() ?? 0
+        }
+    }
+    return 0
+}
+
+// The resident KiB of each kind of mapping (the heap, anonymous memory,
+// each library), the largest first, for the probe.
+fun residentByMapping(): String {
+    let text = fs.readText("/proc/self/smaps").ok() ?? return ""
+    var sums: Map<String, Int> = [:]
+    var name = ""
+    for line in text.split("\n") {
+        let parts = line.split(" ").filter { not it.isEmpty }
+        if parts.isEmpty {
+            continue
+        }
+        if parts[0].contains("-") and parts.count >= 5 {
+            name = if parts.count >= 6 then (parts[5].split("/").last ?? parts[5]) else "[anon]"
+        } else if parts[0] == "Rss:" {
+            sums[name] = (sums[name] ?? 0) + (parts[1].toInt() ?? 0)
+        }
+    }
+    var pairs: List<(String, Int)> = []
+    for (k, v) in sums {
+        pairs.add((k, v))
+    }
+    let top = pairs.sortedBy { -it.1 }.take(12)
+    return "  " + top.map { "${it.0} ${it.1}" }.join(", ")
+}
+
+class Person(pub id: Int, pub name: String, pub role: String) {}
+
+fun people(n: Int): List<Person> {
+    var out: List<Person> = []
+    for i in 0..<n {
+        out.add(Person(i, "Person number $i", if i % 3 == 0 then "Engineer" else "Designer"))
+    }
+    return out
+}
+
+// A screen of moderate size: a header, a form and a list.
+@View
+fun Moderate(rows: List<Person>) {
+    let name = state("Ada Lovelace")
+    let on = state(true)
+    let role = state(0)
+    Column(gap = 8.dp, modifier = Modifier.padding(12.dp).add(Modifier.fill())) {
+        Row(gap = 8.dp) {
+            Avatar("Ada Lovelace", size = 40.dp)
+            Text("Team directory")
+            Button("Add") {}
+        }
+        Card {
+            Column(gap = 8.dp) {
+                TextField(name, label = "Name")
+                Select(role, options = ["Engineer", "Designer", "Manager"], label = "Role")
+                Switch(on, label = "Notify")
+            }
+        }
+        LazyColumn(rows, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { p ->
+            Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+                Avatar(p.name, size = 32.dp)
+                Column {
+                    Text(p.name)
+                    Text(p.role)
+                }
+            }
+        }
+    }
+}
+
+@View
+fun Rows(rows: List<Person>) {
+    LazyColumn(rows, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { p ->
+        Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+            Avatar(p.name, size = 32.dp)
+            Column {
+                Text(p.name)
+                Text(p.role)
+            }
+        }
+    }
+}
+
+// A screen of 60 elements, shown while `open`.
+@View
+fun Screens(flip: Flip) {
+    let open = state(false)
+    flip.toggle = { open.value = not open.value }
+    Column {
+        Text("Home")
+        if open.value {
+            Column(gap = 4.dp) {
+                for i in 0..<20 {
+                    Row(gap = 8.dp) {
+                        Checkbox(state(i % 2 == 0), label = "Item $i")
+                        Text("Detail of item $i")
+                    }
+                }
+            }
+        }
+    }
+}
+
+class Flip(pub var toggle: () -> Unit = {}) {}
+
+@View
+fun Texts(n: Int) {
+    Column {
+        for i in 0..<n {
+            Text("Row")
+        }
+    }
+}
+
+@View
+fun Many(n: Int, shared: Bool) {
+    Column {
+        for i in 0..<n {
+            Row(gap = 8.dp) {
+                // With `shared`, every row shows the same string, so the
+                // growth is the elements' alone, without their text.
+                Text(if shared then "Row" else "Row $i")
+                Button("Open") {}
+            }
+        }
+    }
+}
+
+fun pumpFor(app: AppWindow, ms: Int) {
+    let until = Instant.now().nanos + ms * 1000000
+    while Instant.now().nanos < until {
+        app.pump()
+        sleep(2ms)
+    }
+}
+
+fun main(args: List<String>) {
+    let mode = if args.count > 0 then args[0] else "startup"
+    match mode {
+        "startup" -> {
+            let t0 = (os.env("DOVY_T0") ?? "0").toInt() ?? 0
+            let app = openWindow("Moderate", 800, 600, scale = 1) { Moderate(people(200)) } .ok() ?? fail("no window")
+            while app.presented == 0 {
+                app.pump()
+            }
+            let now = wallNs()
+            print("first_frame_ms ${f64(now - t0) / 1000000.0}")
+            print("rss_kb ${rssKb()}")
+            app.close()
+        }
+        "empty" -> {
+            let app = openWindow("Empty", 800, 600, scale = 1) {} .ok() ?? fail("no window")
+            pumpFor(app, 1000)
+            print("rss_kb ${rssKb()}")
+            if os.env("PROBE_MAPS") != null {
+                print(residentByMapping())
+            }
+            app.close()
+        }
+        "scroll" -> {
+            let app = openWindow("Scroll", 800, 600, scale = 1) { Rows(people(10000)) } .ok() ?? fail("no window")
+            pumpFor(app, 300)
+            var times: List<f64> = []
+            var next = Instant.now().nanos
+            for _ in 0..<300 {
+                // Frames start on a 60 Hz grid, as the display paces them.
+                while Instant.now().nanos < next {
+                    sleep(1ms)
+                }
+                next += 16666667
+                let t = Instant.now().nanos
+                let before = app.presented
+                app.window.send(InputEvent.Wheel(400, 300, 3))
+                while app.presented == before {
+                    app.pump()
+                }
+                times.add(f64(Instant.now().nanos - t) / 1000000.0)
+            }
+            let sorted = times.sorted()
+            print("frame_p50_ms ${sorted[sorted.count / 2]}")
+            print("frame_p99_ms ${sorted[(sorted.count * 99) / 100]}")
+            print("frame_max_ms ${sorted[sorted.count - 1]}")
+            app.close()
+        }
+        "screens" -> {
+            let flip = Flip()
+            let app = openWindow("Screens", 800, 600, scale = 1) { Screens(flip) } .ok() ?? fail("no window")
+            pumpFor(app, 200)
+            var start = 0
+            for i in 0..<1000 {
+                if i == 20 {
+                    start = rssKb()
+                }
+                for _ in 0..<2 {
+                    let f = flip.toggle
+                    f()
+                    let before = app.presented
+                    while app.presented == before {
+                        app.pump()
+                    }
+                }
+            }
+            print("rss_start_kb $start")
+            print("rss_end_kb ${rssKb()}")
+            print("elements ${app.window.memory().elements}")
+            app.close()
+        }
+        "lazy" -> {
+            let n = if args.count > 1 then args[1].toInt() ?? 100 else 100
+            let rows = people(n)
+            let data = rssKb()
+            let app = openWindow("Lazy", 800, 600, scale = 1) { Rows(rows) } .ok() ?? fail("no window")
+            pumpFor(app, 300)
+            for _ in 0..<50 {
+                app.window.send(InputEvent.Wheel(400, 300, 40))
+                app.pump()
+            }
+            pumpFor(app, 300)
+            print("rss_data_kb $data")
+            print("rss_shown_kb ${rssKb()}")
+            print("elements ${app.window.memory().elements}")
+            app.close()
+        }
+        "elements" -> {
+            // Warm the toolkit first, so its one-time allocations are not
+            // counted per element.
+            let shared = args.count > 1 and args[1] == "shared"
+            let texts = args.count > 1 and args[1] == "texts"
+            let warm = Window("warm") { Many(10, shared) }
+            warm.settle()
+            let n = (os.env("ROWS") ?? "2000").toInt() ?? 2000
+            let before = rssKb()
+            let w = Window("elements") {
+                if texts {
+                    Texts(n)
+                } else {
+                    Many(n, shared)
+                }
+            }
+            w.width = 800
+            w.height = 600
+            w.settle()
+            let after = rssKb()
+            let m = w.memory()
+            print("elements ${m.elements}")
+            print("record_bytes ${m.recordBytes}")
+            print("per_element_bytes ${f64(after - before) * 1024.0 / f64(m.elements)}")
+        }
+        // Where the GPU renderer's start-up time and memory go: each step
+        // of opening it, timed, with the resident set after it.
+        "probe" -> {
+            let t0 = Instant.now().nanos
+            let step = { name: String ->
+                print("$name ${f64(Instant.now().nanos - t0) / 1000000.0} ms ${rssKb()} KiB")
+                if os.env("PROBE_MAPS") != null {
+                    print(residentByMapping())
+                }
+            }
+            step("start")
+            let gpu = Gpu.open().ok() ?? fail("no gpu")
+            step("device")
+            let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+            step("renderer")
+            let t = Target.open(gpu, 800, 600).ok() ?? fail("no target")
+            step("target")
+            let w = Window("probe") { Moderate(people(200)) }
+            w.width = 800
+            w.height = 600
+            w.settle()
+            step("tree")
+            r.draw(t, w.displayList(), 1, w).ok() ?? fail("no frame")
+            let _ = t.read()
+            step("first frame")
+            r.draw(t, w.displayList(), 1, w).ok() ?? fail("no frame")
+            let _ = t.read()
+            step("second frame")
+        }
+        else -> fail("unknown measure $mode")
+    }
+}

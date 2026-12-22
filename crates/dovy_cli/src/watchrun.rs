@@ -22,6 +22,11 @@
 //!   (live reload, 30.8): `DOVY_UI_STATE` names a file beside the build
 //!   that the program saves its state to after each change and reads on
 //!   its first frame; it is emptied when the watch starts.
+//! - A change that only touches the bodies of functions is loaded into
+//!   the running program instead (30.8, [`crate::hot`]): a patch holding
+//!   the changed functions is built, and the program, told by the file
+//!   `DOVY_UI_HOT` names, loads it and answers. A program that does not
+//!   answer within `PATCHED` is restarted as above.
 //! - Ctrl-C reaches the program and `dovy` alike, through the terminal.
 //!   A `SIGTERM` or `SIGINT` sent to `dovy` alone ends the program first.
 
@@ -35,6 +40,9 @@ const EVERY: Duration = Duration::from_millis(250);
 
 /// How long a program asked to end has before it is ended by force.
 const GRACE: Duration = Duration::from_secs(5);
+
+/// How long a running program has to answer that it loaded a patch.
+const PATCHED: Duration = Duration::from_secs(3);
 
 /// What a change is told by: the unit's name, then each watched file with
 /// its contents.
@@ -50,6 +58,7 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
         one.package = None;
     }
     asked::listen();
+    crate::hot::begin();
     let mut last: Option<Seen> = None;
     let mut name = String::from("dovy");
     let mut running: Option<(Child, PathBuf)> = None;
@@ -76,8 +85,41 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
                 Ok(_) => build(&one, true),
                 Err(message) => Err(Failure::Message(message.clone())),
             };
+            // A change the running program can take without a restart.
+            let built = match built {
+                Ok(outputs) if !ended && running.is_some() => match crate::hot::outcome() {
+                    Some(crate::hot::Outcome::Nothing) => {
+                        crate::hot::settled(true);
+                        eprintln!("[{name}] nothing that runs changed");
+                        last = Some(now);
+                        continue;
+                    }
+                    Some(crate::hot::Outcome::Patch { lib, n, pairs }) => {
+                        match patch(&outputs[0], &lib, n, &pairs) {
+                            Ok(()) => {
+                                crate::hot::settled(true);
+                                let what = if pairs.len() == 1 { "function" } else { "functions" };
+                                eprintln!("[{name}] reloaded: {} {what} replaced in the running program", pairs.len());
+                                last = Some(now);
+                                continue;
+                            }
+                            Err(why) => {
+                                eprintln!("[{name}] not reloaded ({why}); restarting");
+                                Ok(outputs)
+                            }
+                        }
+                    }
+                    Some(crate::hot::Outcome::Restart(why)) => {
+                        eprintln!("[{name}] not reloaded in place: {why}");
+                        Ok(outputs)
+                    }
+                    None => Ok(outputs),
+                },
+                other => other,
+            };
             match built {
                 Ok(outputs) => {
+                    crate::hot::settled(false);
                     if let Some((child, live)) = &mut running {
                         stop(child);
                         let _ = std::fs::remove_file(live);
@@ -181,8 +223,49 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
         }
         command.env("DOVY_UI_STATE", state);
     }
+    // Live reload of changed functions (30.8): the program loads the
+    // patches this file names.
+    if crate::hot::active() {
+        let hot = ui_hot(exe);
+        let _ = std::fs::remove_file(&hot);
+        command.env("DOVY_UI_HOT", hot);
+    }
     let child = command.args(args).spawn().map_err(|e| format!("cannot run {}: {e}", live.display()))?;
     Ok((child, live))
+}
+
+/// Ask the program built at `exe` to load patch `n`, the library `lib`
+/// replacing each of `pairs`, and wait for its answer.
+fn patch(exe: &Path, lib: &Path, n: u32, pairs: &[(String, String)]) -> Result<(), String> {
+    let file = ui_hot(exe);
+    let done = file.with_extension("ui-hot-done");
+    let _ = std::fs::remove_file(&done);
+    let mut text = format!("{n}\t{}\n", lib.display());
+    for (old, new) in pairs {
+        text.push_str(&format!("{old}\t{new}\n"));
+    }
+    // Written whole, then renamed: the program never reads half of it.
+    let part = file.with_extension("ui-hot-part");
+    std::fs::write(&part, text).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+    std::fs::rename(&part, &file).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let until = Instant::now() + PATCHED;
+    while Instant::now() < until {
+        if let Ok(answer) = std::fs::read_to_string(&done)
+            && let Some(rest) = answer.strip_prefix(&format!("{n} "))
+        {
+            let rest = rest.trim();
+            return if rest == "ok" { Ok(()) } else { Err(rest.to_string()) };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err("the program did not answer; only a Dovy-UI program loads patches".into())
+}
+
+/// The file that tells a program built at `exe` which patch to load.
+pub(crate) fn ui_hot(exe: &Path) -> PathBuf {
+    let mut name = exe.file_stem().unwrap_or_default().to_os_string();
+    name.push(".ui-hot");
+    exe.with_file_name(name)
 }
 
 /// The file a Dovy-UI program built at `exe` keeps its state in between

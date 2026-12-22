@@ -46,7 +46,7 @@ test "the inspector lists every element with its type, component, box and state"
     assert(nodeOf(screen, "TextField", "Name").role == Role.Input)
     assert(nodeOf(screen, "Text", "ready").component == "")
     // One readable line each.
-    assert(row.line().contains("Row <InspectBar> "))
+    assert(row.line().contains("Row <InspectBar runs=1> "))
     assert(nodeOf(screen, "Button", "Close").line().endsWith(" disabled"))
 }
 
@@ -101,6 +101,63 @@ test "the tree reaches the IDE as JSON" {
     assert(jsonText("a\"b\\c\n") == "\"a\\\"b\\\\c\\n\"")
 }
 
+@View
+fun TallyShown() {
+    let n = state(0)
+    let note = state("kept")
+    Column {
+        Button("Add ${n.value}") {
+            n.value += 1
+        }
+        Text(note.value)
+        InspectBar()
+    }
+}
+
+test "the inspector counts each component's runs, its states' values and each element's redraws" {
+    let screen = render { TallyShown() }
+    let w = screen.window
+    let tally = w.inspect().find { it.component == "TallyShown" } ?? fail("no TallyShown root")
+    assert(tally.runs == 1)
+    assert(tally.states == ["0", "\"kept\""])
+    let bar = w.inspect().find { it.component == "InspectBar" } ?? fail("no InspectBar root")
+    assert(bar.runs == 1)
+    assert(bar.states.isEmpty)
+    let before = (w.inspect().find { it.text == "kept" } ?? fail("no text")).redraws
+    assert(before >= 1)
+    for i in 0..<3 {
+        screen.tap(screen.find(byText("Add $i")))
+    }
+    let after = w.inspect().find { it.component == "TallyShown" } ?? fail("no TallyShown root")
+    assert(after.runs == 4)
+    assert(after.states == ["3", "\"kept\""])
+    // The bar reads no state of TallyShown's: it did not run again.
+    assert((w.inspect().find { it.component == "InspectBar" } ?? fail("no bar")).runs == 1)
+    assert((w.inspect().find { it.text == "kept" } ?? fail("no text")).redraws > before)
+    // Elements that are not a component's root have no runs.
+    assert((w.inspect().find { it.text == "kept" } ?? fail("no text")).runs == 0)
+    assert(after.line().contains("<TallyShown runs=4 states=[3, \"kept\"]>"))
+    // And the IDE reads them.
+    let text = w.inspectJson()
+    assert(text.contains("\"runs\":4,"))
+    assert(text.contains("\"states\":[\"3\",\"\\\"kept\\\"\"]"))
+}
+
+// The tree's JSON with each `"redraws":N` left out.
+fun withoutRedraws(text: String): String {
+    let out = StringBuilder()
+    for (i, part) in text.split("\"redraws\":").indexed() {
+        if i == 0 {
+            out.append(part)
+        } else {
+            // The number, up to the next comma, goes.
+            let rest = part.split(",")
+            out.append("," + rest.drop(1).join(","))
+        }
+    }
+    return out.build()
+}
+
 class Picked(pub var type: String = "", pub var clicks: Int = 0) {}
 
 test "Ctrl+Shift+I picks on the screen: hover highlights, a click picks and does not reach the program" {
@@ -141,7 +198,8 @@ test "with DOVY_UI_INSPECT a window writes its tree for the IDE and highlights w
     }
     screen.frame()
     let text = fs.readText(path).ok() ?? fail("no tree written")
-    assert(text == screen.window.inspectJson())
+    // The same tree; only the redraw counts went on since it was written.
+    assert(withoutRedraws(text) == withoutRedraws(screen.window.inspectJson()))
     assert(text.contains("\"Save\""))
     // The IDE picks the button: the window highlights it.
     let b = screen.find(byText("Save")).first() ?? fail("no button")

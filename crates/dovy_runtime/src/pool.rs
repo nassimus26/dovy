@@ -404,7 +404,7 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
         if !p.is_null() {
             counters::count(C::LargeAllocs);
             // SAFETY: a live block from `big_alloc`.
-            counters::add(C::LargeAllocBytes, unsafe { sys::usable_size(big_raw(p)) } as u64);
+            counters::add(C::LargeAllocBytes, unsafe { big_extent(p).1 } as u64);
         }
         p
     }
@@ -435,13 +435,81 @@ fn big_alloc(size: usize) -> *mut u8 {
     }
 }
 
-/// What `malloc` gave for a block of `big_alloc`.
+/// Where the memory of a large block starts and how many bytes it is:
+/// what `malloc` gave for a block of `big_alloc` and what it can hold, or
+/// the mapping of a block that grew into one (`grow_mapped`), which has
+/// the lowest bit of the word before the block set and its length in the
+/// word before that.
 ///
 /// # Safety
-/// `p` came from `big_alloc` and is not freed.
-unsafe fn big_raw(p: *mut u8) -> *mut u8 {
+/// `p` came from `big_alloc` or `grow_mapped` and is not freed.
+unsafe fn big_extent(p: *mut u8) -> (*mut u8, usize) {
     // SAFETY: guaranteed by the caller.
-    unsafe { p.cast::<*mut u8>().sub(1).read() }
+    unsafe {
+        let word = p.cast::<usize>().sub(1).read();
+        if word & 1 == 1 {
+            ((word & !1) as *mut u8, p.cast::<usize>().sub(2).read())
+        } else {
+            (word as *mut u8, sys::usable_size(word as *mut u8))
+        }
+    }
+}
+
+/// Give the memory of a large block back.
+///
+/// # Safety
+/// `p` came from `big_alloc` or `grow_mapped`, and nothing uses it.
+unsafe fn big_release(p: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if p.cast::<usize>().sub(1).read() & 1 == 1 {
+            let (start, len) = big_extent(p);
+            sys::unmap(start, len);
+        } else {
+            sys::dealloc(big_extent(p).0);
+        }
+    }
+}
+
+/// From this size a block that grows is given a mapping of its own, which
+/// the system lengthens by moving pages: nothing is copied, and no hole
+/// of the old size stays behind in the heap. (The C library does this for
+/// the blocks it maps itself, which `sys::tune_allocator` makes rare.)
+const GROW_MAPPED_FROM: usize = 1 << 20;
+/// How far into its mapping a mapped block starts: `BIG_PHASE` past a
+/// multiple of 64, as every large block.
+const MAPPED_LEAD: usize = 64 + BIG_PHASE;
+
+/// The large block `p` of `room` bytes, grown to hold `size` bytes in a
+/// mapping of its own; null when the system has no such mapping to give
+/// (or is not one that lengthens mappings), `p` then being as it was.
+///
+/// # Safety
+/// `p` came from `big_alloc` or `grow_mapped`, and nothing else uses it.
+unsafe fn grow_mapped(p: *mut u8, room: usize, size: usize) -> *mut u8 {
+    let len = (size + MAPPED_LEAD).next_multiple_of(1 << 16);
+    // SAFETY: guaranteed by the caller; a mapping is `len` bytes from a
+    // multiple of the page size, so the words before the block are in it.
+    unsafe {
+        let mapped = p.cast::<usize>().sub(1).read() & 1 == 1;
+        let start = if mapped {
+            let (old, old_len) = big_extent(p);
+            sys::remap(old, old_len, len)
+        } else {
+            sys::remap(core::ptr::null_mut(), 0, len)
+        };
+        if start.is_null() {
+            return start;
+        }
+        let q = start.add(MAPPED_LEAD);
+        if !mapped {
+            core::ptr::copy_nonoverlapping(p, q, room.min(size));
+            big_release(p);
+        }
+        q.cast::<usize>().sub(1).write(start as usize | 1);
+        q.cast::<usize>().sub(2).write(len);
+        q
+    }
 }
 
 /// Give back a block of the size class `class`, which `alloc_class` or
@@ -530,8 +598,7 @@ unsafe fn free_large(p: *mut u8) {
     counters::count(C::LargeFrees);
     // SAFETY: guaranteed by the caller; the block came from `big_alloc`.
     unsafe {
-        let raw = big_raw(p);
-        let usable = sys::usable_size(raw);
+        let (raw, usable) = big_extent(p);
         counters::add(C::LargeFreeBytes, usable as u64);
         let room = usable - (p as usize - raw as usize);
         if room >= KEEP_FROM {
@@ -547,7 +614,7 @@ unsafe fn free_large(p: *mut u8) {
             p
         };
         if !out.is_null() {
-            sys::dealloc(big_raw(out));
+            big_release(out);
         }
     }
 }
@@ -666,91 +733,106 @@ fn kept_put(p: *mut u8, room: usize) -> *mut u8 {
     });
     for &g in &gone[1..n.max(1)] {
         // SAFETY: a block that left the kept ones, used by nothing.
-        unsafe { sys::dealloc(big_raw(g)) };
+        unsafe { big_release(g) };
     }
     gone[0]
 }
 
-/// From this size the C library maps each block on its own and unmaps it
-/// when it is freed, whatever its thresholds say (32 MiB is the most its
-/// `M_MMAP_THRESHOLD` takes): every page of such a block is a page fault
-/// each time, and with several threads they wait on one another for the
-/// address space. So these are kept apart from the smaller ones, by a
-/// rule that costs no memory at the peak: kept and live blocks together
-/// stay within the most the program held live at once, and an eighth
-/// more. A loop that makes and frees arrays of tens of megabytes finds
-/// each of them again; a program whose arrays grow sheds what it kept as
-/// it sets a new peak.
-const HUGE_FROM: usize = 32 << 20;
-const HUGE_SLOTS: usize = 32;
-/// A kept block nothing asked for in this long goes back to the system
-/// when one is next kept or taken: after a peak that does not come
-/// again, its memory is not held for good.
+/// From this size a block is a mapping of its own in the C library
+/// (`sys::tune_allocator` sets that threshold), which goes back to the
+/// system when it is freed: a program that grows a table and frees the
+/// old one holds nothing of it. But a loop that makes and frees arrays of
+/// the same sizes over and over (a training step) would take a page fault
+/// for each of their pages every time, and with several threads they wait
+/// on one another for the address space. So freed blocks of this size are
+/// kept, by a rule that costs no memory at the peak: kept and live blocks
+/// together stay within the most the program has held live at once. A
+/// loop finds each of its arrays again; a program whose blocks grow sheds
+/// what it kept as it sets a new peak.
+const HUGE_FROM: usize = 1 << 20;
+/// Kept blocks by size: eight lists for each power of two, a block's room
+/// being in `[2^k * (8 + j) / 8, 2^k * (9 + j) / 8)` in list `8 * (k - 20) + j`.
+const HUGE_BINS: usize = 8 * 28;
+/// A list nothing was kept in or taken from in this long is given back to
+/// the system, one list looked at each time a block is kept: after a peak
+/// that does not come again, its memory is not held for good.
 const HUGE_IDLE_NANOS: u64 = 10_000_000_000;
+/// How many blocks of a list are looked at for one that fits.
+const HUGE_LOOK: usize = 8;
 
 struct Huge {
-    /// The block, its room and when it was kept.
-    blocks: [(*mut u8, usize, u64); HUGE_SLOTS],
+    /// The first block of each list: a kept block holds the next one of
+    /// its list in its first word and its room in the second.
+    heads: [*mut u8; HUGE_BINS],
+    /// When each list was last kept in or taken from.
+    used: [u64; HUGE_BINS],
     bytes: usize,
+    /// The list that gives way next, and the one looked at next for idleness.
+    turn: usize,
+    idle: usize,
 }
 
 static HUGE_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static mut HUGE: Huge = Huge { blocks: [(core::ptr::null_mut(), 0, 0); HUGE_SLOTS], bytes: 0 };
+static mut HUGE: Huge =
+    Huge { heads: [core::ptr::null_mut(); HUGE_BINS], used: [0; HUGE_BINS], bytes: 0, turn: 0, idle: 0 };
 
-/// The blocks that leave the kept ones in one call, freed once the lock
-/// is released.
-struct Gone([*mut u8; HUGE_SLOTS + 1], usize);
-
-impl Gone {
-    fn push(&mut self, p: *mut u8) {
-        self.0[self.1] = p;
-        self.1 += 1;
-    }
-
-    fn free(&self) {
-        for &g in &self.0[..self.1] {
-            // SAFETY: a block that left the kept ones, used by nothing.
-            unsafe { sys::dealloc(big_raw(g)) };
-        }
-    }
+/// The list of a block of `room` bytes, `HUGE_FROM` or more.
+fn huge_bin(room: usize) -> usize {
+    let k = room.ilog2() as usize;
+    (8 * (k - 20) + ((room >> (k - 3)) & 7)).min(HUGE_BINS - 1)
 }
 
-/// Runs `f` on the kept huge blocks, alone, then frees what it gave up.
-fn huge<R>(f: impl FnOnce(&mut Huge, &mut Gone) -> R) -> R {
-    let mut gone = Gone([core::ptr::null_mut(); HUGE_SLOTS + 1], 0);
+/// Runs `f` on the kept huge blocks, alone, then gives back to the system
+/// the chain of blocks it returns (linked as a list is).
+fn huge<R>(f: impl FnOnce(&mut Huge) -> (R, *mut u8)) -> R {
     while HUGE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         core::hint::spin_loop();
     }
     // SAFETY: the lock makes this the only reference.
-    let r = f(unsafe { &mut *(&raw mut HUGE) }, &mut gone);
+    let (r, mut gone) = f(unsafe { &mut *(&raw mut HUGE) });
     HUGE_LOCK.store(false, Ordering::Release);
-    gone.free();
+    while !gone.is_null() {
+        // SAFETY: a block that left the kept ones, used by nothing; its
+        // first word is the next of the chain.
+        unsafe {
+            let next = gone.cast::<*mut u8>().read();
+            big_release(gone);
+            gone = next;
+        }
+    }
     r
 }
 
 impl Huge {
-    fn drop_at(&mut self, i: usize, gone: &mut Gone) {
-        gone.push(self.blocks[i].0);
-        self.bytes -= self.blocks[i].1;
-        self.blocks[i] = (core::ptr::null_mut(), 0, 0);
-    }
-
-    /// The block kept longest, if any.
-    fn oldest(&self) -> Option<usize> {
-        (0..HUGE_SLOTS).filter(|&i| !self.blocks[i].0.is_null()).min_by_key(|&i| self.blocks[i].2)
-    }
-
-    /// Gives up the blocks idle since before `now - HUGE_IDLE_NANOS`, then
-    /// the oldest ones until `most` bytes or fewer are kept.
-    fn shed(&mut self, most: usize, now: u64, gone: &mut Gone) {
-        for i in 0..HUGE_SLOTS {
-            if !self.blocks[i].0.is_null() && now.saturating_sub(self.blocks[i].2) > HUGE_IDLE_NANOS {
-                self.drop_at(i, gone);
-            }
+    /// Takes the first block off list `bin` and puts it on the chain `gone`.
+    ///
+    /// # Safety
+    /// The list is not empty.
+    unsafe fn drop_first(&mut self, bin: usize, gone: &mut *mut u8) {
+        // SAFETY: a kept block's first two words are its link and room.
+        unsafe {
+            let p = self.heads[bin];
+            self.heads[bin] = p.cast::<*mut u8>().read();
+            self.bytes -= p.cast::<usize>().add(1).read();
+            p.cast::<*mut u8>().write(*gone);
+            *gone = p;
         }
-        while self.bytes > most {
-            let Some(i) = self.oldest() else { break };
-            self.drop_at(i, gone);
+    }
+
+    /// Gives up blocks, a list at a time in turn, until `most` bytes or
+    /// fewer are kept.
+    fn shed(&mut self, most: usize, gone: &mut *mut u8) {
+        let mut empty = 0;
+        while self.bytes > most && empty < HUGE_BINS {
+            let bin = self.turn;
+            self.turn = (self.turn + 1) % HUGE_BINS;
+            if self.heads[bin].is_null() {
+                empty += 1;
+            } else {
+                empty = 0;
+                // SAFETY: the list is not empty.
+                unsafe { self.drop_first(bin, gone) };
+            }
         }
     }
 }
@@ -763,26 +845,37 @@ fn huge_most(live: usize) -> usize {
 }
 
 /// A kept huge block with room for `size` bytes and not much more (an
-/// eighth), the tightest there is; null if none.
+/// eighth); null if none is found.
 fn huge_take(size: usize) -> *mut u8 {
     let most = size + size / 8;
-    huge(|h, _| {
+    let first = huge_bin(size);
+    let now = sys::now();
+    huge(|h| {
         if h.bytes < size {
-            return core::ptr::null_mut();
+            return (core::ptr::null_mut(), core::ptr::null_mut());
         }
-        let mut best = HUGE_SLOTS;
-        for (i, &(p, room, _)) in h.blocks.iter().enumerate() {
-            if !p.is_null() && room >= size && room <= most && (best == HUGE_SLOTS || room < h.blocks[best].1) {
-                best = i;
+        for bin in first..(first + 2).min(HUGE_BINS) {
+            let mut link: *mut *mut u8 = &raw mut h.heads[bin];
+            for _ in 0..HUGE_LOOK {
+                // SAFETY: `link` is a list's head or a kept block's first
+                // word; a kept block's second word is its room.
+                unsafe {
+                    let p = *link;
+                    if p.is_null() {
+                        break;
+                    }
+                    let room = p.cast::<usize>().add(1).read();
+                    if room >= size && room <= most {
+                        *link = p.cast::<*mut u8>().read();
+                        h.bytes -= room;
+                        h.used[bin] = now;
+                        return (p, core::ptr::null_mut());
+                    }
+                    link = p.cast();
+                }
             }
         }
-        if best == HUGE_SLOTS {
-            return core::ptr::null_mut();
-        }
-        let (p, room, _) = h.blocks[best];
-        h.blocks[best] = (core::ptr::null_mut(), 0, 0);
-        h.bytes -= room;
-        p
+        (core::ptr::null_mut(), core::ptr::null_mut())
     })
 }
 
@@ -794,8 +887,11 @@ fn huge_fit(live: usize) {
     if unsafe { (&raw const HUGE.bytes).read() } == 0 {
         return;
     }
-    let now = sys::now();
-    huge(|h, gone| h.shed(huge_most(live), now, gone));
+    huge(|h| {
+        let mut gone = core::ptr::null_mut();
+        h.shed(huge_most(live), &mut gone);
+        ((), gone)
+    });
 }
 
 /// Keeps the freed huge block `p` of `room` bytes; what the caller must
@@ -806,18 +902,29 @@ fn huge_put(p: *mut u8, room: usize) -> *mut u8 {
         return p;
     }
     let now = sys::now();
-    huge(|h, gone| {
-        h.shed(most - room, now, gone);
-        let at = match h.blocks.iter().position(|b| b.0.is_null()) {
-            Some(at) => at,
-            None => {
-                let at = h.oldest().unwrap_or(0);
-                h.drop_at(at, gone);
-                at
+    let bin = huge_bin(room);
+    huge(|h| {
+        let mut gone = core::ptr::null_mut();
+        // One list in turn: given up whole when it has been idle.
+        let idle = h.idle;
+        h.idle = (h.idle + 1) % HUGE_BINS;
+        if idle != bin && now.saturating_sub(h.used[idle]) > HUGE_IDLE_NANOS {
+            while !h.heads[idle].is_null() {
+                // SAFETY: the list is not empty.
+                unsafe { h.drop_first(idle, &mut gone) };
             }
-        };
-        h.blocks[at] = (p, room, now);
+        }
+        h.shed(most - room, &mut gone);
+        // SAFETY: `p` holds `room` bytes, two words at least, and nothing
+        // else uses it.
+        unsafe {
+            p.cast::<*mut u8>().write(h.heads[bin]);
+            p.cast::<usize>().add(1).write(room);
+        }
+        h.heads[bin] = p;
+        h.used[bin] = now;
         h.bytes += room;
+        ((), gone)
     });
     core::ptr::null_mut()
 }
@@ -832,8 +939,8 @@ pub(crate) unsafe fn room(p: *mut u8) -> usize {
         Some(class) => class * STEP,
         // SAFETY: a block not carved from a chunk came from `big_alloc`.
         None => unsafe {
-            let raw = big_raw(p);
-            sys::usable_size(raw) - (p as usize - raw as usize)
+            let (raw, usable) = big_extent(p);
+            usable - (p as usize - raw as usize)
         },
     }
 }
@@ -851,9 +958,26 @@ pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
         // that moved may leave its place on a cache line, which costs
         // speed only); it counts as freed and allocated again.
         return unsafe {
-            let raw = big_raw(p);
+            let (raw, usable) = big_extent(p);
             let lead = p as usize - raw as usize;
-            let before = sys::usable_size(raw) as u64;
+            let before = usable as u64;
+            let mapped = p.cast::<usize>().sub(1).read() & 1 == 1;
+            if mapped && size <= usable - lead {
+                return p;
+            }
+            if mapped || (size >= GROW_MAPPED_FROM && size > usable - lead) {
+                let q = grow_mapped(p, usable - lead, size);
+                if !q.is_null() {
+                    counters::count(C::LargeFrees);
+                    counters::add(C::LargeFreeBytes, before);
+                    counters::count(C::LargeAllocs);
+                    counters::add(C::LargeAllocBytes, big_extent(q).1 as u64);
+                    return q;
+                }
+                if mapped {
+                    return q;
+                }
+            }
             let moved = sys::realloc(raw, size + lead);
             if moved.is_null() {
                 return moved;
