@@ -1435,6 +1435,29 @@ fn the_database_packages_pass_their_tests() {
     assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{both}");
 }
 
+/// Dovy-3D's packages pass their tests: the formats' round trips, the
+/// rasterizer's golden images, and the viewport widget (its Vulkan test
+/// runs only where a Vulkan driver is found).
+#[test]
+fn the_3d_packages_pass_their_tests() {
+    if !module_selected("3d") {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for package in ["dovy3d", "dovy3dui"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["test", "-p", package])
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("DOVY_VERIFY_MIR", "0")
+            .output()
+            .expect("dovy runs");
+        let both = stdout(&out) + &stderr(&out);
+        assert!(out.status.success(), "{package}: {both}");
+        assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{package}: {both}");
+    }
+}
+
 /// Whether `DOVY_MODULES` (`core,db,...`) asks for the module `name`'s
 /// tests; without it, every module is tested (docs/03-building-by-module.md).
 fn module_selected(name: &str) -> bool {
@@ -1447,7 +1470,7 @@ fn module_selected(name: &str) -> bool {
 /// The modules each module may depend on besides `core`
 /// (docs/03-building-by-module.md). A module not listed depends on `core`
 /// only.
-const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["db-drivers", "packages"]), ("ai", &["db"])];
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["db-drivers", "packages"]), ("ai", &["db"]), ("3d", &["ui"])];
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.

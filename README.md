@@ -212,6 +212,8 @@ Each product is a project of its own in this repository, built only when asked f
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
 
+Beside the products, libraries of their own: [Dovy-3D](3d/) (`dovy3d`) reads and writes PLY, OBJ, glTF and STL meshes, renders them on the CPU, and shows them in Dovy-UI's `Viewport3D` widget, on the GPU where the window has one ([docs](3d/docs/README.md)).
+
 ## The ambition: the best language for AI, the web and mathematics
 
 > Much of this section works today: `Simd`, `Tensor`, compiled gradients, the `ml` package and `@Kernel` on CUDA and Metal are on `main`, and a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU with 40% less memory ([bench/ai/large](bench/ai/large/README.md)). ROCm, Vulkan and WebGPU kernels and the layer library at PyTorch's breadth are still being built; [Implementation status](#implementation-status) says when each part lands.
@@ -327,11 +329,11 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 79% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 86% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Usable 0.x | 2 to 4 weeks | 🔄 38% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
+| 7. Usable 0.x | 2 to 4 weeks | 🔄 40% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 11% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
 | **Total to 1.0, code complete** | **about 6 to 7 months** | **about 77%** | Outside users and an outside security review set the final date |
 
-Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
+Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways; Dovy-3D, a 3D library for meshes, formats and rendering. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
 ## The specification
 

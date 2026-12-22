@@ -154,6 +154,20 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// the touch then clicks nothing. Without one, a long press opens the
     /// context menu.
     pub static fun onLongPress(f: (f32, f32) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnLongPress(f))])
+
+    /// Runs `f` when the pointer is pressed on the element, moves while
+    /// pressed (wherever it goes) and is released, with the point in the
+    /// element's own coordinates: what dragging inside a canvas takes.
+    pub static fun onPointer(f: (PointerInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPointer(f))])
+
+    /// Runs `f` for the wheel over the element, before any scrolling
+    /// container around it.
+    pub static fun onWheel(f: (WheelInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnWheel(f))])
+
+    /// Runs `f` for each key pressed while the element, or one inside it,
+    /// has the focus; `f` gives whether it used the key, and a key it did
+    /// not use goes on to the window's shortcuts and focus keys.
+    pub static fun onKey(f: (Key, KeyMods) -> Bool): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnKey(f))])
     /// The tracks a child of a `Grid` covers.
     @ChildOf("Grid")
     pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =

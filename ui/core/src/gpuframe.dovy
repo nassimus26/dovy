@@ -504,8 +504,12 @@ pub trait GpuBackend {
 
 /// Draws `ops` with `backend`, through `frame`: `width` by `height` pixels
 /// at `scale` pixels per dp; with the `window` that made `ops`, only what
-/// changed since the last frame, and nothing when nothing did.
+/// changed since the last frame, and nothing when nothing did; the window
+/// is marked as drawn by the GPU (`Window.gpuDrawn`).
 pub fun drawFrame(backend: any GpuBackend, frame: GpuFrame, ops: List<Op>, width: Int, height: Int, scale: f64, window: Window? = null): Result<Unit, GpuError> {
+    if window != null {
+        window.gpuDrawn = true
+    }
     frame.build(ops, width, height, scale, window)
     // Nothing changed: the last frame stands, nothing to submit or show.
     if frame.kept {

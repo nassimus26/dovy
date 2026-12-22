@@ -600,6 +600,9 @@ extend Window {
         if self.contextKey(s) {
             return
         }
+        if self.keyTaken(s) {
+            return
+        }
         let plain = not s.mods.primary and not s.mods.alt
         if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_FIELD and self.fieldKey(focusedEl, s) {
             return
