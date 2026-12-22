@@ -6,7 +6,7 @@
 // paths draw the mesh.
 
 import ui.{render, Screen, State, state, Modifier, Dp, InputEvent, Key, KeyMods, GesturePhase, byLabel, expect, Op, displayList}
-import dovy3d.{Mesh, Vec3, cube, Rgba, Material, Texture, RenderOptions, DrawMode, expectGolden, imageDifference}
+import dovy3d.{Mesh, Vec3, cube, sphere, Rgba, Material, Texture, Environment, Light, RenderOptions, DrawMode, expectGolden, imageDifference}
 import image
 
 fun model(): Mesh = cube().withMaterial(Material(baseColor = Rgba(70, 130, 220), roughness = 0.4))
@@ -183,4 +183,13 @@ test "a textured mesh looks the same on the GPU path as on the CPU" {
     // Both paths sample the image the same way up; they differ on edges
     // (the GPU path draws two samples a side, the CPU one).
     assert d.pixels < 200 * 160 / 25, "${d.pixels} pixels differ"
+}
+
+test "an environment and point lights look the same on the GPU path as on the CPU" {
+    let m = sphere(1, 32, 16).withMaterial(Material(baseColor = Rgba(220, 180, 120), metallic = 1, roughness = 0.3))
+    let opts = RenderOptions(environment = Environment.uniform(Rgba(180, 200, 255)), lights = [Light.point(Vec3(1, 1.5, 2), intensity = 4)])
+    let (gpu, _) = viewer(ViewportRenderer.Gpu, opts, m)
+    let (cpu, _) = viewer(ViewportRenderer.Cpu, opts, m)
+    let d = imageDifference(asImage(gpu), asImage(cpu), 16) ?? fail("same size")
+    assert d.pixels < 200 * 160 / 40, "${d.pixels} pixels differ"
 }

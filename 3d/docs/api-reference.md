@@ -58,7 +58,9 @@ Decoders return `Result<Mesh, MeshError>`; file functions `Result<_, any Error>`
 | Declaration | Meaning |
 |---|---|
 | `value Camera(eye, target, up, fovY, near, far, orthographic, height)` | `orbit(...)`, `framing(sphere, yaw, pitch, margin)`, `of(mesh)`; `view()`, `projection(aspect)`, `forward` |
-| `value Light(direction, color, intensity, fromCamera)` | `studio()`: a key and a fill light |
+| `value Light(direction, color, intensity, fromCamera, position: Vec3? = null, range = 0)` | `studio()`: a key and a fill light; `point(position, color, intensity, range)`: a point light in the world |
+| `value Environment(irradiance, levels, levelCount, intensity)` | `of(picture, intensity = 1, levels = 6)`, `uniform(color, intensity)`; `diffuse(n): Vec3`, `specular(d, rough): Vec3` (linear, world directions) |
+| `fun environmentBrdf(rough, ndv): (f64, f64)` | Karis's fit of the split sum: scale and bias of F0 |
 | `enum Shading { Unlit, Lambert, Pbr }`, `enum DrawMode { Solid, Wireframe, Points, SolidWireframe }` | |
 | `value RenderOptions(...)` | See [Rendering](rendering.md) |
 | `fun render(mesh, camera, options): image.Image` | The CPU rasterizer |

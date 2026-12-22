@@ -51,7 +51,7 @@ pub class GpuBatch(pub first: Int, pub var count: Int, pub clip: GpuClip) {
 /// pipeline: the scene, the pixels of its rectangle (`box`), and where
 /// each mesh's texture went in the pictures' texture (y * 4096 + x; -1
 /// for none). Its batch's clip is the part of `box` drawn.
-pub class GpuScene(pub scene: Scene3D, pub box: GpuClip, pub textureAt: List<Int>) {}
+pub class GpuScene(pub scene: Scene3D, pub box: GpuClip, pub textureAt: List<Int>, pub environmentAt: Int = -1) {}
 
 /// Why a GPU back end could not draw.
 pub value GpuError(pub message: String) : Error {}
@@ -468,7 +468,9 @@ pub class GpuFrame {
             let t = m.texture
             at.add(if t != null then self.place(t) ?? -1 else -1)
         }
-        scenes.add(GpuScene(s, box, at))
+        let env = s.environment
+        let envAt = if env != null then self.place(env.levels) ?? -1 else -1
+        scenes.add(GpuScene(s, box, at, envAt))
         let b = GpuBatch(instances.count / GPU_INSTANCE_FLOATS, 0, c)
         b.scene = scenes.count - 1
         batches.add(b)

@@ -3575,7 +3575,17 @@ that compares their dumps.
    bilinear/repeat perspective-correct; viewport passes uvs (flipped to
    top-left) and the image to SceneMesh. Checked with trimesh both ways
    (scratch venv, not in the suite).
-   Left: the viewport on a Mac (Metal) and Windows.
+   LIGHTS (item 3, done): point lights (Light.position/range,
+   `Light.point`; glTF punctual falloff) and IBL: dovy3d
+   `environment.dovy` `Environment.of(equirect)` = SH9 irradiance (times
+   band convolution) + 6 prefiltered levels 64x32 stacked (sRGB RGBA8);
+   split-sum with Karis's EnvBRDFApprox; replaces `ambient` when set.
+   Same maths in dovy3d raster (`Lighting` value), ui/core scene.dovy
+   (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
+   records are 160 floats (88 env params, 96 rotation, 112 irradiance),
+   env levels placed in the pictures texture. GPU limit 8 lights.
+   Left: the viewport on a Mac (Metal) and Windows; showing the
+   environment as the background.
    REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
    `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
    was outside this session's GitHub scope, so it is not published yet.
