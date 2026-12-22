@@ -2940,9 +2940,15 @@ What can be said without one, of the code the build makes:
   attention's AMD code object went from 314 KB to 17 KB.
 - Building a program with 26 kernels: 32 s before, 7 s with the optimizer
   (which makes `llc` quick) and the kernels compiled on every core.
-- `x.erf()` and the other `f32` functions compute in `f64` on CUDA, which
-  is 1/32 or 1/64 speed on most cards. GELU has its own `f32` `erf` now;
-  `exp`, `log` and `tanh` in kernels still go through `f64`: next.
+- The `f32` functions computed in `f64` on CUDA and ROCm, which is 1/32 or
+  1/64 speed on most cards. `exp`, `log`, `tanh`, `erf` and the roundings
+  compute in `f32` now, within 0.86, 0.85, 1.38 and 0.83 ulp and exactly,
+  over one `f32` in 61 of them all.
+- Metal source was the blocks as the cases of a `switch` in a loop. Built
+  by clang as C++ (Metal's compiler is LLVM too), the product kernel kept
+  the `switch` and 1072 phis at it; nested as loops and branches, 23.
+- On Apple GPUs a product runs on `simdgroup_matrix`, 32 by 32 elements of
+  the result for each SIMD group.
 
 Losses after 6 steps, `Tensor` on the CPU against the kernels on the CPU
 device: transformer 4.0981636 and 4.0981636, perceptron 2.3388507 and

@@ -4122,8 +4122,14 @@ was reachable; Metal and CUDA are compiled and checked, not executed on a
 GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then
 `cargo test --release -p dovy_cli --test gpu`.
 
-Left: `f32` forms of `exp`, `log`, `tanh` on CUDA (they compute in `f64`);
-`simdgroup_matrix` and tensor-core products; fusing elementwise chains;
+`std/gpu/tensor/metal.dovy` is the product for Apple GPUs, in Metal's own
+language (`simdgroup_matrix`); it runs only after it gave the portable
+kernel's results on that device, and the benchmark says when it did not.
+Metal source is nested loops and branches
+(`crates/dovy_codegen_gpu/src/structure.rs`).
+
+Left: products on CUDA through cuBLAS (or tensor cores); the nested form for
+WGSL, and so for Vulkan; fusing elementwise chains;
 direct convolutions (they unfold now); `bf16`; layers with running
 statistics (`BatchNorm2d`); `onDevice` on the CPU device is 70 times slower
 than the model itself.
