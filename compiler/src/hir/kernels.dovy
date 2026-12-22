@@ -32,6 +32,19 @@ internal const GPU_ALIAS: String = "__gpu"
 // gives until the build replaces it.
 pub fun kernelPlaceholder(what: String, kernel: String): String = "@@dovy-kernel:$what:$kernel@@"
 
+/// Whether a kernel's text, whose `Thread` parameter is `thread`, calls
+/// `thread.sync()` and `thread.shared<T>(n)` in its own body.
+internal fun blockCallsOf(text: String, thread: String): (Bool, Bool) {
+    var compact = StringBuilder()
+    for c in text.chars() {
+        if c != ' ' and c != '\n' and c != '\t' and c != '\r' {
+            compact.appendChar(c)
+        }
+    }
+    let t = compact.build()
+    return (t.contains("$thread.sync()"), t.contains("$thread.shared<"))
+}
+
 // Whether `decl` is a `fun` marked `@Kernel`.
 internal fun isKernelDecl(tree: Tree, decl: Int): Bool = annotatedWith(tree, decl, "Kernel")
 
@@ -707,17 +720,24 @@ extend Collector {
         var launcher = StringBuilder()
         launcher.append("${vis}fun $launch(${sig.join(", ")}${sep}on: $g.Device, threads: Int, block: Int = 0): Result<Unit, $g.GpuError> {\n")
         launcher.append("    if on.backend == $g.Backend.Cpu {\n")
-        launcher.append("        var __at = 0\n")
-        launcher.append("        let __run = catchFailure {\n")
-        launcher.append("            for __i in 0..<threads {\n")
-        launcher.append("                __at = __i\n")
-        launcher.append("                $onCpu(on.threadAt(__i, threads, block)$args)\n")
-        launcher.append("            }\n")
-        launcher.append("        }\n")
-        launcher.append("        return match __run {\n")
-        launcher.append("            Ok(_) -> Ok(Unit)\n")
-        launcher.append("            Err(e) -> Err($g.GpuError(\"kernel `$name` failed in thread \$__at: \${e.message}\"))\n")
-        launcher.append("        }\n")
+        // A kernel that calls `sync` or `shared` in its body runs on the
+        // CPU block by block, its threads together when it syncs.
+        let (syncs, shares) = blockCallsOf(tree.textOf(decl), def.params[0].name)
+        if syncs or shares {
+            launcher.append("        return on.runBlocks(\"$name\", threads, block, $syncs) { __t -> $onCpu(__t$args) }\n")
+        } else {
+            launcher.append("        var __at = 0\n")
+            launcher.append("        let __run = catchFailure {\n")
+            launcher.append("            for __i in 0..<threads {\n")
+            launcher.append("                __at = __i\n")
+            launcher.append("                $onCpu(on.threadAt(__i, threads, block)$args)\n")
+            launcher.append("            }\n")
+            launcher.append("        }\n")
+            launcher.append("        return match __run {\n")
+            launcher.append("            Ok(_) -> Ok(Unit)\n")
+            launcher.append("            Err(e) -> Err($g.GpuError(\"kernel `$name` failed in thread \$__at: \${e.message}\"))\n")
+            launcher.append("        }\n")
+        }
         launcher.append("    }\n")
         launcher.append("    let __args = $g.Args()\n")
         launcher.append(pack.build())

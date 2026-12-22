@@ -12,7 +12,7 @@
 //! unless it was made from the address of a variable; Metal has no
 //! `double`, so a kernel computing in `f64` has no Metal form.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use dovy_mir::{Base, BinOp, Const, LocalId, MTy, Num, Operand, Place, Rvalue, UnOp};
@@ -187,6 +187,13 @@ struct Writer {
     arrays: HashSet<u32>,
     /// Pointer locals that address a variable, not device memory.
     thread_ptrs: HashSet<u32>,
+    /// Pointer locals into the block's shared array of this index.
+    group_ptrs: HashMap<u32, u32>,
+    /// Slices held at a local and offset that are the block's shared
+    /// array of this index.
+    group_slices: HashMap<(u32, u32), u32>,
+    /// Where a `GpuSlice` keeps its address and its count.
+    slice_fields: (u32, u32),
     indent: &'static str,
 }
 
@@ -208,7 +215,21 @@ impl Writer {
     }
 
     fn space_of(&self, l: LocalId) -> &'static str {
-        if self.thread_ptrs.contains(&l.0) { "thread" } else { "device" }
+        if self.group_ptrs.contains_key(&l.0) {
+            "threadgroup"
+        } else if self.thread_ptrs.contains(&l.0) {
+            "thread"
+        } else {
+            "device"
+        }
+    }
+
+    /// The shared array a pointer read from place `p` addresses, when `p`
+    /// is the address field of a shared array's slice.
+    fn group_of(&self, p: &Place) -> Option<u32> {
+        let Base::Local(l) = p.base else { return None };
+        let at = p.offset.checked_sub(self.slice_fields.0)?;
+        self.group_slices.get(&(l.0, at)).copied()
     }
 
     /// The bytes a place starts at, as a pointer expression, and its
@@ -289,6 +310,14 @@ impl Writer {
     }
 
     fn assign(&mut self, p: Place, rv: &Rvalue) -> Result<(), NoMetal> {
+        // The address of a shared array, read from its slice.
+        if let (Base::Local(l), Rvalue::Use(Operand::Copy(src))) = (p.base, rv)
+            && let Some(&i) = self.group_ptrs.get(&l.0)
+            && self.group_of(src) == Some(i)
+        {
+            self.store(p, &format!("dovy_shared_{i}"));
+            return Ok(());
+        }
         let value = match rv {
             Rvalue::Use(o) => {
                 let v = self.operand(o);
@@ -482,6 +511,77 @@ fn math_function(symbol: &str) -> Option<String> {
     })
 }
 
+/// Which slices are the block's shared arrays and which pointer locals
+/// address them: Metal keeps `threadgroup` memory apart from `device`
+/// memory, so each pointer must be known to be one or the other.
+#[allow(clippy::type_complexity)]
+fn shared_arrays(
+    flat: &crate::Flat,
+    live: &[bool],
+    (ptr_at, _): (u32, u32),
+) -> Result<(HashMap<(u32, u32), u32>, HashMap<u32, u32>), NoMetal> {
+    let mut slices: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut ptrs: HashMap<u32, u32> = HashMap::new();
+    let at = |p: &Place| match p.base {
+        Base::Local(l) => Some((l.0, p.offset)),
+        Base::Deref(_) => None,
+    };
+    let mixed = || "it mixes shared arrays with other memory in one variable, which Metal cannot do".to_string();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (b, block) in flat.blocks.iter().enumerate() {
+            if !live[b] {
+                continue;
+            }
+            for st in &block.stmts {
+                match st {
+                    FStmt::Shared { dest, index, .. } => {
+                        let key = at(dest).ok_or_else(mixed)?;
+                        if slices.insert(key, *index).is_none() {
+                            changed = true;
+                        }
+                    }
+                    FStmt::Copy { dst, src } => {
+                        if let Some(i) = at(src).and_then(|k| slices.get(&k).copied()) {
+                            let key = at(dst).ok_or_else(mixed)?;
+                            match slices.insert(key, i) {
+                                None => changed = true,
+                                Some(j) if j != i => return Err(mixed()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    FStmt::Assign(p, rv) if p.ty == MTy::Ptr => {
+                        let from = match rv {
+                            Rvalue::Use(Operand::Copy(c)) | Rvalue::Offset(Operand::Copy(c), _, _) => match c.base {
+                                Base::Local(l) if c.ty == MTy::Ptr && c.offset == 0 && ptrs.contains_key(&l.0) => {
+                                    ptrs.get(&l.0).copied()
+                                }
+                                Base::Local(l) => {
+                                    c.offset.checked_sub(ptr_at).and_then(|o| slices.get(&(l.0, o)).copied())
+                                }
+                                Base::Deref(_) => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(i) = from {
+                            let Base::Local(l) = p.base else { return Err(mixed()) };
+                            match ptrs.insert(l.0, i) {
+                                None => changed = true,
+                                Some(j) if j != i => return Err(mixed()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok((slices, ptrs))
+}
+
 /// The kernel as Metal source, or why it has none.
 pub fn write(k: &Kernel) -> Result<String, NoMetal> {
     let flat = &k.flat;
@@ -545,7 +645,21 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
             }
         }
     }
-    let mut w = Writer { decls: Vec::new(), body: String::new(), next: 0, arrays, thread_ptrs, indent: "            " };
+    let (group_slices, group_ptrs) = shared_arrays(flat, &live, k.slice_fields)?;
+    let mut w = Writer {
+        decls: Vec::new(),
+        body: String::new(),
+        next: 0,
+        arrays,
+        thread_ptrs,
+        group_ptrs,
+        group_slices,
+        slice_fields: k.slice_fields,
+        indent: "            ",
+    };
+    for (i, bytes) in flat.shared.iter().enumerate() {
+        w.decls.push(format!("    threadgroup alignas(16) uchar dovy_shared_{i}[{bytes}];"));
+    }
     for (i, t) in flat.locals.iter().enumerate() {
         let i32_ = i as u32;
         if w.arrays.contains(&i32_) {
@@ -555,7 +669,7 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
             };
             w.decls.push(format!("    alignas(16) uchar l{i}[{size}];"));
         } else if *t == MTy::Ptr {
-            let space = if w.thread_ptrs.contains(&i32_) { "thread" } else { "device" };
+            let space = w.space_of(LocalId(i32_));
             w.decls.push(format!("    {space} uchar* l{i} = nullptr;"));
         } else {
             w.decls.push(format!("    {} l{i} = 0;", scalar(*t)));
@@ -628,6 +742,14 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
         for s in &block.stmts {
             match s {
                 FStmt::Assign(p, rv) => w.assign(*p, rv)?,
+                FStmt::Barrier => w.line("threadgroup_barrier(mem_flags::mem_threadgroup);"),
+                FStmt::Shared { dest, count, .. } => {
+                    let (ptr_at, count_at) = w.slice_fields;
+                    let a = w.lvalue(Place { offset: dest.offset + ptr_at, ty: MTy::Ptr, ..*dest });
+                    w.line(&format!("{a} = nullptr;"));
+                    let c = w.lvalue(Place { offset: dest.offset + count_at, ty: MTy::I64, ..*dest });
+                    w.line(&format!("{c} = {count}L;"));
+                }
                 FStmt::Math { dest, symbol, args } => {
                     let Some(f) = crate::math_is_f32(symbol).then(|| math_function(symbol)).flatten() else {
                         return Err("it computes in `f64`, which Metal GPUs do not have".into());

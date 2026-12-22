@@ -187,6 +187,29 @@ fun main(): Result&lt;Unit&gt; {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [-0.15865526, 0, 0.8413447, 1.9544997]</div></div>
 <p>A call of another C function inside a kernel is a compile error that names it.</p>
+<h2 id="shared-memory-and-barriers">Shared memory and barriers</h2>
+<p>The threads of a block share memory: <code>thread.shared&lt;T&gt;(n)</code> is a <code>GpuSlice</code> of <code>n</code> elements that every thread of the block sees, and <code>thread.sync()</code> waits until every thread of the block has reached it. On CUDA the array is in shared memory and <code>sync</code> a barrier; on Metal they are <code>threadgroup</code> memory and <code>threadgroup_barrier</code>. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call <code>sync</code> and <code>shared</code> in the kernel's own body, and launch a multiple of the block size.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun reverseEach4(thread: Thread, xs: GpuSlice&lt;Int&gt;, out: GpuSlice&lt;Int&gt;) {
+    let tile = thread.shared&lt;Int&gt;(4)
+    let t = thread.local.x
+    tile[t] = xs[thread.global.x]
+    thread.sync()
+    out[thread.global.x] = tile[3 - t]
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.cpu()
+    let input: List&lt;Int&gt; = [1, 2, 3, 4, 5, 6, 7, 8]
+    let xs = dev.upload(input)?
+    let out = dev.allocate&lt;Int&gt;(8)?
+    launchReverseEach4(xs.slice, out.slice, on = dev, threads = 8, block = 4)?
+    print(out.download()?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[4, 3, 2, 1, 8, 7, 6, 5]</div></div>
 <h2 id="variants-and-operations-declared">Variants and operations, declared</h2>
 <p>The same choices can be written on the functions themselves. <code>@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")</code> makes a kernel the code of another kernel of the file for one backend, from one capability on: it takes the same parameters, has no launcher of its own, and the other kernel's launcher runs it on such a device (the most specific variant first, the kernel itself elsewhere; a variant <code>on = "Cpu"</code> replaces it on the CPU). <code>@Op</code> makes a function the reference of an operation; <code>@OpImpl(of = "name", on = "Cuda")</code> registers an implementation with the same parameters and result, and <code>@OpGrad(of = "name")</code> its derivative, taking the parameters and the cotangent of the result. The compiler declares <code>nameOn(..., on = dev)</code>, which runs the most specific implementation the device has, and <code>nameOp()</code>, the operation as a <code>gpu.Op</code> for <code>chosen</code>, <code>verify</code> and <code>backward</code>.</p>
 <p>A function that uses one backend's own instructions is marked <code>@BackendOnly(on = "Cuda")</code>: calling it from anything but a variant, an implementation or another such function of that backend is a compile error, so portable code cannot reach a CUDA instruction by accident.</p>
@@ -227,6 +250,7 @@ reference twiceHopper
 <li><a href="#targets">Targets</a></li>
 <li><a href="#choosing-code-for-the-device">Choosing code for the device</a></li>
 <li><a href="#mathematical-functions-in-kernels">Mathematical functions in kernels</a></li>
+<li><a href="#shared-memory-and-barriers">Shared memory and barriers</a></li>
 <li><a href="#variants-and-operations-declared">Variants and operations, declared</a></li>
 <li><a href="#order-of-work">Order of work</a></li>
 </ul>

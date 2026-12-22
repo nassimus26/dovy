@@ -97,6 +97,37 @@ fun main(): Result<Unit> {
 
 A call of another C function inside a kernel is a compile error that names it.
 
+## Shared memory and barriers
+
+The threads of a block share memory: `thread.shared<T>(n)` is a `GpuSlice` of `n` elements that every thread of the block sees, and `thread.sync()` waits until every thread of the block has reached it. On CUDA the array is in shared memory and `sync` a barrier; on Metal they are `threadgroup` memory and `threadgroup_barrier`. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call `sync` and `shared` in the kernel's own body, and launch a multiple of the block size.
+
+```kotlin dovy
+import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun reverseEach4(thread: Thread, xs: GpuSlice<Int>, out: GpuSlice<Int>) {
+    let tile = thread.shared<Int>(4)
+    let t = thread.local.x
+    tile[t] = xs[thread.global.x]
+    thread.sync()
+    out[thread.global.x] = tile[3 - t]
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let input: List<Int> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let xs = dev.upload(input)?
+    let out = dev.allocate<Int>(8)?
+    launchReverseEach4(xs.slice, out.slice, on = dev, threads = 8, block = 4)?
+    print(out.download()?)
+    Ok(Unit)
+}
+```
+
+```text
+[4, 3, 2, 1, 8, 7, 6, 5]
+```
+
 ## Variants and operations, declared
 
 The same choices can be written on the functions themselves. `@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")` makes a kernel the code of another kernel of the file for one backend, from one capability on: it takes the same parameters, has no launcher of its own, and the other kernel's launcher runs it on such a device (the most specific variant first, the kernel itself elsewhere; a variant `on = "Cpu"` replaces it on the CPU). `@Op` makes a function the reference of an operation; `@OpImpl(of = "name", on = "Cuda")` registers an implementation with the same parameters and result, and `@OpGrad(of = "name")` its derivative, taking the parameters and the cotangent of the result. The compiler declares `nameOn(..., on = dev)`, which runs the most specific implementation the device has, and `nameOp()`, the operation as a `gpu.Op` for `chosen`, `verify` and `backward`.

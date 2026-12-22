@@ -185,6 +185,14 @@ fn is_gpu_type(cx: &Cx, file: usize, ty: Ty, name: &str) -> bool {
     matches!(cx.pkgs.items[pkg].get(name), Some(crate::collect::Item::Adt(a)) if *a == adt)
 }
 
+/// Whether kernel `decl`, whose `Thread` parameter is `thread`, calls
+/// `thread.sync()` and `thread.shared<T>(n)` in its own body.
+pub fn block_calls(decl: &SyntaxNode, thread: &str) -> (bool, bool) {
+    let text = decl.text().to_string();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    (compact.contains(&format!("{thread}.sync()")), compact.contains(&format!("{thread}.shared<")))
+}
+
 /// Declare the launcher and the code stubs of kernel `id`, declared by
 /// `decl` in `file`.
 pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
@@ -278,20 +286,30 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     };
     let sep = if sig.is_empty() { "" } else { ", " };
     let args = if pass.is_empty() { String::new() } else { format!(", {}", pass.join(", ")) };
+    // A kernel that calls `sync` or `shared` in its body runs on the CPU
+    // block by block, its threads together when it syncs.
+    let (syncs, shares) = block_calls(decl, &def.params[0].name);
+    let cpu = if syncs || shares {
+        format!("        return on.runBlocks(\"{name}\", threads, block, {syncs}) {{ __t -> {on_cpu}(__t{args}) }}\n")
+    } else {
+        format!(
+            "        var __at = 0\n\
+             \x20       let __run = catchFailure {{\n\
+             \x20           for __i in 0..<threads {{\n\
+             \x20               __at = __i\n\
+             \x20               {on_cpu}(on.threadAt(__i, threads, block){args})\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       return match __run {{\n\
+             \x20           Ok(_) -> Ok(Unit)\n\
+             \x20           Err(e) -> Err({g}.GpuError(\"kernel `{name}` failed in thread $__at: ${{e.message}}\"))\n\
+             \x20       }}\n"
+        )
+    };
     let launcher = format!(
         "{vis}fun {launch}({sig}{sep}on: {g}.Device, threads: Int, block: Int = 0): Result<Unit, {g}.GpuError> {{\n\
          \x20   if on.backend == {g}.Backend.Cpu {{\n\
-         \x20       var __at = 0\n\
-         \x20       let __run = catchFailure {{\n\
-         \x20           for __i in 0..<threads {{\n\
-         \x20               __at = __i\n\
-         \x20               {on_cpu}(on.threadAt(__i, threads, block){args})\n\
-         \x20           }}\n\
-         \x20       }}\n\
-         \x20       return match __run {{\n\
-         \x20           Ok(_) -> Ok(Unit)\n\
-         \x20           Err(e) -> Err({g}.GpuError(\"kernel `{name}` failed in thread $__at: ${{e.message}}\"))\n\
-         \x20       }}\n\
+         {cpu}\
          \x20   }}\n\
          \x20   let __args = {g}.Args()\n\
          {pack}\

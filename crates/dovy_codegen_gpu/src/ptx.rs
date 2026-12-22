@@ -507,6 +507,16 @@ pub fn llvm_ir(k: &Kernel) -> String {
                     let v = w.coerce(v, from, ty(p.ty));
                     w.store(*p, &v);
                 }
+                FStmt::Barrier => w.line("call void @llvm.nvvm.barrier0()".into()),
+                FStmt::Shared { dest, index, count } => {
+                    let p = w.ins(format!("addrspacecast ptr addrspace(3) @dovy_shared_{index} to ptr"));
+                    let (ptr_at, count_at) = k.slice_fields;
+                    let base = w.addr(*dest);
+                    let a = w.ins(format!("getelementptr i8, ptr {base}, i64 {ptr_at}"));
+                    w.line(format!("store ptr {p}, ptr {a}"));
+                    let c = w.ins(format!("getelementptr i8, ptr {base}, i64 {count_at}"));
+                    w.line(format!("store i64 {count}, ptr {c}"));
+                }
                 FStmt::Math { dest, symbol, args } => {
                     let t = if crate::math_is_f32(symbol) { "float" } else { "double" };
                     let vs: Vec<String> = args.iter().map(|a| format!("{t} {}", w.operand(a, t))).collect();
@@ -552,6 +562,10 @@ pub fn llvm_ir(k: &Kernel) -> String {
     out.push_str("; A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n");
     out.push_str("target datalayout = \"e-i64:64-i128:128-v16:16-v32:32-n16:32:64\"\n");
     out.push_str("target triple = \"nvptx64-nvidia-cuda\"\n\n");
+    // The block's shared arrays, in the GPU's shared memory.
+    for (i, bytes) in flat.shared.iter().enumerate() {
+        let _ = writeln!(out, "@dovy_shared_{i} = internal addrspace(3) global [{bytes} x i8] undef, align 16");
+    }
     out.push_str(&body);
     out.push('\n');
     // The mathematical functions, when the kernel calls one: LLVM keeps
@@ -592,6 +606,7 @@ pub fn llvm_ir(k: &Kernel) -> String {
         "declare i32 @llvm.nvvm.read.ptx.sreg.nctaid.y()",
         "declare i32 @llvm.nvvm.read.ptx.sreg.nctaid.z()",
         "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+        "declare void @llvm.nvvm.barrier0()",
         "declare float @llvm.sqrt.f32(float)",
         "declare double @llvm.sqrt.f64(double)",
         "declare float @llvm.fma.f32(float, float, float)",
@@ -623,6 +638,15 @@ pub fn host_ir(ir: &str) -> String {
             continue;
         }
         let mut l = line.to_string();
+        // Shared memory is ordinary memory on the host, and the barrier a
+        // function the harness defines.
+        if let Some(at) = l.find("addrspacecast ptr addrspace(3) ") {
+            let rest = &l[at + "addrspacecast ptr addrspace(3) ".len()..];
+            let g = rest.split(' ').next().unwrap_or("").to_string();
+            l = format!("{}getelementptr i8, ptr {g}, i64 0", &l[..at]);
+        }
+        l = l.replace("internal addrspace(3) global", "internal global");
+        l = l.replace("@llvm.nvvm.barrier0", "@dovy_barrier");
         while let Some(at) = l.find("@llvm.nvvm.read.ptx.sreg.") {
             let rest = &l[at + "@llvm.nvvm.read.ptx.sreg.".len()..];
             let end = rest.find('(').unwrap_or(rest.len());

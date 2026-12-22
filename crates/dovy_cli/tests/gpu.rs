@@ -259,3 +259,75 @@ fn a_kernel_calling_a_c_function_other_than_mathematics_is_refused() {
     assert!(err.contains("kernel `gammas` cannot run on a GPU"), "{err}");
     assert!(err.contains("tgamma"), "the refusal names the C function: {err}");
 }
+
+#[test]
+fn shared_memory_and_sync_compile_for_cuda_and_metal_and_their_gpu_form_matches_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let program = root().join("tests/conformance/run/gpu_shared.dovy");
+    let exe = dir.path().join("gpu_shared");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let cpu = text(&Command::new(&exe).output().expect("the program runs").stdout);
+    assert_eq!(cpu, std::fs::read_to_string(root().join("tests/conformance/run/gpu_shared.out")).unwrap());
+
+    // CUDA: the arrays in shared memory, `sync` a barrier.
+    let ir = std::fs::read_to_string(emit.join("blockSums.ll")).unwrap();
+    assert!(ir.contains("@dovy_shared_0 = internal addrspace(3) global [256 x i8]"), "{ir}");
+    assert!(ir.contains("call void @llvm.nvvm.barrier0()"));
+    let kernels = ["blockSums", "reverseBlocks", "ownSlots"];
+    let ptx: Vec<PathBuf> = kernels.iter().map(|k| emit.join(format!("{k}.ptx"))).filter(|p| p.is_file()).collect();
+    if ptx.len() == kernels.len() && have("ptxas", "--version") {
+        for p in &ptx {
+            let o = Command::new("ptxas")
+                .arg("-arch=sm_70")
+                .arg(p)
+                .arg("-o")
+                .arg(dir.path().join("k.cubin"))
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "ptxas refuses {}:\n{}", p.display(), text(&o.stderr));
+        }
+    }
+
+    // Metal: `threadgroup` arrays and barriers.
+    let metal = std::fs::read_to_string(emit.join("reverseBlocks.metal")).unwrap();
+    assert!(metal.contains("threadgroup alignas(16) uchar dovy_shared_1[64];"), "{metal}");
+    assert!(metal.contains("threadgroup_barrier(mem_flags::mem_threadgroup);"));
+    if have("clang++", "--version") {
+        for k in kernels {
+            let o = Command::new("clang++")
+                .args(["-std=c++17", "-fsyntax-only", "-Wall", "-Wno-unknown-attributes", "-Wno-unused-function"])
+                .args(["-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label"])
+                .arg("-I")
+                .arg(root().join("tests/gpu/metal"))
+                .args(["-x", "c++"])
+                .arg(emit.join(format!("{k}.metal")))
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
+        }
+    }
+
+    // The GPU form, each block's threads at once on POSIX threads, gives
+    // the CPU's results.
+    if !have("clang", "--version") || cfg!(windows) {
+        eprintln!("skipped: clang is missing");
+        return;
+    }
+    let harness = dir.path().join("shared_harness");
+    let mut c = Command::new("clang");
+    c.arg("-O1").arg("-Wno-override-module").arg(root().join("tests/gpu/shared_harness.c"));
+    for k in kernels {
+        c.arg(emit.join(format!("{k}.host.ll")));
+    }
+    let o = c.args(["-lpthread", "-lm", "-o"]).arg(&harness).output().unwrap();
+    assert!(o.status.success(), "the harness does not build:\n{}", text(&o.stderr));
+    let gpu = text(&Command::new(&harness).output().unwrap().stdout);
+    let gpu: Vec<&str> = gpu.lines().collect();
+    let cpu: Vec<&str> = cpu.lines().collect();
+    assert_eq!(gpu[0], cpu[0]);
+    assert_eq!(gpu[1], cpu[2]);
+    assert_eq!(gpu[2], cpu[3]);
+    assert_eq!(gpu[3], "failed 0");
+}
