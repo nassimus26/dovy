@@ -578,7 +578,7 @@ pub(super) fn flatten(files: &[dovy_syntax::Parse]) -> (Flattened, ValuesText) {
         if mine.is_empty() {
             continue;
         }
-        let mut text = p.syntax().text().to_string();
+        let mut text = p.text().to_string();
         let mut twins = String::new();
         for f in &mine {
             // The function itself is no longer differentiated.
