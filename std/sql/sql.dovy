@@ -859,7 +859,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 continue
             }
             driver.execute("begin", [])?
-            for statement in statements(m.text) {
+            for statement in statements(upSection(m.text)) {
                 match driver.execute(statement, []) {
                     Ok(_) -> {}
                     Err(e) -> {
@@ -947,6 +947,20 @@ fun insertedColumns(text: String): List<String> {
 lazy let auditorKey: ContextKey<String> = ContextKey<String>()
 lazy let tenantKey: ContextKey<SqlValue> = ContextKey<SqlValue>()
 lazy let filtersOffKey: ContextKey<List<String>> = ContextKey<List<String>>()
+
+// The part of a migration that applies it: the text before a line
+// `-- down`, which starts the part that undoes it (24.10), as `dovy db`
+// and the `migrate` package read it.
+pub fun upSection(text: String): String {
+    var at = 0
+    for line in text.split("\n") {
+        if line.trim().lower() == "-- down" {
+            return text.__slice(0, at)
+        }
+        at += line.byteCount + 1
+    }
+    return text
+}
 
 // A database held in memory, empty.
 pub fun memory(): Database = Database(MemoryDriver())

@@ -713,7 +713,8 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         return __gather(self, __orderOf(keys))
     }
 
-    /// The sum of `selector` over the elements.
+    /// The sum of `selector` over the elements, an `Int`; for floats,
+    /// `map { ... }.sum()` adds them in order (17.3).
     pub fun sumOf(selector: (T) -> Int): Int {
         var total = 0
         for item in self {
