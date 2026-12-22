@@ -33,9 +33,19 @@ pub struct SyntaxError {
 pub struct Parse {
     green: GreenNode,
     errors: Vec<SyntaxError>,
+    /// The text parsed. The tree holds it too, token by token: a pass
+    /// that only asks whether a file mentions a word reads this instead
+    /// of walking the tree to write the text again.
+    text: std::sync::Arc<str>,
 }
 
 impl Parse {
+    /// The text this was parsed from.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+
     pub fn syntax(&self) -> SyntaxNode {
         SyntaxNode::new_root(self.green.clone())
     }
@@ -189,7 +199,7 @@ fn build_tree(text: &str, lexed: &lexer::Lexed, input: &Input, mut events: Vec<E
             message: format!("more syntax errors follow; these are the first {MAX_ERRORS}"),
         });
     }
-    Parse { green: builder.finish(), errors }
+    Parse { green: builder.finish(), errors, text: text.into() }
 }
 
 /// A file reports at most this many syntax errors: past the first ones,

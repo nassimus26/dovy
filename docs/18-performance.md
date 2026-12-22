@@ -187,6 +187,8 @@ A few `+=` on short strings are fine; the trap is a loop whose string keeps grow
 
 ## Memory
 
+A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096; the system gives them where transparent huge pages are `madvise` or `always` and ignores the request elsewhere. `DOVY_LARGE_PAGES=0` runs a program without asking, for a host where finding large pages stalls.
+
 `DOVY_CHECK_LEAKS=1` makes a program report anything still allocated at exit (`DOVY_CHECK_LEAKS=list` also lists each block left, with its drop function, which `atos` or `addr2line` names, and what it holds), and the cycle collector frees cycles of class instances that are no longer reachable. A memory **budget** caps what a part of a program may hold (a cache, a query, the uploads in progress) and refuses to grow past it, so a burst of large requests is refused instead of exhausting the machine. Budgets nest: a child refuses when either it or its parent would exceed its limit.
 
 ```kotlin dovy
