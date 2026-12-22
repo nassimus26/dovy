@@ -182,4 +182,4 @@ Identifiers may use any Unicode letter, so mathematical code can name things as 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

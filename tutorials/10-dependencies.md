@@ -134,4 +134,4 @@ Previous: [Projects, packages and tests](09-projects-packages-and-tests.md) · N
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

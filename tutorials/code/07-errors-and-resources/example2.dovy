@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Nassim MOUALEK
-// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
 // From the tutorial "Errors and resources" (tutorials/07-errors-and-resources.md), licensed like the documentation (LICENSE-DOCS).
 
 class Connection(pub let name: String) : Closeable {

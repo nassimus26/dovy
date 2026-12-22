@@ -65,4 +65,4 @@ The inspector draws the Tab order as numbers over the window, and reports two co
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-UI's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-UI's documentation.

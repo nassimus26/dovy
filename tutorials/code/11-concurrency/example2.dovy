@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Nassim MOUALEK
-// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
 // From the tutorial "Concurrency" (tutorials/11-concurrency.md), licensed like the documentation (LICENSE-DOCS).
 
 fun fetch(page: Int, ms: Int): String {

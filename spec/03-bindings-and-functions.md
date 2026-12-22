@@ -287,4 +287,4 @@ A program starts at `fun main` in `src/main.dovy`. It may take the command-line 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

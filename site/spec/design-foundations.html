@@ -7,7 +7,7 @@
 <meta name="description" content="These are the decisions that shape everything else. Each is taken here, at design level, with the alternatives that were considered and the reason for the choice. Changing one later means rewriting large parts of the compiler, the runtime or user code, so none of them is left implicit.">
 <link rel="canonical" href="https://dovy.cc/spec/design-foundations.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/design-foundations.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, Design foundations">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/design-foundations.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -206,7 +206,7 @@
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F40</td><td>Implementation language</td><td>Rust</td><td>C++; OCaml; self-hosting from the start</td><td>The best compiler-building libraries (Cranelift, LLVM bindings, incremental query engines), memory safety, and the owner's experience</td><td>Locked</td></tr>
-<tr><td>F41</td><td>Licence</td><td>Code under a dual licence: MIT or Apache-2.0, at the user's choice, with their standard notice requirements, the migration tool included. Specification and documentation under CC BY-NC-SA 4.0, with a commercial licence (12% royalty) for paid books, courses, trainings and certifications that reproduce them</td><td>Apache-2.0 alone; MIT alone; copyleft; source-available</td><td>MIT is the simplest for adopters; Apache-2.0 adds a patent grant that companies' lawyers ask for; offering both removes every objection. Keeping the standard notice requirements preserves attribution to Dovy and its author</td><td>Locked</td></tr>
+<tr><td>F41</td><td>Licence</td><td>Code under a dual licence: MIT or Apache-2.0, at the user's choice, with their standard notice requirements, the migration tool included. Specification and documentation under CC BY-NC-ND 4.0, with a commercial licence (12% royalty) for paid books, courses, trainings and certifications that reproduce them</td><td>Apache-2.0 alone; MIT alone; copyleft; source-available</td><td>MIT is the simplest for adopters; Apache-2.0 adds a patent grant that companies' lawyers ask for; offering both removes every objection. Keeping the standard notice requirements preserves attribution to Dovy and its author</td><td>Locked</td></tr>
 <tr><td>F42</td><td>Performance as a release gate</td><td>Normative per-domain targets for AI, mathematics and web against the fastest C, C++ and Rust code and against managed stacks; a benchmark suite on dedicated machines on every merge; a release is blocked by a missed target or a regression over 2% (<a href="27-performance.html">chapter 27</a>)</td><td>Targets as aspirations; benchmarks published occasionally</td><td>Speed is half of Dovy's reason to exist. Targets that nothing enforces erode release by release; gates make every regression a bug that is fixed before it ships</td><td>Locked</td></tr>
 </table></div>
 <h2 id="what-follows-from-these">What follows from these</h2>
@@ -220,7 +220,7 @@
 <li><strong>Reference-counting cost is paid on shared objects</strong> (from F8). Values and fiber-confined objects keep it low.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="decisions.html"><small>Previous</small>Decision log</a><a class="next" href="roadmap.html"><small>Next</small>Roadmap</a></nav>
 </main>
@@ -244,7 +244,7 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

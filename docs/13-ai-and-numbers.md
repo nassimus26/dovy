@@ -971,4 +971,4 @@ When a model or library only exists in Python, Dovy calls it directly with a pin
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

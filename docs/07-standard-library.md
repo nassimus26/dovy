@@ -72,4 +72,4 @@ The guides show these packages at work: [concurrency](09-concurrency.md), [web s
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.
