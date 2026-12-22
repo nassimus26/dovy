@@ -1,0 +1,5 @@
+# AWS-LC (in the `crypto` runtime) is C code built by cc, which otherwise takes the SDK's macOS version (27.3 with
+# a newer Xcode) as its minimum, while Dovy programs link for the running system's: ld then warns on every object.
+# Rust's own minimum for aarch64 macOS keeps them all linkable. Other systems ignore the variable.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "11.0"
