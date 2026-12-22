@@ -522,3 +522,12 @@ test "--init-cgi writes a complete deny-list, and --check warns without one" {
     assert not kept.contains("RewriteRule ^ - [L]")
     _ = fs.removeAll(dir)
 }
+
+test "cookies are HttpOnly unless a page asks for one its JavaScript reads" {
+    let dir = tempSite("cookies")
+    _ = fs.writeText(fs.join(dir, "c.dovy"), "import page\npage.setCookie(\"a\", \"1\", 60)\npage.setScriptCookie(\"theme\", \"dark\", 60)")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let cookies = get(site, "/c").headers.filter { it.0 == "Set-Cookie" }.map { it.1 }
+    assert cookies == ["a=1; Max-Age=60; Path=/; HttpOnly; SameSite=Lax", "theme=dark; Max-Age=60; Path=/; SameSite=Lax"]
+    _ = fs.removeAll(dir)
+}
