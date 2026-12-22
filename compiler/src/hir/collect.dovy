@@ -1381,6 +1381,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if isKernelDecl(tree, decl) {
             self.expandKernel(file, tree, decl, id)
         }
+        self.checkBackendOnly(file, tree, decl)
+        if isOpPart(tree, decl) {
+            if annotatedWith(tree, decl, "Op") {
+                self.expandOp(file, tree, decl, id)
+            }
+            self.checkOpPart(file, tree, decl)
+        }
         if view != null {
             funcViews[id] = view
         }

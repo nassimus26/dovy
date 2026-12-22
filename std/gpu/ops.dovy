@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operations with implementations per backend (27.7, *Custom tensor
+// operations with dispatch*): an `Op` is declared once with its
+// reference implementation, the portable fallback and the reference in
+// tests; implementations are registered per backend, and for CUDA per
+// compute capability, and a call runs the most specific one the device
+// has. `verify` runs each implementation the device can run against the
+// reference, as `dovy test --device` does for every variant.
+//
+//     let rmsNorm = Op<(Tensor<f32>, f32), Tensor<f32>>("rmsNorm", { a -> reference(a.0, a.1) })
+//     rmsNorm.impl(Backend.Cuda, { a -> launchRmsNorm(a.0, a.1) }, minCapability = Capability(8, 0))
+//     let y = rmsNorm.call((x, eps), on = dev)
+
+// One registered implementation.
+internal class OpImpl<A, R>(pub name: String, pub backend: Backend, pub min: Capability?, pub run: (A) -> R)
+
+/// A tensor operation, or any function of `A`, with its reference
+/// implementation and implementations per backend.
+pub class Op<A, R>(pub name: String, reference: (A) -> R) {
+    var impls: List<OpImpl<A, R>> = []
+    var gradient: ((A, R) -> A)? = null
+
+    /// Registers `run` for devices of `on` (with CUDA, of `minCapability`
+    /// or a later one), under `name` (the backend's name when empty).
+    pub fun impl(on: Backend, run: (A) -> R, minCapability: Capability? = null, name: String = "") {
+        let label = if name != "" { name } else if minCapability != null { "$on ${minCapability.name}" } else { "$on" }
+        impls.add(OpImpl(label, on, minCapability, run))
+    }
+
+    /// Registers the derivative: from the arguments and the result's
+    /// cotangent, the arguments' cotangents.
+    pub fun grad(g: (A, R) -> A) {
+        gradient = g
+    }
+
+    // The implementations `device` can run, the most specific last.
+    internal fun runnable(device: Device): List<OpImpl<A, R>> {
+        var out: List<OpImpl<A, R>> = []
+        for i in impls {
+            if i.backend != device.backend {
+                continue
+            }
+            let min = i.min
+            if min != null {
+                let info = device.cuda ?? continue
+                if not info.computeCapability.atLeast(min) {
+                    continue
+                }
+            }
+            out.add(i)
+        }
+        // A capability above another is more specific; one without is
+        // the least.
+        var sorted: List<OpImpl<A, R>> = []
+        for i in out {
+            var at = sorted.count
+            for (k, s) in sorted.indexed() {
+                if moreSpecific(s, i) {
+                    at = k
+                    break
+                }
+            }
+            sorted.insert(at, i)
+        }
+        return sorted
+    }
+
+    internal fun moreSpecific(a: OpImpl<A, R>, b: OpImpl<A, R>): Bool {
+        let ma = a.min ?? return false
+        let mb = b.min ?? return true
+        return ma.atLeast(mb) and ma != mb
+    }
+
+    /// The name of the implementation a call on `device` runs:
+    /// `reference` when none is registered for it.
+    pub fun chosen(on: Device): String {
+        let found = runnable(on)
+        return if found.isEmpty { "reference" } else { found[found.count - 1].name }
+    }
+
+    /// `a` through the most specific implementation `on` has, or the
+    /// reference.
+    pub fun call(a: A, on: Device): R {
+        let found = runnable(on)
+        if found.isEmpty {
+            return reference(a)
+        }
+        let f = found[found.count - 1].run
+        return f(a)
+    }
+
+    /// The reference implementation alone.
+    pub fun callReference(a: A): R = reference(a)
+
+    /// The cotangents of the arguments for the cotangent `grad` of the
+    /// result, through the registered derivative.
+    pub fun backward(a: A, grad: R): A {
+        let g = gradient ?? fail("the operation `$name` has no derivative registered")
+        return g(a, grad)
+    }
+
+    /// Runs every implementation `on` can run on `a` and compares each
+    /// result with the reference's through `close`: the names of those
+    /// that differ, none when all agree.
+    pub fun verify(a: A, close: (R, R) -> Bool, on: Device): List<String> {
+        let want = reference(a)
+        var wrong: List<String> = []
+        for i in runnable(on) {
+            let f = i.run
+            if not close(f(a), want) {
+                wrong.add(i.name)
+            }
+        }
+        return wrong
+    }
+}

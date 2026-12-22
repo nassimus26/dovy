@@ -39,7 +39,8 @@ pub class Gpu {
     /// The device's name, as its driver gives it (`llvmpipe` on lavapipe).
     pub var name: String = ""
     /// The window-system extensions of the instance, among
-    /// `VK_KHR_surface`, `VK_KHR_xlib_surface` and `VK_KHR_wayland_surface`.
+    /// `VK_KHR_surface`, `VK_KHR_xlib_surface`, `VK_KHR_wayland_surface`
+    /// and, on Android, `VK_KHR_android_surface`.
     pub var surfaces: List<String> = []
     /// Whether the device presents to windows (`VK_KHR_swapchain`), and
     /// tells them which part of a frame changed
@@ -70,7 +71,7 @@ pub class Gpu {
         // The window-system extensions this loader has: without them the
         // GPU still draws offscreen.
         let have = instanceExtensions()
-        for e in ["VK_KHR_surface", "VK_KHR_xlib_surface", "VK_KHR_wayland_surface"] {
+        for e in ["VK_KHR_surface", "VK_KHR_xlib_surface", "VK_KHR_wayland_surface", "VK_KHR_android_surface"] {
             if have.contains(e) and (e == "VK_KHR_surface" or have.contains("VK_KHR_surface")) {
                 surfaces.add(e)
             }

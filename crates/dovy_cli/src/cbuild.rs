@@ -174,6 +174,8 @@ fn vcpkg_triplet(triple: &str) -> Result<&'static str, String> {
         "windows"
     } else if triple.ends_with("windows-gnu") {
         "mingw"
+    } else if crate::targets::android(triple) {
+        "android"
     } else {
         return Err(format!(
             "vcpkg has no triplet for {}; build the library from Git or an archive instead",
@@ -185,6 +187,8 @@ fn vcpkg_triplet(triple: &str) -> Result<&'static str, String> {
         ("arm64", "linux") => "arm64-linux",
         ("x64", "osx") => "x64-osx",
         ("arm64", "osx") => "arm64-osx",
+        ("x64", "android") => "x64-android",
+        ("arm64", "android") => "arm64-android",
         ("x64", "windows") => "x64-windows-static-md",
         ("arm64", "windows") => "arm64-windows-static-md",
         ("x64", _) => "x64-mingw-static",

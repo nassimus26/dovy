@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Apache Avro (`avro`, 17.2 and 24.2): any type written and read by compile-time
+// reflection under the schema derived from it, schemas read from JSON,
+// data of any shape as `AvroValue`, and a reader's schema resolved
+// against the writer's.
+
+import avro
+import avro.{Schema, AvroValue, AvroField}
+
+enum Status {
+    Open
+    Shipped
+}
+
+enum Shape {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+    Dot
+}
+
+value Line(pub product: String, pub price: f64, pub qty: i32 = 1)
+
+value Order(
+    pub id: Int,
+    @Name("customer") pub customerId: Int,
+    pub lines: List<Line>,
+    pub status: Status,
+    pub note: String? = null,
+    @Skip pub cached: Int = 0,
+    pub tags: Map<String, Int> = Map(),
+    pub shape: Shape = Shape.Dot,
+    pub raw: Bytes = Bytes.empty(),
+    pub ok: Bool = true
+)
+
+// A later version of the type: fields gone, others added with defaults.
+value OrderV2(
+    pub id: Int,
+    @Name("customer") pub customerId: Int,
+    pub lines: List<Line>,
+    pub status: Status,
+    pub region: String = "eu",
+    pub priority: Int? = null
+)
+
+// A type that holds itself.
+value Folder(pub name: String, pub inside: List<Folder> = [])
+
+fun main(): Result<Unit> {
+    // The examples of the Avro specification.
+    let test = avro.parseSchema("""
+        {"type": "record", "name": "test", "namespace": "org.example", "doc": "ignored",
+         "fields": [{"name": "a", "type": "long"},
+                    {"name": "b", "type": "string"},
+                    {"name": "c", "type": ["null", "string"], "default": null}]}
+    """)?
+    print(test.canonical())
+    let datum = AvroValue.Record("", [AvroField("a", AvroValue.Integer(27)), AvroField("b", AvroValue.Str("foo"))])
+    let small = avro.encodeValue(test, datum)?
+    print(small.hex())
+    print(avro.decodeValue(test, small)?)
+    let longs = avro.parseSchema("""{"type": "array", "items": "long"}""")?
+    print((avro.encodeValue(longs, AvroValue.Array([AvroValue.Integer(3), AvroValue.Integer(27)]))?).hex())
+    print(avro.encode("foo").hex())
+    print(avro.encode(-3).hex())
+    // The fingerprints of the specification's test cases.
+    print(Schema.Null.fingerprint() == 7195948357588979594)
+    print(Schema.Int32.fingerprint() == 8247732601305521295)
+
+    // A type's schema, and its values written and read directly.
+    let schema = avro.schemaOf<Order>()
+    print(schema.json())
+    let order = Order(7, 42, [Line("pen", 1.5, 2), Line("ink", 3.25)], Status.Shipped, "fragile", 9, ["rush": 1], Shape.Rect(2.0, 3.0), Bytes.of([u8(1), u8(255)]))
+    let bytes = avro.encode(order)
+    print("${bytes.count} bytes: ${bytes.hex()}")
+    print(avro.decode<Order>(bytes)?)
+    // The bytes are what the schema says: the untyped reader agrees, and
+    // writes them back the same.
+    let tree = avro.decodeValue(schema, bytes)?
+    print(tree.get("shape"))
+    print(avro.encodeValue(schema, tree)? == bytes)
+    // The schema survives its own JSON.
+    print((avro.parseSchema(schema.json())?).fingerprint() == schema.fingerprint())
+
+    // Read by a later version of the type, and by a schema with other
+    // fields, a promoted number and a default.
+    print(avro.decodeAs<OrderV2>(bytes, schema)?)
+    let reader = avro.parseSchema("""
+        {"type": "record", "name": "Order", "fields": [
+            {"name": "status", "type": {"type": "enum", "name": "Status", "symbols": ["Open", "Closed"], "default": "Closed"}},
+            {"name": "id", "type": "double"},
+            {"name": "buyer", "type": "long", "aliases": ["customer"]},
+            {"name": "channel", "type": "string", "default": "web"}]}
+    """)?
+    print(avro.decodeValue(schema, bytes, reader)?)
+    let strict = avro.parseSchema("""{"type": "record", "name": "Order", "fields": [{"name": "channel", "type": "string"}]}""")?
+    print(avro.decodeValue(schema, bytes, strict))
+
+    // A type that holds itself is named where it comes again.
+    let folders = avro.schemaOf<Folder>()
+    print(folders.json())
+    let home = Folder("home", [Folder("docs", [Folder("avro")]), Folder("music")])
+    let packed = avro.encode(home)
+    print(avro.decode<Folder>(packed)? == home)
+    print(avro.encodeValue(folders, avro.decodeValue(folders, packed)?)? == packed)
+
+    // A union takes the first branch a datum fits.
+    let either = avro.parseSchema("""["null", "long", "string", {"type": "map", "values": "double"}]""")?
+    print((avro.encodeValue(either, AvroValue.Str("a"))?).hex())
+    print(avro.decodeValue(either, avro.encodeValue(either, AvroValue.Dict([AvroField("pi", AvroValue.Double(3.5))]))?)?)
+
+    // Blocks with their size in bytes, as other writers may send them.
+    print(avro.decode<List<Int>>(Bytes.of([u8(3), u8(4), u8(2), u8(4), u8(0)]))?)
+    // The single-object encoding names the schema by its fingerprint.
+    let single = avro.single(schema, bytes)
+    print(single.take(2).hex())
+    print((avro.splitSingle(single)?).0 == schema.fingerprint())
+
+    // What is refused.
+    print(avro.decode<Order>(bytes.take(5)))
+    print(avro.decode<Int>(bytes))
+    print(avro.encodeValue(test, AvroValue.Str("no")))
+    print(avro.parseSchema("""{"type": "record", "name": "r", "fields": [{"name": "x", "type": "Missing"}]}"""))
+    print(avro.fromValue<Line>(AvroValue.Record("Line", [AvroField("product", AvroValue.Str("pen"))])))
+    return Ok(())
+}

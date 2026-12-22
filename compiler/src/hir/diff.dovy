@@ -4432,19 +4432,44 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
     let files = flat.files
     // The `@Differentiable` functions of all files, and those a
     // `@Derivative(of = f)` gives the derivative of, by name.
-    var supplied0: List<String> = []
-    for tree in files {
+    // A function another package names the same (`softplus` in a program
+    // and in `ml`) never takes the place of the one a `@Derivative` is
+    // written beside, or of a `@Differentiable` one; and a file that
+    // differentiates nothing never gives the result of a name that one
+    // which does declares.
+    var supplied0: List<(String, Int)> = []
+    for (i, tree) in files.indexed() {
         for c in customOf(tree) {
-            supplied0.add(c.of)
+            supplied0.add((c.of, i))
         }
     }
     var sigs: Map<String, DSig> = [:]
+    var rank: Map<String, Int> = [:]
     var returns: Map<String, Bool> = [:]
-    for tree in files {
+    var returnsDiff: Map<String, Bool> = [:]
+    for (i, tree) in files.indexed() {
+        let differentiates = tree.text.contains("@Differentiable") or tree.text.contains("@Derivative")
         for f in funsOf(tree) {
             let name = nameOf(tree, f) ?? continue
-            returns[name] = retOf(tree, f).contains("Tensor<")
-            if not isDifferentiable(tree, f) and not supplied0.contains(name) {
+            if differentiates or not (returnsDiff[name] ?? false) {
+                returns[name] = retOf(tree, f).contains("Tensor<")
+                returnsDiff[name] = differentiates
+            }
+            var own = isDifferentiable(tree, f)
+            var named = false
+            for (of, j) in supplied0 {
+                if of == name {
+                    named = true
+                    if j == i {
+                        own = true
+                    }
+                }
+            }
+            if not own and not named {
+                continue
+            }
+            let r = if own { 2 } else { 1 }
+            if (rank[name] ?? 0) > r {
                 continue
             }
             var params: List<DTy> = []
@@ -4459,6 +4484,7 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
             }
             let ret = dtyParse(retOf(tree, f))
             if ok and ret != null {
+                rank[name] = r
                 sigs[name] = DSig(params, ret, isCheckpointed(tree, f))
             }
         }

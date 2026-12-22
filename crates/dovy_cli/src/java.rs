@@ -26,6 +26,12 @@ enum Ty {
     Value(String),
     /// An exported enum without payloads.
     Enum(String),
+    /// An exported `shared class`: a handle Java holds in an
+    /// `AutoCloseable` object.
+    Class(String),
+    /// A list of numbers as Java's primitive array, in the array form of
+    /// a function; the same wire as the `List`.
+    Array(&'static str),
     Unit,
 }
 
@@ -42,7 +48,8 @@ impl Ty {
             Ty::Nullable(t) => format!("{}?", t.dovy()),
             Ty::List(t) => format!("List<{}>", t.dovy()),
             Ty::Map(k, v) => format!("Map<{}, {}>", k.dovy(), v.dovy()),
-            Ty::Value(n) | Ty::Enum(n) => n.clone(),
+            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => n.clone(),
+            Ty::Array(p) => format!("List<{p}>"),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -58,6 +65,8 @@ impl Ty {
             Ty::Map(k, v) => format!("M{}_{}", k.mangle(), v.mangle()),
             Ty::Value(n) => format!("V{n}"),
             Ty::Enum(n) => format!("E{n}"),
+            Ty::Class(n) => format!("C{n}"),
+            Ty::Array(p) => format!("A{p}"),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -88,6 +97,30 @@ impl Ty {
         })
     }
 
+    /// The Kotlin type, with its nullability.
+    fn kotlin(&self) -> String {
+        match self {
+            Ty::Prim(_) => match self.java(true).as_str() {
+                "Integer" => "Int".into(),
+                other => other.into(),
+            },
+            Ty::Str => "String".into(),
+            Ty::Bytes => "ByteArray".into(),
+            Ty::Nullable(t) => format!("{}?", t.kotlin()),
+            Ty::List(t) => format!("List<{}>", t.kotlin()),
+            Ty::Map(k, v) => format!("Map<{}, {}>", k.kotlin(), v.kotlin()),
+            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => n.clone(),
+            Ty::Array(p) => match Ty::Prim(p).java(false).as_str() {
+                "long" => "LongArray".into(),
+                "int" => "IntArray".into(),
+                "short" => "ShortArray".into(),
+                "double" => "DoubleArray".into(),
+                _ => "FloatArray".into(),
+            },
+            Ty::Unit => "Unit".into(),
+        }
+    }
+
     /// The Java type; `boxed` where a reference is needed.
     fn java(&self, boxed: bool) -> String {
         let (prim, boxed_name) = match self {
@@ -105,7 +138,8 @@ impl Ty {
             Ty::Nullable(t) => return t.java(true),
             Ty::List(t) => return format!("java.util.List<{}>", t.java(true)),
             Ty::Map(k, v) => return format!("java.util.Map<{}, {}>", k.java(true), v.java(true)),
-            Ty::Value(n) | Ty::Enum(n) => return n.clone(),
+            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => return n.clone(),
+            Ty::Array(p) => return format!("{}[]", Ty::Prim(p).java(false)),
             Ty::Unit => return "void".into(),
         };
         if boxed { boxed_name.into() } else { prim.into() }
@@ -113,12 +147,13 @@ impl Ty {
 }
 
 /// A type written in a signature: `List<Int>`, `Span?`.
-fn ty_of(node: &dovy_syntax::SyntaxNode, values: &[String], enums: &[String]) -> Result<Ty, String> {
+fn ty_of(node: &dovy_syntax::SyntaxNode, names: &Names) -> Result<Ty, String> {
+    let (values, enums) = (&names.values, &names.enums);
     use dovy_syntax::SyntaxKind::*;
     match node.kind() {
         NULLABLE_TYPE => {
             let inner = node.children().next().ok_or("a nullable type without its type")?;
-            let t = ty_of(&inner, values, enums)?;
+            let t = ty_of(&inner, names)?;
             if matches!(t, Ty::Nullable(_)) {
                 return Err(format!("`{}` is nullable twice", node.text()));
             }
@@ -138,21 +173,45 @@ fn ty_of(node: &dovy_syntax::SyntaxNode, values: &[String], enums: &[String]) ->
                 ("String", 0) => Ok(Ty::Str),
                 ("Bytes", 0) => Ok(Ty::Bytes),
                 ("Unit", 0) => Ok(Ty::Unit),
-                ("List", 1) => Ok(Ty::List(Box::new(ty_of(&args[0], values, enums)?))),
+                ("List", 1) => Ok(Ty::List(Box::new(ty_of(&args[0], names)?))),
                 ("Map", 2) => {
-                    Ok(Ty::Map(Box::new(ty_of(&args[0], values, enums)?), Box::new(ty_of(&args[1], values, enums)?)))
+                    Ok(Ty::Map(Box::new(ty_of(&args[0], names)?), Box::new(ty_of(&args[1], names)?)))
                 }
                 (n, 0) if PRIMS.contains(&n) => Ok(Ty::Prim(PRIMS.iter().find(|p| **p == n).unwrap())),
                 (n, 0) if values.iter().any(|v| v == n) => Ok(Ty::Value(n.to_string())),
                 (n, 0) if enums.iter().any(|v| v == n) => Ok(Ty::Enum(n.to_string())),
+                (n, 0) if names.classes.iter().any(|v| v == n) => Ok(Ty::Class(n.to_string())),
                 _ => Err(format!(
-                    "`{}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values and exported enums",
+                    "`{}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values, exported enums and exported shared classes",
                     node.text()
                 )),
             }
         }
         _ => Err(format!("`{}` does not cross to Java yet", node.text())),
     }
+}
+
+/// The exported types signatures may name.
+struct Names {
+    values: Vec<String>,
+    enums: Vec<String>,
+    classes: Vec<String>,
+}
+
+/// What a wire function is to Java.
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// A function of the library's class.
+    Static,
+    /// The constructor of an exported class.
+    Constructor(String),
+    /// A method of an exported class; its first parameter is the object.
+    Method(String),
+    /// A static function of an exported class.
+    StaticOf(String),
+    /// Forgets the handle of an exported class's object, which Java closed
+    /// or no longer reaches.
+    Drop(String),
 }
 
 /// An exported function: its Dovy name, its Java name, its parameters and
@@ -164,6 +223,7 @@ struct Fun {
     params: Vec<(String, Ty)>,
     ret: Ty,
     result: bool,
+    kind: Kind,
 }
 
 /// An exported value: its name and its fields.
@@ -242,7 +302,7 @@ fn java_name(n: &str) -> String {
 }
 
 /// The `@Export` functions and values of the library's own files.
-fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Vec<Enum>), String> {
+fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Vec<Enum>, Vec<String>), String> {
     use dovy_syntax::SyntaxKind::*;
     let parses: Vec<_> = files.iter().map(|f| (f, dovy_syntax::parse(&f.text))).collect();
     let export_of = |decl: &dovy_syntax::SyntaxNode| {
@@ -255,6 +315,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
     // The values and enums first: signatures name them.
     let mut names = Vec::new();
     let mut enum_names = Vec::new();
+    let mut class_names = Vec::new();
     for (_, parse) in &parses {
         for decl in parse.syntax().children() {
             if decl.kind() == VALUE_DECL && export_of(&decl).is_some() {
@@ -263,16 +324,53 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
             if decl.kind() == ENUM_DECL && export_of(&decl).is_some() {
                 enum_names.push(name_of(&decl).unwrap_or_default());
             }
+            if decl.kind() == CLASS_DECL && export_of(&decl).is_some() {
+                class_names.push(name_of(&decl).unwrap_or_default());
+            }
         }
     }
+    let names = Names { values: names, enums: enum_names, classes: class_names };
     let typed = |n: &dovy_syntax::SyntaxNode| -> Option<(String, dovy_syntax::SyntaxNode)> {
         let pname = n.children().find(|c| c.kind() == NAME)?.text().to_string();
         let ty = n.children().find(|c| c.kind() != NAME && c.kind() != ANNOTATION && c.kind() != LITERAL)?;
         Some((pname, ty))
     };
+    // The parameters and result of a function declaration.
+    let signature = |decl: &dovy_syntax::SyntaxNode,
+                     wrap: &dyn Fn(String) -> String|
+     -> Result<(Vec<(String, Ty)>, Ty, bool), String> {
+        let mut params = Vec::new();
+        if let Some(list) = decl.children().find(|n| n.kind() == PARAM_LIST) {
+            for p in list.children().filter(|n| n.kind() == PARAM) {
+                let (pname, ty) = typed(&p)
+                    .ok_or_else(|| wrap("an exported function needs a written type for each parameter".into()))?;
+                params.push((pname, ty_of(&ty, &names).map_err(wrap)?));
+            }
+        }
+        let ret = decl.children().find(|n| n.kind() == RET_TYPE).and_then(|r| r.children().next());
+        let (ret, result) = match ret {
+            None => (Ty::Unit, false),
+            Some(r) => {
+                let is_result = r.kind() == PATH_TYPE
+                    && r.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Result");
+                if is_result {
+                    let ok = r
+                        .children()
+                        .find(|n| n.kind() == TYPE_ARGS)
+                        .and_then(|a| a.children().next())
+                        .ok_or_else(|| wrap("a `Result` without its type".into()))?;
+                    (ty_of(&ok, &names).map_err(wrap)?, true)
+                } else {
+                    (ty_of(&r, &names).map_err(wrap)?, false)
+                }
+            }
+        };
+        Ok((params, ret, result))
+    };
     let mut funs = Vec::new();
     let mut values = Vec::new();
     let mut enums = Vec::new();
+    let mut drops = Vec::new();
     for (f, parse) in &parses {
         for decl in parse.syntax().children() {
             let Some(export) = export_of(&decl) else { continue };
@@ -285,34 +383,76 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                         .find(|t| t.kind() == STR_TEXT)
                         .map(|t| t.to_string())
                         .unwrap_or_else(|| name.clone());
-                    let mut params = Vec::new();
-                    if let Some(list) = decl.children().find(|n| n.kind() == PARAM_LIST) {
-                        for p in list.children().filter(|n| n.kind() == PARAM) {
-                            let (pname, ty) = typed(&p).ok_or_else(|| {
-                                wrap("an exported function needs a written type for each parameter".into())
-                            })?;
-                            params.push((pname, ty_of(&ty, &names, &enum_names).map_err(wrap)?));
-                        }
+                    let (params, ret, result) = signature(&decl, &wrap)?;
+                    funs.push(Fun { name, java: java_name(&java), params, ret, result, kind: Kind::Static });
+                }
+                CLASS_DECL => {
+                    let shared = decl
+                        .children()
+                        .filter(|n| n.kind() == MODIFIERS)
+                        .any(|m| m.children_with_tokens().any(|t| t.kind() == SHARED_KW));
+                    if !shared {
+                        return Err(wrap(
+                            "an exported class is a `shared class`: Java calls it from any thread".into(),
+                        ));
                     }
-                    let ret = decl.children().find(|n| n.kind() == RET_TYPE).and_then(|r| r.children().next());
-                    let (ret, result) = match ret {
-                        None => (Ty::Unit, false),
-                        Some(r) => {
-                            let is_result = r.kind() == PATH_TYPE
-                                && r.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Result");
-                            if is_result {
-                                let ok = r
-                                    .children()
-                                    .find(|n| n.kind() == TYPE_ARGS)
-                                    .and_then(|a| a.children().next())
-                                    .ok_or_else(|| wrap("a `Result` without its type".into()))?;
-                                (ty_of(&ok, &names, &enum_names).map_err(wrap)?, true)
-                            } else {
-                                (ty_of(&r, &names, &enum_names).map_err(wrap)?, false)
-                            }
+                    let me = Ty::Class(name.clone());
+                    if let Some(header) = decl.children().find(|n| n.kind() == HEADER) {
+                        let mut params = Vec::new();
+                        for p in header.children().filter(|n| n.kind() == FIELD) {
+                            let (fname, ty) = typed(&p)
+                                .ok_or_else(|| wrap("an exported class needs a written type for each field".into()))?;
+                            params.push((fname, ty_of(&ty, &names).map_err(wrap)?));
                         }
-                    };
-                    funs.push(Fun { name, java: java_name(&java), params, ret, result });
+                        funs.push(Fun {
+                            name: name.clone(),
+                            java: name.clone(),
+                            params,
+                            ret: me.clone(),
+                            result: false,
+                            kind: Kind::Constructor(name.clone()),
+                        });
+                    }
+                    let members = decl.children().find(|n| n.kind() == BODY).into_iter().flat_map(|b| b.children());
+                    for m in members.filter(|m| m.kind() == FUN_DECL) {
+                        let public = m
+                            .children()
+                            .find(|n| n.kind() == VISIBILITY)
+                            .is_some_and(|v| v.text().to_string().trim() == "pub");
+                        if !public {
+                            continue;
+                        }
+                        let mname = name_of(&m).unwrap_or_default();
+                        let wrap_m = |e: String| format!("{}: `{name}.{mname}`: {e}", f.display);
+                        let is_static = m.children_with_tokens().any(|t| {
+                            t.kind() == STATIC_KW
+                                || t.as_node().is_some_and(|n| {
+                                    n.kind() == MODIFIERS && n.children_with_tokens().any(|t| t.kind() == STATIC_KW)
+                                })
+                        });
+                        let java = java_name(&mname);
+                        if !is_static && ["close", "handle", "read", "write"].contains(&java.as_str()) {
+                            return Err(wrap_m(format!(
+                                "the Java class of an exported class has its own `{java}`; name the method otherwise"
+                            )));
+                        }
+                        let (mut params, ret, result) = signature(&m, &wrap_m)?;
+                        let kind = if is_static {
+                            Kind::StaticOf(name.clone())
+                        } else {
+                            params.insert(0, ("__self".to_string(), me.clone()));
+                            Kind::Method(name.clone())
+                        };
+                        funs.push(Fun { name: mname, java, params, ret, result, kind });
+                    }
+                    drops.push(Fun {
+                        name: name.clone(),
+                        java: "drop".into(),
+                        params: vec![("__id".to_string(), Ty::Prim("Int"))],
+                        ret: Ty::Unit,
+                        result: false,
+                        kind: Kind::Drop(name.clone()),
+                    });
                 }
                 VALUE_DECL => {
                     let mut fields = Vec::new();
@@ -320,7 +460,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                         for p in header.children().filter(|n| n.kind() == FIELD) {
                             let (fname, ty) = typed(&p)
                                 .ok_or_else(|| wrap("an exported value needs a written type for each field".into()))?;
-                            fields.push((fname, ty_of(&ty, &names, &enum_names).map_err(wrap)?));
+                            fields.push((fname, ty_of(&ty, &names).map_err(wrap)?));
                         }
                     }
                     values.push(Value { name, fields });
@@ -346,14 +486,15 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                 }
                 _ => {
                     return Err(format!(
-                        "{}: `@Export` in a Java library goes on functions, values and enums (chapter 15.5)",
+                        "{}: `@Export` in a Java library goes on functions, values, enums and shared classes (chapter 15.5)",
                         f.display
                     ));
                 }
             }
         }
     }
-    Ok((funs, values, enums))
+    funs.extend(drops);
+    Ok((funs, values, enums, names.classes))
 }
 
 /// What a project of kind `java` builds besides its C library: the Java
@@ -365,7 +506,17 @@ pub struct JavaLib {
     pub version: String,
     pub release: u32,
     pub sources: Vec<(String, String)>,
+    /// The JNI glue in C, for a release below 22 (and Android), built into
+    /// `lib<name>_jni` beside the library.
+    pub jni: Option<String>,
+    /// The targets whose native libraries the jar carries besides this
+    /// machine's.
+    pub targets: Vec<String>,
 }
+
+/// The first release whose classes call through the Foreign Function and
+/// Memory API; below it they call through JNI glue.
+pub const FFM_RELEASE: u32 = 22;
 
 /// The glue of a Java library (a file of the root package) and its Java
 /// sources.
@@ -374,13 +525,12 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     let own: Vec<&crate::project::File> =
         unit.files.iter().zip(&unit.file_scope).filter(|(f, s)| **s == 0 && !f.generated).map(|(f, _)| f).collect();
     let package = own.iter().find(|f| f.path.ends_with("lib.dovy")).map(|f| f.package.clone()).unwrap_or_default();
-    let (funs, values, enums) = exported(&own)?;
+    let (funs, values, enums, classes) = exported(&own)?;
     if funs.is_empty() {
         eprintln!("warning: the Java library `{lib}` exports nothing; mark the functions Java calls `@Export`");
     }
-    let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
-    let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
-    let dovy = glue(&lib, &funs, &values, &enums);
+    let (group, artifact) = coordinates(&lib, config);
+    let dovy = glue(&lib, &funs, &values, &enums, &classes);
     unit.files.push(crate::project::File {
         display: format!("<java>/{lib}.dovy"),
         path: PathBuf::from(format!("<java>/{lib}.dovy")),
@@ -390,8 +540,32 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
         script: false,
     });
     unit.file_scope.push(0);
-    let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums);
-    Ok(JavaLib { group, artifact, version: version.to_string(), release: config.release, sources })
+    // Android's runtime has no Foreign Function and Memory API, and the
+    // AAR of a library that lists an Android target shares the jar's
+    // classes, so such a library calls through JNI everywhere.
+    let jni = config.release < FFM_RELEASE
+        || crate::targets::android(crate::targets::current())
+        || config.targets.iter().any(|t| t.starts_with("android-"));
+    let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums, &classes, jni);
+    let glue_c = jni.then(|| jni_glue(&lib, &group, &artifact, funs.len()));
+    Ok(JavaLib {
+        group,
+        artifact,
+        version: version.to_string(),
+        release: config.release,
+        sources,
+        jni: glue_c,
+        targets: config.targets.clone(),
+    })
+}
+
+/// The Maven group and artifact of the Java library `lib`: as `[lib.java]`
+/// gives them, else the artifact is the name with `-` for `_` and the group
+/// the artifact without `-`.
+pub fn coordinates(lib: &str, config: &dovy_pkg::manifest::JavaConfig) -> (String, String) {
+    let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
+    let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
+    (group, artifact)
 }
 
 /// A name as a C identifier.
@@ -432,7 +606,7 @@ fn dovy_write(t: &Ty, e: &str) -> String {
 
 /// The Dovy glue: a reader and a writer for each value and composite
 /// type, and for each function a body and its C wrapper.
-fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum]) -> String {
+fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum], classes: &[String]) -> String {
     let mut out = format!(
         "// Generated by `dovy`: the Java library `{lib}` (chapter 15.5). Do not edit.\n\nimport javalib\nimport javalib.{{Reader, Writer}}\n\n"
     );
@@ -474,6 +648,15 @@ fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum]) -> String {
             out.push_str(&format!("        {n}.{v} -> {k}\n"));
         }
         out.push_str("    }\n    __w.putI32(i32(k))\n}\n\n");
+    }
+    for n in classes {
+        // The objects Java holds, by their handles.
+        out.push_str(&format!(
+            "shared class __JavaHandles{n} {{\n    var items: Map<Int, {n}> = [:]\n    var next = 1\n\n    pub fun put(v: {n}): Int {{\n        let id = next\n        next += 1\n        items[id] = v\n        return id\n    }}\n\n    pub fun get(id: Int): {n}? = items[id]\n\n    pub fun drop(id: Int) {{\n        items.remove(id)\n    }}\n}}\n\nlazy let __javaHandles{n} = __JavaHandles{n}()\n\n"
+        ));
+        out.push_str(&format!(
+            "fun __javaReadC{n}(__r: Reader): {n} = __javaHandles{n}.get(__r.getInt()) ?? fail(\"Java used a closed `{n}`\")\n\nfun __javaWriteC{n}(__w: Writer, __v: {n}) {{\n    __w.putInt(__javaHandles{n}.put(__v))\n}}\n\n"
+        ));
     }
     for t in &composite {
         let m = t.mangle();
@@ -521,7 +704,12 @@ fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum]) -> String {
             out.push_str(&format!("    let {p} = {}\n", dovy_read(t)));
         }
         let args: Vec<&str> = f.params.iter().map(|(p, _)| p.as_str()).collect();
-        let call = format!("{}({})", f.name, args.join(", "));
+        let call = match &f.kind {
+            Kind::Static | Kind::Constructor(_) => format!("{}({})", f.name, args.join(", ")),
+            Kind::StaticOf(c) => format!("{c}.{}({})", f.name, args.join(", ")),
+            Kind::Method(_) => format!("{}.{}({})", args[0], f.name, args[1..].join(", ")),
+            Kind::Drop(c) => format!("__javaHandles{c}.drop(__id)"),
+        };
         if f.result {
             out.push_str(&format!(
                 "    let __v = match {call} {{\n        Ok(x) -> x\n        Err(e) -> return e.message\n    }}\n"
@@ -580,7 +768,8 @@ fn java_package(group: &str, artifact: &str) -> String {
 /// methods of the class `native`.
 fn java_read(t: &Ty, native: &str) -> String {
     match t {
-        Ty::Value(n) | Ty::Enum(n) => format!("{n}.read(__r)"),
+        Ty::Array(p) => format!("__r.get{}s()", array_word(p)),
+        Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => format!("{n}.read(__r)"),
         _ => match t.method() {
             Some(m) => format!("__r.get{m}()"),
             None => format!("{native}.read{}(__r)", t.mangle()),
@@ -591,7 +780,8 @@ fn java_read(t: &Ty, native: &str) -> String {
 /// A Java statement that writes `e`, a `t`, with the writer `w`.
 fn java_write(t: &Ty, e: &str, native: &str) -> String {
     match t {
-        Ty::Value(_) | Ty::Enum(_) => format!("{e}.write(__w);"),
+        Ty::Array(p) => format!("__w.put{}s({e});", array_word(p)),
+        Ty::Value(_) | Ty::Enum(_) | Ty::Class(_) => format!("{e}.write(__w);"),
         _ => match t.method() {
             Some(m) => format!("__w.put{m}({e});"),
             None => format!("{native}.write{}(__w, {e});", t.mangle()),
@@ -609,6 +799,8 @@ fn java_sources(
     funs: &[Fun],
     values: &[Value],
     enums: &[Enum],
+    classes: &[String],
+    jni: bool,
 ) -> Vec<(String, String)> {
     let class = class_name(artifact);
     let pkg = java_package(group, artifact);
@@ -622,30 +814,44 @@ fn java_sources(
     let mut s = format!(
         "{head}/** The functions of the Dovy library `{lib}`. */\npublic final class {class} {{\n    private {class}() {{}}\n"
     );
-    for (i, f) in funs.iter().enumerate() {
-        let params: Vec<String> = f.params.iter().map(|(p, t)| format!("{} {}", t.java(false), java_name(p))).collect();
-        let throws = if f.result { format!(" throws {class}Exception") } else { String::new() };
-        s.push_str(&format!(
-            "\n    public static {} {}({}){throws} {{\n",
-            f.ret.java(false),
-            f.java,
-            params.join(", ")
-        ));
-        s.push_str(&format!("        {native}.Out __w = new {native}.Out();\n"));
-        for (p, t) in &f.params {
-            s.push_str(&format!("        {}\n", java_write(t, &java_name(p), &native)));
-        }
-        s.push_str(&format!("        {native}.In __r = {native}.call({i}, __w);\n"));
-        if f.result {
-            s.push_str(&format!("        if (__r.status == 1) {{\n            throw new {class}Exception(__r.getString());\n        }}\n"));
-        }
-        if f.ret != Ty::Unit {
-            s.push_str(&format!("        return {};\n", java_read(&f.ret, &native)));
-        }
-        s.push_str("    }\n");
+    for (i, f) in funs.iter().enumerate().filter(|(_, f)| f.kind == Kind::Static) {
+        s.push_str(&java_methods(f, i, &class, &native, "public static"));
     }
     s.push_str("}\n");
     out.push((format!("{dir}/{class}.java"), s));
+    out.push((format!("kotlin/{dir}/{class}.kt"), kotlin_interface(lib, &pkg, &class, funs)));
+    // The exported classes.
+    for n in classes {
+        let drop = funs.iter().position(|f| f.kind == Kind::Drop(n.clone())).unwrap_or(0);
+        let mut s = format!(
+            "{head}/**\n * The Dovy object `{n}`: a handle to it, which {lib} forgets when the object is closed or no longer\n * reachable.\n */\npublic final class {n} implements AutoCloseable {{\n    private final long handle;\n    private final Release release;\n    private final java.lang.ref.Cleaner.Cleanable cleanable;\n\n    private {n}(long handle, Void owned) {{\n        this.handle = handle;\n        this.release = new Release(handle);\n        this.cleanable = {native}.Cleaning.CLEANER.register(this, release);\n    }}\n"
+        );
+        for (i, f) in funs.iter().enumerate() {
+            match &f.kind {
+                Kind::Constructor(c) if c == n => {
+                    let params: Vec<String> =
+                        f.params.iter().map(|(p, t)| format!("{} {}", t.java(false), java_name(p))).collect();
+                    let args: Vec<String> = f.params.iter().map(|(p, _)| java_name(p)).collect();
+                    s.push_str(&format!(
+                        "\n    public {n}({}) {{\n        this(make({}), (Void) null);\n    }}\n",
+                        params.join(", "),
+                        args.join(", ")
+                    ));
+                    let mut make = f.clone();
+                    make.java = "make".into();
+                    make.ret = Ty::Prim("Int");
+                    s.push_str(&java_method(&make, i, &class, &native, "private static"));
+                }
+                Kind::Method(c) if c == n => s.push_str(&java_methods(f, i, &class, &native, "public")),
+                Kind::StaticOf(c) if c == n => s.push_str(&java_methods(f, i, &class, &native, "public static")),
+                _ => {}
+            }
+        }
+        s.push_str(&format!(
+            "\n    static {n} read({native}.In __r) {{\n        return new {n}(__r.getInt(), (Void) null);\n    }}\n\n    void write({native}.Out __w) {{\n        if (release.closed) {{\n            throw new IllegalStateException(\"this {n} is closed\");\n        }}\n        __w.putInt(handle);\n    }}\n\n    /** Forgets the Dovy object; this object can no longer be used. */\n    @Override\n    public void close() {{\n        cleanable.clean();\n    }}\n\n    private static final class Release implements Runnable {{\n        private final long handle;\n        volatile boolean closed;\n\n        Release(long handle) {{\n            this.handle = handle;\n        }}\n\n        @Override\n        public void run() {{\n            closed = true;\n            {native}.Out __w = new {native}.Out();\n            __w.putInt(handle);\n            {native}.call({drop}, __w);\n        }}\n    }}\n}}\n"
+        ));
+        out.push((format!("{dir}/{n}.java"), s));
+    }
     // The values.
     for v in values {
         let fields: Vec<String> = v.fields.iter().map(|(f, t)| format!("{} {}", t.java(false), java_name(f))).collect();
@@ -744,11 +950,19 @@ fn java_sources(
     }
     let lib_c = c_ident(lib);
     let symbols: Vec<String> = (0..funs.len()).map(|i| format!("\"dovy_java_{lib_c}_{i}\"")).collect();
+    // Through JNI, the loading and the call differ; the wire is the same.
+    let template = if jni {
+        let tail = NATIVE.find(WIRE_START).expect("the wire classes are in the template");
+        format!("{NATIVE_JNI}{}", &NATIVE[tail..])
+    } else {
+        NATIVE.to_string()
+    };
     out.push((
         format!("{dir}/{native}.java"),
         format!(
             "{head}{}",
-            NATIVE
+            template
+                .replace("%COUNT%", &funs.len().to_string())
                 .replace("%NATIVE%", &native)
                 .replace("%CLASS%", &class)
                 .replace("%LIBC%", &lib_c)
@@ -762,6 +976,142 @@ fn java_sources(
     out
 }
 
+/// The numbers a list of which Java also passes and takes as a primitive
+/// array, with the word of the `In`/`Out` methods that copy it in one block.
+const ARRAY_PRIMS: [(&str, &str); 6] =
+    [("Int", "Long"), ("i64", "Long"), ("i32", "Int"), ("i16", "Short"), ("f64", "Double"), ("f32", "Float")];
+
+fn array_word(p: &str) -> &'static str {
+    ARRAY_PRIMS.iter().find(|(q, _)| *q == p).map(|(_, w)| *w).unwrap_or("Long")
+}
+
+/// A list of numbers that crosses as an array too.
+fn as_array(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::List(i) => match **i {
+            Ty::Prim(p) => ARRAY_PRIMS.iter().find(|(q, _)| *q == p).map(|(q, _)| Ty::Array(q)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The method `java_method` writes, and its array form when a parameter
+/// or the result is a list of numbers: the lists as primitive arrays, under
+/// the same name, or `<name>Array` when the result is one.
+fn java_methods(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) -> String {
+    let mut s = java_method(f, i, class, native, modifiers);
+    let mut a = f.clone();
+    let mut changed = false;
+    for (_, t) in a.params.iter_mut() {
+        if let Some(arr) = as_array(t) {
+            *t = arr;
+            changed = true;
+        }
+    }
+    if let Some(arr) = as_array(&a.ret) {
+        a.ret = arr;
+        a.java = format!("{}Array", a.java);
+        changed = true;
+    }
+    if changed {
+        s.push_str(&java_method(&a, i, class, native, modifiers));
+    }
+    s
+}
+
+/// A Java method calling wire function `i`; for a method of an exported
+/// class, the object is `this`.
+fn java_method(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) -> String {
+    let receiver = matches!(f.kind, Kind::Method(_));
+    let own = if receiver { &f.params[1..] } else { &f.params[..] };
+    let params: Vec<String> = own.iter().map(|(p, t)| format!("{} {}", t.java(false), java_name(p))).collect();
+    let throws = if f.result { format!(" throws {class}Exception") } else { String::new() };
+    let mut s = format!("\n    {modifiers} {} {}({}){throws} {{\n", f.ret.java(false), f.java, params.join(", "));
+    s.push_str(&format!("        {native}.Out __w = new {native}.Out();\n"));
+    if receiver {
+        s.push_str("        write(__w);\n");
+    }
+    for (p, t) in own {
+        s.push_str(&format!("        {}\n", java_write(t, &java_name(p), native)));
+    }
+    s.push_str(&format!("        {native}.In __r = {native}.call({i}, __w);\n"));
+    if f.result {
+        s.push_str(&format!("        if (__r.status == 1) {{\n            throw new {class}Exception(__r.getString());\n        }}\n"));
+    }
+    if f.ret != Ty::Unit {
+        s.push_str(&format!("        return {};\n", java_read(&f.ret, native)));
+    }
+    s.push_str("    }\n");
+    s
+}
+
+/// Kotlin's hard keywords, which a name must quote.
+const KOTLIN_KEYWORDS: [&str; 28] = [
+    "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null",
+    "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var",
+    "when", "while",
+];
+
+fn kotlin_name(n: &str) -> String {
+    let j = java_name(n);
+    let j = j.strip_suffix('_').filter(|b| KOTLIN_KEYWORDS.contains(b) || java_name(b) != *b).unwrap_or(&j).to_string();
+    if KOTLIN_KEYWORDS.contains(&j.as_str()) { format!("`{j}`") } else { j }
+}
+
+/// The Kotlin interface of a Java library: the library's functions as
+/// Kotlin functions, with Kotlin's types (nullability where Java has only
+/// references, `LongArray` and the other primitive arrays), and a
+/// function that may fail answering `kotlin.Result` with the library's
+/// exception in it. They call the Java class, so the Kotlin file is
+/// compiled with the jar (or the AAR) on the class path.
+fn kotlin_interface(lib: &str, pkg: &str, class: &str, funs: &[Fun]) -> String {
+    let mut s = format!(
+        "// Generated by `dovy` from the Dovy library `{lib}` (chapter 15.5). Do not edit.\n@file:JvmName(\"{class}Kotlin\")\n\npackage {pkg}\n"
+    );
+    let mut seen = std::collections::HashSet::new();
+    for f in funs.iter().filter(|f| f.kind == Kind::Static) {
+        let mut forms = vec![(f.params.clone(), f.ret.clone(), f.java.clone())];
+        if let Some(arrayed) = array_form(f) {
+            forms.push(arrayed);
+        }
+        for (params, ret, java) in forms {
+            let sig: Vec<String> = params.iter().map(|(p, t)| format!("{}: {}", kotlin_name(p), t.kotlin())).collect();
+            let args: Vec<String> = params.iter().map(|(p, _)| kotlin_name(p)).collect();
+            if !seen.insert(format!("{java}({})", params.iter().map(|(_, t)| t.kotlin()).collect::<Vec<_>>().join(","))) {
+                continue;
+            }
+            let call = format!("{class}.{java}({})", args.join(", "));
+            let name = kotlin_name(&java);
+            s.push_str(&format!("\n/** `{}` of the Dovy library `{lib}`. */\n", f.name));
+            if f.result {
+                let body = if ret == Ty::Unit { format!("{call}\n        Result.success(Unit)") } else { format!("Result.success({call})") };
+                s.push_str(&format!(
+                    "fun {name}({}): Result<{}> =\n    try {{\n        {body}\n    }} catch (e: {class}Exception) {{\n        Result.failure(e)\n    }}\n",
+                    sig.join(", "),
+                    ret.kotlin()
+                ));
+            } else {
+                s.push_str(&format!("fun {name}({}): {} = {call}\n", sig.join(", "), ret.kotlin()));
+            }
+        }
+    }
+    s
+}
+
+/// The array form of a function, as [`java_methods`] writes it: the same
+/// function with Java's primitive arrays for lists of numbers.
+fn array_form(f: &Fun) -> Option<(Vec<(String, Ty)>, Ty, String)> {
+    let params: Vec<(String, Ty)> = f.params.iter().map(|(p, t)| (p.clone(), as_array(t).unwrap_or_else(|| t.clone()))).collect();
+    let ret = as_array(&f.ret);
+    let changed = params.iter().zip(&f.params).any(|(a, b)| a.1 != b.1);
+    if !changed && ret.is_none() {
+        return None;
+    }
+    let java = if ret.is_some() { format!("{}Array", f.java) } else { f.java.clone() };
+    Some((params, ret.unwrap_or_else(|| f.ret.clone()), java))
+}
+
 /// A read for a nullable's inner type, boxed for the conditional.
 fn boxed_read(t: &Ty, native: &str) -> String {
     match t {
@@ -769,6 +1119,157 @@ fn boxed_read(t: &Ty, native: &str) -> String {
         _ => java_read(t, native),
     }
 }
+
+/// Where the wire classes of [`NATIVE`] start, which the JNI template shares.
+const WIRE_START: &str = "    /** Closes the Dovy objects Java no longer reaches";
+
+/// The JNI glue of a Java library in C: one native, `callNative(index,
+/// args, size)` of `<Class>Native`, which copies the arguments out of the
+/// Java array, calls the library's function `index` on this thread's stack
+/// (the function runs on a fiber of Dovy's while it waits), and gives the
+/// answer back as a Java array. Every JNI call is made here, on the Java
+/// thread.
+fn jni_glue(lib: &str, group: &str, artifact: &str, count: usize) -> String {
+    let lib_c = c_ident(lib);
+    let class = format!("{}Native", class_name(artifact));
+    let pkg = java_package(group, artifact);
+    let mangle = |s: &str| s.replace('_', "_1");
+    let name = format!("Java_{}_{}_callNative", mangle(&pkg).replace('.', "_"), mangle(&class));
+    let mut c = format!(
+        "/* The JNI glue of the Dovy library `{lib}` (chapter 15.5), generated by `dovy`. Do not edit. */\n#include <jni.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n"
+    );
+    for i in 0..count {
+        c.push_str(&format!("extern uint8_t *dovy_java_{lib_c}_{i}(uint8_t *input, int64_t length);\n"));
+    }
+    c.push_str(&format!("extern void dovy_java_{lib_c}_free(uint8_t *answer);\n\n"));
+    c.push_str("typedef uint8_t *(*Function)(uint8_t *, int64_t);\n\n");
+    let fns: Vec<String> = (0..count).map(|i| format!("dovy_java_{lib_c}_{i}")).collect();
+    c.push_str(&format!("static const Function FUNCTIONS[] = {{{}}};\n\n", if fns.is_empty() { "0".to_string() } else { fns.join(", ") }));
+    c.push_str(&format!(
+        "JNIEXPORT jbyteArray JNICALL {name}(JNIEnv *env, jclass cls, jint index, jbyteArray args, jint size) {{\n    (void)cls;\n    if (index < 0 || index >= {count} || size < 0) {{\n        return NULL;\n    }}\n    uint8_t *input = malloc(size > 0 ? (size_t)size : 1);\n    if (input == NULL) {{\n        return NULL;\n    }}\n    (*env)->GetByteArrayRegion(env, args, 0, size, (jbyte *)input);\n    uint8_t *answer = FUNCTIONS[index](input, size);\n    free(input);\n    if (answer == NULL) {{\n        return NULL;\n    }}\n    int64_t n;\n    memcpy(&n, answer, 8);\n    jbyteArray out = (*env)->NewByteArray(env, (jsize)n);\n    if (out != NULL) {{\n        (*env)->SetByteArrayRegion(env, out, 0, (jsize)n, (const jbyte *)answer);\n    }}\n    dovy_java_{lib_c}_free(answer);\n    return out;\n}}\n"
+    ));
+    c
+}
+
+/// The loading and the call of [`NATIVE`] through JNI, for a release below
+/// 22 and Android; the wire classes follow.
+const NATIVE_JNI: &str = r#"import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.zip.CRC32;
+
+/** Loads the native library of `%LIB%` and its JNI glue and calls its functions. */
+final class %NATIVE% {
+    private %NATIVE%() {}
+
+    private static final int FUNCTIONS = %COUNT%;
+
+    static {
+        String given = System.getProperty("dovy.library.%ARTIFACT%");
+        if (given != null) {
+            // The library, and its glue in the same directory.
+            Path lib = java.nio.file.Paths.get(given);
+            System.load(lib.toAbsolutePath().toString());
+            System.load(lib.toAbsolutePath().resolveSibling(System.mapLibraryName("%LIB%_jni")).toString());
+        } else if (System.getProperty("java.vm.name", "").contains("Dalvik")) {
+            // Android: the app's own libraries, from its lib/<abi> folder.
+            System.loadLibrary("%LIB%");
+            System.loadLibrary("%LIB%_jni");
+        } else {
+            Path dir = extract();
+            System.load(dir.resolve(System.mapLibraryName("%LIB%")).toString());
+            System.load(dir.resolve(System.mapLibraryName("%LIB%_jni")).toString());
+        }
+    }
+
+    /** The system and processor, as Dovy names its targets: `linux-x64`. */
+    static String target() {
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String arch = System.getProperty("os.arch", "").toLowerCase(java.util.Locale.ROOT);
+        String o = os.startsWith("mac") || os.startsWith("darwin") ? "macos" : os.startsWith("windows") ? "windows" : "linux";
+        String a = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
+        return o + "-" + a;
+    }
+
+    private static byte[] resource(String file) {
+        String resource = "/META-INF/native/" + target() + "/" + file;
+        try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new UnsatisfiedLinkError("%ARTIFACT% %VERSION% has no native library for " + target());
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UnsatisfiedLinkError("cannot read the native library of %ARTIFACT%: " + e);
+        }
+    }
+
+    /**
+     * The jar's native library and its glue for this machine, extracted once into a cache directory named by the
+     * library's checksum, which the glue finds its library beside.
+     */
+    private static Path extract() {
+        String file = System.mapLibraryName("%LIB%");
+        String glue = System.mapLibraryName("%LIB%_jni");
+        byte[] bytes = resource(file);
+        byte[] glueBytes = resource(glue);
+        CRC32 crc = new CRC32();
+        crc.update(bytes);
+        crc.update(glueBytes);
+        String base = System.getProperty("dovy.cache");
+        Path root = base != null ? java.nio.file.Paths.get(base) : java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"), "dovy-java-" + System.getProperty("user.name", "user"));
+        Path dir = root.resolve("%ARTIFACT%-%VERSION%-jni-" + Long.toHexString(crc.getValue()));
+        try {
+            Files.createDirectories(dir);
+            write(dir, file, bytes);
+            write(dir, glue, glueBytes);
+        } catch (IOException e) {
+            throw new UnsatisfiedLinkError("cannot extract the native library of %ARTIFACT% to " + dir + ": " + e);
+        }
+        return dir;
+    }
+
+    private static void write(Path dir, String file, byte[] bytes) throws IOException {
+        Path path = dir.resolve(file);
+        if (Files.isRegularFile(path) && Files.size(path) == bytes.length) {
+            return;
+        }
+        Path part = Files.createTempFile(dir, file, ".part");
+        Files.write(part, bytes);
+        try {
+            Files.move(part, path, StandardCopyOption.ATOMIC_MOVE);
+        } catch (FileAlreadyExistsException e) {
+            Files.deleteIfExists(part);
+        }
+    }
+
+    /** The glue (lib%LIB%_jni): calls function `index` with `size` bytes of `args`; the answer, or null. */
+    private static native byte[] callNative(int index, byte[] args, int size);
+
+    /** Calls function `index` with the arguments written in `w`; a failure throws `%CLASS%Failure`. */
+    static In call(int index, Out w) {
+        if (index < 0 || index >= FUNCTIONS) {
+            throw new %CLASS%Failure("no function " + index + " in %LIB%");
+        }
+        byte[] answer = callNative(index, w.buf, w.size);
+        if (answer == null) {
+            throw new %CLASS%Failure("the Dovy function gave no answer");
+        }
+        In r = new In(answer);
+        r.at = 8;
+        r.status = r.getU8();
+        if (r.status == 2) {
+            throw new %CLASS%Failure(r.getString());
+        }
+        return r;
+    }
+
+"#;
 
 /// The class that loads the native library and calls it, with the wire
 /// format's reader and writer.
@@ -892,6 +1393,11 @@ final class %NATIVE% {
         return r;
     }
 
+    /** Closes the Dovy objects Java no longer reaches, made with the first one. */
+    static final class Cleaning {
+        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    }
+
     /** A Dovy answer, read in order. */
     static final class In {
         private final ByteBuffer b;
@@ -926,7 +1432,7 @@ final class %NATIVE% {
         byte[] getBytes() {
             int n = getI32();
             byte[] out = new byte[n];
-            b.get(at, out);
+            System.arraycopy(b.array(), at, out, 0, n);
             at += n;
             return out;
         }
@@ -934,6 +1440,19 @@ final class %NATIVE% {
         String getString() {
             return new String(getBytes(), StandardCharsets.UTF_8);
         }
+
+        private ByteBuffer block(int bytes) {
+            ByteBuffer d = b.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+            d.position(at);
+            at += bytes;
+            return d;
+        }
+
+        long[] getLongs() { long[] v = new long[count()]; block(v.length * 8).asLongBuffer().get(v); return v; }
+        int[] getInts() { int[] v = new int[count()]; block(v.length * 4).asIntBuffer().get(v); return v; }
+        short[] getShorts() { short[] v = new short[count()]; block(v.length * 2).asShortBuffer().get(v); return v; }
+        double[] getDoubles() { double[] v = new double[count()]; block(v.length * 8).asDoubleBuffer().get(v); return v; }
+        float[] getFloats() { float[] v = new float[count()]; block(v.length * 4).asFloatBuffer().get(v); return v; }
     }
 
     /** The arguments of a call, written in order. */
@@ -974,15 +1493,21 @@ final class %NATIVE% {
         void putString(String v) {
             putBytes(v.getBytes(StandardCharsets.UTF_8));
         }
+
+        void putLongs(long[] v) { count(v.length); room(v.length * 8).asLongBuffer().put(v); }
+        void putInts(int[] v) { count(v.length); room(v.length * 4).asIntBuffer().put(v); }
+        void putShorts(short[] v) { count(v.length); room(v.length * 2).asShortBuffer().put(v); }
+        void putDoubles(double[] v) { count(v.length); room(v.length * 8).asDoubleBuffer().put(v); }
+        void putFloats(float[] v) { count(v.length); room(v.length * 4).asFloatBuffer().put(v); }
     }
 
 %HELPERS%}
 "#;
 
 /// The JDK's `bin` directory: `DOVY_JAVA_HOME`, else `JAVA_HOME`, else
-/// the one of `javac` on the PATH; it must be 22 or newer, where the
-/// Foreign Function and Memory API is final.
-fn jdk_bin() -> Result<PathBuf, String> {
+/// the one of `javac` on the PATH; it must compile for `release`: 22 or
+/// newer for the Foreign Function and Memory API, 17 or newer through JNI.
+pub fn jdk_bin(release: u32) -> Result<PathBuf, String> {
     let home = std::env::var_os("DOVY_JAVA_HOME").or_else(|| std::env::var_os("JAVA_HOME"));
     let javac = match &home {
         Some(h) => PathBuf::from(h).join("bin").join(if cfg!(windows) { "javac.exe" } else { "javac" }),
@@ -990,7 +1515,8 @@ fn jdk_bin() -> Result<PathBuf, String> {
     };
     let out = Command::new(&javac).arg("-version").output().map_err(|e| {
         format!(
-            "a Java library needs a JDK 22 or newer, and `{}` could not be run ({e}); install one, or set JAVA_HOME",
+            "a Java library needs a JDK {} or newer, and `{}` could not be run ({e}); install one, or set JAVA_HOME",
+            release.max(17),
             javac.display()
         )
     })?;
@@ -1001,9 +1527,9 @@ fn jdk_bin() -> Result<PathBuf, String> {
         .and_then(|v| v.split(['.', '-', '+']).next())
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
-    if major < 22 {
+    if major < release {
         return Err(format!(
-            "a Java library needs a JDK 22 or newer, where the Foreign Function and Memory API is final; `{}` is {}; set JAVA_HOME to a newer one",
+            "a Java library for release {release} needs a JDK {release} or newer; `{}` is {}; set JAVA_HOME to a newer one",
             javac.display(),
             text.trim()
         ));
@@ -1011,7 +1537,7 @@ fn jdk_bin() -> Result<PathBuf, String> {
     Ok(javac.parent().map(Path::to_path_buf).unwrap_or_default())
 }
 
-fn tool(bin: &Path, name: &str) -> PathBuf {
+pub fn tool(bin: &Path, name: &str) -> PathBuf {
     if bin.as_os_str().is_empty() {
         PathBuf::from(name)
     } else {
@@ -1022,26 +1548,40 @@ fn tool(bin: &Path, name: &str) -> PathBuf {
 /// The `pom.xml` of the jar.
 fn pom(lib: &JavaLib, name: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>{}</groupId>\n  <artifactId>{}</artifactId>\n  <version>{}</version>\n  <packaging>jar</packaging>\n  <name>{name}</name>\n  <description>The Dovy library {name}, called through the Foreign Function and Memory API.</description>\n  <properties>\n    <maven.compiler.release>{}</maven.compiler.release>\n  </properties>\n</project>\n",
-        lib.group, lib.artifact, lib.version, lib.release
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>{}</groupId>\n  <artifactId>{}</artifactId>\n  <version>{}</version>\n  <packaging>jar</packaging>\n  <name>{name}</name>\n  <description>The Dovy library {name}, called through {}.</description>\n  <properties>\n    <maven.compiler.release>{}</maven.compiler.release>\n  </properties>\n</project>\n",
+        lib.group,
+        lib.artifact,
+        lib.version,
+        if lib.jni.is_some() { "JNI" } else { "the Foreign Function and Memory API" },
+        lib.release
     )
 }
 
-/// Build the jar: the Java sources compiled for the release, the native
-/// library under `META-INF/native/<target>/`, and the pom, at
+/// Build the jar: the Java sources compiled for the release, each target's
+/// native files (the library, and its JNI glue) under
+/// `META-INF/native/<target>/`, and the pom, at
 /// `<out>/java/<artifact>-<version>.jar` with the pom beside it.
-pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result<Vec<PathBuf>, String> {
-    let bin = jdk_bin()?;
+pub fn build_jar(lib: &JavaLib, name: &str, natives: &[(String, Vec<PathBuf>)], out: &Path) -> Result<Vec<PathBuf>, String> {
+    let bin = jdk_bin(lib.release)?;
     let dir = out.join("java");
     let src = dir.join("src");
     let classes = dir.join("classes");
-    for d in [&src, &classes] {
+    for d in [&src, &classes, &dir.join("kotlin")] {
         if d.exists() {
             std::fs::remove_dir_all(d).map_err(|e| format!("cannot clear {}: {e}", d.display()))?;
         }
     }
     let mut files = Vec::new();
+    let mut kotlin = Vec::new();
     for (path, text) in &lib.sources {
+        // The Kotlin interface goes to `<out>/java/kotlin/`, beside the jar.
+        if let Some(kt) = path.strip_prefix("kotlin/") {
+            let p = dir.join("kotlin").join(kt);
+            std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+            std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            kotlin.push(p);
+            continue;
+        }
         let p = src.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
         std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
@@ -1061,11 +1601,14 @@ pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result
             String::from_utf8_lossy(&done.stderr)
         ));
     }
-    let target = crate::targets::name_of(crate::targets::current());
-    let file = native.file_name().ok_or("the native library has no name")?;
-    let native_dir = classes.join("META-INF").join("native").join(target);
-    std::fs::create_dir_all(&native_dir).map_err(|e| format!("cannot create {}: {e}", native_dir.display()))?;
-    std::fs::copy(native, native_dir.join(file)).map_err(|e| format!("cannot copy {}: {e}", native.display()))?;
+    for (target, files) in natives {
+        let native_dir = classes.join("META-INF").join("native").join(target);
+        std::fs::create_dir_all(&native_dir).map_err(|e| format!("cannot create {}: {e}", native_dir.display()))?;
+        for f in files {
+            let file = f.file_name().ok_or("a native library has no name")?;
+            std::fs::copy(f, native_dir.join(file)).map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
+        }
+    }
     let pom_text = pom(lib, name);
     let maven = classes.join("META-INF").join("maven").join(&lib.group).join(&lib.artifact);
     std::fs::create_dir_all(&maven).map_err(|e| format!("cannot create {}: {e}", maven.display()))?;
@@ -1087,7 +1630,175 @@ pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result
     if !done.status.success() {
         return Err(format!("writing the jar failed\n{}", String::from_utf8_lossy(&done.stderr)));
     }
-    Ok(vec![jar, pom_file])
+    let mut written = vec![jar, pom_file];
+    written.extend(kotlin);
+    Ok(written)
+}
+
+/// The Android ABI of a Dovy target: `android-arm64` is `arm64-v8a`.
+pub fn android_abi(target: &str) -> &'static str {
+    match target {
+        "android-x64" => "x86_64",
+        _ => "arm64-v8a",
+    }
+}
+
+/// The Android library: `<out>/java/<artifact>-<version>.aar`, holding
+/// the classes the jar holds (compiled by [`build_jar`] into
+/// `<out>/java/classes`), each Android target's native files under
+/// `jni/<abi>/`, a manifest, and the rule that keeps the classes JNI
+/// binds to by name.
+pub fn build_aar(lib: &JavaLib, natives: &[(String, Vec<PathBuf>)], out: &Path) -> Result<PathBuf, String> {
+    let bin = jdk_bin(lib.release)?;
+    let dir = out.join("java");
+    let classes = dir.join("classes");
+    let staging = dir.join("aar");
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|e| format!("cannot clear {}: {e}", staging.display()))?;
+    }
+    std::fs::create_dir_all(&staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+    let pkg = java_package(&lib.group, &lib.artifact);
+    let top = pkg.split('.').next().unwrap_or(&pkg).to_string();
+    let jar_tool = tool(&bin, "jar");
+    let classes_jar = staging.join("classes.jar");
+    let done = Command::new(&jar_tool)
+        .arg("--create")
+        .arg("--file")
+        .arg(&classes_jar)
+        .arg("--no-manifest")
+        .arg("-C")
+        .arg(&classes)
+        .arg(&top)
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", jar_tool.display()))?;
+    if !done.status.success() {
+        return Err(format!("writing the AAR's classes failed\n{}", String::from_utf8_lossy(&done.stderr)));
+    }
+    let write = |path: PathBuf, text: String| -> Result<(), String> {
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    };
+    write(
+        staging.join("AndroidManifest.xml"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"{pkg}\">\n    <uses-sdk android:minSdkVersion=\"26\" />\n</manifest>\n"
+        ),
+    )?;
+    write(staging.join("R.txt"), String::new())?;
+    write(
+        staging.join("proguard.txt"),
+        format!("# The Dovy library {}: JNI finds these classes and methods by name.\n-keep class {pkg}.** {{ *; }}\n", lib.artifact),
+    )?;
+    for (target, files) in natives {
+        let abi = staging.join("jni").join(android_abi(target));
+        std::fs::create_dir_all(&abi).map_err(|e| format!("cannot create {}: {e}", abi.display()))?;
+        for f in files {
+            let name = f.file_name().ok_or("a native library has no name")?;
+            std::fs::copy(f, abi.join(name)).map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
+        }
+    }
+    let aar = dir.join(format!("{}-{}.aar", lib.artifact, lib.version));
+    let _ = std::fs::remove_file(&aar);
+    let done = Command::new(&jar_tool)
+        .arg("--create")
+        .arg("--file")
+        .arg(&aar)
+        .arg("--no-manifest")
+        .arg("-C")
+        .arg(&staging)
+        .arg(".")
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", jar_tool.display()))?;
+    if !done.status.success() {
+        return Err(format!("writing the AAR failed\n{}", String::from_utf8_lossy(&done.stderr)));
+    }
+    Ok(aar)
+}
+
+/// The native files of the Java library for the other target `target`:
+/// this dovy builds them there (`dovy build --target`, with only the C
+/// library and its JNI glue), and they are read from its output.
+pub fn cross_natives(root: &Path, target: &str, release: bool, name: &str) -> Result<Vec<PathBuf>, String> {
+    let (triple, _) = crate::targets::resolve(target)?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("build").arg("--target").arg(target).current_dir(root).env("DOVY_JAVA_NATIVE_ONLY", "1");
+    if release {
+        cmd.arg("--release");
+    }
+    let done = cmd.output().map_err(|e| format!("cannot build for {target}: {e}"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "building the Java library's native library for {target} failed\n{}",
+            String::from_utf8_lossy(&done.stderr).trim_end()
+        ));
+    }
+    let dir = root.join("target").join(target).join(if release { "release" } else { "dev" });
+    let (lib, glue) = if triple.contains("apple") {
+        (format!("lib{name}.dylib"), format!("lib{name}_jni.dylib"))
+    } else if triple.contains("windows") {
+        (format!("{name}.dll"), format!("{name}_jni.dll"))
+    } else {
+        (format!("lib{name}.so"), format!("lib{name}_jni.so"))
+    };
+    let mut out = vec![dir.join(&lib)];
+    if !out[0].is_file() {
+        return Err(format!("building for {target} wrote no {}", out[0].display()));
+    }
+    if dir.join(&glue).is_file() {
+        out.push(dir.join(glue));
+    }
+    Ok(out)
+}
+
+/// The JNI glue `c` built into `lib<name>_jni` beside the library
+/// `native`, which it links to and finds in its own directory, with the
+/// target's C compiler and the JDK's headers (the NDK's own for Android).
+pub fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let tc = crate::toolchain::current()?;
+    let triple = tc.triple.clone();
+    let source = dir.join(format!("{name}_jni.c"));
+    std::fs::write(&source, c).map_err(|e| format!("cannot write {}: {e}", source.display()))?;
+    let lib_dir = native.parent().ok_or("the native library has no directory")?;
+    let apple = triple.contains("apple");
+    let windows = triple.contains("windows");
+    let file = if apple {
+        format!("lib{name}_jni.dylib")
+    } else if windows {
+        format!("{name}_jni.dll")
+    } else {
+        format!("lib{name}_jni.so")
+    };
+    let out = lib_dir.join(&file);
+    let mut cmd = tc.linker();
+    if !crate::targets::android(&triple) {
+        let include = bin.parent().map(|h| h.join("include")).unwrap_or_else(|| PathBuf::from("include"));
+        let os = if apple {
+            "darwin"
+        } else if windows {
+            "win32"
+        } else {
+            "linux"
+        };
+        cmd.arg(format!("-I{}", include.display())).arg(format!("-I{}", include.join(os).display()));
+    }
+    if apple {
+        cmd.arg("-dynamiclib").arg(format!("-Wl,-install_name,@rpath/{file}")).arg("-Wl,-rpath,@loader_path");
+    } else {
+        cmd.arg("-shared").arg("-fPIC");
+        if !windows {
+            cmd.arg("-Wl,-rpath,$ORIGIN");
+        }
+    }
+    cmd.arg("-O2").arg(&source).arg(format!("-L{}", lib_dir.display())).arg(format!("-l{name}")).arg("-o").arg(&out);
+    let done = cmd.output().map_err(|e| format!("cannot run the C compiler for the JNI glue: {e}"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "building the JNI glue of the Java library failed\n{}{}",
+            String::from_utf8_lossy(&done.stdout),
+            String::from_utf8_lossy(&done.stderr)
+        ));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

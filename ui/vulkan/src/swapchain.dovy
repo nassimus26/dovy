@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Presenting to a window: a Vulkan surface of an X11 window (Xlib) or a
-// Wayland surface, and a swapchain of images the compositor or the X
+// Presenting to a window: a Vulkan surface of an X11 window (Xlib), a
+// Wayland surface or an Android `ANativeWindow`, and a swapchain of images the compositor or the X
 // server shows. A frame drawn into a `Target` is copied into the next
 // image on the GPU and presented, without coming back to the CPU.
 
@@ -19,6 +19,9 @@ pub class Swapchain(pub gpu: Gpu) {
     // done and waited on by its present.
     internal var done: List<u64> = []
     internal var stale: Bool = false
+    // Frames are drawn upright and the system rotates them (Android, whose
+    // surface reports the display's rotation as its current transform).
+    internal var upright: Bool = false
     /// The size of the images, in pixels.
     pub var width: Int = 0
     pub var height: Int = 0
@@ -51,6 +54,22 @@ pub class Swapchain(pub gpu: Gpu) {
         check("vkCreateWaylandSurfaceKHR", unsafe { vkCreateWaylandSurfaceKHR(gpu.instance, info.at, null, out.at) })?
         let s = Swapchain(gpu)
         s.surface = out.readU64(0)
+        s.start(width, height)?
+        return Ok(s)
+    }
+
+    /// A swapchain for the Android `ANativeWindow` `window` (a SurfaceView's
+    /// surface, from `ANativeWindow_fromSurface`).
+    pub static fun android(gpu: Gpu, window: Ptr<Unit>?, width: Int, height: Int): Result<Swapchain, VulkanError> {
+        if not gpu.swapchains or not gpu.surfaces.contains("VK_KHR_android_surface") {
+            return Err(VulkanError("VK_KHR_android_surface: not offered by this Vulkan", -1))
+        }
+        let info = Raw(32).u32At(0, ST_ANDROID_SURFACE_CREATE_INFO).ptrAt(24, unsafe { window?.cast<u8>() })
+        let out = Raw(8)
+        check("vkCreateAndroidSurfaceKHR", unsafe { vkCreateAndroidSurfaceKHR(gpu.instance, info.at, null, out.at) })?
+        let s = Swapchain(gpu)
+        s.surface = out.readU64(0)
+        s.upright = true
         s.start(width, height)?
         return Ok(s)
     }
@@ -149,7 +168,7 @@ pub class Swapchain(pub gpu: Gpu) {
             .u32At(52, 1)
             .u32At(56, USAGE_TRANSFER_DST)
             .u32At(60, 0)
-            .u32At(80, caps.readU32(40))
+            .u32At(80, if upright and (caps.readU32(36) & 1) != 0 then 1 else caps.readU32(40))
             .u32At(84, alpha)
             .u32At(88, mode)
             .u32At(92, 1)

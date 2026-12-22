@@ -1,0 +1,697 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Android owns the main thread, as NativeActivity's glue has it: the Java
+// side (java/cc/dovy/ui) starts a thread of its own that calls into the
+// application's library, whose entry calls `run`, and `run` handles what
+// the Java side sends (`Note`s through `inbox`) until the process ends.
+// Java's calls (jni.dovy) only post notes, or read what the loop last
+// published (`mirror`); those that change the window (the surface going
+// away, an input method's edit, an accessibility action) wait for the
+// loop to have handled them, so what Java reads next is current.
+//
+// Frames are drawn on Choreographer's beat, which the Java side forwards:
+// with Vulkan on the SurfaceView's surface (ui/vulkan, a swapchain of
+// VK_KHR_android_surface), or by the reference rasterizer into the
+// window's buffers (ANativeWindow_lock). Vulkan missing, a driver on the
+// deny-list or a GPU error later mean the CPU, with one note in the log:
+// the GPU never stops a window, as on Linux.
+
+import ui.{Window, InputEvent, AmbientRoot, Device, PointerKind, Image, Op, displayList}
+import uivulkan.{Gpu, Renderer, Target, Swapchain}
+import os
+import time.{Instant}
+
+/// Why the shell could not run.
+pub value ShellError(pub message: String) : Error {}
+
+/// What the Java side told the shell.
+internal enum Note {
+    Touch(action: Int, actionId: Int, fingers: List<Finger>, time: Int)
+    KeyPress(code: Int, meta: Int, unicode: Int)
+    Surface(window: u64, width: Int, height: Int)
+    SurfaceLost
+    Size(width: Int, height: Int, density: f32, fontScale: f32)
+    Inset(insets: SystemInsets)
+    Beat(time: Int)
+    Pause
+    Resume
+    Trim(level: Int)
+    Ime(edit: ImeEdit)
+    A11yOn(on: Bool)
+    A11y(id: Int, action: Int, text: String)
+}
+
+// A note, and where to say it was handled when the caller waits.
+internal value Request(note: Note, done: Channel<Bool>?)
+
+internal lazy let inbox: Channel<Request> = Channel<Request>(capacity = 4096)
+
+/// What the loop publishes for the Java side's calls, which run on
+/// Android's main thread and must not wait for a frame.
+internal shared class Mirror() {
+    // The direct ByteBuffer the Java side shares, and its size.
+    var buffer: u64 = 0
+    var bufferSize: Int = 0
+    // Whether `run` handles notes, and whether a beat waits for it.
+    var running: Bool = false
+    var beatPending: Bool = false
+    // Whether the focused element takes text (the keyboard is wanted).
+    var keyboard: Bool = false
+    // Moved when the field's text or selection changed without the input
+    // method, and when another field took the focus.
+    var textVersion: Int = 0
+    var fieldVersion: Int = 0
+    var a11yVersion: Int = 0
+    // The input method's view of the field (`textState`).
+    var selStart: Int = 0
+    var selEnd: Int = 0
+    var compStart: Int = -1
+    var compEnd: Int = -1
+    var multiline: Bool = false
+    var text: String = ""
+    // The accessibility nodes (`a11yText`).
+    var nodes: String = ""
+
+    internal fun read(): Published = Published(buffer, bufferSize, running, selStart, selEnd, compStart, compEnd, multiline, text, nodes)
+
+    internal fun setBuffer(at: u64, size: Int) {
+        buffer = at
+        bufferSize = size
+    }
+
+    internal fun setRunning(on: Bool) {
+        running = on
+    }
+
+    // Whether a beat may be posted: one at a time waits for the loop.
+    internal fun takeBeat(): Bool {
+        if beatPending {
+            return false
+        }
+        beatPending = true
+        return true
+    }
+
+    internal fun beatDone() {
+        beatPending = false
+    }
+
+    internal fun publishText(t: ImeState, version: Int, field: Int) {
+        selStart = t.selStart
+        selEnd = t.selEnd
+        compStart = t.compStart
+        compEnd = t.compEnd
+        multiline = t.multiline
+        text = t.text
+        textVersion = version
+        fieldVersion = field
+    }
+
+    internal fun publishNodes(n: String, version: Int) {
+        nodes = n
+        a11yVersion = version
+    }
+
+    internal fun setKeyboard(on: Bool) {
+        keyboard = on
+    }
+
+    // The flags `beat` gives the Java side: bit 0 the keyboard, bits 1 to
+    // 10 the text version, 11 to 20 the field version, 21 to 30 the
+    // accessibility version (each modulo 1024: a change is what counts).
+    internal fun flags(): Int =
+        (if keyboard then 1 else 0) | ((textVersion % 1024) << 1) | ((fieldVersion % 1024) << 11) | ((a11yVersion % 1024) << 21)
+}
+
+// What the Java side's calls read of the mirror, at one moment.
+internal value Published(
+    buffer: u64,
+    bufferSize: Int,
+    running: Bool,
+    selStart: Int,
+    selEnd: Int,
+    compStart: Int,
+    compEnd: Int,
+    multiline: Bool,
+    text: String,
+    nodes: String,
+)
+
+internal lazy let mirror: Mirror = Mirror()
+
+/// Posts a note for the loop, without waiting.
+internal fun post(n: Note) {
+    let _ = inbox.trySend(Request(n, null))
+}
+
+/// Posts a note and waits until the loop handled it (at most `limit`), so
+/// that what the caller reads next is current. Without a running loop it
+/// does not wait.
+internal fun ask(n: Note, limit: Duration = 2s): Bool {
+    if not mirror.read().running {
+        post(n)
+        return false
+    }
+    let done = Channel<Bool>(capacity = 1)
+    if not inbox.trySend(Request(n, done)) {
+        return false
+    }
+    return select {
+        r from done -> r
+        after limit -> false
+    }
+}
+
+// `DOVY_UI_TRACE=1`: what the shell does, in the log.
+internal fun trace(what: String) {
+    if os.env("DOVY_UI_TRACE") == "1" {
+        printError("dovy-ui-trace: $what")
+    }
+}
+
+// A note for the person reading the log, said once by each window.
+internal fun note(what: String) {
+    printError("dovy-ui: $what")
+    log("dovy-ui: $what", error = true)
+}
+
+// ---- The window ----
+
+/// An application's one window on Android.
+pub class AppWindow(internal var ui: Window) {
+    internal var gpu: Gpu? = null
+    internal var vulkan: Renderer? = null
+    internal var target: Target? = null
+    internal var chain: Swapchain? = null
+    // The SurfaceView's ANativeWindow (its address), and its size in pixels.
+    internal var surface: u64 = 0
+    internal var pw: Int = 0
+    internal var ph: Int = 0
+    // The size the window's buffers were given for frames drawn on the CPU.
+    internal var cpuW: Int = 0
+    internal var cpuH: Int = 0
+    internal var drawnFrame: Int = -1
+    /// Pixels per dp: the display's density (2.625 on many phones).
+    pub var scale: f32 = 1
+    /// The text size the person chose, over the default.
+    pub var fontScale: f32 = 1
+    /// The window's insets as Android gave them.
+    pub var insets: SystemInsets = SystemInsets()
+    internal var mapper: TouchMapper = TouchMapper()
+    internal var lastTick: Instant = Instant.now()
+    internal var lastBlink: Instant = Instant.now()
+    internal var caretShown: Bool = true
+    internal var sized: Bool = false
+    internal var paused: Bool = false
+    /// How many frames were put on the screen, and beats seen.
+    pub var presented: Int = 0
+    pub var beats: Int = 0
+    /// Times the activity paused, resumed and was asked to free memory,
+    /// and how many surfaces it was given and lost.
+    pub var suspends: Int = 0
+    pub var resumes: Int = 0
+    pub var trims: Int = 0
+    pub var surfaces: Int = 0
+    pub var surfacesLost: Int = 0
+    /// Gesture events (pinch, pan, long press) sent to the window.
+    pub var gestures: Int = 0
+    internal var ready: ((AppWindow) -> Unit)? = null
+    // Text input (textinput.dovy): the composition and the caret in it,
+    // the field it belongs to, the field as the input method last knew it.
+    internal var marked: String = ""
+    internal var markedCaret: Int = 0
+    internal var markedField: u64 = 0
+    internal var seenText: String = ""
+    internal var textVersion: Int = 0
+    internal var fieldVersion: Int = 0
+    // Accessibility (accessibility.dovy): whether a service is on, node
+    // ids by element key, the frame the nodes were made for.
+    internal var a11yOn: Bool = false
+    internal var a11yIds: Map<String, Int> = [:]
+    internal var a11yNext: Int = 0
+    internal var a11yFrame: Int = -1
+    internal var a11yVersion: Int = 0
+    internal var a11yLast: String = ""
+    /// Called after each beat, once its frame is drawn: tests, and programs
+    /// that watch the window.
+    pub var onFrame: ((AppWindow) -> Unit)? = null
+
+    /// The window's content, for queries and handles (30.10).
+    pub get window: Window = ui
+
+    /// Which renderer draws the frames: `vulkan`, or `cpu` without it.
+    pub get renderer: String = if vulkan != null { "vulkan" } else { "cpu" }
+
+    /// Whether the on-screen keyboard is wanted: a field is focused for
+    /// editing.
+    pub get keyboardWanted: Bool {
+        let f = ui.focusedElement ?? return false
+        return f.editable
+    }
+
+    internal fun handle(n: Note) {
+        match n {
+            Touch(action, id, fingers, time) -> {
+                // MotionEvents are in pixels, the window in dp.
+                let dps = fingers.map { Finger(it.id, it.x / scale, it.y / scale) }
+                for e in mapper.map(action, id, dps, time) {
+                    self.send(e)
+                }
+            }
+            KeyPress(code, meta, unicode) -> {
+                let k = keyOf(code)
+                if k != null {
+                    if marked != "" {
+                        self.edit(ImeEdit.Finish)
+                    }
+                    ui.send(InputEvent.KeyDown(k, modsOf(meta)))
+                } else if unicode >= 32 {
+                    ui.send(InputEvent.TextInput(StringBuilder().appendChar(Char(unicode)).build()))
+                }
+            }
+            Surface(window, w, h) -> {
+                trace("surface $w x $h")
+                if surface != 0 and surface != window {
+                    self.loseSurface()
+                } else if surface == window and window != 0 {
+                    // The same window again: its new reference goes.
+                    releaseWindow(window)
+                }
+                if surface != window {
+                    surfaces += 1
+                }
+                surface = window
+                pw = w
+                ph = h
+                self.resize()
+            }
+            SurfaceLost -> {
+                self.loseSurface()
+            }
+            Size(w, h, density, font) -> {
+                if density > 0 {
+                    scale = density
+                }
+                if font > 0 {
+                    fontScale = font
+                }
+                pw = w
+                ph = h
+                self.resize()
+            }
+            Inset(i) -> {
+                insets = i
+                self.facts()
+            }
+            Beat(time) -> {
+                beats += 1
+                for e in mapper.poll(time) {
+                    self.send(e)
+                }
+                self.frame()
+                self.watched()
+            }
+            Pause -> {
+                paused = true
+                suspends += 1
+            }
+            Resume -> {
+                paused = false
+                resumes += 1
+                drawnFrame = -1
+            }
+            Trim(level) -> {
+                trims += 1
+                // TRIM_MEMORY_UI_HIDDEN (20) and above: the frame buffers
+                // go; they come back with the next frame.
+                if level >= 20 {
+                    target?.close()
+                    target = null
+                    drawnFrame = -1
+                }
+            }
+            Ime(e) -> {
+                self.edit(e)
+            }
+            A11yOn(on) -> {
+                a11yOn = on
+                a11yFrame = -1
+            }
+            A11y(id, action, text) -> {
+                let _ = self.a11yAction(id, action, text)
+                a11yFrame = -1
+            }
+        }
+        self.publish()
+    }
+
+    internal fun send(e: InputEvent) {
+        match e {
+            Pinch(_, _, _, _) -> {
+                gestures += 1
+            }
+            Pan(_, _, _, _, _) -> {
+                gestures += 1
+            }
+            LongPress(_, _) -> {
+                gestures += 1
+            }
+            else -> {}
+        }
+        ui.send(e)
+    }
+
+    internal fun watched() {
+        let watch = onFrame ?? return
+        watch(self)
+    }
+
+    // The window's size in dp follows the surface's pixels.
+    internal fun resize() {
+        if pw <= 0 or ph <= 0 {
+            return
+        }
+        let w = f32(pw) / scale
+        let h = f32(ph) / scale
+        if w != ui.width or h != ui.height or not sized {
+            ui.send(InputEvent.Resize(w, h))
+        }
+        let first = not sized
+        sized = true
+        self.facts()
+        drawnFrame = -1
+        if first {
+            let r = ready ?? return
+            ready = null
+            r(self)
+        }
+    }
+
+    internal fun facts() {
+        ui.setDevice(Device(
+            width = ui.width,
+            height = ui.height,
+            pointer = PointerKind.Touch,
+            hover = false,
+            safeArea = insets.safeArea(scale),
+            keyboard = insets.keyboard(scale),
+            textScale = fontScale,
+        ))
+    }
+
+    internal fun loseSurface() {
+        if surface == 0 {
+            return
+        }
+        trace("surface lost")
+        chain?.close()
+        chain = null
+        releaseWindow(surface)
+        surface = 0
+        cpuW = 0
+        cpuH = 0
+        surfacesLost += 1
+    }
+
+    internal fun stopGpu() {
+        chain?.close()
+        chain = null
+        target?.close()
+        target = null
+        vulkan?.close()
+        vulkan = null
+        gpu?.close()
+        gpu = null
+    }
+
+    // A beat: the clock moves, and the frame is drawn when it changed.
+    internal fun frame() {
+        let now = Instant.now()
+        let step = now - lastTick
+        lastTick = now
+        ui.tick(if step > 100ms then 100ms else step)
+        ui.settle()
+        if Instant.now() - lastBlink >= 530ms {
+            lastBlink = Instant.now()
+            caretShown = not caretShown
+            ui.setCaret(caretShown)
+        }
+        self.syncText()
+        if paused or not sized or surface == 0 or drawnFrame == ui.paintCount {
+            return
+        }
+        drawnFrame = ui.paintCount
+        trace("frame ${ui.paintCount}, vulkan ${vulkan != null}")
+        if vulkan != null {
+            if self.presentGpu() {
+                return
+            }
+            self.stopGpu()
+        }
+        self.presentCpu()
+    }
+
+    // Draws the frame with Vulkan and presents it on the surface; false
+    // (after its one note) when the GPU failed, and the CPU takes over.
+    internal fun presentGpu(): Bool {
+        let g = gpu ?? return false
+        let r = vulkan ?? return false
+        if chain == null {
+            match Swapchain.android(g, pointer(surface), pw, ph) {
+                Ok(c) -> {
+                    chain = c
+                }
+                Err(e) -> {
+                    note("no Vulkan swapchain for this surface (${e.show()}), drawing on the CPU")
+                    return false
+                }
+            }
+        }
+        let old = target
+        if old == null or old.width != pw or old.height != ph {
+            old?.close()
+            target = null
+            match Target.open(g, pw, ph) {
+                Ok(t) -> {
+                    target = t
+                }
+                Err(e) -> {
+                    note("the Vulkan target failed (${e.show()}), drawing on the CPU")
+                    return false
+                }
+            }
+        }
+        let into = target ?? return false
+        let ops: List<Op> = ui.displayList()
+        if r.show(into, chain, ops, scale, ui) is Err {
+            note("a Vulkan frame failed, drawing on the CPU")
+            return false
+        }
+        if not r.frame.kept {
+            presented += 1
+        }
+        return true
+    }
+
+    // Without Vulkan: the reference rasterizer's frame copied into the
+    // window's next buffer.
+    internal fun presentCpu() {
+        let a = android ?? return
+        let img = ui.drawn(scale)
+        let win = pointer(surface)
+        if img.width != cpuW or img.height != cpuH {
+            let _ = unsafe { a.geometry(win, i32(img.width), i32(img.height), WINDOW_FORMAT_RGBA_8888) }
+            cpuW = img.width
+            cpuH = img.height
+        }
+        let px = img.rgba()
+        unsafe {
+            let buf = calloc(1, u64(WINDOW_BUFFER_BYTES)) ?? fail("out of memory")
+            if a.lock(win, buf, null) != 0 {
+                free(buf)
+                drawnFrame = -1
+                return
+            }
+            let w = min(img.width, Int(buf.cast<i32>().read()))
+            let h = min(img.height, Int(buf.offset(4).cast<i32>().read()))
+            let stride = Int(buf.offset(8).cast<i32>().read())
+            let bits = buf.offset(16).cast<Ptr<u8>?>().read()
+            let held = __bufferHold(px)
+            if bits != null and held != null {
+                for y in 0..<h {
+                    let _ = memcpy(bits.offset(y * stride * 4), held.offset(y * img.width * 4), u64(w * 4))
+                }
+            }
+            __bufferRelease(held)
+            let _ = a.post(win)
+            free(buf)
+        }
+        presented += 1
+    }
+
+    // What the Java side reads between notes: the keyboard, the field as
+    // the input method sees it, the accessibility nodes.
+    internal fun publish() {
+        mirror.setKeyboard(self.keyboardWanted)
+        let t = self.textState()
+        mirror.publishText(t, textVersion, fieldVersion)
+        if a11yOn and a11yFrame != ui.paintCount {
+            a11yFrame = ui.paintCount
+            let nodes = self.a11yText()
+            if nodes != a11yLast {
+                a11yLast = nodes
+                a11yVersion += 1
+                mirror.publishNodes(nodes, a11yVersion)
+            }
+        }
+    }
+
+    /// Handles one note as if the Java side had sent it: for tests, which
+    /// run the shell's logic without Android.
+    pub fun deliver(n: Note) {
+        self.handle(n)
+    }
+
+    /// The window's frame as the renderer draws it: drawn again offscreen
+    /// by the GPU when Vulkan draws the window, else by the reference
+    /// rasterizer.
+    pub fun screenshot(): Image {
+        let g = gpu
+        let r = vulkan
+        if g != null and r != null and pw > 0 and ph > 0 {
+            match Target.open(g, pw, ph) {
+                Ok(t) -> {
+                    let ops: List<Op> = ui.displayList()
+                    let drawn = r.draw(t, ops, scale)
+                    let img = t.read()
+                    t.close()
+                    if drawn is Ok {
+                        match img {
+                            Ok(i) -> return i
+                            Err(_) -> {}
+                        }
+                    }
+                }
+                Err(_) -> {}
+            }
+        }
+        return ui.drawn(scale)
+    }
+
+    /// One MotionEvent, its fingers in dp, through the path the Java side's
+    /// touches take: for tests, and checks on the emulator, where a script
+    /// cannot put two fingers on the screen.
+    pub fun touches(action: Int, pointerId: Int, fingers: List<Finger>, time: Int) {
+        let px = fingers.map { Finger(it.id, it.x * scale, it.y * scale) }
+        self.handle(Note.Touch(action, pointerId, px, time))
+        ui.settle()
+    }
+
+    /// The first finger resting at (x, y) dp since `since` ms: the beats
+    /// that follow find the long press, as on the device.
+    pub fun holdFor(x: f32, y: f32, since: Int) {
+        for e in mapper.poll(since + LONG_PRESS_MS) {
+            self.send(e)
+        }
+        self.touches(ACTION_UP, 0, [Finger(0, x, y)], since + LONG_PRESS_MS + 10)
+    }
+
+    /// An edit of the input method, through the path the Java side's
+    /// InputConnection takes: for tests.
+    pub fun imeEdit(edit: ImeEdit) {
+        self.handle(Note.Ime(edit))
+    }
+
+    /// A touch at (x, y) dp, down then up, through the path MotionEvents
+    /// take: for tests.
+    pub fun tap(x: f32, y: f32) {
+        self.handle(Note.Touch(ACTION_DOWN, 0, [Finger(0, x * scale, y * scale)], 0))
+        self.handle(Note.Touch(ACTION_UP, 0, [Finger(0, x * scale, y * scale)], 10))
+        ui.settle()
+    }
+}
+
+internal fun releaseWindow(address: u64) {
+    if address == 0 {
+        return
+    }
+    let a = android ?? return
+    unsafe {
+        a.release(pointer(address))
+    }
+}
+
+@When(os == "android")
+internal fun onAndroid(): Bool = true
+
+@When(os != "android")
+internal fun onAndroid(): Bool = false
+
+// Whether this run asks for the CPU renderer: `DOVY_UI_RENDERER=cpu`. On
+// Android Vulkan is the default, the CPU what a Vulkan failure leaves.
+internal fun cpuAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "cpu"
+
+// The GPU renderer, unless this run asks for the CPU or Vulkan cannot
+// start (no loader, no device, a driver on the deny-list): then one note.
+internal fun openVulkan(w: AppWindow) {
+    if cpuAsked() {
+        return
+    }
+    match Gpu.open() {
+        Ok(g) -> {
+            w.gpu = g
+            match Renderer.open(g) {
+                Ok(r) -> {
+                    w.vulkan = r
+                }
+                Err(e) -> note("the Vulkan renderer failed to start (${e.show()}), drawing on the CPU")
+            }
+        }
+        Err(e) -> note("the GPU renderer is off (${e.show()}), drawing on the CPU")
+    }
+    if w.vulkan == null {
+        w.stopGpu()
+    }
+}
+
+/// Runs `content` as the application's one window, until the process
+/// ends: call it from the library's entry (`@Export("dovy_android_main")`,
+/// which the Java side calls on a thread of its own). `ready` is called
+/// with the window once it has a size.
+pub fun run(
+    title: String,
+    ready: ((AppWindow) -> Unit)? = null,
+    @AmbientRoot content: () -> Unit,
+): Result<Unit, ShellError> {
+    // Elsewhere only with a stand-in libandroid (the host check).
+    if android == null {
+        return Err(ShellError(if onAndroid() then "no libandroid" else "the Android shell runs only on Android (build with --target android-arm64 or android-x64)"))
+    }
+    let w = AppWindow(Window(title, content))
+    w.ready = ready
+    w.facts()
+    openVulkan(w)
+    trace("renderer ${w.renderer}")
+    loop(w)
+    return Ok(())
+}
+
+// Handles the notes until the inbox is closed.
+internal fun loop(w: AppWindow) {
+    mirror.setRunning(true)
+    w.publish()
+    while true {
+        let r = inbox.receive() ?? break
+        let beat = r.note is Beat
+        w.handle(r.note)
+        if beat {
+            mirror.beatDone()
+        }
+        let done = r.done
+        if done != null {
+            let _ = done.trySend(true)
+        }
+    }
+    mirror.setRunning(false)
+}

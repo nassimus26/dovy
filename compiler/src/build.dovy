@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
+import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
@@ -920,6 +920,39 @@ fun finishRecorded(finish: (List<String>, Program) -> Result<Unit, String>, obje
     return Ok(Unit)
 }
 
+// The native files of the Java library for the other target `t`
+// (`cross_natives` of java.rs): this compiler builds them there, with the
+// same standard library and the target's runtime from `<runtime>/<t>`,
+// into `<library>/targets/<t>`, and they are read from there.
+fun crossJavaNatives(request: BuildRequest, name: String, t: String, library: String): Result<List<String>, String> {
+    let triple = targetTriple(t)?
+    let exe = os.executablePath() ?? return Err("cannot find dovyc itself")
+    let out = fs.join(fs.join(library, "targets"), t)
+    var args = ["build", request.path, "-o", out, "--target", t, "--std", request.std, "--prelude", request.prelude, "--runtime", fs.join(request.runtime, t)]
+    if request.release {
+        args.add("--release")
+    }
+    let done = match os.run(exe, args, env = ["DOVY_JAVA_NATIVE_ONLY": "1"]) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot build for $t: ${e.message}")
+    }
+    if not done.success {
+        return Err("building the Java library's native library for $t failed\n${done.stderr.trimEnd()}")
+    }
+    let apple = triple.contains("apple")
+    let windows = triple.contains("windows")
+    let lib = if apple then "lib$name.dylib" else if windows then "$name.dll" else "lib$name.so"
+    let glue = if apple then "lib${name}_jni.dylib" else if windows then "${name}_jni.dll" else "lib${name}_jni.so"
+    var files = [fs.join(out, lib)]
+    if not fs.exists(files[0]) {
+        return Err("building for $t wrote no ${files[0]}")
+    }
+    if fs.exists(fs.join(out, glue)) {
+        files.add(fs.join(out, glue))
+    }
+    return Ok(files)
+}
+
 // Link `objects` into the executable `output`, into the Python extension
 // module of `unit` in the directory `extension` when given, or into its
 // C library in the directory `library`; what was written is noted in
@@ -932,7 +965,50 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
             if written.count < 2 {
                 return Err("the C library of the Java library was not written")
             }
-            written.addAll(buildJavaJar(unit, written[1], library)?)
+            let native = written[1]
+            var files = [native]
+            if unit.javaJni != "" {
+                let javaDir = fs.join(library, "java")
+                match fs.createDir(javaDir, parents = true) {
+                    Ok(_) -> {}
+                    Err(e) -> return Err("cannot create $javaDir: ${e.message}")
+                }
+                let glue = jniLibraryOf(unit, native, jdkBin(unit.javaRelease)?, javaDir)?
+                files.add(glue)
+                written.add(glue)
+            }
+            // A build for another target of the jar stops here.
+            if os.env("DOVY_JAVA_NATIVE_ONLY") != null {
+                request.outputs = written
+                return Ok(Unit)
+            }
+            let host = targetName(triple)
+            var natives: List<(String, List<String>)> = [(host, files)]
+            for t in unit.javaTargets {
+                var seen = false
+                for n in natives {
+                    if n.0 == t {
+                        seen = true
+                    }
+                }
+                if not seen {
+                    natives.add((t, crossJavaNatives(request, unit.name, t, library)?))
+                }
+            }
+            // Android's libraries go in the AAR, the others in the jar.
+            var android: List<(String, List<String>)> = []
+            var desktop: List<(String, List<String>)> = []
+            for n in natives {
+                if n.0.startsWith("android-") {
+                    android.add(n)
+                } else {
+                    desktop.add(n)
+                }
+            }
+            written.addAll(buildJavaJar(unit, desktop, library)?)
+            if android.count > 0 {
+                written.add(buildJavaAar(unit, android, library)?)
+            }
             request.outputs = written
             return Ok(Unit)
         }

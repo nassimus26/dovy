@@ -41,6 +41,61 @@ fun main(): Result<Unit> {
 | Step time on the reference models | At least equal to the leading eager frameworks on the same GPU |
 | Peak memory of a training step | At most 70% of the leading eager frameworks, without checkpointing |
 
+## Choosing code for the device
+
+`dev.backend` names the device's kind, `dev.has(Feature.TensorCores)` (also `Fp8`, `Bf16`, `Tma`, `UnifiedMemory`, `SubgroupMatrix`) asks what it has, and `dev.cuda?.computeCapability` gives a CUDA GPU's capability (`sm_90`), `null` elsewhere. An operation with implementations per device is a `gpu.Op`: declared with its reference implementation, then given implementations per backend and per minimum capability; each call runs the most specific one the device has, and `verify` checks each against the reference.
+
+```kotlin dovy
+import gpu.{Device, Backend, Capability, Op}
+
+fun twice(x: f64): f64 = x * 2.0
+
+fun main() {
+    let op = Op<f64, f64>("twice", twice)
+    op.impl(Backend.Cuda, { x -> x + x }, minCapability = Capability(9, 0), name = "hopper")
+    let hopper = Device.planned(Backend.Cuda, Capability(9, 0))
+    print("${op.chosen(Device.cpu())} ${op.chosen(hopper)}")
+    print(op.call(21.0, on = Device.cpu()))
+}
+```
+
+```text
+reference hopper
+42
+```
+
+`Device.planned` makes a device that answers but runs nothing, to test the choice on a machine without it.
+
+## Variants and operations, declared
+
+The same choices can be written on the functions themselves. `@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")` makes a kernel the code of another kernel of the file for one backend, from one capability on: it takes the same parameters, has no launcher of its own, and the other kernel's launcher runs it on such a device (the most specific variant first, the kernel itself elsewhere; a variant `on = "Cpu"` replaces it on the CPU). `@Op` makes a function the reference of an operation; `@OpImpl(of = "name", on = "Cuda")` registers an implementation with the same parameters and result, and `@OpGrad(of = "name")` its derivative, taking the parameters and the cotangent of the result. The compiler declares `nameOn(..., on = dev)`, which runs the most specific implementation the device has, and `nameOp()`, the operation as a `gpu.Op` for `chosen`, `verify` and `backward`.
+
+A function that uses one backend's own instructions is marked `@BackendOnly(on = "Cuda")`: calling it from anything but a variant, an implementation or another such function of that backend is a compile error, so portable code cannot reach a CUDA instruction by accident.
+
+```kotlin dovy
+import gpu.{Device, Backend, Capability}
+
+@Op
+fun twice(x: f64): f64 = x * 2.0
+
+@BackendOnly(on = "Cuda")
+fun fusedAdd(x: f64): f64 = x + x
+
+@OpImpl(of = "twice", on = "Cuda", minCapability = "sm_90")
+fun twiceHopper(x: f64): f64 = fusedAdd(x)
+
+fun main() {
+    let hopper = Device.planned(Backend.Cuda, Capability(9, 0))
+    print("${twiceOp().chosen(Device.cpu())} ${twiceOp().chosen(hopper)}")
+    print(twiceOn(21.0, on = Device.cpu()))
+}
+```
+
+```text
+reference twiceHopper
+42
+```
+
 ## Order of work
 
 1. The MLIR backend for tensors, with fusion and CPU kernels.

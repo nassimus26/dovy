@@ -14,6 +14,8 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("macos-x64", "x86_64-apple-darwin"),
     ("ios-arm64", "aarch64-apple-ios"),
     ("ios-arm64-sim", "aarch64-apple-ios-sim"),
+    ("android-arm64", "aarch64-linux-android"),
+    ("android-x64", "x86_64-linux-android"),
     ("linux-x64", "x86_64-unknown-linux-gnu"),
     ("linux-arm64", "aarch64-unknown-linux-gnu"),
     ("windows-x64", "x86_64-pc-windows-msvc"),
@@ -128,3 +130,14 @@ pub fn ios(triple: &str) -> bool {
 pub fn ios_sdk(triple: &str) -> &'static str {
     if triple.ends_with("-sim") { "iphonesimulator" } else { "iphoneos" }
 }
+
+/// Whether `triple` is Android, on a device (`aarch64`) or in the emulator
+/// (`x86_64`): linked by the NDK's clang against its sysroot.
+pub fn android(triple: &str) -> bool {
+    triple.contains("-linux-android")
+}
+
+/// The oldest Android release a program for it runs on, as an API level:
+/// 26 (Android 8.0), the first with what Dovy-UI uses everywhere (Vulkan
+/// 1.0 with `VK_KHR_android_surface`, `AHardwareBuffer`, `AChoreographer`).
+pub const ANDROID_API: u32 = 26;

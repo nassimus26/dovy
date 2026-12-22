@@ -142,7 +142,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub fun start() {
         arch = cArch(triple)
         darwin = isDarwin(triple)
-        poolSlot = triple.startsWith("x86_64") and triple.__find("linux", 0) >= 0
+        // Not Android: its programs are shared libraries, where the
+        // executable's static TLS block is not theirs.
+        poolSlot = triple.startsWith("x86_64") and triple.__find("linux", 0) >= 0 and triple.__find("android", 0) < 0
         noFile = md("!DIFile(filename: \"<generated>\", directory: \"\")")
         for f in program.files {
             let path = if f.path == "x" then f.display else f.path

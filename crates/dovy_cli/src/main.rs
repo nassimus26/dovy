@@ -28,6 +28,7 @@ mod fused;
 mod hot;
 mod gobridge;
 mod java;
+mod maven;
 mod jupyter;
 mod kernels;
 mod link;
@@ -1798,8 +1799,33 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
                 .get(1)
                 .cloned()
                 .ok_or_else(|| "the C library of the Java library was not written".to_string())?;
-            let jar = java::build_jar(lib, &unit.name, &native, &out)?;
+            let mut files = vec![native.clone()];
+            if let Some(c) = &lib.jni {
+                let java_dir = out.join("java");
+                std::fs::create_dir_all(&java_dir).map_err(|e| format!("cannot create {}: {e}", java_dir.display()))?;
+                let glue = java::jni_library(c, &unit.name, &native, &java::jdk_bin(lib.release)?, &java_dir)?;
+                files.push(glue.clone());
+                written.push(glue);
+            }
+            // A build for another target of the jar stops here.
+            if std::env::var_os("DOVY_JAVA_NATIVE_ONLY").is_some() {
+                return Ok(written);
+            }
+            let host = targets::name_of(targets::current()).to_string();
+            let mut natives = vec![(host.clone(), files)];
+            let root = unit.root.clone().unwrap_or_else(|| PathBuf::from("."));
+            for t in &lib.targets {
+                if *t != host && !natives.iter().any(|(n, _)| n == t) {
+                    natives.push((t.clone(), java::cross_natives(&root, t, args.release, &unit.name)?));
+                }
+            }
+            // Android's libraries go in the AAR, the others in the jar.
+            let (android, desktop): (Vec<_>, Vec<_>) = natives.into_iter().partition(|(t, _)| t.starts_with("android-"));
+            let jar = java::build_jar(lib, &unit.name, &desktop, &out)?;
             written.extend(jar);
+            if !android.is_empty() {
+                written.push(java::build_aar(lib, &android, &out)?);
+            }
             return Ok(written);
         }
         let go = gobridge::go_package(unit.root.as_deref(), &unit.name, &written, &out, &libs)?;
