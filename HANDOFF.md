@@ -1920,6 +1920,9 @@ that compares their dumps.
      main(): Result<Unit, String> prints e not e.message (collect.rs
      entry_of + hir/collect.dovy); memory SQL: aggregates inside
      expressions (coalesce(sum(n), 0)) via hasAggregate/aggregatesComputed.
+     BENCH BYTES (22 Dec): selfhost_test compares bench bytes/run within 5%
+     (same_bytes): blocks past the pool's classes are counted at
+     malloc_usable_size (pool.rs realloc), which follows heap state.
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
