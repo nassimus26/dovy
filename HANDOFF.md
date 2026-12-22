@@ -3016,11 +3016,27 @@ that compares their dumps.
    `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and apt `gcc-aarch64-linux-gnu
    libc6-dev-arm64-cross qemu-user` (the test runs the Arm library under qemu).
    Row 30% -> 80%.
+   (g) Phase 8 "mobile library targets" row, 0% -> 20% (Phase 8 8% -> 11%, overall
+   97.2 of 126.2): an Android target in `[lib.java] targets` makes the classes JNI
+   everywhere and writes `<artifact>-<version>.aar` (`build_aar` / `buildJavaAar`:
+   classes.jar without META-INF/native, `jni/<abi>/`, AndroidManifest.xml minSdk 26,
+   R.txt, proguard.txt keep rule); the desktop natives stay in the jar. Every Java
+   library writes `java/kotlin/<pkg>/<Class>.kt` (`kotlin_interface` /
+   `kotlinInterfaceOf`): top-level functions with Kotlin types, `kotlin.Result`
+   for a `Result`, array forms. Tests: java.rs `..._writes_an_aar` and selfhost_java
+   (dovyc's AAR equal to dovy's) use `stand_in_ndk` in tests/javacommon (the system
+   clang against /usr/aarch64-linux-gnu, JDK's jni.h; links shared libraries only,
+   so nothing runs on Android) and need a dovy built with
+   `DOVY_RUNTIME_TARGETS=aarch64-linux-android,...`; the Gradle plugin's
+   KotlinInterfaceTest compiles the generated .kt and calls through it.
+   Owner-only / needs other hardware: the AAR on a real device or emulator (needs
+   dl.google.com for the NDK and SDK, still blocked here); the iOS .xcframework and
+   its Swift interface need a Mac (no Swift toolchain here: download.swift.org is
+   blocked too); C++ bindings are not started.
    Left (recommended order): callbacks (`(String) -> Bool` as generated
    functional interfaces through FFM upcall stubs);
-   `ByteBuffer` for read-only `Bytes`;
-   Android AARs; Maven Central's portal upload (a bundle
-   POST, not PUTs); macOS/Windows runs.
+   `ByteBuffer` for read-only `Bytes`; the .xcframework on a Mac; Maven Central's
+   portal upload (a bundle POST, not PUTs); macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
