@@ -169,6 +169,14 @@
 <url><loc>https://dovy.cc/dovy-ui/api-reference.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-ui/status.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-ui/index.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/getting-started.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/meshes.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/formats.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/rendering.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/viewport.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/api-reference.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/status.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-3d/index.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
 <url><loc>https://dovy.cc/dovy-db.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
 <url><loc>https://dovy.cc/dovy-cache.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
 <url><loc>https://dovy.cc/dovy-stream.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>

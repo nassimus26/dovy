@@ -350,6 +350,7 @@ extend Window {
             "Spinner"     -> style == Int(C_SPINNER)
             "Icon"        -> style == Int(C_ICON)
             "Picture"     -> style == Int(C_PICTURE)
+            "Canvas"      -> style == Int(C_CANVAS)
             else          -> false
         }
     }

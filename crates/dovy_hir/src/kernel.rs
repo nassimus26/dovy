@@ -179,10 +179,24 @@ pub fn launcher_name(name: &str) -> String {
 }
 
 /// Whether `ty` is the type `name` of the `gpu` package, as `file` sees it.
+/// How the generated functions of `file` name the `gpu` package's types:
+/// through `__gpu`, or directly in the package itself.
+fn gpu_prefix(cx: &Cx, file: usize) -> &'static str {
+    if cx.pkgs.find_from(file, "gpu") == Some(cx.pkgs.pkg_of(file)) { "" } else { "__gpu." }
+}
+
 fn is_gpu_type(cx: &Cx, file: usize, ty: Ty, name: &str) -> bool {
     let Some((adt, _)) = cx.hir.adt_of(ty) else { return false };
     let Some(pkg) = cx.pkgs.find_from(file, "gpu") else { return false };
     matches!(cx.pkgs.items[pkg].get(name), Some(crate::collect::Item::Adt(a)) if *a == adt)
+}
+
+/// Whether kernel `decl`, whose `Thread` parameter is `thread`, calls
+/// `thread.sync()` and `thread.shared<T>(n)` in its own body.
+pub fn block_calls(decl: &SyntaxNode, thread: &str) -> (bool, bool) {
+    let text = decl.text().to_string();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    (compact.contains(&format!("{thread}.sync()")), compact.contains(&format!("{thread}.shared<")))
 }
 
 /// Declare the launcher and the code stubs of kernel `id`, declared by
@@ -246,29 +260,29 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         let how = if is_gpu_type(cx, file, p.ty, "GpuSlice") { "slice" } else { "value" };
         pack.push(format!("    __args.{how}({})\n", p.name));
     }
-    let g = GPU_ALIAS;
+    let g = gpu_prefix(cx, file);
     let launch = launcher_name(&name);
     let found = if base.is_empty() { variants(&root, &name) } else { Vec::new() };
     let on_cpu = found.iter().find(|v| v.1 == "Cpu").map(|v| v.0.clone()).unwrap_or_else(|| name.clone());
     let mut choose = String::new();
     for (vname, on, cap) in found.iter().filter(|v| v.1 != "Cpu") {
         let test = if *cap > 0 {
-            format!("on.backend == {g}.Backend.{on} and on.reaches({}, {})", cap / 10, cap % 10)
+            format!("on.backend == {g}Backend.{on} and on.reaches({}, {})", cap / 10, cap % 10)
         } else {
-            format!("on.backend == {g}.Backend.{on}")
+            format!("on.backend == {g}Backend.{on}")
         };
         let head = if choose.is_empty() { "    if" } else { " else if" };
         choose += &format!(
-            "{head} {test} {{\n        __code = {g}.KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}())\n    }}"
+            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}())\n    }}"
         );
     }
     let run = if choose.is_empty() {
         format!(
-            "    return on.run({g}.KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}()), threads, block, __args)\n"
+            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}()), threads, block, __args)\n"
         )
     } else {
         format!(
-            "    var __code = {g}.KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}())\n{choose}\n    return on.run(__code, threads, block, __args)\n"
+            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}())\n{choose}\n    return on.run(__code, threads, block, __args)\n"
         )
     };
     let vis = match vis_of(decl) {
@@ -278,22 +292,32 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     };
     let sep = if sig.is_empty() { "" } else { ", " };
     let args = if pass.is_empty() { String::new() } else { format!(", {}", pass.join(", ")) };
+    // A kernel that calls `sync` or `shared` in its body runs on the CPU
+    // block by block, its threads together when it syncs.
+    let (syncs, shares) = block_calls(decl, &def.params[0].name);
+    let cpu = if syncs || shares {
+        format!("        return on.runBlocks(\"{name}\", threads, block, {syncs}) {{ __t -> {on_cpu}(__t{args}) }}\n")
+    } else {
+        format!(
+            "        var __at = 0\n\
+             \x20       let __run = catchFailure {{\n\
+             \x20           for __i in 0..<threads {{\n\
+             \x20               __at = __i\n\
+             \x20               {on_cpu}(on.threadAt(__i, threads, block){args})\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       return match __run {{\n\
+             \x20           Ok(_) -> Ok(Unit)\n\
+             \x20           Err(e) -> Err({g}GpuError(\"kernel `{name}` failed in thread $__at: ${{e.message}}\"))\n\
+             \x20       }}\n"
+        )
+    };
     let launcher = format!(
-        "{vis}fun {launch}({sig}{sep}on: {g}.Device, threads: Int, block: Int = 0): Result<Unit, {g}.GpuError> {{\n\
-         \x20   if on.backend == {g}.Backend.Cpu {{\n\
-         \x20       var __at = 0\n\
-         \x20       let __run = catchFailure {{\n\
-         \x20           for __i in 0..<threads {{\n\
-         \x20               __at = __i\n\
-         \x20               {on_cpu}(on.threadAt(__i, threads, block){args})\n\
-         \x20           }}\n\
-         \x20       }}\n\
-         \x20       return match __run {{\n\
-         \x20           Ok(_) -> Ok(Unit)\n\
-         \x20           Err(e) -> Err({g}.GpuError(\"kernel `{name}` failed in thread $__at: ${{e.message}}\"))\n\
-         \x20       }}\n\
+        "{vis}fun {launch}({sig}{sep}on: {g}Device, threads: Int, block: Int = 0): Result<Unit, {g}GpuError> {{\n\
+         \x20   if on.backend == {g}Backend.Cpu {{\n\
+         {cpu}\
          \x20   }}\n\
-         \x20   let __args = {g}.Args()\n\
+         \x20   let __args = {g}Args()\n\
          {pack}\
          {run}\
          }}\n",
@@ -570,23 +594,23 @@ pub(crate) fn expand_op(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId)
         }
     }
     impls.sort_by_key(|v| (BACKENDS.iter().position(|b| *b == v.1).unwrap_or(0), u32::MAX - v.2));
-    let g = GPU_ALIAS;
+    let g = gpu_prefix(cx, file);
     let call = pass.join(", ");
-    let mut on_fn = format!("fun {name}On({}, on: {g}.Device): {ret} {{\n", sig.join(", "));
+    let mut on_fn = format!("fun {name}On({}, on: {g}Device): {ret} {{\n", sig.join(", "));
     let mut op_fn = format!(
-        "fun {name}Op(): {g}.Op<{args_ty}, {ret}> {{\n    let __op: {g}.Op<{args_ty}, {ret}> = {g}.Op(\"{name}\", {{ __a -> {name}({unpack}) }})\n"
+        "fun {name}Op(): {g}Op<{args_ty}, {ret}> {{\n    let __op: {g}Op<{args_ty}, {ret}> = {g}Op(\"{name}\", {{ __a -> {name}({unpack}) }})\n"
     );
     for (iname, on, cap) in &impls {
         let (test, min) = if *cap > 0 {
             (
-                format!("on.backend == {g}.Backend.{on} and on.reaches({}, {})", cap / 10, cap % 10),
-                format!(", minCapability = {g}.Capability({}, {})", cap / 10, cap % 10),
+                format!("on.backend == {g}Backend.{on} and on.reaches({}, {})", cap / 10, cap % 10),
+                format!(", minCapability = {g}Capability({}, {})", cap / 10, cap % 10),
             )
         } else {
-            (format!("on.backend == {g}.Backend.{on}"), String::new())
+            (format!("on.backend == {g}Backend.{on}"), String::new())
         };
         on_fn += &format!("    if {test} {{\n        return {iname}({call})\n    }}\n");
-        op_fn += &format!("    __op.impl({g}.Backend.{on}, {{ __a -> {iname}({unpack}) }}{min}, name = \"{iname}\")\n");
+        op_fn += &format!("    __op.impl({g}Backend.{on}, {{ __a -> {iname}({unpack}) }}{min}, name = \"{iname}\")\n");
     }
     on_fn += &format!("    return {name}({call})\n}}\n");
     if let Some(gname) = &grad {

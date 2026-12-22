@@ -211,6 +211,7 @@ fun readRvalue(w: List<String>, at: Int): Rvalue = match w[at] {
     "offset" -> Rvalue.Offset(readOperand(w[at + 1]), readOperand(w[at + 2]), number(w[at + 3]))
     "splat" -> Rvalue.Splat(readOperand(w[at + 1]))
     "fma" -> Rvalue.Fma(readNum(w[at + 1]), readOperand(w[at + 2]), readOperand(w[at + 3]), readOperand(w[at + 4]))
+    "select" -> Rvalue.Select(readNum(w[at + 1]), readOperand(w[at + 2]), readOperand(w[at + 3]), readOperand(w[at + 4]))
     "cast" -> Rvalue.Cast(readNum(w[at + 1]), readNum(w[at + 2]), readOperand(w[at + 3]), number(w[at + 4]))
     else -> fail("MIR text: `${w[at]}` is not a computation")
 }
@@ -583,6 +584,7 @@ fun showRvalue(rv: Rvalue, names: KeyNames?): String = match rv {
     Rvalue.Offset(a, b, k) -> "offset ${showOperand(a, names)} ${showOperand(b, names)} $k"
     Rvalue.Splat(a) -> "splat ${showOperand(a, names)}"
     Rvalue.Fma(n, a, b, c) -> "fma ${showNum(n)} ${showOperand(a, names)} ${showOperand(b, names)} ${showOperand(c, names)}"
+    Rvalue.Select(n, a, b, c) -> "select ${showNum(n)} ${showOperand(a, names)} ${showOperand(b, names)} ${showOperand(c, names)}"
     Rvalue.Cast(from, to, v, site) -> "cast ${showNum(from)} ${showNum(to)} ${showOperand(v, names)} ${dataName(site, names)}"
 }
 
@@ -900,6 +902,11 @@ fun rvalueData(rv: Rvalue, used: inout List<Int>) {
         }
         Rvalue.Splat(a) -> operandData(a, &used)
         Rvalue.Fma(_, a, b, c) -> {
+            operandData(a, &used)
+            operandData(b, &used)
+            operandData(c, &used)
+        }
+        Rvalue.Select(_, a, b, c) -> {
             operandData(a, &used)
             operandData(b, &used)
             operandData(c, &used)

@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API reference · Dovy-3D documentation</title>
+<meta name="description" content="Every public declaration of the dovy3d and dovy3dui packages. Lengths are f64, angles radians, colours sRGB bytes.">
+<link rel="canonical" href="https://dovy.cc/dovy-3d/api-reference.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/api-reference.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, API reference">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="API reference · Dovy-3D documentation">
+<meta property="og:description" content="Every public declaration of the dovy3d and dovy3dui packages. Lengths are f64, angles radians, colours sRGB bytes.">
+<meta property="og:url" content="https://dovy.cc/dovy-3d/api-reference.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "API reference",
+  "description": "Every public declaration of the dovy3d and dovy3dui packages. Lengths are f64, angles radians, colours sRGB bytes.",
+  "url": "https://dovy.cc/dovy-3d/api-reference.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-3D documentation", "item": "https://dovy.cc/dovy-3d/index.html"}, {"@type": "ListItem", "position": 3, "name": "API reference", "item": "https://dovy.cc/dovy-3d/api-reference.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-3D documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-3D</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="meshes.html">Meshes</a></li>
+<li><a href="formats.html">Formats</a></li>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="viewport.html">The viewport</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html" aria-current="page">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-3d.html">Dovy-3D</a> / <a href="index.html">Documentation</a></p>
+<h1>API reference</h1>
+<p class="hero-lead">Every public declaration of the <code>dovy3d</code> and <code>dovy3dui</code> packages. Lengths are <code>f64</code>, angles radians, colours sRGB bytes.</p>
+</header>
+<h2 id="dovy3d-values"><code>dovy3d</code>: values</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>Members</th></tr>
+<tr><td><code>value Vec2(x, y)</code></td><td><code>+</code>, <code>-</code>, <code>* k</code>; <code>ZERO</code></td></tr>
+<tr><td><code>value Vec3(x, y, z)</code></td><td><code>+</code>, <code>-</code>, unary <code>-</code>, <code>* k</code>, <code>/ k</code>; <code>ZERO</code>, <code>ONE</code>, <code>X</code>, <code>Y</code>, <code>Z</code>; <code>scaled(v)</code>, <code>dot(v)</code>, <code>cross(v)</code>, <code>length</code>, <code>lengthSquared</code>, <code>normalized()</code>, <code>distance(v)</code>, <code>lerp(v, t)</code>, <code>least(v)</code>, <code>most(v)</code>, <code>near(v, eps)</code></td></tr>
+<tr><td><code>value Vec4(x, y, z, w)</code></td><td></td></tr>
+<tr><td><code>value Quat(x, y, z, w)</code></td><td><code>*</code>; <code>IDENTITY</code>; <code>axisAngle(axis, angle)</code>, <code>euler(x, y, z)</code>, <code>between(from, to)</code>; <code>normalized()</code>, <code>conjugate()</code>, <code>rotate(v)</code>, <code>slerp(q, t)</code></td></tr>
+<tr><td><code>value Mat4(m: List&lt;f64&gt;)</code></td><td>Column-major; <code>*</code>; <code>identity()</code>, <code>translation(t)</code>, <code>scaling(s)</code>, <code>rotation(q)</code>, <code>lookAt(eye, target, up)</code>, <code>perspective(fovY, aspect, near, far)</code>, <code>orthographic(l, r, b, t, near, far)</code>; <code>at(row, column)</code>, <code>point(p)</code>, <code>direction(d)</code>, <code>clip(p): Vec4</code>, <code>transposed()</code>, <code>determinant()</code>, <code>inverse(): Mat4?</code>, <code>near(m, eps)</code></td></tr>
+<tr><td><code>value Transform(translation, rotation, scale)</code></td><td><code>IDENTITY</code>; <code>matrix()</code>, <code>point(p)</code>, <code>compose(inner)</code></td></tr>
+<tr><td><code>fun radians(degrees): f64</code></td><td></td></tr>
+<tr><td><code>value Rgba(r, g, b, a = 255)</code></td><td><code>WHITE</code>, <code>BLACK</code>, <code>GREY</code>; <code>of(r, g, b, a)</code> from 0–1 components; <code>unitComponents(): Vec4</code>, <code>hex()</code></td></tr>
+<tr><td><code>value Face(a, b, c)</code></td><td>Vertex indices, counter-clockwise from the front</td></tr>
+<tr><td><code>value Material(name, baseColor, metallic, roughness, emissive)</code></td><td>glTF's PBR metallic-roughness</td></tr>
+<tr><td><code>value Box3(min, max)</code></td><td><code>EMPTY</code>; <code>isEmpty</code>, <code>center</code>, <code>size</code>, <code>diagonal</code>; <code>including(p)</code>, <code>union(b)</code>, <code>contains(p)</code>, <code>corners()</code>, <code>transformed(m)</code></td></tr>
+<tr><td><code>value Sphere(center, radius)</code></td><td><code>contains(p, eps)</code></td></tr>
+<tr><td><code>value MeshError(detail) : Error</code></td><td><code>message</code> is <code>dovy3d: DETAIL</code></td></tr>
+</table></div>
+<h2 id="dovy3d-meshes"><code>dovy3d</code>: meshes</h2>
+<p><code>value Mesh(positions, faces, colors, normals, uvs, materials, faceMaterials, name)</code></p>
+<div class="table"><table>
+<tr><th>Member</th><th>Gives</th></tr>
+<tr><td><code>vertexCount</code>, <code>faceCount</code>, <code>hasColors</code>, <code>hasNormals</code>, <code>hasUvs</code></td><td>Sizes and which attributes are present</td></tr>
+<tr><td><code>material</code>, <code>materialOf(face)</code></td><td>The first material, a face's material</td></tr>
+<tr><td><code>withMaterial(m)</code>, <code>withColor(c)</code></td><td>One material for every face, one colour for every vertex</td></tr>
+<tr><td><code>validate(): Result&lt;Unit, MeshError&gt;</code></td><td>Lengths, indices and NaNs checked</td></tr>
+<tr><td><code>bounds(): Box3</code>, <code>boundingSphere(): Sphere</code></td><td>Bounds</td></tr>
+<tr><td><code>transformed(m: Mat4)</code>, <code>centered()</code>, <code>normalized(radius = 1)</code></td><td>Moved copies</td></tr>
+<tr><td><code>faceNormal(i)</code>, <code>faceArea(i)</code>, <code>area()</code></td><td>Geometry</td></tr>
+<tr><td><code>withNormals()</code>, <code>flatShaded()</code></td><td>Smooth or faceted normals</td></tr>
+<tr><td><code>welded(eps)</code>, <code>merged(other)</code>, <code>edges()</code></td><td>Topology</td></tr>
+<tr><td><code>simplify(faces)</code></td><td>At most <code>faces</code> triangles, by vertex clustering</td></tr>
+</table></div>
+<p><code>cube(size = 1)</code>, <code>sphere(radius = 1, segments = 32, rings = 16)</code>, <code>plane(size = 1)</code>; <code>clustered(mesh, cells)</code>, <code>simplified(mesh, faces)</code>.</p>
+<h2 id="dovy3d-formats"><code>dovy3d</code>: formats</h2>
+<div class="table"><table>
+<tr><th>Format</th><th>Functions</th></tr>
+<tr><td>Any</td><td><code>enum MeshFormat { Ply, Obj, Gltf, Glb, Stl }</code> with <code>of(path)</code>; <code>load(path)</code>, <code>save(path, mesh)</code>, <code>decode(bytes, format)</code></td></tr>
+<tr><td>PLY</td><td><code>enum PlyFormat { Ascii, BinaryLittleEndian, BinaryBigEndian }</code>; <code>decodePly(bytes)</code>, <code>encodePly(mesh, format)</code>, <code>readPly(path)</code>, <code>writePly(path, mesh, format)</code></td></tr>
+<tr><td>OBJ</td><td><code>value ObjFiles(obj, mtl, mtlName)</code>; <code>decodeObj(obj, mtl = "")</code>, <code>decodeMtl(text): Map&lt;String, Material&gt;</code>, <code>encodeObj(mesh, mtlName): ObjFiles</code>, <code>readObj(path)</code>, <code>writeObj(path, mesh)</code></td></tr>
+<tr><td>glTF</td><td><code>decodeGlb(bytes)</code>, <code>decodeGltf(text, resolve)</code>, <code>encodeGlb(mesh): Bytes</code>, <code>encodeGltf(mesh): String</code>, <code>readGlb</code>, <code>readGltf</code>, <code>writeGlb</code>, <code>writeGltf</code></td></tr>
+<tr><td>STL</td><td><code>decodeStl(bytes)</code>, <code>encodeStl(mesh, ascii = false)</code>, <code>readStl(path)</code>, <code>writeStl(path, mesh, ascii)</code></td></tr>
+</table></div>
+<p>Decoders return <code>Result&lt;Mesh, MeshError&gt;</code>; file functions <code>Result&lt;_, any Error&gt;</code>.</p>
+<h2 id="dovy3d-rendering"><code>dovy3d</code>: rendering</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>Meaning</th></tr>
+<tr><td><code>value Camera(eye, target, up, fovY, near, far, orthographic, height)</code></td><td><code>orbit(...)</code>, <code>framing(sphere, yaw, pitch, margin)</code>, <code>of(mesh)</code>; <code>view()</code>, <code>projection(aspect)</code>, <code>forward</code></td></tr>
+<tr><td><code>value Light(direction, color, intensity, fromCamera)</code></td><td><code>studio()</code>: a key and a fill light</td></tr>
+<tr><td><code>enum Shading { Unlit, Lambert, Pbr }</code>, <code>enum DrawMode { Solid, Wireframe, Points, SolidWireframe }</code></td><td></td></tr>
+<tr><td><code>value RenderOptions(...)</code></td><td>See <a href="rendering.html">Rendering</a></td></tr>
+<tr><td><code>fun render(mesh, camera, options): image.Image</code></td><td>The CPU rasterizer</td></tr>
+<tr><td><code>fun project(mesh, camera, options): ScreenShapes</code></td><td><code>ScreenTriangle(a, b, c, depth, color)</code> and <code>ScreenLine(a, b, depth, color)</code> from far to near</td></tr>
+<tr><td><code>srgbToLinear(c)</code>, <code>linearToSrgb(c)</code></td><td>Transfer functions</td></tr>
+<tr><td><code>value ImageDifference(pixels, largest)</code>, <code>imageDifference(a, b, tolerance)</code>, <code>expectGolden(img, name, tolerance, misses)</code></td><td>Golden images</td></tr>
+</table></div>
+<h2 id="dovy3dui"><code>dovy3dui</code></h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>Meaning</th></tr>
+<tr><td><code>@View fun Viewport3D(mesh, camera: State&lt;OrbitCamera&gt;, label = "3D view", options = RenderOptions(), renderer = ViewportRenderer.Auto, maxTriangles = 20000, modifier)</code></td><td>See <a href="viewport.html">The viewport</a></td></tr>
+<tr><td><code>value OrbitCamera(target, distance, yaw, pitch, fovY)</code></td><td><code>framing(mesh)</code>, <code>camera()</code>, <code>orbited(dx, dy)</code>, <code>panned(dx, dy)</code>, <code>zoomed(factor)</code></td></tr>
+<tr><td><code>enum ViewportRenderer { Auto, Cpu, Gpu }</code></td><td></td></tr>
+<tr><td><code>const ORBIT_PER_DP</code></td><td>Radians of orbit per dp dragged (0.01)</td></tr>
+</table></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="viewport.html"><small>Previous</small>The viewport</a><a class="next" href="status.html"><small>Next</small>Status</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#dovy3d-values">dovy3d: values</a></li>
+<li><a href="#dovy3d-meshes">dovy3d: meshes</a></li>
+<li><a href="#dovy3d-formats">dovy3d: formats</a></li>
+<li><a href="#dovy3d-rendering">dovy3d: rendering</a></li>
+<li><a href="#dovy3dui">dovy3dui</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

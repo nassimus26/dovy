@@ -125,6 +125,19 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var gestureCallbacks: Map<u32, Gestures> = [:]
     internal var pinchTarget: u32 = 0
     internal var panTarget: u32 = 0
+    // The element that took the press of the pointer under way.
+    internal var pointerCapture: u32 = 0
+    /// Whether a GPU renderer (Vulkan, Metal) draws this window: set by
+    /// the renderer when it draws a frame of it, so that a component can
+    /// leave the GPU work that suits it (filling triangles of a `Canvas`).
+    /// A change asks for a new frame, drawn the new way.
+    pub var gpuDrawn: Bool = false
+    set gpuDrawn(v) {
+        if v != field {
+            repaints += 1
+        }
+        field = v
+    }
     internal var toastList: List<Toast> = []
     // The element emitted last, for components that adjust it.
     internal var lastEmitted: u32 = 0

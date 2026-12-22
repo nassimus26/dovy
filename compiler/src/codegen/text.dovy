@@ -7,7 +7,7 @@
 // them, in hexadecimal after an `x` (mir.hexOf), and are written byte by
 // byte from there, so bytes that are not UTF-8 pass through unchanged.
 
-import mir.{Lane, MTy}
+import mir.{BinOp, Lane, MTy, Num}
 
 const HEX = "0123456789ABCDEF"
 // The printable ASCII characters, from the space (0x20) to `~` (0x7e).
@@ -26,6 +26,25 @@ internal fun ty(t: MTy): String = match t {
     MTy.Ptr          -> "ptr"
     MTy.Agg(_)       -> "ptr"
     MTy.Vec(lane, n) -> "<$n x ${laneTy(lane)}>"
+}
+
+// The LLVM comparison `op` makes on `num`, scalar or vector: the first
+// words of its instruction.
+internal fun comparisonOf(op: BinOp, num: Num): String {
+    let which = match op {
+        BinOp.Eq -> 0
+        BinOp.Ne -> 1
+        BinOp.Lt -> 2
+        BinOp.Le -> 3
+        BinOp.Gt -> 4
+        BinOp.Ge -> 5
+        else     -> fail("${op.name} is not a comparison")
+    }
+    return match num {
+        Num.Float(_)       -> "fcmp ${["oeq", "une", "olt", "ole", "ogt", "oge"][which]}"
+        Num.Int(_, signed) -> "icmp ${(if signed then ["eq", "ne", "slt", "sle", "sgt", "sge"] else ["eq", "ne", "ult", "ule", "ugt", "uge"])[which]}"
+        Num.Half(_)        -> fail("halves are written out in lowering")
+    }
 }
 
 internal fun laneTy(lane: Lane): String = match lane {

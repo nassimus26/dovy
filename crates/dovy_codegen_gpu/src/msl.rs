@@ -12,7 +12,7 @@
 //! unless it was made from the address of a variable; Metal has no
 //! `double`, so a kernel computing in `f64` has no Metal form.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use dovy_mir::{Base, BinOp, Const, LocalId, MTy, Num, Operand, Place, Rvalue, UnOp};
@@ -38,6 +38,86 @@ DOVY_UNSIGNED(uchar)
 DOVY_UNSIGNED(ushort)
 DOVY_UNSIGNED(uint)
 DOVY_UNSIGNED(ulong)
+// The C functions Metal lacks, from its `precise` ones: Kahan's forms of
+// expm1 and log1p, a cube root corrected by one Newton step, and erf and
+// erfc as fdlibm computes them in `float` (s_erff.c).
+static inline float dovy_expm1(float x) {
+    float u = precise::exp(x);
+    if (u == 1.0f || isinf(u)) { return u == 1.0f ? x : u; }
+    float m = u - 1.0f;
+    if (m == -1.0f) { return -1.0f; }
+    return m * (x / precise::log(u));
+}
+static inline float dovy_log1p(float x) {
+    float u = 1.0f + x;
+    if (u == 1.0f || isinf(u)) { return u == 1.0f ? x : u; }
+    return precise::log(u) * (x / (u - 1.0f));
+}
+static inline float dovy_cbrt(float x) {
+    if (x == 0.0f || isinf(x) || isnan(x)) { return x; }
+    float a = fabs(x);
+    float t = precise::pow(a, 1.0f / 3.0f);
+    t = t - (t - a / (t * t)) * (1.0f / 3.0f);
+    return copysign(t, x);
+}
+static inline float dovy_erfc_tail(float x) {
+    float s = 1.0f / (x * x);
+    float R, S;
+    if (x < 1.0f / 0.35f) {
+        R = -9.8649440333e-03f + s * (-6.9385856390e-01f + s * (-1.0558626175e+01f + s * (-6.2375331879e+01f
+            + s * (-1.6239666748e+02f + s * (-1.8460508728e+02f + s * (-8.1287437439e+01f + s * -9.8143291473e+00f))))));
+        S = 1.0f + s * (1.9651271820e+01f + s * (1.3765776062e+02f + s * (4.3456588745e+02f + s * (6.4538726807e+02f
+            + s * (4.2900814819e+02f + s * (1.0863500214e+02f + s * (6.5702495575e+00f + s * -6.0424413532e-02f)))))));
+    } else {
+        R = -9.8649431020e-03f + s * (-7.9928326607e-01f + s * (-1.7757955551e+01f + s * (-1.6063638306e+02f
+            + s * (-6.3756646729e+02f + s * (-1.0250950928e+03f + s * -4.8351919556e+02f)))));
+        S = 1.0f + s * (3.0338060379e+01f + s * (3.2579251099e+02f + s * (1.5367296143e+03f + s * (3.1998581543e+03f
+            + s * (2.5530502930e+03f + s * (4.7452853394e+02f + s * -2.2440952301e+01f))))));
+    }
+    float z = as_type<float>(as_type<uint>(x) & 0xffffe000u);
+    return precise::exp(-z * z - 0.5625f) * precise::exp((z - x) * (z + x) + R / S) / x;
+}
+static inline float dovy_erf_small(float x) {
+    float z = x * x;
+    float r = 1.2837916613e-01f + z * (-3.2504209876e-01f + z * (-2.8481749818e-02f + z * (-5.7702702470e-03f
+        + z * -2.3763017452e-05f)));
+    float s = 1.0f + z * (3.9791721106e-01f + z * (6.5022252500e-02f + z * (5.0813062117e-03f
+        + z * (1.3249473704e-04f + z * -3.9602282413e-06f))));
+    return r / s;
+}
+static inline float dovy_erf_mid(float s) {
+    float p = -2.3621185683e-03f + s * (4.1485610604e-01f + s * (-3.7220788002e-01f + s * (3.1834661961e-01f
+        + s * (-1.1089469492e-01f + s * (3.5478305072e-02f + s * -2.1663755178e-03f)))));
+    float q = 1.0f + s * (1.0642088205e-01f + s * (5.4039794207e-01f + s * (7.1828655899e-02f
+        + s * (1.2617121637e-01f + s * (1.3637083583e-02f + s * 1.1984500103e-02f)))));
+    return p / q;
+}
+static inline float dovy_erf(float x) {
+    float a = fabs(x);
+    if (isnan(x)) { return x; }
+    if (a < 0.84375f) { return x + x * dovy_erf_small(x); }
+    if (a < 1.25f) { return copysign(8.4506291151e-01f + dovy_erf_mid(a - 1.0f), x); }
+    if (a >= 4.0f) { return copysign(1.0f, x); }
+    return copysign(1.0f - dovy_erfc_tail(a), x);
+}
+static inline float dovy_erfc(float x) {
+    float a = fabs(x);
+    if (isnan(x)) { return x; }
+    if (a < 0.84375f) {
+        float y = dovy_erf_small(x);
+        return x < 0.25f ? 1.0f - (x + x * y) : 0.5f - (x * y + (x - 0.5f));
+    }
+    if (a < 1.25f) {
+        float p = dovy_erf_mid(a - 1.0f);
+        return x >= 0.0f ? (1.0f - 8.4506291151e-01f) - p : 1.0f + (8.4506291151e-01f + p);
+    }
+    if (a < 10.0f) {
+        if (x < -4.0f) { return 2.0f; }
+        float r = dovy_erfc_tail(a);
+        return x > 0.0f ? r : 2.0f - r;
+    }
+    return x > 0.0f ? 0.0f : 2.0f;
+}
 static inline bool dovy_mul(char a, char b, thread char& r) { int w = int(a) * int(b); r = char(w); return w < -128 || w > 127; }
 static inline bool dovy_mul(short a, short b, thread short& r) { int w = int(a) * int(b); r = short(w); return w < -32768 || w > 32767; }
 static inline bool dovy_mul(int a, int b, thread int& r) { long w = long(a) * long(b); r = int(w); return w < -2147483648L || w > 2147483647L; }
@@ -107,6 +187,13 @@ struct Writer {
     arrays: HashSet<u32>,
     /// Pointer locals that address a variable, not device memory.
     thread_ptrs: HashSet<u32>,
+    /// Pointer locals into the block's shared array of this index.
+    group_ptrs: HashMap<u32, u32>,
+    /// Slices held at a local and offset that are the block's shared
+    /// array of this index.
+    group_slices: HashMap<(u32, u32), u32>,
+    /// Where a `GpuSlice` keeps its address and its count.
+    slice_fields: (u32, u32),
     indent: &'static str,
 }
 
@@ -128,7 +215,21 @@ impl Writer {
     }
 
     fn space_of(&self, l: LocalId) -> &'static str {
-        if self.thread_ptrs.contains(&l.0) { "thread" } else { "device" }
+        if self.group_ptrs.contains_key(&l.0) {
+            "threadgroup"
+        } else if self.thread_ptrs.contains(&l.0) {
+            "thread"
+        } else {
+            "device"
+        }
+    }
+
+    /// The shared array a pointer read from place `p` addresses, when `p`
+    /// is the address field of a shared array's slice.
+    fn group_of(&self, p: &Place) -> Option<u32> {
+        let Base::Local(l) = p.base else { return None };
+        let at = p.offset.checked_sub(self.slice_fields.0)?;
+        self.group_slices.get(&(l.0, at)).copied()
     }
 
     /// The bytes a place starts at, as a pointer expression, and its
@@ -209,6 +310,14 @@ impl Writer {
     }
 
     fn assign(&mut self, p: Place, rv: &Rvalue) -> Result<(), NoMetal> {
+        // The address of a shared array, read from its slice.
+        if let (Base::Local(l), Rvalue::Use(Operand::Copy(src))) = (p.base, rv)
+            && let Some(&i) = self.group_ptrs.get(&l.0)
+            && self.group_of(src) == Some(i)
+        {
+            self.store(p, &format!("dovy_shared_{i}"));
+            return Ok(());
+        }
         let value = match rv {
             Rvalue::Use(o) => {
                 let v = self.operand(o);
@@ -225,6 +334,10 @@ impl Writer {
             Rvalue::Fma(_, a, b, c) => {
                 let (a, b, c) = (self.operand(a), self.operand(b), self.operand(c));
                 format!("fma({a}, {b}, {c})")
+            }
+            Rvalue::Select(_, c, a, b) => {
+                let (c, a, b) = (self.operand(c), self.operand(a), self.operand(b));
+                format!("({c} != 0 ? {a} : {b})")
             }
             Rvalue::Un(op, num, a, _) => match (op, num) {
                 (UnOp::Neg, Num::Float { .. }) => format!("(-{})", self.operand(a)),
@@ -392,6 +505,87 @@ impl Writer {
     }
 }
 
+/// The Metal form of a C mathematical function of `float`s.
+fn math_function(symbol: &str) -> Option<String> {
+    let base = symbol.strip_suffix('f')?;
+    Some(match base {
+        "expm1" | "log1p" | "cbrt" | "erf" | "erfc" => format!("dovy_{base}"),
+        "floor" | "ceil" | "round" | "trunc" | "fabs" => base.to_string(),
+        _ => format!("precise::{base}"),
+    })
+}
+
+/// Which slices are the block's shared arrays and which pointer locals
+/// address them: Metal keeps `threadgroup` memory apart from `device`
+/// memory, so each pointer must be known to be one or the other.
+#[allow(clippy::type_complexity)]
+fn shared_arrays(
+    flat: &crate::Flat,
+    live: &[bool],
+    (ptr_at, _): (u32, u32),
+) -> Result<(HashMap<(u32, u32), u32>, HashMap<u32, u32>), NoMetal> {
+    let mut slices: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut ptrs: HashMap<u32, u32> = HashMap::new();
+    let at = |p: &Place| match p.base {
+        Base::Local(l) => Some((l.0, p.offset)),
+        Base::Deref(_) => None,
+    };
+    let mixed = || "it mixes shared arrays with other memory in one variable, which Metal cannot do".to_string();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (b, block) in flat.blocks.iter().enumerate() {
+            if !live[b] {
+                continue;
+            }
+            for st in &block.stmts {
+                match st {
+                    FStmt::Shared { dest, index, .. } => {
+                        let key = at(dest).ok_or_else(mixed)?;
+                        if slices.insert(key, *index).is_none() {
+                            changed = true;
+                        }
+                    }
+                    FStmt::Copy { dst, src } => {
+                        if let Some(i) = at(src).and_then(|k| slices.get(&k).copied()) {
+                            let key = at(dst).ok_or_else(mixed)?;
+                            match slices.insert(key, i) {
+                                None => changed = true,
+                                Some(j) if j != i => return Err(mixed()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    FStmt::Assign(p, rv) if p.ty == MTy::Ptr => {
+                        let from = match rv {
+                            Rvalue::Use(Operand::Copy(c)) | Rvalue::Offset(Operand::Copy(c), _, _) => match c.base {
+                                Base::Local(l) if c.ty == MTy::Ptr && c.offset == 0 && ptrs.contains_key(&l.0) => {
+                                    ptrs.get(&l.0).copied()
+                                }
+                                Base::Local(l) => {
+                                    c.offset.checked_sub(ptr_at).and_then(|o| slices.get(&(l.0, o)).copied())
+                                }
+                                Base::Deref(_) => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(i) = from {
+                            let Base::Local(l) = p.base else { return Err(mixed()) };
+                            match ptrs.insert(l.0, i) {
+                                None => changed = true,
+                                Some(j) if j != i => return Err(mixed()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok((slices, ptrs))
+}
+
 /// The kernel as Metal source, or why it has none.
 pub fn write(k: &Kernel) -> Result<String, NoMetal> {
     let flat = &k.flat;
@@ -426,7 +620,7 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
                         ops.push(a);
                         ops.push(c);
                     }
-                    Rvalue::Fma(_, a, c, d) => ops.extend([a, c, d]),
+                    Rvalue::Fma(_, a, c, d) | Rvalue::Select(_, a, c, d) => ops.extend([a, c, d]),
                     Rvalue::Splat(_) => {}
                 }
                 for o in ops {
@@ -455,7 +649,21 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
             }
         }
     }
-    let mut w = Writer { decls: Vec::new(), body: String::new(), next: 0, arrays, thread_ptrs, indent: "            " };
+    let (group_slices, group_ptrs) = shared_arrays(flat, &live, k.slice_fields)?;
+    let mut w = Writer {
+        decls: Vec::new(),
+        body: String::new(),
+        next: 0,
+        arrays,
+        thread_ptrs,
+        group_ptrs,
+        group_slices,
+        slice_fields: k.slice_fields,
+        indent: "            ",
+    };
+    for (i, bytes) in flat.shared.iter().enumerate() {
+        w.decls.push(format!("    threadgroup alignas(16) uchar dovy_shared_{i}[{bytes}];"));
+    }
     for (i, t) in flat.locals.iter().enumerate() {
         let i32_ = i as u32;
         if w.arrays.contains(&i32_) {
@@ -465,7 +673,7 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
             };
             w.decls.push(format!("    alignas(16) uchar l{i}[{size}];"));
         } else if *t == MTy::Ptr {
-            let space = if w.thread_ptrs.contains(&i32_) { "thread" } else { "device" };
+            let space = w.space_of(LocalId(i32_));
             w.decls.push(format!("    {space} uchar* l{i} = nullptr;"));
         } else {
             w.decls.push(format!("    {} l{i} = 0;", scalar(*t)));
@@ -538,6 +746,25 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
         for s in &block.stmts {
             match s {
                 FStmt::Assign(p, rv) => w.assign(*p, rv)?,
+                FStmt::Barrier => w.line("threadgroup_barrier(mem_flags::mem_threadgroup);"),
+                FStmt::Shared { dest, count, .. } => {
+                    let (ptr_at, count_at) = w.slice_fields;
+                    let a = w.lvalue(Place { offset: dest.offset + ptr_at, ty: MTy::Ptr, ..*dest });
+                    w.line(&format!("{a} = nullptr;"));
+                    let c = w.lvalue(Place { offset: dest.offset + count_at, ty: MTy::I64, ..*dest });
+                    w.line(&format!("{c} = {count}L;"));
+                }
+                FStmt::Math { dest, symbol, args } => {
+                    let Some(f) = crate::math_is_f32(symbol).then(|| math_function(symbol)).flatten() else {
+                        return Err("it computes in `f64`, which Metal GPUs do not have".into());
+                    };
+                    let vs: Vec<String> = args.iter().map(|a| format!("float({})", w.operand(a))).collect();
+                    let call = format!("{f}({})", vs.join(", "));
+                    match dest {
+                        Some(p) => w.store(*p, &call),
+                        None => w.line(&format!("(void){call};")),
+                    }
+                }
                 FStmt::Copy { dst, src } => {
                     if dst.ty.is_agg() {
                         let n = match dst.ty {

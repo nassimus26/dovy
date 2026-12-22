@@ -2974,6 +2974,41 @@ that compares their dumps.
    puts the program's own functions under "C library and startup").
    Release conformance takes over two hours on this machine: only dev
    conformance, errors and selfhost were run for the 22 Dec merges.
+   Kernel math (22 Dec, `d1976b1`): `f32`/`f64` math methods inside
+   `@Kernel`. CUDA: `crates/dovy_codegen_gpu/math/math.c` (fdlibm in plain
+   arithmetic), compiled to `math.ll` by `math/generate.py` (rerun it after
+   editing math.c; needs clang with NVPTX), included in a kernel's IR only
+   for the functions it calls (`ptx::math_ir`, since `llc` keeps every
+   function). Metal: `precise::` plus `dovy_expm1/log1p/cbrt/erf/erfc` in
+   the MSL prelude. A C call is `FfiCall(thunk, pack)` in MIR: `flatten`
+   inlines a math thunk and turns its `Callee::Foreign` into `FStmt::Math`.
+   `f32.abs` now calls `fabsf` (it went through `f64`, which cost Metal).
+   `tests/gpu.rs` runs `tests/gpu/math_harness.c` against `run/gpu_math`
+   (4e-7 relative for f32, 1e-13 for f64). The interpreter refuses C calls,
+   so gpu_* programs fail `dovy interpret` (as on main). gpu row 36%,
+   5.4 at 80%.
+   Shared memory and `sync` (22 Dec): `thread.shared<T>(n)` and
+   `thread.sync()` (methods of `gpu.Thread`, which got a `cpuState`
+   field). CPU: the launcher (both compilers, `kernel::block_calls` /
+   `blockCallsOf`) sees `thread.sync()` / `thread.shared<` in the kernel's
+   text and calls `Device.runBlocks(name, threads, block, syncs, kernel)`,
+   which runs a block's threads as fibers meeting at `CpuBlock`'s barrier
+   when it syncs; `sync` reached through a helper fails on the CPU with a
+   message. GPU: `flatten` intercepts `Thread.sync`/`Thread.shared<T>` by
+   name (count must be a constant), skips `Poll` (calling something that
+   parks adds preemption points); PTX `addrspace(3)` globals and
+   `llvm.nvvm.barrier0`; MSL `threadgroup` arrays with
+   `msl::shared_arrays` tracking which pointer locals point into them.
+   `tests/gpu/shared_harness.c` runs blocks with POSIX threads and a real
+   barrier (`run/gpu_shared`). gpu row 44%, Phase 5 92%, overall 97.0.
+   Own kernels (22 Dec): `std/gpu/kernels.dovy` (`gpu.matmul`,
+   `softmaxRows`, `layerNormRows`; kernels declared in the gpu package
+   itself name its types without `__gpu.`, `gpu_prefix`/`gpuPrefixOf`),
+   `tests/gpu/own_harness.c` + `block_threads.h`. gpu row 50%, 5.4 81%,
+   overall 97.1.
+   Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
+   (attention next), vendor bindings;
+   then the MLIR backend row.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
@@ -3057,10 +3092,24 @@ that compares their dumps.
    dl.google.com for the NDK and SDK, still blocked here); the iOS .xcframework and
    its Swift interface need a Mac (no Swift toolchain here: download.swift.org is
    blocked too); C++ bindings are not started.
-   Left (recommended order): callbacks (`(String) -> Bool` as generated
-   functional interfaces through FFM upcall stubs);
-   `ByteBuffer` for read-only `Bytes`; the .xcframework on a Mac; Maven Central's
-   portal upload (a bundle POST, not PUTs); macOS/Windows runs.
+   (h) Callbacks and ByteBuffer (row 80% -> 90%): a function-type parameter is
+   `Ty::Fn`/`J_FN` with interface `<Fun><Param>`; Java registers it per call in
+   `<Native>.Callbacks` (id table, `dispatch(long, byte[])`, rethrow of what it
+   threw); Dovy's closure calls `javalib.__callback(id, w)` through one C function
+   installed once by `dovy_java_<lib>_dispatch`: an FFM upcall stub (answer copied
+   to malloc) or the JNI glue's `dispatch_c` (AttachCurrentThreadAsDaemon). Needed
+   a checker fix in both compilers: a shared class field may hold a
+   `@Convention(C)` pointer (cfn looked up before check_shared; dovyc's
+   Collector.shareable). `Bytes` params get a `ByteBuffer` overload: direct ->
+   wire length -1 + address + length, Dovy reads via `pointerAt` (an address read
+   back from memory as a Ptr<u8>, no int->ptr intrinsic exists); JNI's address via
+   the glue's `bufferAddress`; `reachabilityFence` after the call.
+   The iOS .xcframework and its Swift interface are left for a Mac lane (no
+   Swift toolchain or Xcode here).
+   Left (recommended order): C++ bindings (Phase 8 row, `import cpp`, 15.6);
+   a callback calling its library again (untested: the carrier is inside a C
+   call); Maven Central's portal upload (a bundle POST, not PUTs); macOS/Windows
+   runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3460,6 +3509,44 @@ that compares their dumps.
    type, the incremental check keeps `Report`/`Job` typed and misses the
    two "`?` needs a value that may be null or a `Result`" errors the
    check from scratch reports. Owner of the incremental checker: fix there.
+
+22. **Dovy-3D, a 3D library** (cloud thread, 22 Dec, branch
+   `claude/pensive-gates-xgo5zm`; `3d/`, roadmap row 7.6, 1 new unit in
+   Phase 7). Its own dependency, not std: `3d` is the package `dovy3d`
+   (no dependencies), `3d/ui` is `dovy3dui` (`Viewport3D`, depends on
+   `dovy3d` and `ui`, dev-dependency `uivulkan`), `3d/examples/viewer` a
+   model viewer (`dovy run -p viewer -- FILE`). Workspace group `3d`;
+   module `3d` may depend on `ui` (MODULE_DEPENDENCIES in build.rs, docs/03);
+   `cargo test -p dovy_cli --test build the_3d_packages` runs both suites.
+   Done: Mesh (colours, normals, uvs, materials, faceMaterials), Vec/Quat/
+   Mat4 (column-major)/Transform, Box3, Ritter sphere, centred/normalised,
+   normals, welded, simplify (vertex clustering, bisection on the grid);
+   PLY ascii/LE/BE read any layout, written in trimesh's layout; OBJ+MTL;
+   glTF/GLB (nodes, strips, fans, all accessor types, shared attributes
+   reused across primitives); STL; `load`/`save` by extension; CPU
+   rasterizer (`render`: near clipping, canonical-order edge functions so
+   shared edges have no cracks, depth buffer, Lambert and GGX PBR in linear
+   light, wireframe, points, supersampling); `project` (per-face shaded
+   triangles far to near, for vector/GPU renderers); `expectGolden`.
+   Dovy-UI gained, for the viewport and for anyone: `Modifier.onPointer`
+   (captured until release, local coordinates), `onWheel`, `onKey` (before
+   shortcuts), the `Canvas` component (`CanvasArea(bounds, scale, gpu)`),
+   and `Window.gpuDrawn`, set by `drawFrame` (Vulkan, D3D12) and the Metal
+   renderer's `present`; changing it forces a repaint. Tests: `3d` 39,
+   `3d/ui` 10 (goldens viewport-cpu/gpu, Vulkan on lavapipe vs the
+   reference rasterizer), ui/core 210. Files written by trimesh 5.2.6 are
+   in `3d/testdata`; Dovy's files were read back by trimesh (checked by
+   hand from a scratch venv, not in the suite). Viewer run under Xvfb with
+   `DOVY_UI_RENDERER=vulkan` (GPU path) and without (CPU); needs
+   libx11/libxi/libxtst/libxkbcommon/libwayland/libdbus dev packages to link.
+   Left: textures (MTL `map_Kd`, glTF images), a depth-buffered mesh pipeline
+   in the GPU back ends (now painter-sorted polygons, which mis-order
+   intersecting faces), the viewport on a Mac (Metal) and Windows.
+   REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
+   `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
+   was outside this session's GitHub scope, so it is not published yet.
+   `dovy3dui` cannot be published while it has `path` dependencies (as
+   ui/vulkan and the other ui sub-packages).
 
 ## Deploying dovy.cc
 

@@ -186,6 +186,10 @@ pub shared class Counter(start: Int) {
 
     pub static fun zero(): Counter = Counter(0)
 
+    pub fun visit(f: (Int) -> Unit) {
+        f(n)
+    }
+
     pub static fun sum(a: Counter, b: Counter): Counter = Counter(a.total() + b.total())
 
     fun hidden(): Int = n
@@ -216,6 +220,28 @@ pub fun squares(n: i32, small: List<i16>, f: List<f32>): List<i32> {
         out.add(i32(i * i + small.count + f.count))
     }
     return out
+}
+
+@Export
+pub fun keep(words: List<String>, test: (String) -> Bool): List<String> {
+    var out: List<String> = []
+    for w in words {
+        if test(w) {
+            out.add(w)
+        }
+    }
+    return out
+}
+
+@Export
+pub fun fold(n: Int, step: (Int, Span?) -> Int, done: () -> Unit): Int {
+    var acc = 0
+    for i in 0..<n {
+        let s: Span? = if i % 2 == 0 then Span(i, i) else null
+        acc = step(acc, s)
+    }
+    done()
+    return acc
 }
 
 @Export
@@ -256,6 +282,12 @@ public class Main {
         }
         System.out.println(Textkit.boom(0));
         System.out.println(Arrays.toString(Textkit.reverse(new byte[] {1, 2, (byte) 255})));
+        java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(8);
+        direct.put(new byte[] {9, 1, 2, 3}).flip();
+        direct.get();
+        java.nio.ByteBuffer readOnly = java.nio.ByteBuffer.allocateDirect(2).put((byte) 7).flip().asReadOnlyBuffer();
+        System.out.println(Arrays.toString(Textkit.reverse(direct)) + " " + Arrays.toString(Textkit.reverse(readOnly)) + " "
+                + Arrays.toString(Textkit.reverse(java.nio.ByteBuffer.wrap(new byte[] {4, 5}).asReadOnlyBuffer())) + " " + direct.position());
         Textkit.nothing("ok");
         System.out.println(new String(Character.toChars(Textkit.letter('a'))) + " " + new String(Character.toChars(Textkit.letter('z'))));
         System.out.println(Textkit.tokenize("ünï cødé 😀"));
@@ -286,6 +318,7 @@ public class Main {
         } catch (TextkitException e) {
             System.out.println("Err: " + e.getMessage());
         }
+        c.visit(v -> System.out.println("seen " + v));
         try (Counter last = Textkit.counters(3).get(2)) {
             System.out.println(last.total());
         }
@@ -294,6 +327,16 @@ public class Main {
             c.total();
         } catch (IllegalStateException e) {
             System.out.println(e.getMessage());
+        }
+        System.out.println(Textkit.keep(List.of("a", "bb", "ccc"), w -> w.length() > 1));
+        StringBuilder log = new StringBuilder();
+        System.out.println(Textkit.fold(4, (acc, s) -> acc + (s == null ? 100 : s.start()), () -> log.append("done")) + " " + log);
+        try {
+            Textkit.keep(List.of("x"), w -> {
+                throw new IllegalArgumentException("no " + w);
+            });
+        } catch (IllegalArgumentException e) {
+            System.out.println("threw: " + e.getMessage());
         }
     }
 }
@@ -313,6 +356,7 @@ Tagged[name=BO, span=Span[start=0, end=0], tags=[], weight=2.5]
 Failure: boom 1
 0
 [-1, 2, 1]
+[3, 2, 1] [7] [5, 4] 1
 é z
 [ünï, cødé, 😀]
 Red [Pixel[at=Span[start=1, end=1], color=Green]] [Pixel[at=Span[start=2, end=2], color=Blue]]
@@ -321,8 +365,12 @@ Red [Pixel[at=Span[start=1, end=1], color=Green]] [Pixel[at=Span[start=2, end=2]
 [1, 2, 5, 10] [2, 3]
 8 8 n=8 8
 Err: no prefix
+seen 8
 2
 this Counter is closed
+[bb, ccc]
+202 done
+threw: no x
 ";
 
 /// Compile `PROGRAM` against `jar` and run it.

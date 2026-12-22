@@ -1232,6 +1232,11 @@ impl<'p> Machine<'p> {
                 let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
                 Ok(a.wrapping_add(b.wrapping_mul(u64::from(*k))))
             }
+            Rvalue::Select(_, c, a, b) => {
+                let c = self.operand(f, locals, c)?;
+                let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
+                Ok(if c & 0xff != 0 { a } else { b })
+            }
             Rvalue::Fma(num, a, b, c) => {
                 let (a, b, c) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?, self.operand(f, locals, c)?);
                 Ok(match num {

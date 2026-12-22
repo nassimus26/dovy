@@ -22,6 +22,17 @@ fun slowAscending(a: Ptr<Unit>?, b: Ptr<Unit>?): c.Int {
     return -descending(a, b)
 }
 
+// A C function pointer is safe to share: a `shared class` may keep one.
+shared class Hook() {
+    var f: (@Convention(C) (c.Int) -> c.Int)? = null
+
+    pub fun set(g: @Convention(C) (c.Int) -> c.Int) {
+        f = g
+    }
+
+    pub fun get(): (@Convention(C) (c.Int) -> c.Int)? = f
+}
+
 @Export("dovy_square")
 fun square(x: c.Int): c.Int = x * x
 
@@ -64,5 +75,11 @@ fun main() {
     let g: (@Convention(C) (c.Int) -> c.Int)? = square
     if g != null {
         print(unsafe { g(12) })
+    }
+    let hook = Hook()
+    hook.set(square)
+    let kept = await async { hook.get() }
+    if kept != null {
+        print(unsafe { kept(7) })
     }
 }

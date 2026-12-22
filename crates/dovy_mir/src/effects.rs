@@ -345,7 +345,7 @@ fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
                         note(a);
                         note(b);
                     }
-                    Rvalue::Fma(_, a, b, c) => {
+                    Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                         note(a);
                         note(b);
                         note(c);

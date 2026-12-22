@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// OBJ/MTL, glTF, GLB and STL: round trips, other writers' files, and
+// reading and writing by file name.
+
+import fs
+import os
+import uuid.{Uuid}
+
+fun near(a: Mesh, b: Mesh) {
+    assert a.vertexCount == b.vertexCount, "${a.vertexCount} vertices, then ${b.vertexCount}"
+    assert a.faces == b.faces
+    for i in 0..<a.vertexCount {
+        assert a.positions[i].near(b.positions[i], 1e-6), "${a.positions[i]} became ${b.positions[i]}"
+    }
+}
+
+fun twoMaterials(): Mesh {
+    let red = cube().withMaterial(Material(name = "red paint", baseColor = Rgba(200, 30, 30), roughness = 0.3))
+    let gold = sphere(0.5, 12, 6).transformed(Mat4.translation(Vec3(2, 0, 0)))
+        .withMaterial(Material(name = "gold", baseColor = Rgba(220, 170, 60), metallic = 1, roughness = 0.25, emissive = Rgba(10, 5, 0)))
+    return red.merged(gold)
+}
+
+test "an OBJ round trip keeps positions, normals, uvs and MTL materials" {
+    let m = twoMaterials()
+    let files = encodeObj(m, "two.mtl")
+    assert files.obj.contains("mtllib two.mtl")
+    assert files.mtl.contains("newmtl red_paint") and files.mtl.contains("Kd ")
+    let back = decodeObj(files.obj, files.mtl)?
+    near(m, back)
+    assert back.hasNormals and back.hasUvs
+    assert back.materials.count == 2
+    assert back.materials[0].name == "red_paint"
+    assert back.materials[0].baseColor == Rgba(200, 30, 30)
+    assert (back.materials[0].roughness - 0.3).abs() < 1e-6
+    let gold = back.materials[1]
+    assert gold.metallic == 1 and (gold.roughness - 0.25).abs() < 1e-6 and gold.emissive == Rgba(10, 5, 0)
+    assert back.materialOf(back.faceCount - 1).name == "gold"
+}
+
+test "OBJ vertex colours, polygons, relative indices and plain MTL" {
+    let obj = """
+        # a quad
+        mtllib plain.mtl
+        v 0 0 0 1 0 0
+        v 1 0 0 0 1 0
+        v 1 1 0 0 0 1
+        v 0 1 0 1 1 1
+        vt 0 0
+        vt 1 1
+        usemtl shiny
+        f -4/1 -3/1 -2/2 -1/2
+        """
+    let mtl = """
+        newmtl shiny
+        Kd 0.5 0.5 0.5
+        Ns 98
+        d 0.5
+        """
+    let m = decodeObj(obj, mtl)?
+    assert m.faces == [Face(0, 1, 2), Face(0, 2, 3)]
+    assert m.colors[0] == Rgba(255, 0, 0) and m.colors[2] == Rgba(0, 0, 255)
+    assert m.hasUvs and not m.hasNormals
+    assert m.material.name == "shiny" and m.material.baseColor == Rgba(128, 128, 128, 128)
+    assert (m.material.roughness - 0.14).abs() < 0.01
+    // Colours survive the writer.
+    let back = decodeObj(encodeObj(m).obj)?
+    assert back.colors == m.colors
+    assert "${decodeObj("v 1 2\n")}".contains("three coordinates")
+    assert "${decodeObj("v 0 0 0\nf 1 2 3\n")}".contains("index 2 of 1")
+}
+
+test "a GLB round trip keeps geometry, normals, uvs, colours and PBR materials" {
+    let base = twoMaterials()
+    let m = base.copy(colors = base.positions.map { p -> Rgba.of(p.x.abs() / 3, 0.5, 0.25) })
+    let bytes = encodeGlb(m)
+    assert bytes.readU32(0) == 0x46546C67 and bytes.count % 4 == 0
+    let back = decodeGlb(bytes)?
+    near(m, back)
+    assert back.colors == m.colors
+    assert back.hasNormals and back.hasUvs
+    assert back.materials.count == 2
+    assert back.materials[0].name == "red paint"
+    assert back.materials[0].baseColor == Rgba(200, 30, 30)
+    assert back.materials[1].metallic == 1
+    assert (back.materials[1].roughness - 0.25).abs() < 1e-6
+    assert back.materials[1].emissive == Rgba(10, 5, 0)
+    assert back.materialOf(0).name == "red paint" and back.materialOf(back.faceCount - 1).name == "gold"
+}
+
+test "a .gltf round trip with its buffer in a data URI" {
+    let m = cube().withMaterial(Material(baseColor = Rgba(10, 20, 30, 128)))
+    let text = encodeGltf(m)
+    assert text.contains("\"uri\":\"data:application/octet-stream;base64,")
+    assert text.contains("\"alphaMode\":\"BLEND\"")
+    let back = decodeGltf(text)?
+    near(m, back)
+    assert back.material.baseColor == Rgba(10, 20, 30, 128)
+}
+
+test "glTF nodes: matrices, translation-rotation-scale and children" {
+    // A triangle as another writer stores it: unsigned-short indices, a
+    // node with a scale holding a child with a translation.
+    let buf = ByteBuffer()
+    for v in [0.0, 0, 0, 1, 0, 0, 0, 1, 0] {
+        addF32(buf, v)
+    }
+    buf.addU16(0)
+    buf.addU16(1)
+    buf.addU16(2)
+    buf.addU16(0)
+    let data = buf.toBytes().base64()
+    let doc = """
+        {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+         "nodes": [{"scale": [2, 2, 2], "children": [1]}, {"translation": [0, 0, 5], "mesh": 0}],
+         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+         "accessors": [
+           {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+           {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}],
+         "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 6}],
+         "buffers": [{"byteLength": 44, "uri": "data:application/octet-stream;base64,$data"}]}
+        """
+    let m = decodeGltf(doc)?
+    assert m.positions == [Vec3(0, 0, 10), Vec3(2, 0, 10), Vec3(0, 2, 10)]
+    assert m.faces == [Face(0, 1, 2)]
+    // glTF's defaults: metallic and rough, white.
+    assert m.material.metallic == 1 and m.material.roughness == 1 and m.material.baseColor == Rgba.WHITE
+    assert "${decodeGltf("{\"asset\": {\"version\": \"1.0\"}}")}".contains("only 2.0")
+    assert "${decodeGlb("glTF".bytes())}".contains("GLB")
+}
+
+test "STL round trips, binary and ASCII, weld shared corners" {
+    let m = cube().welded()
+    for ascii in [false, true] {
+        let back = decodeStl(encodeStl(m, ascii))?
+        assert back.vertexCount == 8, "${back.vertexCount}"
+        assert back.faceCount == 12
+        assert (back.area() - 6).abs() < 1e-6
+    }
+    assert encodeStl(m).count == 84 + 12 * 50
+}
+
+test "load and save pick the format by extension" {
+    let dir = "${os.tempDir()}/dovy3d-formats-${Uuid.v4()}"
+    _ = fs.createDir(dir, parents = true)
+    let m = twoMaterials()
+    for ext in ["ply", "obj", "gltf", "glb", "stl"] {
+        let path = "$dir/model.$ext"
+        save(path, m)?
+        let back = load(path)?
+        assert back.faceCount == m.faceCount, "$ext: ${back.faceCount} faces"
+        assert back.name == "model" or back.name == m.name, "$ext: ${back.name}"
+        assert (back.area() - m.area()).abs() < 1e-4, "$ext"
+    }
+    // The OBJ's materials come from the MTL file beside it.
+    assert fs.exists("$dir/model.mtl")
+    let obj = load("$dir/model.obj")?
+    assert obj.materials.count == 2
+    assert "${load("$dir/model.fbx")}".contains("unknown extension")
+    _ = fs.removeAll(dir)
+}

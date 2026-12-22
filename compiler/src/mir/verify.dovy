@@ -103,6 +103,22 @@ fun isVecTy(ty: MTy): Bool = match ty {
     else -> false
 }
 
+// The lane a vector of the scalar `t` has; null for a type with none.
+fun laneFor(t: MTy): Lane? = match t {
+    MTy.I8 -> Lane.I8
+    MTy.I16 -> Lane.I16
+    MTy.I32 -> Lane.I32
+    MTy.I64 -> Lane.I64
+    MTy.F32 -> Lane.F32
+    MTy.F64 -> Lane.F64
+    else -> null
+}
+
+fun isHalfNum(num: Num): Bool = match num {
+    Num.Half(_) -> true
+    else -> false
+}
+
 fun laneTy(lane: Lane): MTy = match lane {
     Lane.I8 -> MTy.I8
     Lane.I16 -> MTy.I16
@@ -394,7 +410,21 @@ class Contract(program: Program, func: Function, pass: String, report: Report) {
             Rvalue.Bin(op, num, a, b, _) -> {
                 let ta = opTy(bi, at, a)
                 let tb = opTy(bi, at, b)
-                if vec {
+                if vec and isComparison(op) {
+                    // A lane of 0 or 1 for each lane compared.
+                    let n = match dst.ty {
+                        MTy.Vec(_, k) -> k
+                        else -> 0
+                    }
+                    let lane = if isHalfNum(num) then null else laneFor(numTy(num))
+                    if lane == null {
+                        err(bi, at, "${op.name} on a vector of ${debugNum(num)}")
+                    } else {
+                        expect(bi, at, "the left operand", ta, MTy.Vec(lane, n))
+                        expect(bi, at, "the right operand", tb, MTy.Vec(lane, n))
+                    }
+                    expect(bi, at, "the result", dst.ty, MTy.Vec(Lane.I8, n))
+                } else if vec {
                     // Lane by lane: only operations that cannot fail.
                     expect(bi, at, "the left operand", ta, dst.ty)
                     expect(bi, at, "the right operand", tb, dst.ty)
@@ -444,6 +474,22 @@ class Contract(program: Program, func: Function, pass: String, report: Report) {
                 if not isFloat(num) {
                     err(bi, at, "fma on ${debugNum(num)}")
                 }
+            }
+            Rvalue.Select(num, c, a, b) -> {
+                var want = numTy(num)
+                var cond = MTy.I8
+                match dst.ty {
+                    MTy.Vec(_, n) -> {
+                        vectorLane(bi, at, dst, num)
+                        want = dst.ty
+                        cond = MTy.Vec(Lane.I8, n)
+                    }
+                    else -> {}
+                }
+                expect(bi, at, "the condition", opTy(bi, at, c), cond)
+                expect(bi, at, "the first choice", opTy(bi, at, a), want)
+                expect(bi, at, "the second choice", opTy(bi, at, b), want)
+                expect(bi, at, "the result", dst.ty, want)
             }
             Rvalue.Splat(o) -> {
                 let t = opTy(bi, at, o)

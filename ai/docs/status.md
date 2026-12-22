@@ -1,11 +1,11 @@
 # Status
 
-Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 79% done (checked on 2026-12-22). Everything marked done is on `main` with its tests passing.
+Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 81% done (checked on 2026-12-22). Everything marked done is on `main` with its tests passing.
 
 | Item | Done | Weight |
 |---|---|---|
 | Native tensors on the CPU (views, broadcasting, reductions, `softmax`, `.npy`), packed matrix products on every core, vector `exp`, `tanh` and GELU, ragged tensors; `@Fused` element-wise functions compiled through MLIR (`dovy.tensor` graph, `linalg`, `mlir-opt`) into one kernel; vector math in kernels, horizontal fusion and linear algebra through MLIR left | 30% | 24% |
-| The `gpu` package: `@Kernel` compiled to PTX and Metal source, launched through the CUDA driver or run on the CPU with the same checks (done); the MLIR path, the Metal launch, Dovy's own kernels and vendor libraries where faster left | 30% | 20% |
+| The `gpu` package: `@Kernel` compiled to PTX and Metal source, launched through the CUDA driver or run on the CPU with the same checks, with the mathematical functions of `f32` and `f64` inside kernels within stated tolerances, the block's shared memory and barrier, and Dovy's own matrix-product, softmax and layer-normalization kernels (done); the MLIR path, the Metal launch, attention kernels and vendor libraries where faster left | 50% | 20% |
 | Automatic differentiation as a compiled transform and the `ml` package: layers, losses, optimizers, mixed precision, data loading on fibers, safetensors, per-task gradients, data-parallel training over cores and machines | Done | 26% |
 | Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 95% | 8% |
 | Migration from Python: profiling, the porting kit, `compat.py`, the PyTorch mapping, `dovy migrate --from python` | Done | 2% |
