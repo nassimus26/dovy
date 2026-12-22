@@ -1,0 +1,17 @@
+trait Entity(pub id: Int) {
+    init {
+        print("checking $id")
+        require(id > 0, "invalid id")
+    }
+}
+
+class Customer(id: Int, pub name: String) : Entity(id) {
+    init {
+        print("customer $id $name")
+    }
+}
+
+fun main() {
+    print(Customer(3, "Ada").name)
+    print(Customer(0, "Bob").name)
+}

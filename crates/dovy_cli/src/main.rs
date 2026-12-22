@@ -1091,7 +1091,7 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     }
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     write("layout.txt", &layout)?;
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
     write(
         "signatures.txt",
@@ -1160,7 +1160,7 @@ fn offset_of(text: &str, line: usize, col: usize) -> usize {
 /// index in the unit.
 fn checked_file(file: &Path) -> Result<(project::Unit, dovy_hir::Hir, usize), Failure> {
     let unit = project::load(Some(file), targets::current(), &std::env::temp_dir(), &deps_options())?;
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
     let (hir, _) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, None, unit.library);
     let wanted = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
@@ -1208,7 +1208,7 @@ fn check_and_lower(
     let mut sources: Vec<diag::Source> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
     sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
 
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 

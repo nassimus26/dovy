@@ -224,6 +224,19 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // the superclass.
     var superNodes: Map<Int, Int> = [:]
     var superClasses: Map<Int, Int> = [:]
+    // Each type implementing a trait with fields (5.3): the entry of its
+    // parent list naming the trait, and the trait as written.
+    internal var traitStates: Map<Int, Int> = [:]
+    internal var traitStateRefs: Map<Int, TraitRef> = [:]
+    // The visibility written on each field of a trait, by "trait.name".
+    var traitFieldVis: Map<String, Vis> = [:]
+    // Per trait with fields: the function computing them from its header
+    // arguments, and the value type holding them.
+    internal var traitInits: Map<Int, Int> = [:]
+    // Where each trait's function computing its fields is declared: the
+    // trait.
+    internal var traitInitSpots: Map<Int, Spot> = [:]
+    internal var traitParts: Map<Int, Int> = [:]
     // The members of each type, by name.
     internal var members: List<Map<String, Member>> = []
     // The types marked `@Layout(C)`.
@@ -2205,6 +2218,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         whereBounds(file, tree, node)
         var members: List<TraitMember> = []
+        let header = tree.child(node, Kind.HEADER)
+        if header >= 0 {
+            traitHeader(written, header, &members)
+        }
         var mTrees: List<Tree> = []
         var mNodes: List<Int> = []
         let parentTree = fromParent
@@ -2263,6 +2280,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let f = self.traitStatic(file, mt, m, at, def.name, isLazy)
                     traitStatics["$id.$sname"] = f
                     traitStaticPub[f] = visOf(mt, m) != Vis.Private
+                    continue
+                }
+                if what == Kind.INIT_BLOCK and header < 0 {
+                    problem(file, mt, m, "`${def.name}` has no fields for an `init` block to check", "declare its fields in a header: `trait ${def.name}(id: Int)`")
                     continue
                 }
                 if (what != Kind.FUN_DECL and what != Kind.PROPERTY) or at < 0 {
@@ -2331,6 +2352,186 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.members = members
         scope = []
         inTrait = -1
+    }
+
+    // The fields of `trait Entity(id: Int, var version: Int = 0)` (5.3): a
+    // required property for each, and a hidden required setter
+    // `name$set` for each `var`, which the trait's own members read and
+    // write them through; and the function computing them from the
+    // header arguments.
+    fun traitHeader(written: AdtSyntax, header: Int, out: inout List<TraitMember>) {
+        let id = written.id
+        let file = written.file
+        let tree = written.tree
+        let def = program.traits[id]
+        let outer = scope
+        scope = def.generics
+        var fields: List<FieldDef> = []
+        var params: List<Param> = []
+        var nodes: List<Int> = []
+        for f in tree.nodes(header) {
+            if tree.kinds[f] != Kind.FIELD {
+                continue
+            }
+            let at = tree.child(f, Kind.NAME)
+            if at < 0 {
+                continue
+            }
+            let name = tree.textOf(at)
+            let w = writtenType(tree, f)
+            var ty = ERROR
+            if w >= 0 {
+                ty = self.resolveType(file, tree, w, -1)
+            } else {
+                problem(file, tree, at, "the field `$name` needs a type: `$name: Type`")
+            }
+            var twice = false
+            for x in fields {
+                twice = twice or x.name == name
+            }
+            if twice {
+                problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
+                continue
+            }
+            var fallback = -1
+            if initializer(tree, f) >= 0 {
+                fallback = addFunc(FuncDef("${def.name}.$name\$default", FuncKind.Free, [], ty, scope))
+                argExprs[fallback] = Spot(file, tree, initializer(tree, f))
+            }
+            traitFieldVis["$id.$name"] = visOf(tree, f)
+            fields.add(FieldDef(name, ty, tree.token(f, Kind.VAR_KW) >= 0, false))
+            params.add(Param(name, ty, fallback, false, false, false))
+            nodes.add(f)
+        }
+        // Its members see `Self`.
+        var inner = def.generics
+        inner.add(def.selfParam)
+        scope = inner
+        var k = 0
+        while k < fields.count {
+            let f = fields[k]
+            let getter = FuncDef("${def.name}.${f.name}", FuncKind.Member, [], f.ty, scope)
+            getter.owner = id
+            getter.index = out.count
+            getter.known = true
+            let g = addFunc(getter)
+            funcSpots[g] = Spot(file, tree, nodes[k])
+            out.add(TraitMember(f.name, g, true, true, false, false))
+            if f.mutable {
+                let setter = FuncDef("${def.name}.${f.name}\$set", FuncKind.Member, [Param("value", f.ty, -1, false, false, false)], UNIT, scope)
+                setter.owner = id
+                setter.index = out.count
+                setter.known = true
+                let st = addFunc(setter)
+                funcSpots[st] = Spot(file, tree, nodes[k])
+                out.add(TraitMember("${f.name}\$set", st, true, false, true, false))
+            }
+            k += 1
+        }
+        scope = def.generics
+        let parts = AdtDef("${def.name}.parts", AdtKind.Value, def.generics, false)
+        parts.fields = fields
+        let state = program.adts.count
+        program.adts.add(parts)
+        members.add([:])
+        let init = FuncDef(def.name, FuncKind.Free, params, selfOf(state), def.generics)
+        traitInits[id] = addFunc(init)
+        traitInitSpots[traitInits[id] ?? -1] = Spot(file, tree, written.node)
+        traitParts[id] = state
+        def.fields = fields
+        scope = outer
+    }
+
+    // The trait an entry of a parent list names, or -1.
+    fun traitEntry(file: Int, tree: Tree, parent: Int): Int {
+        let written = typeNode(tree, parent)
+        if written < 0 {
+            return -1
+        }
+        let path = tree.child(written, Kind.PATH)
+        if path < 0 {
+            return -1
+        }
+        var names: List<String> = []
+        for n in tree.nodes(path) {
+            if tree.kinds[n] == Kind.NAME_REF {
+                names.add(tree.textOf(n))
+            }
+        }
+        if names.count != 1 {
+            return -1
+        }
+        let found = lookup(file, names[0]) ?? return -1
+        return if found.kind == TRAIT then found.id else -1
+    }
+
+    // The trait with fields that the type implements, recorded with its
+    // entry, and its fields for the type (5.3). One parent gives a type
+    // its fields: a superclass or one trait with fields.
+    fun stateParent(adt: AdtSyntax, hasSuper: Bool): List<FieldDef>? {
+        let id = adt.id
+        let file = adt.file
+        let tree = adt.tree
+        let parents = tree.child(adt.node, Kind.PARENTS)
+        if parents < 0 {
+            return null
+        }
+        let def = program.adts[id]
+        var foundAt = -1
+        var found: TraitRef? = null
+        for parent in tree.nodes(parents) {
+            if tree.kinds[parent] != Kind.PARENT {
+                continue
+            }
+            let t = traitEntry(file, tree, parent)
+            if t < 0 or program.traits[t].fields.count == 0 {
+                continue
+            }
+            let tname = program.traits[t].name
+            if tree.child(parent, Kind.DELEGATE) >= 0 {
+                problem(file, tree, parent, "`$tname` has fields, so it is implemented, not delegated")
+                continue
+            }
+            if def.kind == AdtKind.Enum {
+                problem(file, tree, parent, "an enum cannot implement `$tname`, which has fields", "a variant holds its own fields; implement a trait without fields")
+                continue
+            }
+            if hasSuper {
+                problem(file, tree, parent, "`${def.name}` has a superclass, so it cannot take the fields of `$tname` too", "a type takes fields from one parent: a superclass or one trait with fields")
+                continue
+            }
+            let before = found
+            if before != null {
+                problem(file, tree, parent, "`${def.name}` takes the fields of `${program.traits[before.id].name}`, so it cannot take those of `$tname` too", "a type takes fields from one parent: hold the other in a field")
+                continue
+            }
+            if tree.child(parent, Kind.ARG_LIST) < 0 {
+                problem(file, tree, parent, "`${def.name}` must give the fields of `$tname`", "pass them after its name: `$tname(...)`")
+                continue
+            }
+            let named = typeNode(tree, parent)
+            if named < 0 {
+                continue
+            }
+            found = self.traitRef(file, tree, named, id) ?? continue
+            foundAt = parent
+        }
+        let tr = found ?? return null
+        let t = program.traits[tr.id]
+        var binds: List<Bind> = []
+        var i = 0
+        while i < t.generics.count and i < tr.args.count {
+            binds.add(Bind(t.generics[i], tr.args[i]))
+            i += 1
+        }
+        var fields: List<FieldDef> = []
+        for f in t.fields {
+            let fty = if f.ty.kind == TypeKind.Error then f.ty else program.types.subst(f.ty, binds)
+            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak))
+        }
+        traitStates[id] = foundAt
+        traitStateRefs[id] = tr
+        return fields
     }
 
     // The class an entry of a parent list names, or -1.
@@ -2535,8 +2736,26 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
             }
         }
+        // A trait with fields gives them first (5.3).
+        let state = stateParent(adt, inherited)
         var fields = def.fields
         var names: Map<String, Member> = [:]
+        var stateFields: List<String> = []
+        if state != null {
+            def.inherited = state.count
+            let tr = traitStateRefs[id]
+            for f in state {
+                if tr != null {
+                    let v = traitFieldVis["${tr.id}.${f.name}"] ?? Vis.Private
+                    if v != Vis.Pub {
+                        vis[f.name] = v
+                    }
+                }
+                stateFields.add(f.name)
+                names[f.name] = Member(FIELD, fields.count)
+                fields.add(FieldDef(f.name, f.ty, f.mutable or kind == AdtKind.Value, f.isWeak))
+            }
+        }
         // The constructor takes the header's fields.
         var params: List<Param> = []
         // Second operator methods, for further implementations of
@@ -2568,7 +2787,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 } else {
                     problem(file, tree, at, "the field `$name` needs a type: `$name: Type`")
                 }
-                if names.containsKey(name) {
+                if names.containsKey(name) and not stateFields.contains(name) {
                     problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
                     continue
                 }
@@ -2579,7 +2798,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 params.add(Param(name, ty, fallback, false, false, false))
                 // Named like an inherited field: passed on to the
-                // superclass, not a field of its own.
+                // superclass, or to the trait with fields, not a field of
+                // its own.
+                if stateFields.contains(name) {
+                    if varAt >= 0 {
+                        problem(file, tree, varAt, "`$name` is a field of the trait, so here it is only passed on", "remove `var`: the trait decides whether it can change")
+                    }
+                    continue
+                }
                 let theirs = passedOn[name]
                 if theirs != null and theirs.kind == FIELD {
                     if varAt >= 0 {
@@ -2885,10 +3111,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             memberProblem(id, overloads[ov], overloadNames[ov], "`${overloadNames[ov]}` is declared twice in `${def.name}`", "two `${overloadNames[ov]}` methods implement `$tr` for two right operands, both listed: `: $tr, $tr<f64>`")
             ov += 1
         }
-        // Implementing a trait member keeps the trait's visibility.
+        // Implementing a trait member keeps the trait's visibility; a
+        // trait's field keeps its own (5.3).
         for i in def.impls {
             for m in program.traits[i.traitRef.id].members {
-                vis.remove(m.name)
+                if not stateFields.contains(m.name) {
+                    vis.remove(m.name)
+                }
             }
         }
         for name in vis.keys {
@@ -3533,16 +3762,27 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     partField = m.id
                 }
-                let fieldArgs = tree.child(parent, Kind.ARG_LIST)
-                if fieldArgs >= 0 {
-                    problem(file, tree, fieldArgs, "a trait with fields is not compiled yet")
-                    continue
-                }
                 let named = typeNode(tree, parent)
                 if named < 0 {
                     continue
                 }
-                tr = self.traitRef(file, tree, named, id) ?? continue
+                let stated = traitStateRefs[id]
+                if stated != null and traitStates[id] == parent {
+                    tr = stated
+                } else {
+                    // A trait with fields not taken was reported (5.3).
+                    let entry = traitEntry(file, tree, parent)
+                    if entry >= 0 and program.traits[entry].fields.count > 0 {
+                        continue
+                    }
+                    let fieldArgs = tree.child(parent, Kind.ARG_LIST)
+                    if fieldArgs >= 0 {
+                        let shown = tree.textOf(named)
+                        problem(file, tree, fieldArgs, "`$shown` has no fields, so it takes no arguments", "remove the arguments: `$shown`")
+                        continue
+                    }
+                    tr = self.traitRef(file, tree, named, id) ?? continue
+                }
                 at = named
             }
             let t = program.traits[tr.id]
@@ -3649,6 +3889,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         funcs.add(member.func)
                         continue
                     }
+                }
+                // The hidden setter of a trait's `var` field (5.3).
+                if member.name.endsWith("\$set") {
+                    let fieldName = member.name.dropLast(4)
+                    let held = own[fieldName]
+                    if held != null and held.kind == FIELD {
+                        let field = def.fields[held.id]
+                        let setter = FuncDef("${def.name}.${field.name}\$set", if def.kind == AdtKind.Value then FuncKind.MutMethod else FuncKind.Method, [Param("value", field.ty, -1, false, false, false)], UNIT, scope)
+                        setter.owner = id
+                        funcs.add(addFunc(setter))
+                    } else {
+                        funcs.add(member.func)
+                    }
+                    continue
                 }
                 var imp = -1
                 if mine != null {

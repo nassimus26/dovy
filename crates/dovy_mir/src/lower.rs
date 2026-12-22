@@ -1527,7 +1527,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let path = l.package_path(package, def.span.file);
         let package = path.as_slice();
         // A parent-construction function shares its class's name in messages, not its symbol.
-        let base = if l.hir.parent_inits.values().any(|(f, _)| *f == id) {
+        let base = if l.hir.parent_inits.values().chain(l.hir.trait_inits.values()).any(|(f, _)| *f == id) {
             format!("{}$parts", def.name)
         } else {
             def.name.clone()

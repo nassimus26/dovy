@@ -1,0 +1,52 @@
+trait Entity(pub id: Int, var version: Int = 0) {
+    fun table(): String
+
+    fun reset() {
+        version = 0
+    }
+}
+
+trait Stamped(at: Int) {}
+
+trait Plain {
+    fun name(): String
+}
+
+class Missing : Entity {
+    fun table() = "m"
+}
+
+class Two : Entity(1), Stamped(2) {
+    fun table() = "t"
+}
+
+enum Kind : Entity(1) {
+    A
+}
+
+open class Base(x: Int)
+
+class Child(x: Int) : Base(x), Entity(1) {
+    fun table() = "c"
+}
+
+class Args : Plain(3) {
+    fun name() = "a"
+}
+
+class Again(var id: Int) : Entity(id) {
+    fun table() = "a"
+}
+
+trait Bare {
+    init {
+        print("x")
+    }
+}
+
+fun main() {
+    let c = Again(1)
+    c.version = 2
+    let x = Two()
+    print(x.version)
+}

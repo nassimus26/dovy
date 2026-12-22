@@ -319,6 +319,10 @@ pub struct Hir {
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
+    /// Per trait with fields: the function that computes them from its
+    /// header arguments for an implementing type's constructor, running
+    /// its `init` blocks, and the value type holding them (chapter 5.3).
+    pub trait_inits: std::collections::HashMap<TraitId, (FuncId, AdtId)>,
     /// Per class in a hierarchy: its method table, the superclass's
     /// entries first, so that an entry has one index in every subclass.
     pub method_tables: std::collections::HashMap<AdtId, Vec<TableEntry>>,
@@ -642,6 +646,9 @@ pub struct TraitDef {
     /// The traits it extends (`trait Collection<T> : Iterable<T>`), in
     /// terms of its own type parameters (chapter 5.2).
     pub supers: Vec<TraitRef>,
+    /// The fields in its header (chapter 5.3): each implementing type
+    /// holds them first, in this order.
+    pub fields: Vec<FieldDef>,
 }
 
 #[derive(Debug, Clone)]
@@ -1825,6 +1832,29 @@ pub fn check_with_dependencies(
     check_view(files, packages, file_scope, scopes, None, false)
 }
 
+/// The prelude, parsed once for the process: a tree never changes.
+fn prelude() -> Parse {
+    PRELUDE_TREE.get_or_init(|| dovy_syntax::parse(PRELUDE)).clone()
+}
+
+static PRELUDE_TREE: std::sync::OnceLock<Parse> = std::sync::OnceLock::new();
+
+/// [`dovy_syntax::parse_all`] for the files of a program about to be
+/// checked: the prelude, which every check needs, is parsed with them.
+pub fn parse_files(files: &[(&str, bool)]) -> Vec<Parse> {
+    if PRELUDE_TREE.get().is_some() {
+        return dovy_syntax::parse_all(files);
+    }
+    let mut all = files.to_vec();
+    all.push((PRELUDE, false));
+    let mut out = dovy_syntax::parse_all(&all);
+    if let Some(p) = out.pop() {
+        // Another thread may have been first; its tree is the same.
+        let _ = PRELUDE_TREE.set(p);
+    }
+    out
+}
+
 /// [`check_with_dependencies`], as the test view when `tests` is given
 /// (chapter 19.2): test blocks are compiled, and test code sees every
 /// declaration of its project. Without it, test blocks are skipped.
@@ -1838,7 +1868,7 @@ pub fn check_view(
     library: bool,
 ) -> (Hir, Vec<Diagnostic>) {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests, library };
@@ -1854,7 +1884,7 @@ pub fn check_view(
 pub fn declarations(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -1910,7 +1940,7 @@ pub fn declarations(files: &[Parse]) -> String {
 pub fn generated(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -1932,7 +1962,7 @@ pub fn generated(files: &[Parse]) -> String {
 /// the annotation.
 pub fn expand(files: &[Parse]) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -1997,7 +2027,7 @@ pub fn expansion(text: &str, quoted: &[(AdtId, String, bool, String)], adts: &[A
 /// compiler written in Dovy to write the same.
 pub fn expanded(files: &[Parse]) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
     let all = match crate::diff::with_derivatives(&all) {
@@ -2024,7 +2054,7 @@ pub fn signatures(files: &[Parse]) -> String {
 /// compiler written in Dovy to print the same (`dovy bodies`).
 pub fn bodies(files: &[Parse]) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -2048,7 +2078,7 @@ pub fn bodies(files: &[Parse]) -> String {
 /// evaluated`), for the compiler written in Dovy to print the same.
 pub fn evaluated(files: &[Parse]) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -2085,7 +2115,7 @@ pub fn project_bodies(
 ) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests, library };
@@ -2121,7 +2151,7 @@ pub fn project_warnings(
 ) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
@@ -2168,7 +2198,7 @@ pub fn project_signatures(
 ) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
@@ -2253,7 +2283,7 @@ pub fn project_problems(
     library: bool,
 ) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
@@ -2270,7 +2300,7 @@ pub fn project_problems(
 pub fn problems(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -2288,7 +2318,7 @@ pub fn problems(files: &[Parse]) -> String {
 pub fn warnings(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: true };
     let mut out = String::new();
