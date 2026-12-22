@@ -14,11 +14,12 @@ Dovy-3D is row 7.6 of the [roadmap](../../spec/roadmap.md): about 85% done.
 | Textures: MTL `map_Kd`, PLY `TextureFile`, glTF images read and written; sampled by the CPU rasterizer and by the GPU scene path | Done; checked against trimesh both ways | `textures_test.dovy`, golden of a textured cube, `ui/vulkan/src/scene_test.dovy` |
 | `Viewport3D`: orbit, pan and zoom by mouse, touch and keys | Done | `3d/ui/src/viewport_test.dovy` |
 | The viewport on a GPU window: `Op.Scene`, drawn by Vulkan's scene pipeline with a depth buffer and per-pixel shading | Done; Vulkan checked on lavapipe; Metal and Direct3D 12 draw the reference rasterizer's image | `3d/ui/src/gpu_test.dovy`, `ui/vulkan/src/scene_test.dovy`, `ui/core/src/scene_test.dovy` |
+| On the package registry: `dovy3d` 0.1.0 (tag `3d/v0.1.0`) | Published; `dovy add dovy3d` checked from an empty project | — |
 | Model viewer | Runs on Linux (X11, Vulkan or CPU) | `3d/examples/viewer` |
 
 Left:
 
-- Publishing `dovy3d` 0.1.0 to the registry: ready and rehearsed; the steps are in HANDOFF.md. `dovy3dui` follows once its dependencies are published.
+- Publishing `dovy3dui` to the registry, once its dependencies (`ui`) are published by version.
 - A scene pipeline in ui/metal and ui/d3d12 (they draw the reference rasterizer's image of a scene for now).
 - The viewport checked on a Mac's Metal renderer and on Windows.
 
