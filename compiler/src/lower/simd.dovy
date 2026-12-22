@@ -11,6 +11,7 @@
 // instructions; each lane has the meaning of the scalar operation.
 
 import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR, B_EQ, B_NE, B_LT, B_LE, B_GT, B_GE}
+import check.{Expr, E_LIST_LIT, E_LIT, L_INT}
 import types.{Type}
 import mir.{BinOp, Const, Inline, Lane, MTy, Num, Operand, Place, Rvalue, Terminator, TrapKind, UnOp}
 import mir.{localPlace, numTy}
@@ -46,6 +47,38 @@ fun isIntNum(n: Num): Bool = match n {
 }
 
 extend FnLower {
+    // `v.shuffle([1, 0, ...])` with the lanes written as numbers: each lane
+    // copied from where it is, at a fixed offset, with no call and no
+    // check. The optimizer makes one instruction of the copies; through
+    // the call, which reads lanes at computed addresses, it sees what they
+    // are too late. Null for any other call.
+    internal fun knownShuffle(x: Expr, retTy: Type): Val? {
+        let def = l.hir.funcs[x.a]
+        if l.simd < 0 or def.owner != l.simd or lastName(def.name) != "shuffle" or x.b < 0 or x.items.count != 1 {
+            return null
+        }
+        let lanes = lanesOf(retTy) ?? return null
+        let list = body.exprs[x.items[0]]
+        if list.kind != E_LIST_LIT or list.items.count != lanes.n {
+            return null
+        }
+        var order: List<Int> = []
+        for e in list.items {
+            let k = body.exprs[e]
+            if k.kind != E_LIT or k.lit.kind != L_INT or k.lit.text != "" or k.lit.int < 0 or k.lit.int >= lanes.n {
+                return null
+            }
+            order.add(k.lit.int)
+        }
+        let m = l.mty(retTy) ?? return null
+        let from = self.mem(self.expr(x.b), m)
+        let out = temp(m)
+        for (i, k) in order.indexed() {
+            store(laneAt(lanes, out, i), at(laneAt(lanes, from, k)))
+        }
+        return Val.Mem(out)
+    }
+
     fun lanesOf(t: Type): Lanes? {
         let n = l.arrayLen(t)
         if n < 0 {
@@ -88,6 +121,19 @@ extend FnLower {
     fun vecBin(v: MTy, o: BinOp, num: Num, a: Place, b: Place, s: Int): Val {
         let out = outTemp()
         assign(out.field(0, v), Rvalue.Bin(o, num, Operand.Copy(a.field(0, v)), Operand.Copy(b.field(0, v)), s))
+        return Val.Mem(out)
+    }
+
+    // `a op b` on whole vectors: a lane of 0 or 1 for each of `mask`'s.
+    fun vecCompare(mask: Place, v: MTy, n: Int, o: BinOp, num: Num, a: Place, b: Place, s: Int) {
+        assign(mask.field(0, MTy.Vec(Lane.I8, n)), Rvalue.Bin(o, num, Operand.Copy(a.field(0, v)), Operand.Copy(b.field(0, v)), s))
+    }
+
+    // Lane by lane of whole vectors, `a` where `mask` is set, else `b`: a
+    // new vector of the return type.
+    fun vecSelect(v: MTy, n: Int, num: Num, mask: Place, a: Place, b: Place): Val {
+        let out = outTemp()
+        assign(out.field(0, v), Rvalue.Select(num, Operand.Copy(mask.field(0, MTy.Vec(Lane.I8, n))), Operand.Copy(a.field(0, v)), Operand.Copy(b.field(0, v))))
         return Val.Mem(out)
     }
 
@@ -258,6 +304,30 @@ extend FnLower {
             assign(out.field(0, arith), Rvalue.Fma(num, Operand.Copy(simdParam(0).field(0, arith)), Operand.Copy(simdParam(1).field(0, arith)), Operand.Copy(simdParam(2).field(0, arith))))
             return Val.Mem(out)
         }
+        let whole = vecOf(lanes)
+        if whole != null and (name == "min" or name == "max") {
+            // The mask in the first bytes of room for a vector.
+            let mask = outTemp()
+            vecCompare(mask, whole, lanes.n, if name == "min" then BinOp.Lt else BinOp.Gt, num, simdParam(0), simdParam(1), s)
+            return vecSelect(whole, lanes.n, num, mask, simdParam(0), simdParam(1))
+        }
+        if arith != null and name == "abs" {
+            let a = simdParam(0)
+            let mask = outTemp()
+            let zeros = outTemp()
+            let minus = outTemp()
+            let zero = if lanes.mty == MTy.F32 then Const.F32("0") else Const.F64("0")
+            assign(zeros.field(0, arith), Rvalue.Splat(Operand.Const(zero)))
+            vecCompare(mask, arith, lanes.n, BinOp.Lt, num, a, zeros, s)
+            assign(minus.field(0, arith), Rvalue.Un(UnOp.Neg, num, Operand.Copy(a.field(0, arith)), s))
+            return vecSelect(arith, lanes.n, num, mask, minus, a)
+        }
+        if whole != null and (name == "lt" or name == "le" or name == "gt" or name == "ge" or name == "eq" or name == "ne") {
+            let o = if name == "lt" then BinOp.Lt else if name == "le" then BinOp.Le else if name == "gt" then BinOp.Gt else if name == "ge" then BinOp.Ge else if name == "eq" then BinOp.Eq else BinOp.Ne
+            let out = outTemp()
+            vecCompare(out, whole, lanes.n, o, num, simdParam(0), simdParam(1), s)
+            return Val.Mem(out)
+        }
         if name == "sum" or name == "product" {
             let a = simdParam(0)
             let acc = temp(lanes.mty)
@@ -424,14 +494,7 @@ extend FnLower {
     fun pick(s: Int, o: Int, elem: Type, a: Place, b: Place): Val {
         let test = binary(s, o, elem, at(a), at(b))
         let cond = op(test, MTy.I8)
-        let out = temp(a.ty)
-        store(out, at(b))
-        let yes = newBlock()
-        let done = newBlock()
-        termTo(Terminator.Branch(cond, yes, done), yes)
-        store(out, at(a))
-        termTo(Terminator.Goto(done), done)
-        return at(out)
+        return Val.Op(compute(a.ty, Rvalue.Select(l.num(elem), cond, Operand.Copy(a), Operand.Copy(b))))
     }
 
     // `Simd.load(list, start)` and `Simd.loadPartial(list, start)`.
@@ -660,6 +723,19 @@ extend FnLower {
             return at(acc)
         }
         let ol = lanesOf(retTy) ?? return unported("a vector result")
+        if name == "select" {
+            let v = vecOf(ol)
+            if v != null {
+                return vecSelect(v, ol.n, l.num(ol.elem), simdParam(0), simdParam(1), simdParam(2))
+            }
+        }
+        if name == "bitAnd" or name == "bitOr" or name == "bitXor" {
+            let v = vecOf(lanes)
+            if v != null {
+                let o = if name == "bitAnd" then BinOp.And else if name == "bitOr" then BinOp.Or else BinOp.Xor
+                return vecBin(v, o, byte, simdParam(0), simdParam(1), s)
+            }
+        }
         let out = outTemp()
         var i = 0
         while i < ol.n {
@@ -669,15 +745,8 @@ extend FnLower {
             } else if name == "splat" {
                 v = at(simdParam(0))
             } else if name == "select" {
-                let o = temp(ol.mty)
-                store(o, at(laneAt(ol, simdParam(2), i)))
                 let cond = Operand.Copy(laneAt(lanes, simdParam(0), i))
-                let yes = newBlock()
-                let done = newBlock()
-                termTo(Terminator.Branch(cond, yes, done), yes)
-                store(o, at(laneAt(ol, simdParam(1), i)))
-                termTo(Terminator.Goto(done), done)
-                v = at(o)
+                v = Val.Op(compute(ol.mty, Rvalue.Select(l.num(ol.elem), cond, Operand.Copy(laneAt(ol, simdParam(1), i)), Operand.Copy(laneAt(ol, simdParam(2), i)))))
             } else if name == "bitAnd" or name == "bitOr" or name == "bitXor" {
                 let o = if name == "bitAnd" then BinOp.And else if name == "bitOr" then BinOp.Or else BinOp.Xor
                 v = Val.Op(compute(MTy.I8, Rvalue.Bin(o, byte, Operand.Copy(laneAt(lanes, simdParam(0), i)), Operand.Copy(laneAt(lanes, simdParam(1), i)), s)))

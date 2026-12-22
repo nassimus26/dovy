@@ -610,7 +610,7 @@ impl<'p> Flattener<'p> {
                 look(a);
                 look(b);
             }
-            Rvalue::Fma(_, a, b, c) => {
+            Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                 look(a);
                 look(b);
                 look(c);
@@ -661,6 +661,7 @@ impl<'p> Flattener<'p> {
             Rvalue::Offset(a, b, k) => Rvalue::Offset(o(a), o(b), *k),
             Rvalue::Splat(a) => Rvalue::Splat(o(a)),
             Rvalue::Fma(n, a, b, c) => Rvalue::Fma(*n, o(a), o(b), o(c)),
+            Rvalue::Select(n, a, b, c) => Rvalue::Select(*n, o(a), o(b), o(c)),
             Rvalue::Cast { from, to, value, site } => {
                 Rvalue::Cast { from: *from, to: *to, value: o(value), site: *site }
             }

@@ -219,6 +219,9 @@ fn function(out: &mut String, f: &Function) {
                         Rvalue::Fma(n, a, b, c) => {
                             writeln!(out, "fma {} {} {} {}", num(*n), operand(a), operand(b), operand(c))
                         }
+                        Rvalue::Select(n, a, b, c) => {
+                            writeln!(out, "select {} {} {} {}", num(*n), operand(a), operand(b), operand(c))
+                        }
                         Rvalue::Cast { from, to, value, site } => {
                             writeln!(out, "cast {} {} {} {}", num(*from), num(*to), operand(value), site.0)
                         }

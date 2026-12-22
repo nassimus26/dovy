@@ -197,6 +197,13 @@ impl Writer<'_, '_> {
                 let [a, b, c] = [a, b, c].map(|o| self.operand(o, t));
                 self.ins(format!("call {t} @llvm.fma.{f}({t} {a}, {t} {b}, {t} {c})"))
             }
+            Rvalue::Select(num, c, a, b) => {
+                let t = ty(num.mty());
+                let c = self.operand(c, "i8");
+                let [a, b] = [a, b].map(|o| self.operand(o, t));
+                let c = self.ins(format!("icmp ne i8 {c}, 0"));
+                self.ins(format!("select i1 {c}, {t} {a}, {t} {b}"))
+            }
             Rvalue::Splat(_) => unreachable!("refused by `flatten`"),
         }
     }
@@ -499,7 +506,7 @@ pub fn llvm_ir(k: &Kernel) -> String {
                     let from = match rv {
                         Rvalue::Use(_) => ty(p.ty),
                         Rvalue::Bin(op, ..) if op.is_comparison() => "i8",
-                        Rvalue::Bin(_, num, ..) | Rvalue::Un(_, num, ..) | Rvalue::Fma(num, ..) => ty(num.mty()),
+                        Rvalue::Bin(_, num, ..) | Rvalue::Un(_, num, ..) | Rvalue::Fma(num, ..) | Rvalue::Select(num, ..) => ty(num.mty()),
                         Rvalue::Cast { to, .. } => ty(to.mty()),
                         Rvalue::Offset(..) => "ptr",
                         Rvalue::Splat(_) => ty(p.ty),

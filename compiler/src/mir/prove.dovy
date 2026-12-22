@@ -492,6 +492,7 @@ pub fun lanes(s: Stmt): List<Stmt>? {
                             Rvalue.Bin(op, num, a, b, site) -> Rvalue.Bin(op, num, laneOp(a, i), laneOp(b, i), site)
                             Rvalue.Un(op, num, a, site) -> Rvalue.Un(op, num, laneOp(a, i), site)
                             Rvalue.Fma(num, a, b, c) -> Rvalue.Fma(num, laneOp(a, i), laneOp(b, i), laneOp(c, i))
+                            Rvalue.Select(num, a, b, c) -> Rvalue.Select(num, laneOp(a, i), laneOp(b, i), laneOp(c, i))
                             else -> rv
                         }
                         out.add(Stmt.Assign(laneOf(dst, i), lane))
@@ -579,6 +580,11 @@ fun liveness(program: Program, func: Function): List<Set<Int>> {
                             useOperand(c, &uses, kills)
                         }
                         Rvalue.Fma(_, a, b2, c) -> {
+                            useOperand(a, &uses, kills)
+                            useOperand(b2, &uses, kills)
+                            useOperand(c, &uses, kills)
+                        }
+                        Rvalue.Select(_, a, b2, c) -> {
                             useOperand(a, &uses, kills)
                             useOperand(b2, &uses, kills)
                             useOperand(c, &uses, kills)
@@ -757,6 +763,11 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
                         noteAddress(b2, &addressed)
                         noteAddress(c, &addressed)
                     }
+                    Rvalue.Select(_, a, b2, c) -> {
+                        noteAddress(a, &addressed)
+                        noteAddress(b2, &addressed)
+                        noteAddress(c, &addressed)
+                    }
                 }
                 Stmt.Call(_, _, args) -> {
                     for a in args {
@@ -826,6 +837,11 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
                             seeOperand(c, i, &last)
                         }
                         Rvalue.Fma(_, a, b2, c) -> {
+                            seeOperand(a, i, &last)
+                            seeOperand(b2, i, &last)
+                            seeOperand(c, i, &last)
+                        }
+                        Rvalue.Select(_, a, b2, c) -> {
                             seeOperand(a, i, &last)
                             seeOperand(b2, i, &last)
                             seeOperand(c, i, &last)
@@ -2170,6 +2186,12 @@ class Prover(program: Program, func: Function, pass: String) {
                 return plain(st, born)
             }
             Rvalue.Fma(_, a, b, c) -> {
+                operand(st, a, pos, born)
+                operand(st, b, pos, born)
+                operand(st, c, pos, born)
+                return plain(st, born)
+            }
+            Rvalue.Select(_, a, b, c) -> {
                 operand(st, a, pos, born)
                 operand(st, b, pos, born)
                 operand(st, c, pos, born)

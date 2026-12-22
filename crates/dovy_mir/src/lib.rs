@@ -837,6 +837,10 @@ pub enum Rvalue {
     /// `a * b + c` with one rounding (IEEE 754 fusedMultiplyAdd), on
     /// `f32` or `f64` scalars or vectors. It cannot fail.
     Fma(Num, Operand, Operand, Operand),
+    /// The second operand where the first, an `I8` (0 or 1), is 1, else the
+    /// third: with no branch, both already computed. On vectors the first
+    /// is a vector of `I8` as long as the others, and each lane chooses.
+    Select(Num, Operand, Operand, Operand),
     /// A numeric conversion that fails if an integer result cannot hold the
     /// value. A float result is the nearest one; it fails only if the value
     /// is too large for it.
@@ -1662,6 +1666,7 @@ impl fmt::Display for Program {
                                 Rvalue::Offset(a, b, k) => format!("offset({a}, {b} * {k})"),
                                 Rvalue::Splat(a) => format!("splat({a})"),
                                 Rvalue::Fma(n, a, b, c) => format!("fma.{n:?}({a}, {b}, {c})"),
+                                Rvalue::Select(n, a, b, c) => format!("select.{n:?}({a}, {b}, {c})"),
                                 Rvalue::Cast { from, to, value, .. } => format!("cast {from:?} -> {to:?} ({value})"),
                             };
                             writeln!(f, "    {p} = {rv}")?;
