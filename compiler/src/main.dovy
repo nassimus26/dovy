@@ -12,7 +12,7 @@
 // directory that holds it, crates/dovy_hir/src, until this compiler
 // carries its own.
 
-import driver.{writeUnit, projectSignatures, withFeaturesAsked, FeaturesAsked}
+import driver.{writeUnit, projectSignatures, withFeaturesAsked, FeaturesAsked, cppBindCommand}
 import fs
 import hir.{collect, collectProject, Layout, Migration, ProjectScope, schemaDiff}
 import hir.expanded
@@ -343,6 +343,9 @@ fun commandOf(args: List<String>): Int {
     }
     if args.count >= 1 and args[0] == "expand" {
         return expandCommand(args)
+    }
+    if args.count >= 1 and args[0] == "bind" {
+        return cppBindCommand(args)
     }
     if args.count >= 1 and args[0] == "explain" {
         return explainCommand(args)
