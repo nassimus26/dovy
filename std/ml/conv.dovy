@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Convolutional layers of the `ml` package (14.9), on `[batch, channels,
-// height, width]` tensors as in PyTorch. A convolution unfolds its input
-// into one row per output position (im2col) and multiplies it by the
-// filters, so it runs on the matrix product of `tensor`.
+// height, width]` tensors as in PyTorch. A 2-D convolution in `f32` runs
+// straight from the images (see "Direct convolution" and "Strided
+// convolutions, directly" below); otherwise it unfolds its input into
+// one row per output position (im2col) and multiplies it by the
+// filters, on the matrix product of `tensor`.
 
 import tensor.{Tensor, zeros, ones, tensor}
 
@@ -48,6 +50,9 @@ pub class Conv2d(
             ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
         if directFits(kernel, stride, padding, precision) {
             return directForward(x, weight.value, bias.value.toList(), padding, false)
+        }
+        if stridedFits(kernel, stride, padding, precision) {
+            return stridedForward(x, weight.value, bias.value.toList(), stride, padding)
         }
         let size = geometry.rows * geometry.cols
         let w = weight.value.reshaped([filters, -1])
@@ -127,6 +132,12 @@ pub class Conv2d(
             ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
         if directFits(kernel, stride, padding, precision) {
             let (dw, db, dx) = directBackward(grad, x, weight.value, padding, withInput, null)
+            weight.accumulate(dw)
+            bias.accumulate(db)
+            return dx
+        }
+        if stridedFits(kernel, stride, padding, precision) {
+            let (dw, db, dx) = stridedBackward(grad, x, weight.value, stride, padding, withInput)
             weight.accumulate(dw)
             bias.accumulate(db)
             return dx
@@ -424,6 +435,9 @@ pub class ConvTranspose2d(
         let n = x.shape[0]
         let rows = outputSize(x.shape[2])
         let cols = outputSize(x.shape[3])
+        if padding <= kernel - 1 {
+            return stridedSpread(x, weight.value, bias.value.toList(), stride, padding, rows, cols)
+        }
         let spread = weight.value.reshaped([channels, -1]).t @ fromImages(x)
         let y = foldRows(
             spread,
@@ -447,6 +461,15 @@ pub class ConvTranspose2d(
 
     fun backThrough(grad: Tensor<f32>, input: Tensor<f32>): Tensor<f32> {
         let s = input.shape
+        if padding <= kernel - 1 {
+            let gc = grad.contiguous()
+            let xc = input.contiguous()
+            let gs = gc.shape
+            let (dw, _) = stridedGrads(gc.storage, gc.storageStart, xc.storage, xc.storageStart, gs[0], filters, gs[2], gs[3], channels, kernel, stride, padding)
+            weight.accumulate(tensor(dw, weight.value.shape))
+            bias.accumulate(gc.reshaped([gs[0], filters, -1]).sum(2).sum(0))
+            return stridedForward(gc, weight.value, [], stride, padding)
+        }
         let columns = unfoldRows(grad, kernel, stride, padding, s[2], s[3])
         let flat = weight.value.reshaped([channels, -1])
         weight.accumulate((fromImages(input) @ columns.t).reshaped(weight.value.shape))
@@ -992,6 +1015,13 @@ pub fun conv2dVjp(
             (dx, dw, db)
         })
     }
+    if stridedFits(kernel, stride, padding, Precision.F32) and rows > 0 and cols > 0 {
+        let out = stridedForward(x, weight, bias.toList(), stride, padding)
+        return (out, { g ->
+            let (dw, db, dx) = stridedBackward(g, x, weight, stride, padding, true)
+            (dx, dw, db)
+        })
+    }
     let columns = unfoldRows(x, kernel, stride, padding, rows, cols)
     let flat = weight.reshaped([filters, -1])
     let out = toImages(flat @ columns, bias.toList(), shape[0], rows * cols, [shape[0], filters, rows, cols])
@@ -1098,9 +1128,14 @@ const DIRECT_SHARED = 1000000
 // filters read it. A plane is cut into bands of equal length, never into
 // one long band and a short one, which would pay a call for a few runs.
 const GRAD_BAND = 2048
+// The bands of the strided convolutions' weight gradients.
+const PHASE_BAND = 1024
 
 @Foreign
 unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun memset(dst: Ptr<u8>?, value: i32, n: c.Size): Ptr<u8>?
 
 // The layout of a padded image: `channels` planes of `rows` rows of
 // `width` (the input's width plus both paddings), `plane` apart; zeros
@@ -1399,6 +1434,7 @@ fun convUnits<N: Int>(
         // stays in the first-level cache while every filter block reads
         // it. A chunk after the first adds to the sums the one before
         // stored, which gives the same sums as one pass.
+        let (xh, wh, bh, oh) = unsafe { (hold(buf), hold(wl), hold(biases), hold(out)) }
         var run = 0
         while run < runs {
             let nr = min(3, runs - run)
@@ -1422,8 +1458,9 @@ fun convUnits<N: Int>(
                     let planeOut = (i * filters + f0) * size - first
                     let wo = (blk * channels + c0) * k * k * 8
                     let at = c0 * layout.plane
-                    convTile<N>(
-                        buf,
+                    unsafe { convTile<N>(
+                        xh,
+                        buf.count,
                         i0 + at,
                         i1 + at,
                         i2 + at,
@@ -1431,13 +1468,16 @@ fun convUnits<N: Int>(
                         wd,
                         k,
                         c1 - c0,
-                        wl,
+                        wh,
+                        wl.count,
                         wo,
-                        biases,
+                        bh,
+                        biases.count,
                         f0,
                         c0 == 0,
                         relu and c1 == channels,
-                        &out,
+                        oh,
+                        out.count,
                         planeOut,
                         q0,
                         q1,
@@ -1445,11 +1485,17 @@ fun convUnits<N: Int>(
                         size,
                         nf,
                         nr,
-                    )
+                    ) }
                 }
                 c0 = c1
             }
             run += 3
+        }
+        unsafe {
+            unhold(xh)
+            unhold(wh)
+            unhold(bh)
+            unhold(oh)
         }
     }
 }
@@ -1467,8 +1513,9 @@ fun runAt(run: Int, perRow: Int, width: Int, lanes: Int): Int = (run / perRow) *
 // first `nf` filters and `nr` runs, through `relu` when it is set. A
 // run's lanes past its row go on into the rows after it, which are
 // written after it, so only the last run of a plane is cut short.
-fun convTile<N: Int>(
-    xp: List<f32>,
+unsafe fun convTile<N: Int>(
+    xp: Ptr<f32>,
+    xs: Int,
     x0: Int,
     x1: Int,
     x2: Int,
@@ -1476,13 +1523,16 @@ fun convTile<N: Int>(
     row: Int,
     k: Int,
     channels: Int,
-    wp: List<f32>,
+    wp: Ptr<f32>,
+    ws: Int,
     wo: Int,
-    bias: List<f32>,
+    bias: Ptr<f32>,
+    bs: Int,
     f0: Int,
     fresh: Bool,
     relu: Bool,
-    out: inout List<f32>,
+    out: Ptr<f32>,
+    outs: Int,
     planeOut: Int,
     o0: Int,
     o1: Int,
@@ -1492,16 +1542,18 @@ fun convTile<N: Int>(
     nr: Int,
 ) {
     let span = (channels - 1) * plane + (k - 1) * row + k - 1 + N
-    require(x0 >= 0 and x1 >= x0 and x2 >= x1 and x2 + span <= xp.count, "a run is outside the padded image")
-    require(wo >= 0 and wo + channels * k * k * 8 <= wp.count and f0 + 8 <= bias.count, "a filter block is short")
-    let z0: Simd<f32, N> = Simd.splat(bias[f0 + 0])
-    let z1: Simd<f32, N> = Simd.splat(bias[f0 + 1])
-    let z2: Simd<f32, N> = Simd.splat(bias[f0 + 2])
-    let z3: Simd<f32, N> = Simd.splat(bias[f0 + 3])
-    let z4: Simd<f32, N> = Simd.splat(bias[f0 + 4])
-    let z5: Simd<f32, N> = Simd.splat(bias[f0 + 5])
-    let z6: Simd<f32, N> = Simd.splat(bias[f0 + 6])
-    let z7: Simd<f32, N> = Simd.splat(bias[f0 + 7])
+    require(x0 >= 0 and x1 >= x0 and x2 >= x1 and x2 + span <= xs, "a run is outside the padded image")
+    require(wo >= 0 and wo + channels * k * k * 8 <= ws and f0 >= 0 and f0 + 8 <= bs, "a filter block is short")
+    require(nf >= 1 and nf <= 8 and nr >= 1 and nr <= 3 and o0 >= 0 and o1 >= o0 and o2 >= o1 and o2 < size, "a run is outside its plane")
+    require(planeOut >= 0 and planeOut + nf * size <= outs, "a run is outside the output")
+    let z0: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 0).read() })
+    let z1: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 1).read() })
+    let z2: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 2).read() })
+    let z3: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 3).read() })
+    let z4: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 4).read() })
+    let z5: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 5).read() })
+    let z6: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 6).read() })
+    let z7: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 7).read() })
     var a00 = z0
     var a01 = z0
     var a02 = z0
@@ -1527,43 +1579,43 @@ fun convTile<N: Int>(
     var a71 = z7
     var a72 = z7
     if not fresh {
-        a00 = if planeOut + o0 + N <= out.count { Simd.load(out, planeOut + o0) } else { takeRun<N>(out, planeOut + o0) }
-        a01 = if planeOut + o1 + N <= out.count { Simd.load(out, planeOut + o1) } else { takeRun<N>(out, planeOut + o1) }
-        a02 = if planeOut + o2 + N <= out.count { Simd.load(out, planeOut + o2) } else { takeRun<N>(out, planeOut + o2) }
+        a00 = unsafe { loadRun<N>(out.offset(planeOut + o0), size - o0) }
+        a01 = unsafe { loadRun<N>(out.offset(planeOut + o1), size - o1) }
+        a02 = unsafe { loadRun<N>(out.offset(planeOut + o2), size - o2) }
         if nf > 1 {
-            a10 = if planeOut + 1 * size + o0 + N <= out.count { Simd.load(out, planeOut + 1 * size + o0) } else { takeRun<N>(out, planeOut + 1 * size + o0) }
-            a11 = if planeOut + 1 * size + o1 + N <= out.count { Simd.load(out, planeOut + 1 * size + o1) } else { takeRun<N>(out, planeOut + 1 * size + o1) }
-            a12 = if planeOut + 1 * size + o2 + N <= out.count { Simd.load(out, planeOut + 1 * size + o2) } else { takeRun<N>(out, planeOut + 1 * size + o2) }
+            a10 = unsafe { loadRun<N>(out.offset(planeOut + 1 * size + o0), size - o0) }
+            a11 = unsafe { loadRun<N>(out.offset(planeOut + 1 * size + o1), size - o1) }
+            a12 = unsafe { loadRun<N>(out.offset(planeOut + 1 * size + o2), size - o2) }
         }
         if nf > 2 {
-            a20 = if planeOut + 2 * size + o0 + N <= out.count { Simd.load(out, planeOut + 2 * size + o0) } else { takeRun<N>(out, planeOut + 2 * size + o0) }
-            a21 = if planeOut + 2 * size + o1 + N <= out.count { Simd.load(out, planeOut + 2 * size + o1) } else { takeRun<N>(out, planeOut + 2 * size + o1) }
-            a22 = if planeOut + 2 * size + o2 + N <= out.count { Simd.load(out, planeOut + 2 * size + o2) } else { takeRun<N>(out, planeOut + 2 * size + o2) }
+            a20 = unsafe { loadRun<N>(out.offset(planeOut + 2 * size + o0), size - o0) }
+            a21 = unsafe { loadRun<N>(out.offset(planeOut + 2 * size + o1), size - o1) }
+            a22 = unsafe { loadRun<N>(out.offset(planeOut + 2 * size + o2), size - o2) }
         }
         if nf > 3 {
-            a30 = if planeOut + 3 * size + o0 + N <= out.count { Simd.load(out, planeOut + 3 * size + o0) } else { takeRun<N>(out, planeOut + 3 * size + o0) }
-            a31 = if planeOut + 3 * size + o1 + N <= out.count { Simd.load(out, planeOut + 3 * size + o1) } else { takeRun<N>(out, planeOut + 3 * size + o1) }
-            a32 = if planeOut + 3 * size + o2 + N <= out.count { Simd.load(out, planeOut + 3 * size + o2) } else { takeRun<N>(out, planeOut + 3 * size + o2) }
+            a30 = unsafe { loadRun<N>(out.offset(planeOut + 3 * size + o0), size - o0) }
+            a31 = unsafe { loadRun<N>(out.offset(planeOut + 3 * size + o1), size - o1) }
+            a32 = unsafe { loadRun<N>(out.offset(planeOut + 3 * size + o2), size - o2) }
         }
         if nf > 4 {
-            a40 = if planeOut + 4 * size + o0 + N <= out.count { Simd.load(out, planeOut + 4 * size + o0) } else { takeRun<N>(out, planeOut + 4 * size + o0) }
-            a41 = if planeOut + 4 * size + o1 + N <= out.count { Simd.load(out, planeOut + 4 * size + o1) } else { takeRun<N>(out, planeOut + 4 * size + o1) }
-            a42 = if planeOut + 4 * size + o2 + N <= out.count { Simd.load(out, planeOut + 4 * size + o2) } else { takeRun<N>(out, planeOut + 4 * size + o2) }
+            a40 = unsafe { loadRun<N>(out.offset(planeOut + 4 * size + o0), size - o0) }
+            a41 = unsafe { loadRun<N>(out.offset(planeOut + 4 * size + o1), size - o1) }
+            a42 = unsafe { loadRun<N>(out.offset(planeOut + 4 * size + o2), size - o2) }
         }
         if nf > 5 {
-            a50 = if planeOut + 5 * size + o0 + N <= out.count { Simd.load(out, planeOut + 5 * size + o0) } else { takeRun<N>(out, planeOut + 5 * size + o0) }
-            a51 = if planeOut + 5 * size + o1 + N <= out.count { Simd.load(out, planeOut + 5 * size + o1) } else { takeRun<N>(out, planeOut + 5 * size + o1) }
-            a52 = if planeOut + 5 * size + o2 + N <= out.count { Simd.load(out, planeOut + 5 * size + o2) } else { takeRun<N>(out, planeOut + 5 * size + o2) }
+            a50 = unsafe { loadRun<N>(out.offset(planeOut + 5 * size + o0), size - o0) }
+            a51 = unsafe { loadRun<N>(out.offset(planeOut + 5 * size + o1), size - o1) }
+            a52 = unsafe { loadRun<N>(out.offset(planeOut + 5 * size + o2), size - o2) }
         }
         if nf > 6 {
-            a60 = if planeOut + 6 * size + o0 + N <= out.count { Simd.load(out, planeOut + 6 * size + o0) } else { takeRun<N>(out, planeOut + 6 * size + o0) }
-            a61 = if planeOut + 6 * size + o1 + N <= out.count { Simd.load(out, planeOut + 6 * size + o1) } else { takeRun<N>(out, planeOut + 6 * size + o1) }
-            a62 = if planeOut + 6 * size + o2 + N <= out.count { Simd.load(out, planeOut + 6 * size + o2) } else { takeRun<N>(out, planeOut + 6 * size + o2) }
+            a60 = unsafe { loadRun<N>(out.offset(planeOut + 6 * size + o0), size - o0) }
+            a61 = unsafe { loadRun<N>(out.offset(planeOut + 6 * size + o1), size - o1) }
+            a62 = unsafe { loadRun<N>(out.offset(planeOut + 6 * size + o2), size - o2) }
         }
         if nf > 7 {
-            a70 = if planeOut + 7 * size + o0 + N <= out.count { Simd.load(out, planeOut + 7 * size + o0) } else { takeRun<N>(out, planeOut + 7 * size + o0) }
-            a71 = if planeOut + 7 * size + o1 + N <= out.count { Simd.load(out, planeOut + 7 * size + o1) } else { takeRun<N>(out, planeOut + 7 * size + o1) }
-            a72 = if planeOut + 7 * size + o2 + N <= out.count { Simd.load(out, planeOut + 7 * size + o2) } else { takeRun<N>(out, planeOut + 7 * size + o2) }
+            a70 = unsafe { loadRun<N>(out.offset(planeOut + 7 * size + o0), size - o0) }
+            a71 = unsafe { loadRun<N>(out.offset(planeOut + 7 * size + o1), size - o1) }
+            a72 = unsafe { loadRun<N>(out.offset(planeOut + 7 * size + o2), size - o2) }
         }
     }
     let fused = FUSED
@@ -1574,17 +1626,17 @@ fun convTile<N: Int>(
         var r2 = row + row
         if fused {
             for _ in 0..<channels {
-                let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0)) }
-                let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0)) }
-                let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0)) }
-                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0))) }
+                let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0))) }
+                let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0))) }
+                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                 a00 = v0_0.fma(s0_0, a00)
                 a01 = v1_0.fma(s0_0, a01)
                 a02 = v2_0.fma(s0_0, a02)
@@ -1609,17 +1661,17 @@ fun convTile<N: Int>(
                 a70 = v0_0.fma(s7_0, a70)
                 a71 = v1_0.fma(s7_0, a71)
                 a72 = v2_0.fma(s7_0, a72)
-                let v0_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(1))) }
-                let v1_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(1))) }
-                let v2_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(1))) }
-                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(8)) })
-                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(9)) })
-                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(10)) })
-                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(11)) })
-                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(12)) })
-                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(13)) })
-                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(14)) })
-                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(15)) })
+                let v0_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v1_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v2_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(1)))) }
+                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(8)).read() })
+                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(9)).read() })
+                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(10)).read() })
+                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(11)).read() })
+                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(12)).read() })
+                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(13)).read() })
+                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(14)).read() })
+                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(15)).read() })
                 a00 = v0_1.fma(s0_1, a00)
                 a01 = v1_1.fma(s0_1, a01)
                 a02 = v2_1.fma(s0_1, a02)
@@ -1644,17 +1696,17 @@ fun convTile<N: Int>(
                 a70 = v0_1.fma(s7_1, a70)
                 a71 = v1_1.fma(s7_1, a71)
                 a72 = v2_1.fma(s7_1, a72)
-                let v0_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(2))) }
-                let v1_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(2))) }
-                let v2_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(2))) }
-                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(16)) })
-                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(17)) })
-                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(18)) })
-                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(19)) })
-                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(20)) })
-                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(21)) })
-                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(22)) })
-                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(23)) })
+                let v0_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v1_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v2_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(2)))) }
+                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(16)).read() })
+                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(17)).read() })
+                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(18)).read() })
+                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(19)).read() })
+                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(20)).read() })
+                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(21)).read() })
+                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(22)).read() })
+                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(23)).read() })
                 a00 = v0_2.fma(s0_2, a00)
                 a01 = v1_2.fma(s0_2, a01)
                 a02 = v2_2.fma(s0_2, a02)
@@ -1679,17 +1731,17 @@ fun convTile<N: Int>(
                 a70 = v0_2.fma(s7_2, a70)
                 a71 = v1_2.fma(s7_2, a71)
                 a72 = v2_2.fma(s7_2, a72)
-                let v0_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1)) }
-                let v1_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1)) }
-                let v2_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1)) }
-                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(24)) })
-                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(25)) })
-                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(26)) })
-                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(27)) })
-                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(28)) })
-                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(29)) })
-                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(30)) })
-                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(31)) })
+                let v0_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1))) }
+                let v1_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1))) }
+                let v2_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1))) }
+                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(24)).read() })
+                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(25)).read() })
+                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(26)).read() })
+                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(27)).read() })
+                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(28)).read() })
+                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(29)).read() })
+                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(30)).read() })
+                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(31)).read() })
                 a00 = v0_3.fma(s0_3, a00)
                 a01 = v1_3.fma(s0_3, a01)
                 a02 = v2_3.fma(s0_3, a02)
@@ -1714,17 +1766,17 @@ fun convTile<N: Int>(
                 a70 = v0_3.fma(s7_3, a70)
                 a71 = v1_3.fma(s7_3, a71)
                 a72 = v2_3.fma(s7_3, a72)
-                let v0_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(1))) }
-                let v1_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(1))) }
-                let v2_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(1))) }
-                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(32)) })
-                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(33)) })
-                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(34)) })
-                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(35)) })
-                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(36)) })
-                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(37)) })
-                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(38)) })
-                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(39)) })
+                let v0_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v1_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v2_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(1)))) }
+                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(32)).read() })
+                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(33)).read() })
+                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(34)).read() })
+                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(35)).read() })
+                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(36)).read() })
+                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(37)).read() })
+                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(38)).read() })
+                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(39)).read() })
                 a00 = v0_4.fma(s0_4, a00)
                 a01 = v1_4.fma(s0_4, a01)
                 a02 = v2_4.fma(s0_4, a02)
@@ -1749,17 +1801,17 @@ fun convTile<N: Int>(
                 a70 = v0_4.fma(s7_4, a70)
                 a71 = v1_4.fma(s7_4, a71)
                 a72 = v2_4.fma(s7_4, a72)
-                let v0_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(2))) }
-                let v1_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(2))) }
-                let v2_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(2))) }
-                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(40)) })
-                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(41)) })
-                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(42)) })
-                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(43)) })
-                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(44)) })
-                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(45)) })
-                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(46)) })
-                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(47)) })
+                let v0_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v1_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v2_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(2)))) }
+                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(40)).read() })
+                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(41)).read() })
+                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(42)).read() })
+                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(43)).read() })
+                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(44)).read() })
+                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(45)).read() })
+                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(46)).read() })
+                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(47)).read() })
                 a00 = v0_5.fma(s0_5, a00)
                 a01 = v1_5.fma(s0_5, a01)
                 a02 = v2_5.fma(s0_5, a02)
@@ -1784,17 +1836,17 @@ fun convTile<N: Int>(
                 a70 = v0_5.fma(s7_5, a70)
                 a71 = v1_5.fma(s7_5, a71)
                 a72 = v2_5.fma(s7_5, a72)
-                let v0_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2)) }
-                let v1_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2)) }
-                let v2_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2)) }
-                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(48)) })
-                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(49)) })
-                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(50)) })
-                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(51)) })
-                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(52)) })
-                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(53)) })
-                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(54)) })
-                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(55)) })
+                let v0_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2))) }
+                let v1_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2))) }
+                let v2_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2))) }
+                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(48)).read() })
+                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(49)).read() })
+                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(50)).read() })
+                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(51)).read() })
+                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(52)).read() })
+                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(53)).read() })
+                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(54)).read() })
+                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(55)).read() })
                 a00 = v0_6.fma(s0_6, a00)
                 a01 = v1_6.fma(s0_6, a01)
                 a02 = v2_6.fma(s0_6, a02)
@@ -1819,17 +1871,17 @@ fun convTile<N: Int>(
                 a70 = v0_6.fma(s7_6, a70)
                 a71 = v1_6.fma(s7_6, a71)
                 a72 = v2_6.fma(s7_6, a72)
-                let v0_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(1))) }
-                let v1_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(1))) }
-                let v2_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(1))) }
-                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(56)) })
-                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(57)) })
-                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(58)) })
-                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(59)) })
-                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(60)) })
-                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(61)) })
-                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(62)) })
-                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(63)) })
+                let v0_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v1_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v2_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(1)))) }
+                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(56)).read() })
+                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(57)).read() })
+                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(58)).read() })
+                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(59)).read() })
+                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(60)).read() })
+                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(61)).read() })
+                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(62)).read() })
+                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(63)).read() })
                 a00 = v0_7.fma(s0_7, a00)
                 a01 = v1_7.fma(s0_7, a01)
                 a02 = v2_7.fma(s0_7, a02)
@@ -1854,17 +1906,17 @@ fun convTile<N: Int>(
                 a70 = v0_7.fma(s7_7, a70)
                 a71 = v1_7.fma(s7_7, a71)
                 a72 = v2_7.fma(s7_7, a72)
-                let v0_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(2))) }
-                let v1_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(2))) }
-                let v2_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(2))) }
-                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(64)) })
-                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(65)) })
-                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(66)) })
-                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(67)) })
-                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(68)) })
-                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(69)) })
-                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(70)) })
-                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(71)) })
+                let v0_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v1_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v2_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(2)))) }
+                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(64)).read() })
+                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(65)).read() })
+                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(66)).read() })
+                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(67)).read() })
+                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(68)).read() })
+                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(69)).read() })
+                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(70)).read() })
+                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(71)).read() })
                 a00 = v0_8.fma(s0_8, a00)
                 a01 = v1_8.fma(s0_8, a01)
                 a02 = v2_8.fma(s0_8, a02)
@@ -1896,17 +1948,17 @@ fun convTile<N: Int>(
             }
         } else {
             for _ in 0..<channels {
-                let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0)) }
-                let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0)) }
-                let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0)) }
-                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0))) }
+                let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0))) }
+                let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0))) }
+                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                 a00 = a00 + v0_0 * s0_0
                 a01 = a01 + v1_0 * s0_0
                 a02 = a02 + v2_0 * s0_0
@@ -1931,17 +1983,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_0 * s7_0
                 a71 = a71 + v1_0 * s7_0
                 a72 = a72 + v2_0 * s7_0
-                let v0_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(1))) }
-                let v1_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(1))) }
-                let v2_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(1))) }
-                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(8)) })
-                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(9)) })
-                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(10)) })
-                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(11)) })
-                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(12)) })
-                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(13)) })
-                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(14)) })
-                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(15)) })
+                let v0_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v1_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v2_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(1)))) }
+                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(8)).read() })
+                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(9)).read() })
+                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(10)).read() })
+                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(11)).read() })
+                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(12)).read() })
+                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(13)).read() })
+                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(14)).read() })
+                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(15)).read() })
                 a00 = a00 + v0_1 * s0_1
                 a01 = a01 + v1_1 * s0_1
                 a02 = a02 + v2_1 * s0_1
@@ -1966,17 +2018,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_1 * s7_1
                 a71 = a71 + v1_1 * s7_1
                 a72 = a72 + v2_1 * s7_1
-                let v0_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(2))) }
-                let v1_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(2))) }
-                let v2_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(2))) }
-                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(16)) })
-                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(17)) })
-                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(18)) })
-                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(19)) })
-                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(20)) })
-                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(21)) })
-                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(22)) })
-                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(23)) })
+                let v0_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v1_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v2_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(2)))) }
+                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(16)).read() })
+                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(17)).read() })
+                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(18)).read() })
+                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(19)).read() })
+                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(20)).read() })
+                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(21)).read() })
+                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(22)).read() })
+                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(23)).read() })
                 a00 = a00 + v0_2 * s0_2
                 a01 = a01 + v1_2 * s0_2
                 a02 = a02 + v2_2 * s0_2
@@ -2001,17 +2053,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_2 * s7_2
                 a71 = a71 + v1_2 * s7_2
                 a72 = a72 + v2_2 * s7_2
-                let v0_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1)) }
-                let v1_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1)) }
-                let v2_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1)) }
-                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(24)) })
-                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(25)) })
-                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(26)) })
-                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(27)) })
-                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(28)) })
-                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(29)) })
-                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(30)) })
-                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(31)) })
+                let v0_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1))) }
+                let v1_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1))) }
+                let v2_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1))) }
+                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(24)).read() })
+                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(25)).read() })
+                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(26)).read() })
+                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(27)).read() })
+                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(28)).read() })
+                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(29)).read() })
+                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(30)).read() })
+                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(31)).read() })
                 a00 = a00 + v0_3 * s0_3
                 a01 = a01 + v1_3 * s0_3
                 a02 = a02 + v2_3 * s0_3
@@ -2036,17 +2088,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_3 * s7_3
                 a71 = a71 + v1_3 * s7_3
                 a72 = a72 + v2_3 * s7_3
-                let v0_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(1))) }
-                let v1_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(1))) }
-                let v2_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(1))) }
-                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(32)) })
-                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(33)) })
-                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(34)) })
-                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(35)) })
-                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(36)) })
-                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(37)) })
-                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(38)) })
-                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(39)) })
+                let v0_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v1_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v2_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(1)))) }
+                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(32)).read() })
+                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(33)).read() })
+                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(34)).read() })
+                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(35)).read() })
+                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(36)).read() })
+                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(37)).read() })
+                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(38)).read() })
+                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(39)).read() })
                 a00 = a00 + v0_4 * s0_4
                 a01 = a01 + v1_4 * s0_4
                 a02 = a02 + v2_4 * s0_4
@@ -2071,17 +2123,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_4 * s7_4
                 a71 = a71 + v1_4 * s7_4
                 a72 = a72 + v2_4 * s7_4
-                let v0_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(2))) }
-                let v1_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(2))) }
-                let v2_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(2))) }
-                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(40)) })
-                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(41)) })
-                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(42)) })
-                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(43)) })
-                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(44)) })
-                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(45)) })
-                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(46)) })
-                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(47)) })
+                let v0_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v1_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v2_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(2)))) }
+                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(40)).read() })
+                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(41)).read() })
+                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(42)).read() })
+                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(43)).read() })
+                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(44)).read() })
+                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(45)).read() })
+                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(46)).read() })
+                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(47)).read() })
                 a00 = a00 + v0_5 * s0_5
                 a01 = a01 + v1_5 * s0_5
                 a02 = a02 + v2_5 * s0_5
@@ -2106,17 +2158,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_5 * s7_5
                 a71 = a71 + v1_5 * s7_5
                 a72 = a72 + v2_5 * s7_5
-                let v0_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2)) }
-                let v1_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2)) }
-                let v2_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2)) }
-                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(48)) })
-                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(49)) })
-                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(50)) })
-                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(51)) })
-                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(52)) })
-                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(53)) })
-                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(54)) })
-                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(55)) })
+                let v0_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2))) }
+                let v1_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2))) }
+                let v2_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2))) }
+                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(48)).read() })
+                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(49)).read() })
+                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(50)).read() })
+                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(51)).read() })
+                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(52)).read() })
+                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(53)).read() })
+                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(54)).read() })
+                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(55)).read() })
                 a00 = a00 + v0_6 * s0_6
                 a01 = a01 + v1_6 * s0_6
                 a02 = a02 + v2_6 * s0_6
@@ -2141,17 +2193,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_6 * s7_6
                 a71 = a71 + v1_6 * s7_6
                 a72 = a72 + v2_6 * s7_6
-                let v0_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(1))) }
-                let v1_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(1))) }
-                let v2_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(1))) }
-                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(56)) })
-                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(57)) })
-                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(58)) })
-                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(59)) })
-                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(60)) })
-                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(61)) })
-                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(62)) })
-                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(63)) })
+                let v0_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v1_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v2_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(1)))) }
+                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(56)).read() })
+                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(57)).read() })
+                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(58)).read() })
+                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(59)).read() })
+                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(60)).read() })
+                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(61)).read() })
+                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(62)).read() })
+                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(63)).read() })
                 a00 = a00 + v0_7 * s0_7
                 a01 = a01 + v1_7 * s0_7
                 a02 = a02 + v2_7 * s0_7
@@ -2176,17 +2228,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_7 * s7_7
                 a71 = a71 + v1_7 * s7_7
                 a72 = a72 + v2_7 * s7_7
-                let v0_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(2))) }
-                let v1_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(2))) }
-                let v2_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(2))) }
-                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(64)) })
-                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(65)) })
-                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(66)) })
-                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(67)) })
-                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(68)) })
-                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(69)) })
-                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(70)) })
-                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(71)) })
+                let v0_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v1_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v2_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(2)))) }
+                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(64)).read() })
+                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(65)).read() })
+                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(66)).read() })
+                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(67)).read() })
+                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(68)).read() })
+                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(69)).read() })
+                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(70)).read() })
+                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(71)).read() })
                 a00 = a00 + v0_8 * s0_8
                 a01 = a01 + v1_8 * s0_8
                 a02 = a02 + v2_8 * s0_8
@@ -2225,17 +2277,17 @@ fun convTile<N: Int>(
                 var t = ty
                 for _ in 0..<k {
                     if fused {
-                        let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(t)) }
-                        let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(t)) }
-                        let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(t)) }
-                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                        let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(t))) }
+                        let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(t))) }
+                        let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(t))) }
+                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                         a00 = v0_0.fma(s0_0, a00)
                         a01 = v1_0.fma(s0_0, a01)
                         a02 = v2_0.fma(s0_0, a02)
@@ -2261,17 +2313,17 @@ fun convTile<N: Int>(
                         a71 = v1_0.fma(s7_0, a71)
                         a72 = v2_0.fma(s7_0, a72)
                     } else {
-                        let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(t)) }
-                        let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(t)) }
-                        let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(t)) }
-                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                        let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(t))) }
+                        let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(t))) }
+                        let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(t))) }
+                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                         a00 = a00 + v0_0 * s0_0
                         a01 = a01 + v1_0 * s0_0
                         a02 = a02 + v2_0 * s0_0
@@ -2332,177 +2384,81 @@ fun convTile<N: Int>(
         a71 = a71.max(zero)
         a72 = a72.max(zero)
     }
-    if size - o0 >= N {
-        out.store(planeOut + o0, a00)
-    } else {
-        putRun<N>(&out, planeOut + o0, size - o0, a00)
-    }
+    unsafe { storeRun<N>(out.offset(planeOut + o0), size - o0, a00) }
     if nr > 1 {
-        if size - o1 >= N {
-            out.store(planeOut + o1, a01)
-        } else {
-            putRun<N>(&out, planeOut + o1, size - o1, a01)
-        }
+        unsafe { storeRun<N>(out.offset(planeOut + o1), size - o1, a01) }
     }
     if nr > 2 {
-        if size - o2 >= N {
-            out.store(planeOut + o2, a02)
-        } else {
-            putRun<N>(&out, planeOut + o2, size - o2, a02)
-        }
+        unsafe { storeRun<N>(out.offset(planeOut + o2), size - o2, a02) }
     }
     if nf > 1 {
         let p = planeOut + 1 * size
-        if size - o0 >= N {
-            out.store(p + o0, a10)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a10)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a10) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a11)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a11)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a11) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a12)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a12)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a12) }
         }
     }
     if nf > 2 {
         let p = planeOut + 2 * size
-        if size - o0 >= N {
-            out.store(p + o0, a20)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a20)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a20) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a21)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a21)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a21) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a22)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a22)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a22) }
         }
     }
     if nf > 3 {
         let p = planeOut + 3 * size
-        if size - o0 >= N {
-            out.store(p + o0, a30)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a30)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a30) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a31)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a31)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a31) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a32)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a32)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a32) }
         }
     }
     if nf > 4 {
         let p = planeOut + 4 * size
-        if size - o0 >= N {
-            out.store(p + o0, a40)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a40)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a40) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a41)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a41)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a41) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a42)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a42)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a42) }
         }
     }
     if nf > 5 {
         let p = planeOut + 5 * size
-        if size - o0 >= N {
-            out.store(p + o0, a50)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a50)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a50) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a51)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a51)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a51) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a52)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a52)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a52) }
         }
     }
     if nf > 6 {
         let p = planeOut + 6 * size
-        if size - o0 >= N {
-            out.store(p + o0, a60)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a60)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a60) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a61)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a61)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a61) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a62)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a62)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a62) }
         }
     }
     if nf > 7 {
         let p = planeOut + 7 * size
-        if size - o0 >= N {
-            out.store(p + o0, a70)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a70)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a70) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a71)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a71)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a71) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a72)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a72)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a72) }
         }
     }
 }
@@ -2664,9 +2620,7 @@ fun gradFilters<N: Int>(
     let gs = nf * gplane
     // The 3x3 kernel's sums, in lanes until the end.
     var lanes: List<f32> = []
-    if k == 3 {
-        lanes.__addCopies(f32(0), nf * ckk * N)
-    }
+    lanes.__addCopies(f32(0), if k == 3 { nf * ckk * N } else { N })
     var xbuf: List<f32> = []
     xbuf.__addCopies(f32(0), group * xs)
     // `copyRows` may write zeros up to `N` past the last row.
@@ -2688,6 +2642,7 @@ fun gradFilters<N: Int>(
         }
         let bands = (gplane + GRAD_BAND - 1) / GRAD_BAND
         let even = (gplane / N + bands - 1) / bands * N
+        let (gh, xh, lh) = unsafe { (hold(gbuf), hold(xbuf), hold(lanes)) }
         var b0 = 0
         while b0 < gplane {
             let len = min(even, gplane - b0)
@@ -2697,24 +2652,27 @@ fun gradFilters<N: Int>(
                     let f2 = min(f + 1, nf - 1)
                     let f3 = min(f + 2, nf - 1)
                     for c in 0..<channels {
-                        gradTile3<N>(
-                            gbuf,
+                        unsafe { gradTile3<N>(
+                            gh,
+                            gbuf.count,
                             f * gplane + b0,
                             f2 * gplane + b0,
                             f3 * gplane + b0,
                             gs,
-                            xbuf,
+                            xh,
+                            xbuf.count,
                             c * layout.plane + b0,
                             xs,
                             imgs,
                             width,
                             len / N,
-                            &lanes,
+                            lh,
+                            lanes.count,
                             f * ckk + c * 9,
                             f2 * ckk + c * 9,
                             f3 * ckk + c * 9,
                             min(3, nf - f),
-                        )
+                        ) }
                     }
                     f += 3
                 }
@@ -2735,6 +2693,11 @@ fun gradFilters<N: Int>(
                 }
             }
             b0 += len
+        }
+        unsafe {
+            unhold(gh)
+            unhold(xh)
+            unhold(lh)
         }
         j0 += imgs
     }
@@ -2778,19 +2741,22 @@ fun dotLanes<N: Int>(a: List<f32>, ao: Int, b: List<f32>, bo: Int, count: Int): 
 // gradients (`gp` at `g0`, `g1`, `g2`) times the padded input (`xp` from
 // `xo`, rows `row` apart) under each tap, for `imgs` images (`gs` and
 // `xs` apart), added to `acc` at `at0`, `at1`, `at2` for the first `nf`.
-fun gradTile3<N: Int>(
-    gp: List<f32>,
+unsafe fun gradTile3<N: Int>(
+    gp: Ptr<f32>,
+    gn: Int,
     g0: Int,
     g1: Int,
     g2: Int,
     gs: Int,
-    xp: List<f32>,
+    xp: Ptr<f32>,
+    xn: Int,
     xo: Int,
     xs: Int,
     imgs: Int,
     row: Int,
     count: Int,
-    lanes: inout List<f32>,
+    lanes: Ptr<f32>,
+    ln: Int,
     at0: Int,
     at1: Int,
     at2: Int,
@@ -2798,37 +2764,37 @@ fun gradTile3<N: Int>(
 ) {
     let gl = (imgs - 1) * gs + count * N
     require(imgs >= 1 and g0 >= 0 and g1 >= 0 and g2 >= 0, "a gradient band is outside")
-    require(g0 + gl <= gp.count and g1 + gl <= gp.count and g2 + gl <= gp.count, "a gradient band is short")
-    require(xo >= 0 and xo + (imgs - 1) * xs + count * N + 2 * row + 2 <= xp.count, "an input band is short")
+    require(g0 + gl <= gn and g1 + gl <= gn and g2 + gl <= gn, "a gradient band is short")
+    require(xo >= 0 and xo + (imgs - 1) * xs + count * N + 2 * row + 2 <= xn, "an input band is short")
     require(at0 >= 0 and at1 >= 0 and at2 >= 0, "a sum is outside")
-    require((at0 + 9) * N <= lanes.count and (at1 + 9) * N <= lanes.count and (at2 + 9) * N <= lanes.count, "a sum is outside")
-    var p00: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 0) * N) }
-    var p01: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 1) * N) }
-    var p02: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 2) * N) }
-    var p03: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 3) * N) }
-    var p04: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 4) * N) }
-    var p05: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 5) * N) }
-    var p06: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 6) * N) }
-    var p07: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 7) * N) }
-    var p08: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 8) * N) }
-    var p10: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 0) * N) }
-    var p11: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 1) * N) }
-    var p12: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 2) * N) }
-    var p13: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 3) * N) }
-    var p14: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 4) * N) }
-    var p15: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 5) * N) }
-    var p16: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 6) * N) }
-    var p17: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 7) * N) }
-    var p18: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 8) * N) }
-    var p20: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 0) * N) }
-    var p21: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 1) * N) }
-    var p22: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 2) * N) }
-    var p23: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 3) * N) }
-    var p24: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 4) * N) }
-    var p25: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 5) * N) }
-    var p26: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 6) * N) }
-    var p27: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 7) * N) }
-    var p28: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 8) * N) }
+    require((at0 + 9) * N <= ln and (at1 + 9) * N <= ln and (at2 + 9) * N <= ln, "a sum is outside")
+    var p00: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 0) * N)) }
+    var p01: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 1) * N)) }
+    var p02: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 2) * N)) }
+    var p03: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 3) * N)) }
+    var p04: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 4) * N)) }
+    var p05: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 5) * N)) }
+    var p06: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 6) * N)) }
+    var p07: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 7) * N)) }
+    var p08: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 8) * N)) }
+    var p10: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 0) * N)) }
+    var p11: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 1) * N)) }
+    var p12: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 2) * N)) }
+    var p13: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 3) * N)) }
+    var p14: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 4) * N)) }
+    var p15: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 5) * N)) }
+    var p16: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 6) * N)) }
+    var p17: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 7) * N)) }
+    var p18: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 8) * N)) }
+    var p20: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 0) * N)) }
+    var p21: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 1) * N)) }
+    var p22: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 2) * N)) }
+    var p23: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 3) * N)) }
+    var p24: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 4) * N)) }
+    var p25: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 5) * N)) }
+    var p26: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 6) * N)) }
+    var p27: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 7) * N)) }
+    var p28: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 8) * N)) }
     let fused = FUSED
     let row2 = row + row
     var gi = 0
@@ -2840,13 +2806,13 @@ fun gradTile3<N: Int>(
         let gc0 = g2.wrappingAdd(gi)
         let xa0 = xo.wrappingAdd(xi)
         for _ in 0..<count {
-            let ga: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, ga0.wrappingAdd(o)) }
-            let gb: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, gb0.wrappingAdd(o)) }
-            let gc: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, gc0.wrappingAdd(o)) }
+            let ga: Simd<f32, N> = unsafe { Simd.loadPtr(gp.offset(ga0.wrappingAdd(o))) }
+            let gb: Simd<f32, N> = unsafe { Simd.loadPtr(gp.offset(gb0.wrappingAdd(o))) }
+            let gc: Simd<f32, N> = unsafe { Simd.loadPtr(gp.offset(gc0.wrappingAdd(o))) }
             let r0 = xa0.wrappingAdd(o)
             let r1 = r0.wrappingAdd(row)
             let r2 = r0.wrappingAdd(row2)
-            let x0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0) }
+            let x0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r0)) }
             if fused {
                 p00 = x0.fma(ga, p00)
                 p10 = x0.fma(gb, p10)
@@ -2856,7 +2822,7 @@ fun gradTile3<N: Int>(
                 p10 = p10 + x0 * gb
                 p20 = p20 + x0 * gc
             }
-            let x1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0.wrappingAdd(1)) }
+            let x1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r0.wrappingAdd(1))) }
             if fused {
                 p01 = x1.fma(ga, p01)
                 p11 = x1.fma(gb, p11)
@@ -2866,7 +2832,7 @@ fun gradTile3<N: Int>(
                 p11 = p11 + x1 * gb
                 p21 = p21 + x1 * gc
             }
-            let x2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0.wrappingAdd(2)) }
+            let x2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r0.wrappingAdd(2))) }
             if fused {
                 p02 = x2.fma(ga, p02)
                 p12 = x2.fma(gb, p12)
@@ -2876,7 +2842,7 @@ fun gradTile3<N: Int>(
                 p12 = p12 + x2 * gb
                 p22 = p22 + x2 * gc
             }
-            let x3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1) }
+            let x3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r1)) }
             if fused {
                 p03 = x3.fma(ga, p03)
                 p13 = x3.fma(gb, p13)
@@ -2886,7 +2852,7 @@ fun gradTile3<N: Int>(
                 p13 = p13 + x3 * gb
                 p23 = p23 + x3 * gc
             }
-            let x4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1.wrappingAdd(1)) }
+            let x4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r1.wrappingAdd(1))) }
             if fused {
                 p04 = x4.fma(ga, p04)
                 p14 = x4.fma(gb, p14)
@@ -2896,7 +2862,7 @@ fun gradTile3<N: Int>(
                 p14 = p14 + x4 * gb
                 p24 = p24 + x4 * gc
             }
-            let x5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1.wrappingAdd(2)) }
+            let x5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r1.wrappingAdd(2))) }
             if fused {
                 p05 = x5.fma(ga, p05)
                 p15 = x5.fma(gb, p15)
@@ -2906,7 +2872,7 @@ fun gradTile3<N: Int>(
                 p15 = p15 + x5 * gb
                 p25 = p25 + x5 * gc
             }
-            let x6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2) }
+            let x6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r2)) }
             if fused {
                 p06 = x6.fma(ga, p06)
                 p16 = x6.fma(gb, p16)
@@ -2916,7 +2882,7 @@ fun gradTile3<N: Int>(
                 p16 = p16 + x6 * gb
                 p26 = p26 + x6 * gc
             }
-            let x7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2.wrappingAdd(1)) }
+            let x7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r2.wrappingAdd(1))) }
             if fused {
                 p07 = x7.fma(ga, p07)
                 p17 = x7.fma(gb, p17)
@@ -2926,7 +2892,7 @@ fun gradTile3<N: Int>(
                 p17 = p17 + x7 * gb
                 p27 = p27 + x7 * gc
             }
-            let x8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2.wrappingAdd(2)) }
+            let x8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r2.wrappingAdd(2))) }
             if fused {
                 p08 = x8.fma(ga, p08)
                 p18 = x8.fma(gb, p18)
@@ -2941,36 +2907,36 @@ fun gradTile3<N: Int>(
         gi = gi.wrappingAdd(gs)
         xi = xi.wrappingAdd(xs)
     }
-    lanes.store((at0 + 0) * N, p00)
-    lanes.store((at0 + 1) * N, p01)
-    lanes.store((at0 + 2) * N, p02)
-    lanes.store((at0 + 3) * N, p03)
-    lanes.store((at0 + 4) * N, p04)
-    lanes.store((at0 + 5) * N, p05)
-    lanes.store((at0 + 6) * N, p06)
-    lanes.store((at0 + 7) * N, p07)
-    lanes.store((at0 + 8) * N, p08)
+    unsafe { p00.storePtr(lanes.offset((at0 + 0) * N)) }
+    unsafe { p01.storePtr(lanes.offset((at0 + 1) * N)) }
+    unsafe { p02.storePtr(lanes.offset((at0 + 2) * N)) }
+    unsafe { p03.storePtr(lanes.offset((at0 + 3) * N)) }
+    unsafe { p04.storePtr(lanes.offset((at0 + 4) * N)) }
+    unsafe { p05.storePtr(lanes.offset((at0 + 5) * N)) }
+    unsafe { p06.storePtr(lanes.offset((at0 + 6) * N)) }
+    unsafe { p07.storePtr(lanes.offset((at0 + 7) * N)) }
+    unsafe { p08.storePtr(lanes.offset((at0 + 8) * N)) }
     if nf > 1 {
-        lanes.store((at1 + 0) * N, p10)
-        lanes.store((at1 + 1) * N, p11)
-        lanes.store((at1 + 2) * N, p12)
-        lanes.store((at1 + 3) * N, p13)
-        lanes.store((at1 + 4) * N, p14)
-        lanes.store((at1 + 5) * N, p15)
-        lanes.store((at1 + 6) * N, p16)
-        lanes.store((at1 + 7) * N, p17)
-        lanes.store((at1 + 8) * N, p18)
+        unsafe { p10.storePtr(lanes.offset((at1 + 0) * N)) }
+        unsafe { p11.storePtr(lanes.offset((at1 + 1) * N)) }
+        unsafe { p12.storePtr(lanes.offset((at1 + 2) * N)) }
+        unsafe { p13.storePtr(lanes.offset((at1 + 3) * N)) }
+        unsafe { p14.storePtr(lanes.offset((at1 + 4) * N)) }
+        unsafe { p15.storePtr(lanes.offset((at1 + 5) * N)) }
+        unsafe { p16.storePtr(lanes.offset((at1 + 6) * N)) }
+        unsafe { p17.storePtr(lanes.offset((at1 + 7) * N)) }
+        unsafe { p18.storePtr(lanes.offset((at1 + 8) * N)) }
     }
     if nf > 2 {
-        lanes.store((at2 + 0) * N, p20)
-        lanes.store((at2 + 1) * N, p21)
-        lanes.store((at2 + 2) * N, p22)
-        lanes.store((at2 + 3) * N, p23)
-        lanes.store((at2 + 4) * N, p24)
-        lanes.store((at2 + 5) * N, p25)
-        lanes.store((at2 + 6) * N, p26)
-        lanes.store((at2 + 7) * N, p27)
-        lanes.store((at2 + 8) * N, p28)
+        unsafe { p20.storePtr(lanes.offset((at2 + 0) * N)) }
+        unsafe { p21.storePtr(lanes.offset((at2 + 1) * N)) }
+        unsafe { p22.storePtr(lanes.offset((at2 + 2) * N)) }
+        unsafe { p23.storePtr(lanes.offset((at2 + 3) * N)) }
+        unsafe { p24.storePtr(lanes.offset((at2 + 4) * N)) }
+        unsafe { p25.storePtr(lanes.offset((at2 + 5) * N)) }
+        unsafe { p26.storePtr(lanes.offset((at2 + 6) * N)) }
+        unsafe { p27.storePtr(lanes.offset((at2 + 7) * N)) }
+        unsafe { p28.storePtr(lanes.offset((at2 + 8) * N)) }
     }
 }
 
@@ -3028,4 +2994,1456 @@ fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, paddi
     let task = pending ?? return (dweight, dbias, zeros([0]))
     dx = await task
     return (dweight, dbias, tensor(dx, s))
+}
+
+// Strided convolutions, directly
+//
+// A convolution of stride `s` reads its padded input `s` columns apart,
+// so its input is first split into the `s * s` phases of the padded image
+// (`phaseImage`): phase `(py, px)` holds rows `py, py + s, ...` and
+// columns `px, px + s, ...`, where the taps `(ky, kx)` with `ky % s == py`
+// and `kx % s == px` read consecutive columns. The convolution is then
+// `tapTile` over every channel and tap, as `convTile` does for stride 1.
+// Its input gradient computes each phase of the gradient on its own, as a
+// stride-1 convolution of the output gradient with the taps of that phase
+// (`spreadUnits`), and interleaves the phases; the weight gradient sums
+// the output gradient times the phases under each tap (`gradTile9`). A
+// transposed convolution is the same three with their roles swapped.
+
+// The phases of an image padded by `pad` for a convolution of `k` and
+// stride `s`: `s * s` phases of `channels` planes of `prow` rows of `pw`
+// columns, each plane `plane` long (zeros after its rows), `size` in all.
+// The output is `rows x cols`.
+value PhaseLayout(channels: Int, s: Int, pad: Int, rows: Int, cols: Int, prow: Int, pw: Int, plane: Int, size: Int)
+
+fun phaseLayout(channels: Int, h: Int, w: Int, k: Int, s: Int, pad: Int, lanes: Int): PhaseLayout {
+    let rows = (h + 2 * pad - k) / s + 1
+    let cols = (w + 2 * pad - k) / s + 1
+    let prow = rows + (k - 1) / s
+    let pw = cols + (k - 1) / s
+    let plane = prow * pw + lanes + k
+    return PhaseLayout(channels, s, pad, rows, cols, prow, pw, plane, s * s * channels * plane + lanes)
+}
+
+// Where tap `(ky, kx)` of channel 0 starts in a phased image.
+fun phaseTap(p: PhaseLayout, ky: Int, kx: Int): Int =
+    ((ky % p.s) * p.s + kx % p.s) * p.channels * p.plane + (ky / p.s) * p.pw + kx / p.s
+
+// The taps of a `k x k` kernel in a phased image, in row-major order.
+fun phaseTaps(p: PhaseLayout, k: Int): List<Int> {
+    var offs: List<Int> = []
+    for ky in 0..<k {
+        for kx in 0..<k {
+            offs.add(phaseTap(p, ky, kx))
+        }
+    }
+    return offs
+}
+
+// Image `i` of `x` (`[n, channels, h, w]` from `xo`) into `buf` from
+// `at`, split in phases as `p`; `buf` holds zeros wherever the image
+// does not go, and every image writes the same elements.
+fun phaseImage(buf: inout List<f32>, at: Int, p: PhaseLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int) {
+    unsafe {
+        let bh = hold(buf)
+        phaseInto(bh, buf.count, at, p, x, xo, i, h, w)
+        unhold(bh)
+    }
+}
+
+// `phaseImage` into the list of `bn` elements at `bh`.
+unsafe fun phaseInto(bh: Ptr<f32>, bn: Int, at: Int, p: PhaseLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int) {
+    let s = p.s
+    require(at >= 0 and at + s * s * p.channels * p.plane <= bn, "a phased image is outside")
+    require(xo >= 0 and xo + (i + 1) * p.channels * h * w <= x.count, "an image is outside")
+    // Eight elements `s` apart at a time.
+    let lanes: List<Int> = List.generate(8) { j -> j * s }
+    let steps: Simd<Int, 8> = Simd.load(lanes, 0)
+    let low: Simd<u64, 8> = Simd.splat(u64(4294967295))
+    let xh = unsafe { hold(x) }
+    for c in 0..<p.channels {
+        let src = xo + (i * p.channels + c) * h * w
+        for py in 0..<s {
+            for px in 0..<s {
+                let dst = at + ((py * s + px) * p.channels + c) * p.plane
+                let (lo, hi) = inside(px, s, p.pad, w, p.pw)
+                if lo >= hi {
+                    continue
+                }
+                for r in 0..<p.prow {
+                    let y = r * s + py - p.pad
+                    if y < 0 or y >= h {
+                        continue
+                    }
+                    let from = src + y * w + px - p.pad
+                    let to = dst + r * p.pw
+                    var q = lo
+                    if s == 2 {
+                        // Eight pairs of elements read as eight 64-bit
+                        // lanes, the first of each pair in its low half.
+                        while q + 8 <= hi and from + 2 * q + 16 <= x.count {
+                            unsafe {
+                                let v: Simd<u64, 8> = Simd.loadPtr(xh.offset(from + 2 * q).cast<u64>())
+                                let first: Simd<f32, 8> = (v & low).convert<u32>().bits<f32>()
+                                first.storePtr(bh.offset(to + q))
+                            }
+                            q += 8
+                        }
+                    }
+                    while q + 8 <= hi {
+                        let v: Simd<f32, 8> = Simd.gather(x, steps + Simd.splat(from + q * s))
+                        unsafe { v.storePtr(bh.offset(to + q)) }
+                        q += 8
+                    }
+                    while q < hi {
+                        unsafe { bh.offset(to + q).write(x[from + q * s]) }
+                        q += 1
+                    }
+                }
+            }
+        }
+    }
+    unsafe { unhold(xh) }
+}
+
+// The first row of phase `r` (of stride `s`) under the input padded by
+// `pad`, and how many of its rows are under the input's `size`.
+fun phaseFirst(r: Int, pad: Int, s: Int): Int = if pad > r { (pad - r + s - 1) / s } else { 0 }
+
+fun phaseCount(r: Int, pad: Int, s: Int, size: Int): Int {
+    let last = size - 1 + pad - r
+    return if last < 0 { 0 } else { max(0, last / s - phaseFirst(r, pad, s) + 1) }
+}
+
+// The taps of phase `(ry, rx)` of a strided convolution's input
+// gradient: `ry + s * j < k` for `j < tapsAlong(ry, k, s)`.
+fun tapsAlong(r: Int, k: Int, s: Int): Int = (k - r + s - 1) / s
+
+// The filters `w` (`[filters, channels, k, k]`) for the input gradient
+// of a convolution of stride `s`: for each phase `(ry, rx)` in order,
+// blocks of eight channels, each `[filters][taps][8]` with the phase's
+// taps `w[.., .., ry + s * j, rx + s * i]` in the order of `j` then `i`,
+// zeros past the last channel.
+fun packSpread(w: List<f32>, filters: Int, channels: Int, k: Int, s: Int): List<f32> {
+    let blocks = (channels + 7) / 8
+    let kk = k * k
+    var packed: List<f32> = []
+    packed.__addCopies(f32(0), blocks * 8 * filters * kk)
+    var base = 0
+    for ry in 0..<s {
+        for rx in 0..<s {
+            let jy = tapsAlong(ry, k, s)
+            let jx = tapsAlong(rx, k, s)
+            let taps = jy * jx
+            for c in 0..<channels {
+                for f in 0..<filters {
+                    for j in 0..<jy {
+                        for i in 0..<jx {
+                            let at = base + (((c / 8) * filters + f) * taps + j * jx + i) * 8 + c % 8
+                            packed[at] = w[(f * channels + c) * kk + (ry + s * j) * k + rx + s * i]
+                        }
+                    }
+                }
+            }
+            base += blocks * 8 * filters * taps
+        }
+    }
+    return packed
+}
+
+// A strided convolution, or a strided convolution's input gradient
+// (`spread`). Not spread: `src` holds the images (`[n, ins, ih, iw]`)
+// and `wp` the filters as `packFilters` packs them, for `outs` filters:
+// the output is `[n, outs, oh, ow]`. Spread: `src` holds the output
+// gradient (`[n, ins, ih, iw]`, `ins` being the convolution's filters)
+// and `wp` the filters as `packSpread` packs them: the output is the
+// input's gradient, `[n, outs, oh, ow]`. `bias` has one value per
+// output channel, or none.
+value TapJob(
+    spread: Bool,
+    src: List<f32>,
+    so: Int,
+    n: Int,
+    ins: Int,
+    ih: Int,
+    iw: Int,
+    outs: Int,
+    oh: Int,
+    ow: Int,
+    k: Int,
+    s: Int,
+    pad: Int,
+    wp: List<f32>,
+    bias: List<f32>,
+)
+
+// The addresses of a tile's lists, held while the tiles read and write
+// them: nothing else may change those lists meanwhile.
+value Held(x: Ptr<f32>, taps: Ptr<Int>, w: Ptr<f32>, bias: Ptr<f32>, out: Ptr<f32>)
+
+fun holdAll(x: List<f32>, taps: List<Int>, w: List<f32>, bias: List<f32>, out: List<f32>): Held =
+    unsafe { Held(hold(x), holdInts(taps), hold(w), hold(bias), hold(out)) }
+
+unsafe fun releaseAll(h: Held) {
+    unsafe {
+        unhold(h.x)
+        unhold(h.taps.cast<f32>())
+        unhold(h.w)
+        unhold(h.bias)
+        unhold(h.out)
+    }
+}
+
+unsafe fun hold(list: List<f32>): Ptr<f32> = unsafe { (__bufferHold(list) ?? fail("an empty buffer")).cast<f32>() }
+
+unsafe fun holdInts(list: List<Int>): Ptr<Int> = unsafe { (__bufferHold(list) ?? fail("an empty buffer")).cast<Int>() }
+
+unsafe fun unhold(p: Ptr<f32>) {
+    unsafe { __bufferRelease(p.cast<u8>()) }
+}
+
+fun tapConv(job: TapJob): List<f32> {
+    if WIDE_LANES {
+        return tapConvLanes<16>(job)
+    }
+    return tapConvLanes<8>(job)
+}
+
+fun tapConvLanes<N: Int>(job: TapJob): List<f32> {
+    let size = job.oh * job.ow
+    let total = job.n * job.outs * size
+    let blocks = (job.outs + 7) / 8
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let work = if job.spread { job.n * job.outs * size * job.ins * job.k * job.k / (job.s * job.s) } else { job.n * job.outs * size * job.ins * job.k * job.k }
+    let parts = if work < DIRECT_SHARED or workers < 2 { 1 } else { workers }
+    let n = job.n
+    let groups = if n >= parts { 1 } else { min(blocks, (parts + n - 1) / n) }
+    let units = n * groups
+    let tasks = min(parts, units)
+    var out: List<f32> = []
+    out.__addUnset(total, f32(0))
+    if tasks < 2 {
+        tapUnits<N>(job, groups, 0, units, &out, 0)
+        return out
+    }
+    let base = unsafe { __bufferHold(out) } ?? fail("an empty convolution")
+    var running = List<Task<Unit>>()
+    for t in 0..<tasks {
+        let u0 = units * t / tasks
+        let u1 = units * (t + 1) / tasks
+        if u0 == u1 {
+            continue
+        }
+        running.add(async {
+            let first = unitStart(u0, groups, blocks, job.outs, size)
+            let last = unitStart(u1, groups, blocks, job.outs, size)
+            var part: List<f32> = []
+            part.__addUnset(last - first, f32(0))
+            tapUnits<N>(job, groups, u0, u1, &part, first)
+            unsafe { writeRunF32(base, first, part, last - first) }
+        })
+    }
+    for r in running {
+        await r
+    }
+    unsafe { __bufferRelease(base) }
+    return out
+}
+
+fun tapUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout List<f32>, first: Int) {
+    if job.spread {
+        spreadUnits<N>(job, groups, u0, u1, &out, first)
+    } else {
+        stridedUnits<N>(job, groups, u0, u1, &out, first)
+    }
+}
+
+// The filters' biases, zeros past the last block of eight (and all zeros
+// without biases).
+fun blockBiases(bias: List<f32>, blocks: Int): List<f32> {
+    var biases: List<f32> = []
+    biases.__addCopies(f32(0), blocks * 8)
+    for f in 0..<bias.count {
+        biases[f] = bias[f]
+    }
+    return biases
+}
+
+// Units `u0..<u1` of a strided convolution into `out`, which holds the
+// output from its element `first`.
+fun stridedUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout List<f32>, first: Int) {
+    let channels = job.ins
+    let filters = job.outs
+    let k = job.k
+    let kk = k * k
+    let layout = phaseLayout(channels, job.ih, job.iw, k, job.s, job.pad, N)
+    let rows = layout.rows
+    let cols = layout.cols
+    require(rows == job.oh and cols == job.ow, "a strided convolution's output does not fit")
+    let size = rows * cols
+    let blocks = (filters + 7) / 8
+    let perRow = (cols + N - 1) / N
+    let runs = rows * perRow
+    var buf: List<f32> = []
+    buf.__addCopies(f32(0), layout.size)
+    let biases = blockBiases(job.bias, blocks)
+    let offs = phaseTaps(layout, k)
+    var reach = 0
+    for o in offs {
+        reach = max(reach, o)
+    }
+    // The channels whose inputs for three runs about fit in 32 KB.
+    let chunk = max(1, 8192 / (kk * 3 * N))
+    let wl = segmentF32(job.wp, 0, job.wp.count)
+    let pw = layout.pw
+    var image = -1
+    for u in u0..<u1 {
+        let i = u / groups
+        if i != image {
+            phaseImage(&buf, 0, layout, job.src, job.so, i, job.ih, job.iw)
+            image = i
+        }
+        let g = u % groups
+        let b0 = blocks * g / groups
+        let b1 = blocks * (g + 1) / groups
+        let held = holdAll(buf, offs, wl, biases, out)
+        var run = 0
+        while run < runs {
+            let nr = min(3, runs - run)
+            let r0 = run
+            let r1 = run + min(1, nr - 1)
+            let r2 = run + min(2, nr - 1)
+            let i0 = runAt(r0, perRow, pw, N)
+            let i1 = runAt(r1, perRow, pw, N)
+            let i2 = runAt(r2, perRow, pw, N)
+            let q0 = runAt(r0, perRow, cols, N)
+            let q1 = runAt(r1, perRow, cols, N)
+            let q2 = runAt(r2, perRow, cols, N)
+            var c0 = 0
+            while c0 < channels {
+                let c1 = min(channels, c0 + chunk)
+                let at = c0 * layout.plane
+                for blk in b0..<b1 {
+                    let f0 = blk * 8
+                    unsafe { tapTile<N>(
+                        held.x,
+                        buf.count,
+                        i0 + at,
+                        i1 + at,
+                        i2 + at,
+                        layout.plane,
+                        held.taps,
+                        offs.count,
+                        0,
+                        kk,
+                        reach,
+                        c1 - c0,
+                        held.w,
+                        wl.count,
+                        (blk * channels + c0) * kk * 8,
+                        held.bias,
+                        biases.count,
+                        f0,
+                        c0 == 0,
+                        held.out,
+                        out.count,
+                        (i * filters + f0) * size - first,
+                        q0,
+                        q1,
+                        q2,
+                        size,
+                        min(8, filters - f0),
+                        nr,
+                    ) }
+                }
+                c0 = c1
+            }
+            run += 3
+        }
+        unsafe { releaseAll(held) }
+    }
+}
+
+// Units `u0..<u1` of a strided convolution's input gradient into `out`,
+// which holds the output from its element `first`. Each phase `(ry, rx)`
+// of the padded input's gradient, `a x b` from the padded origin's
+// phase, sums the output gradient padded by `taps - 1` under the
+// phase's taps; the phases then go to their places in the gradient.
+fun spreadUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout List<f32>, first: Int) {
+    let filters = job.ins
+    let channels = job.outs
+    let k = job.k
+    let s = job.s
+    let h = job.oh
+    let w = job.ow
+    let most = tapsAlong(0, k, s)
+    let q = most - 1
+    let layout = padLayout(filters, job.ih, job.iw, q, N, most)
+    let gw = layout.width
+    // The rows and columns of the phases that sum some of the output
+    // gradient; those past them have only the bias.
+    let a = job.ih + q
+    let b = job.iw + q
+    // Each phase computes only the rows and columns the input has, from
+    // the first one (`top`, `left`), `pa x pb` of them.
+    var top: List<Int> = []
+    var left: List<Int> = []
+    var pa = 1
+    var pb = 1
+    for r in 0..<s {
+        top.add(phaseFirst(r, job.pad, s))
+        left.add(phaseFirst(r, job.pad, s))
+        pa = max(pa, phaseCount(r, job.pad, s, h))
+        pb = max(pb, phaseCount(r, job.pad, s, w))
+    }
+    let ab = pa * pb
+    let blocks = (channels + 7) / 8
+    let perRow = (pb + N - 1) / N
+    let runs = pa * perRow
+    let phases = s * s
+    let index = laneIndex(N)
+    let biases = blockBiases(job.bias, blocks)
+    // Each phase's taps, their first offset and where its filters start.
+    var offs: List<Int> = []
+    var taps: List<Int> = []
+    var firstTap: List<Int> = []
+    var firstWeight: List<Int> = []
+    var weights = 0
+    for ry in 0..<s {
+        for rx in 0..<s {
+            let jy = tapsAlong(ry, k, s)
+            let jx = tapsAlong(rx, k, s)
+            firstTap.add(offs.count)
+            taps.add(jy * jx)
+            firstWeight.add(weights)
+            for j in 0..<jy {
+                for t in 0..<jx {
+                    offs.add((q - j + top[ry]) * gw + q - t + left[rx])
+                }
+            }
+            weights += blocks * 8 * filters * jy * jx
+        }
+    }
+    var reach = 0
+    for o in offs {
+        reach = max(reach, o)
+    }
+    // Rows past the padded gradient are read for the phases' rows past
+    // what the input has, whose sums are not kept.
+    var buf: List<f32> = []
+    buf.__addCopies(f32(0), max(filters * layout.plane, (pa - 1) * gw + (perRow - 1) * N + (filters - 1) * layout.plane + reach + N))
+    let chunk = max(1, 8192 / (most * most * 3 * N))
+    let wl = segmentF32(job.wp, 0, job.wp.count)
+    // Each block's phases, `[block][phase][8][a * b]`, and lanes past
+    // the last run.
+    let span = phases * 8 * ab
+    // Where column `x` of the input is in its row's phases: the columns
+    // `0..<seen` are in them, those after have only the bias.
+    var columns: List<Int> = []
+    for x in 0..<w {
+        let xx = x + job.pad
+        if xx / s < b {
+            columns.add((xx % s) * 8 * ab + xx / s - left[xx % s])
+        }
+    }
+    let seen = columns.count
+    var dbuf: List<f32> = []
+    var image = -1
+    for u in u0..<u1 {
+        let i = u / groups
+        if i != image {
+            padImage<N>(&buf, layout, job.src, job.so, i, job.ih, job.iw, index, openGate())
+            image = i
+        }
+        let g = u % groups
+        let b0 = blocks * g / groups
+        let b1 = blocks * (g + 1) / groups
+        if dbuf.count < (b1 - b0) * span + 2 * N + 16 {
+            dbuf.__addCopies(f32(0), (b1 - b0) * span + 2 * N + 16 - dbuf.count)
+        }
+        // A phase under no tap (a kernel smaller than the stride) has
+        // only the bias.
+        for blk in b0..<b1 {
+            for ph in 0..<phases {
+                if taps[ph] == 0 {
+                    for cc in 0..<8 {
+                        let at = ((blk - b0) * phases + ph) * 8 * ab + cc * ab
+                        for e in 0..<ab {
+                            dbuf[at + e] = biases[blk * 8 + cc]
+                        }
+                    }
+                }
+            }
+        }
+        let held = holdAll(buf, offs, wl, biases, dbuf)
+        var run = 0
+        while run < runs {
+            let nr = min(3, runs - run)
+            let r0 = run
+            let r1 = run + min(1, nr - 1)
+            let r2 = run + min(2, nr - 1)
+            let i0 = runAt(r0, perRow, gw, N)
+            let i1 = runAt(r1, perRow, gw, N)
+            let i2 = runAt(r2, perRow, gw, N)
+            let q0 = runAt(r0, perRow, pb, N)
+            let q1 = runAt(r1, perRow, pb, N)
+            let q2 = runAt(r2, perRow, pb, N)
+            var c0 = 0
+            while c0 < filters {
+                let c1 = min(filters, c0 + chunk)
+                let at = c0 * layout.plane
+                for blk in b0..<b1 {
+                    let f0 = blk * 8
+                    for ph in 0..<phases {
+                        let nt = taps[ph]
+                        if nt == 0 {
+                            continue
+                        }
+                        unsafe { tapTile<N>(
+                            held.x,
+                            buf.count,
+                            i0 + at,
+                            i1 + at,
+                            i2 + at,
+                            layout.plane,
+                            held.taps,
+                            offs.count,
+                            firstTap[ph],
+                            nt,
+                            reach,
+                            c1 - c0,
+                            held.w,
+                            wl.count,
+                            firstWeight[ph] + (blk * filters + c0) * nt * 8,
+                            held.bias,
+                            biases.count,
+                            f0,
+                            c0 == 0,
+                            held.out,
+                            dbuf.count,
+                            ((blk - b0) * phases + ph) * 8 * ab,
+                            q0,
+                            q1,
+                            q2,
+                            ab,
+                            min(8, channels - f0),
+                            nr,
+                        ) }
+                    }
+                }
+                c0 = c1
+            }
+            run += 3
+        }
+        unsafe { releaseAll(held) }
+        // The phases into their places: element `(y, x)` of the input is
+        // `(y + pad, x + pad)` of the padded input, whose phase is its
+        // remainders by `s`; past the phases' rows and columns no output
+        // reads it, and it has only the bias.
+        // The column phase of the even columns, and of the odd ones.
+        let even = job.pad % 2
+        let odd = 1 - even
+        let oh = unsafe { hold(out) }
+        let dh = unsafe { hold(dbuf) }
+        for blk in b0..<b1 {
+            let f0 = blk * 8
+            for cc in 0..<min(8, channels - f0) {
+                let c = f0 + cc
+                let dst = (i * channels + c) * h * w - first
+                require(dst >= 0 and dst + h * w <= out.count, "a channel is outside the output")
+                let from = (blk - b0) * span + cc * ab
+                for y in 0..<h {
+                    let yy = y + job.pad
+                    let ay = yy / s
+                    let row = dst + y * w
+                    var x = 0
+                    if ay < a {
+                        let ry = yy % s
+                        let base = from + ry * s * 8 * ab + (ay - top[ry]) * pb
+                        if s == 2 {
+                            // Eight pairs of columns as eight 64-bit
+                            // lanes: the first of each from the phase of
+                            // column `x`, the second from the other.
+                            require(base + 8 * ab + (seen + job.pad) / 2 + 16 <= dbuf.count, "a row is outside the phases")
+                            require((job.pad / 2 - left[even]) >= 0 and (job.pad / 2 + even - left[odd]) >= 0, "a column is before the phases")
+                            while x + 16 <= seen {
+                                let b0x = (x + job.pad) / 2
+                                unsafe {
+                                    let e: Simd<f32, 8> = Simd.loadPtr(dh.offset(base + even * 8 * ab + b0x - left[even]))
+                                    let o: Simd<f32, 8> = Simd.loadPtr(dh.offset(base + odd * 8 * ab + b0x + even - left[odd]))
+                                    let pairs = e.bits<u32>().convert<u64>() | o.bits<u32>().convert<u64>().shl(32)
+                                    pairs.storePtr(oh.offset(row + x).cast<u64>())
+                                }
+                                x += 16
+                            }
+                        }
+                        while x + 8 <= seen {
+                            let at: Simd<Int, 8> = Simd.load(columns, x)
+                            let v: Simd<f32, 8> = Simd.gather(dbuf, at + Simd.splat(base))
+                            unsafe { v.storePtr(oh.offset(row + x)) }
+                            x += 8
+                        }
+                        while x < seen {
+                            unsafe { oh.offset(row + x).write(dbuf[base + columns[x]]) }
+                            x += 1
+                        }
+                    }
+                    while x < w {
+                        unsafe { oh.offset(row + x).write(biases[c]) }
+                        x += 1
+                    }
+                }
+            }
+        }
+        unsafe {
+            unhold(oh)
+            unhold(dh)
+        }
+    }
+}
+
+// The gradients of a strided convolution's filters (`[filters,
+// channels, k, k]`, row-major) and bias, from its input `x` (`[n,
+// channels, h, w]` from `xo`, padded by `pad`) and output gradient `g`
+// (from `go`), shared as `directGradsLanes` shares them.
+fun stridedGrads(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, s: Int, pad: Int): (List<f32>, List<f32>) {
+    if WIDE_LANES {
+        return stridedGradsLanes<16>(x, xo, g, go, n, channels, h, w, filters, k, s, pad)
+    }
+    return stridedGradsLanes<8>(x, xo, g, go, n, channels, h, w, filters, k, s, pad)
+}
+
+fun stridedGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, s: Int, pad: Int): (List<f32>, List<f32>) {
+    let layout = phaseLayout(channels, h, w, k, s, pad, N)
+    let ckk = channels * k * k
+    let bank = filters * ckk + filters
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let work = n * filters * layout.rows * layout.cols * ckk
+    let shared = work >= DIRECT_SHARED and workers > 1
+    let chunks = min(n, GRAD_CHUNKS)
+    if bank * chunks <= GRAD_PARTIALS {
+        var parts: List<List<f32>> = []
+        if shared {
+            var running = List<Task<List<f32>>>()
+            for c in 0..<chunks {
+                let i0 = n * c / chunks
+                let i1 = n * (c + 1) / chunks
+                running.add(async { stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, i0, i1, []) })
+            }
+            for t in running {
+                parts.add(await t)
+            }
+        } else {
+            for c in 0..<chunks {
+                parts.add(stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, n * c / chunks, n * (c + 1) / chunks, []))
+            }
+        }
+        var total = parts[0]
+        for c in 1..<chunks {
+            addLanes(&total, 0, parts[c], 0, bank)
+        }
+        return (segmentF32(total, 0, filters * ckk), segmentF32(total, filters * ckk, bank))
+    }
+    let triples = (filters + 2) / 3
+    let tasks = if shared { min(workers, triples) } else { 1 }
+    if tasks < 2 {
+        let both = stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, 0, n, [])
+        return (segmentF32(both, 0, filters * ckk), segmentF32(both, filters * ckk, bank))
+    }
+    // Every task reads every image: they are split in phases once, an
+    // image per task at a time, for all the tasks to read.
+    let xs = layout.size
+    var phased: List<f32> = []
+    phased.__addUnset(n * xs, f32(0))
+    let base = unsafe { hold(phased) }
+    var filling = List<Task<Unit>>()
+    let fills = min(workers, n)
+    for t in 0..<fills {
+        let i0 = n * t / fills
+        let i1 = n * (t + 1) / fills
+        filling.add(async {
+            unsafe {
+                _ = memset(base.offset(i0 * xs).cast<u8>(), 0, u64((i1 - i0) * xs * 4))
+                for i in i0..<i1 {
+                    phaseInto(base, n * xs, i * xs, layout, x, xo, i, h, w)
+                }
+            }
+        })
+    }
+    for t in filling {
+        await t
+    }
+    let ready = phased
+    var running = List<Task<List<f32>>>()
+    for t in 0..<tasks {
+        let f0 = min(filters, 3 * (triples * t / tasks))
+        let f1 = min(filters, 3 * (triples * (t + 1) / tasks))
+        running.add(async { stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, f0, f1, 0, n, ready) })
+    }
+    var dw: List<f32> = []
+    dw.reserve(filters * ckk)
+    var db: List<f32> = []
+    db.reserve(filters)
+    for t in 0..<tasks {
+        let part = await running[t]
+        let nf = part.count / (ckk + 1)
+        dw.addAll(segmentF32(part, 0, nf * ckk))
+        db.addAll(segmentF32(part, nf * ckk, part.count))
+    }
+    unsafe { unhold(base) }
+    return (dw, db)
+}
+
+// The gradients of filters `f0..<f1` from images `i0..<i1` of a strided
+// convolution: their weights' then their biases'.
+fun stridedGradFilters<N: Int>(
+    x: List<f32>,
+    xo: Int,
+    g: List<f32>,
+    go: Int,
+    n: Int,
+    channels: Int,
+    h: Int,
+    w: Int,
+    filters: Int,
+    k: Int,
+    s: Int,
+    pad: Int,
+    f0: Int,
+    f1: Int,
+    i0: Int,
+    i1: Int,
+    phased: List<f32>,
+): List<f32> {
+    let layout = phaseLayout(channels, h, w, k, s, pad, N)
+    let rows = layout.rows
+    let cols = layout.cols
+    let width = layout.pw
+    // Each filter's output gradient in rows of the phases' width, zeros
+    // past each row's outputs, so it lines up with the phases.
+    let gplane = (rows * width + N - 1) / N * N
+    let nf = f1 - f0
+    let kk = k * k
+    let ckk = channels * kk
+    var acc: List<f32> = []
+    acc.__addCopies(f32(0), nf * ckk + nf)
+    if nf == 0 or i1 <= i0 {
+        return acc
+    }
+    let xs = layout.size
+    let gs = nf * gplane
+    let group = max(1, min(i1 - i0, GRAD_GROUP / (xs + 2 * gplane)))
+    let offs = phaseTaps(layout, k)
+    var reach = 0
+    for o in offs {
+        reach = max(reach, o)
+    }
+    var lanes: List<f32> = []
+    lanes.__addCopies(f32(0), nf * ckk * N)
+    // The images split in phases: all of them in `phased` when given,
+    // else a group at a time.
+    let given = phased.count > 0
+    require(not given or phased.count >= n * xs, "the phased images are short")
+    var xbuf: List<f32> = []
+    if not given {
+        xbuf.__addCopies(f32(0), group * xs)
+    }
+    var gbuf: List<f32> = []
+    gbuf.__addCopies(f32(0), group * gs + N)
+    let index = laneIndex(N)
+    var j0 = i0
+    while j0 < i1 {
+        let imgs = min(group, i1 - j0)
+        for j in 0..<imgs {
+            let i = j0 + j
+            if not given {
+                phaseImage(&xbuf, j * xs, layout, x, xo, i, h, w)
+            }
+            for f in 0..<nf {
+                let from = go + (i * filters + f0 + f) * rows * cols
+                let to = j * gs + f * gplane
+                copyRows<N>(&gbuf, to, width, g, from, cols, cols, rows, index, openGate())
+                acc[nf * ckk + f] = acc[nf * ckk + f] + laneSum<N>(gbuf, to, gplane / N)
+            }
+        }
+        let (xh0, gh, th, lh) = unsafe { (hold(if given { phased } else { xbuf }), hold(gbuf), holdInts(offs), hold(lanes)) }
+        let xh = if given { unsafe { xh0.offset(j0 * xs) } } else { xh0 }
+        let xn = if given { phased.count - j0 * xs } else { xbuf.count }
+        var b0 = 0
+        while b0 < gplane {
+            let len = min(PHASE_BAND, gplane - b0)
+            var f = 0
+            while f < nf {
+                let f2 = min(f + 1, nf - 1)
+                let f3 = min(f + 2, nf - 1)
+                for c in 0..<channels {
+                    var t0 = 0
+                    while t0 < kk {
+                        unsafe { gradTile9<N>(
+                            gh,
+                            gbuf.count,
+                            f * gplane + b0,
+                            f2 * gplane + b0,
+                            f3 * gplane + b0,
+                            gs,
+                            xh,
+                            xn,
+                            c * layout.plane + b0,
+                            xs,
+                            imgs,
+                            th,
+                            offs.count,
+                            t0,
+                            min(9, kk - t0),
+                            reach,
+                            len / N,
+                            lh,
+                            lanes.count,
+                            f * ckk + c * kk + t0,
+                            f2 * ckk + c * kk + t0,
+                            f3 * ckk + c * kk + t0,
+                            min(3, nf - f),
+                        ) }
+                        t0 += 9
+                    }
+                }
+                f += 3
+            }
+            b0 += len
+        }
+        unsafe {
+            unhold(xh0)
+            unhold(gh)
+            unhold(th.cast<f32>())
+            unhold(lh)
+        }
+        j0 += imgs
+    }
+    for i in 0..<nf * ckk {
+        let v: Simd<f32, N> = Simd.load(lanes, i * N)
+        acc[i] = v.sum()
+    }
+    return acc
+}
+
+// Whether a convolution of `stride` above 1 runs directly.
+fun stridedFits(kernel: Int, stride: Int, padding: Int, precision: Precision): Bool {
+    let full = match precision {
+        F32  -> true
+        else -> false
+    }
+    return full and stride >= 2 and padding <= kernel - 1
+}
+
+// A strided convolution's output, `[n, filters, rows, cols]`.
+fun stridedForward(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, stride: Int, padding: Int): Tensor<f32> {
+    let s = x.shape
+    let filters = weight.shape[0]
+    let k = weight.shape[2]
+    let xc = x.contiguous()
+    let rows = (s[2] + 2 * padding - k) / stride + 1
+    let cols = (s[3] + 2 * padding - k) / stride + 1
+    let wp = packFilters(weight.contiguous().toList(), filters, s[1], k, false)
+    let out = tapConv(TapJob(false, xc.storage, xc.storageStart, s[0], s[1], s[2], s[3], filters, rows, cols, k, stride, padding, wp, bias))
+    return tensor(out, [s[0], filters, rows, cols])
+}
+
+// The input gradient of a strided convolution of `weight` (`[filters,
+// channels, k, k]`) whose input was `[n, channels, h, w]`, from its
+// output gradient `g`, plus `bias` per channel when not empty.
+fun stridedSpread(g: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, stride: Int, padding: Int, h: Int, w: Int): Tensor<f32> {
+    let gc = g.contiguous()
+    let s = gc.shape
+    let filters = weight.shape[0]
+    let channels = weight.shape[1]
+    let k = weight.shape[2]
+    let wp = packSpread(weight.contiguous().toList(), filters, channels, k, stride)
+    let out = tapConv(TapJob(true, gc.storage, gc.storageStart, s[0], filters, s[2], s[3], channels, h, w, k, stride, padding, wp, bias))
+    return tensor(out, [s[0], channels, h, w])
+}
+
+// A strided convolution's gradients: the filters' (as `weight`), the
+// bias's and, when `withInput`, the input's (an empty tensor otherwise).
+fun stridedBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, stride: Int, padding: Int, withInput: Bool): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let s = x.shape
+    let filters = weight.shape[0]
+    let k = weight.shape[2]
+    let xc = x.contiguous()
+    let gc = grad.contiguous()
+    var pending: Task<Tensor<f32>>? = null
+    if withInput {
+        let (h, w) = (s[2], s[3])
+        pending = async { stridedSpread(gc, weight, [], stride, padding, h, w) }
+    }
+    let (dw, db) = stridedGrads(xc.storage, xc.storageStart, gc.storage, gc.storageStart, s[0], s[1], s[2], s[3], filters, k, stride, padding)
+    let dweight = tensor(dw, weight.shape)
+    let dbias = tensor(db, [filters])
+    let task = pending ?? return (dweight, dbias, zeros([0]))
+    return (dweight, dbias, await task)
+}
+
+// `convTile` over a list of taps: eight filters at 3 runs of `N` output
+// columns, each sum starting at the filter's bias (or, when not `fresh`,
+// at what `out` holds) and adding, for every channel (`plane` apart from
+// `x0...`) and every tap in order, the input at the tap's offset
+// (`offs[oo ..< oo + taps]`, none past `reach`) times the packed weight
+// (`wp` from `wo`, 8 a tap). The sums go to `out` as `convTile` stores
+// them. A strided convolution reads its input split in phases, and the
+// input gradient of one sums a few taps per phase, so their taps are no
+// `k x k` square. The lists are read and written through their
+// addresses (`xp` for `xs` elements, and so on), held by the caller:
+// passed as lists, every call would count their references.
+unsafe fun tapTile<N: Int>(
+    xp: Ptr<f32>,
+    xs: Int,
+    x0: Int,
+    x1: Int,
+    x2: Int,
+    plane: Int,
+    offs: Ptr<Int>,
+    os: Int,
+    oo: Int,
+    taps: Int,
+    reach: Int,
+    channels: Int,
+    wp: Ptr<f32>,
+    ws: Int,
+    wo: Int,
+    bias: Ptr<f32>,
+    bs: Int,
+    f0: Int,
+    fresh: Bool,
+    out: Ptr<f32>,
+    outs: Int,
+    planeOut: Int,
+    o0: Int,
+    o1: Int,
+    o2: Int,
+    size: Int,
+    nf: Int,
+    nr: Int,
+) {
+    require(channels >= 1 and taps >= 1 and reach >= 0 and nf >= 1 and nf <= 8 and nr >= 1 and nr <= 3, "an empty tap tile")
+    require(x0 >= 0 and x1 >= x0 and x2 >= x1 and x2 + (channels - 1) * plane + reach + N <= xs, "a run is outside the input")
+    require(wo >= 0 and wo + channels * taps * 8 <= ws and f0 >= 0 and f0 + 8 <= bs, "a filter block is short")
+    require(oo >= 0 and oo + taps <= os, "the taps are short")
+    require(o0 >= 0 and o1 >= o0 and o2 >= o1 and o2 < size and planeOut >= 0 and planeOut + (nf - 1) * size + size <= outs, "a run is outside the output")
+    unsafe {
+        for t in oo..<oo + taps {
+            let at = offs.offset(t).read()
+            require(at >= 0 and at <= reach, "a tap is outside its reach")
+        }
+        let z0: Simd<f32, N> = Simd.splat(bias.offset(f0 + 0).read())
+        let z1: Simd<f32, N> = Simd.splat(bias.offset(f0 + 1).read())
+        let z2: Simd<f32, N> = Simd.splat(bias.offset(f0 + 2).read())
+        let z3: Simd<f32, N> = Simd.splat(bias.offset(f0 + 3).read())
+        let z4: Simd<f32, N> = Simd.splat(bias.offset(f0 + 4).read())
+        let z5: Simd<f32, N> = Simd.splat(bias.offset(f0 + 5).read())
+        let z6: Simd<f32, N> = Simd.splat(bias.offset(f0 + 6).read())
+        let z7: Simd<f32, N> = Simd.splat(bias.offset(f0 + 7).read())
+        var a00 = z0
+        var a01 = z0
+        var a02 = z0
+        var a10 = z1
+        var a11 = z1
+        var a12 = z1
+        var a20 = z2
+        var a21 = z2
+        var a22 = z2
+        var a30 = z3
+        var a31 = z3
+        var a32 = z3
+        var a40 = z4
+        var a41 = z4
+        var a42 = z4
+        var a50 = z5
+        var a51 = z5
+        var a52 = z5
+        var a60 = z6
+        var a61 = z6
+        var a62 = z6
+        var a70 = z7
+        var a71 = z7
+        var a72 = z7
+        if not fresh {
+            a00 = loadRun<N>(out.offset(planeOut + o0), size - o0)
+            a01 = loadRun<N>(out.offset(planeOut + o1), size - o1)
+            a02 = loadRun<N>(out.offset(planeOut + o2), size - o2)
+            if nf > 1 {
+                a10 = loadRun<N>(out.offset(planeOut + 1 * size + o0), size - o0)
+                a11 = loadRun<N>(out.offset(planeOut + 1 * size + o1), size - o1)
+                a12 = loadRun<N>(out.offset(planeOut + 1 * size + o2), size - o2)
+            }
+            if nf > 2 {
+                a20 = loadRun<N>(out.offset(planeOut + 2 * size + o0), size - o0)
+                a21 = loadRun<N>(out.offset(planeOut + 2 * size + o1), size - o1)
+                a22 = loadRun<N>(out.offset(planeOut + 2 * size + o2), size - o2)
+            }
+            if nf > 3 {
+                a30 = loadRun<N>(out.offset(planeOut + 3 * size + o0), size - o0)
+                a31 = loadRun<N>(out.offset(planeOut + 3 * size + o1), size - o1)
+                a32 = loadRun<N>(out.offset(planeOut + 3 * size + o2), size - o2)
+            }
+            if nf > 4 {
+                a40 = loadRun<N>(out.offset(planeOut + 4 * size + o0), size - o0)
+                a41 = loadRun<N>(out.offset(planeOut + 4 * size + o1), size - o1)
+                a42 = loadRun<N>(out.offset(planeOut + 4 * size + o2), size - o2)
+            }
+            if nf > 5 {
+                a50 = loadRun<N>(out.offset(planeOut + 5 * size + o0), size - o0)
+                a51 = loadRun<N>(out.offset(planeOut + 5 * size + o1), size - o1)
+                a52 = loadRun<N>(out.offset(planeOut + 5 * size + o2), size - o2)
+            }
+            if nf > 6 {
+                a60 = loadRun<N>(out.offset(planeOut + 6 * size + o0), size - o0)
+                a61 = loadRun<N>(out.offset(planeOut + 6 * size + o1), size - o1)
+                a62 = loadRun<N>(out.offset(planeOut + 6 * size + o2), size - o2)
+            }
+            if nf > 7 {
+                a70 = loadRun<N>(out.offset(planeOut + 7 * size + o0), size - o0)
+                a71 = loadRun<N>(out.offset(planeOut + 7 * size + o1), size - o1)
+                a72 = loadRun<N>(out.offset(planeOut + 7 * size + o2), size - o2)
+            }
+        }
+        let fused = FUSED
+        var wi = wo
+        var cx = 0
+        for _ in 0..<channels {
+            var ti = oo
+            for _ in 0..<taps {
+                let t = cx.wrappingAdd(offs.offset(ti).read())
+                let v0: Simd<f32, N> = Simd.loadPtr(xp.offset(x0.wrappingAdd(t)))
+                let v1: Simd<f32, N> = Simd.loadPtr(xp.offset(x1.wrappingAdd(t)))
+                let v2: Simd<f32, N> = Simd.loadPtr(xp.offset(x2.wrappingAdd(t)))
+                let s0: Simd<f32, N> = Simd.splat(wp.offset(wi).read())
+                let s1: Simd<f32, N> = Simd.splat(wp.offset(wi.wrappingAdd(1)).read())
+                let s2: Simd<f32, N> = Simd.splat(wp.offset(wi.wrappingAdd(2)).read())
+                let s3: Simd<f32, N> = Simd.splat(wp.offset(wi.wrappingAdd(3)).read())
+                let s4: Simd<f32, N> = Simd.splat(wp.offset(wi.wrappingAdd(4)).read())
+                let s5: Simd<f32, N> = Simd.splat(wp.offset(wi.wrappingAdd(5)).read())
+                let s6: Simd<f32, N> = Simd.splat(wp.offset(wi.wrappingAdd(6)).read())
+                let s7: Simd<f32, N> = Simd.splat(wp.offset(wi.wrappingAdd(7)).read())
+                if fused {
+                    a00 = v0.fma(s0, a00)
+                    a01 = v1.fma(s0, a01)
+                    a02 = v2.fma(s0, a02)
+                    a10 = v0.fma(s1, a10)
+                    a11 = v1.fma(s1, a11)
+                    a12 = v2.fma(s1, a12)
+                    a20 = v0.fma(s2, a20)
+                    a21 = v1.fma(s2, a21)
+                    a22 = v2.fma(s2, a22)
+                    a30 = v0.fma(s3, a30)
+                    a31 = v1.fma(s3, a31)
+                    a32 = v2.fma(s3, a32)
+                    a40 = v0.fma(s4, a40)
+                    a41 = v1.fma(s4, a41)
+                    a42 = v2.fma(s4, a42)
+                    a50 = v0.fma(s5, a50)
+                    a51 = v1.fma(s5, a51)
+                    a52 = v2.fma(s5, a52)
+                    a60 = v0.fma(s6, a60)
+                    a61 = v1.fma(s6, a61)
+                    a62 = v2.fma(s6, a62)
+                    a70 = v0.fma(s7, a70)
+                    a71 = v1.fma(s7, a71)
+                    a72 = v2.fma(s7, a72)
+                } else {
+                    a00 = a00 + v0 * s0
+                    a01 = a01 + v1 * s0
+                    a02 = a02 + v2 * s0
+                    a10 = a10 + v0 * s1
+                    a11 = a11 + v1 * s1
+                    a12 = a12 + v2 * s1
+                    a20 = a20 + v0 * s2
+                    a21 = a21 + v1 * s2
+                    a22 = a22 + v2 * s2
+                    a30 = a30 + v0 * s3
+                    a31 = a31 + v1 * s3
+                    a32 = a32 + v2 * s3
+                    a40 = a40 + v0 * s4
+                    a41 = a41 + v1 * s4
+                    a42 = a42 + v2 * s4
+                    a50 = a50 + v0 * s5
+                    a51 = a51 + v1 * s5
+                    a52 = a52 + v2 * s5
+                    a60 = a60 + v0 * s6
+                    a61 = a61 + v1 * s6
+                    a62 = a62 + v2 * s6
+                    a70 = a70 + v0 * s7
+                    a71 = a71 + v1 * s7
+                    a72 = a72 + v2 * s7
+                }
+                wi = wi.wrappingAdd(8)
+                ti = ti.wrappingAdd(1)
+            }
+            cx = cx.wrappingAdd(plane)
+        }
+        storeRun<N>(out.offset(planeOut + o0), size - o0, a00)
+        if nr > 1 {
+            storeRun<N>(out.offset(planeOut + o1), size - o1, a01)
+        }
+        if nr > 2 {
+            storeRun<N>(out.offset(planeOut + o2), size - o2, a02)
+        }
+        if nf > 1 {
+            storeRun<N>(out.offset(planeOut + 1 * size + o0), size - o0, a10)
+            if nr > 1 {
+                storeRun<N>(out.offset(planeOut + 1 * size + o1), size - o1, a11)
+            }
+            if nr > 2 {
+                storeRun<N>(out.offset(planeOut + 1 * size + o2), size - o2, a12)
+            }
+        }
+        if nf > 2 {
+            storeRun<N>(out.offset(planeOut + 2 * size + o0), size - o0, a20)
+            if nr > 1 {
+                storeRun<N>(out.offset(planeOut + 2 * size + o1), size - o1, a21)
+            }
+            if nr > 2 {
+                storeRun<N>(out.offset(planeOut + 2 * size + o2), size - o2, a22)
+            }
+        }
+        if nf > 3 {
+            storeRun<N>(out.offset(planeOut + 3 * size + o0), size - o0, a30)
+            if nr > 1 {
+                storeRun<N>(out.offset(planeOut + 3 * size + o1), size - o1, a31)
+            }
+            if nr > 2 {
+                storeRun<N>(out.offset(planeOut + 3 * size + o2), size - o2, a32)
+            }
+        }
+        if nf > 4 {
+            storeRun<N>(out.offset(planeOut + 4 * size + o0), size - o0, a40)
+            if nr > 1 {
+                storeRun<N>(out.offset(planeOut + 4 * size + o1), size - o1, a41)
+            }
+            if nr > 2 {
+                storeRun<N>(out.offset(planeOut + 4 * size + o2), size - o2, a42)
+            }
+        }
+        if nf > 5 {
+            storeRun<N>(out.offset(planeOut + 5 * size + o0), size - o0, a50)
+            if nr > 1 {
+                storeRun<N>(out.offset(planeOut + 5 * size + o1), size - o1, a51)
+            }
+            if nr > 2 {
+                storeRun<N>(out.offset(planeOut + 5 * size + o2), size - o2, a52)
+            }
+        }
+        if nf > 6 {
+            storeRun<N>(out.offset(planeOut + 6 * size + o0), size - o0, a60)
+            if nr > 1 {
+                storeRun<N>(out.offset(planeOut + 6 * size + o1), size - o1, a61)
+            }
+            if nr > 2 {
+                storeRun<N>(out.offset(planeOut + 6 * size + o2), size - o2, a62)
+            }
+        }
+        if nf > 7 {
+            storeRun<N>(out.offset(planeOut + 7 * size + o0), size - o0, a70)
+            if nr > 1 {
+                storeRun<N>(out.offset(planeOut + 7 * size + o1), size - o1, a71)
+            }
+            if nr > 2 {
+                storeRun<N>(out.offset(planeOut + 7 * size + o2), size - o2, a72)
+            }
+        }
+    }
+}
+
+// The `N` sums at `p`, of which `room` exist: the lanes past them are
+// zeros.
+@Inline
+unsafe fun loadRun<N: Int>(p: Ptr<f32>, room: Int): Simd<f32, N> {
+    if room >= N {
+        return unsafe { Simd.loadPtr(p) }
+    }
+    var lanes: Array<f32, N> = Array.filled(f32(0))
+    for j in 0..<room {
+        lanes.set(j, unsafe { p.offset(j).read() })
+    }
+    return Simd.of(lanes)
+}
+
+// The lanes of `v` at `p`, as many as `room` allows.
+@Inline
+unsafe fun storeRun<N: Int>(p: Ptr<f32>, room: Int, v: Simd<f32, N>) {
+    unsafe {
+        if room >= N {
+            v.storePtr(p)
+        } else {
+            for j in 0..<room {
+                p.offset(j).write(v.get(j))
+            }
+        }
+    }
+}
+
+// `gradTile3` over up to nine taps at any offsets: for one channel and
+// three filters, `count` runs of `N` positions of the filters' output
+// gradients (`gp` at `g0`, `g1`, `g2`) times the input under each tap
+// (`xp` from `xo` plus `offs[oo + t]`, none past `reach`) for the first
+// `nt` taps, for `imgs` images (`gs` and `xs` apart), added to `lanes`
+// at `at0`, `at1`, `at2` (tap `t` at `at + t`) for the first `nf`. The
+// lists are read and written through their addresses, as `tapTile`'s.
+unsafe fun gradTile9<N: Int>(
+    gp: Ptr<f32>,
+    gn: Int,
+    g0: Int,
+    g1: Int,
+    g2: Int,
+    gs: Int,
+    xp: Ptr<f32>,
+    xn: Int,
+    xo: Int,
+    xs: Int,
+    imgs: Int,
+    offs: Ptr<Int>,
+    on: Int,
+    oo: Int,
+    nt: Int,
+    reach: Int,
+    count: Int,
+    lanes: Ptr<f32>,
+    ln: Int,
+    at0: Int,
+    at1: Int,
+    at2: Int,
+    nf: Int,
+) {
+    let gl = (imgs - 1) * gs + count * N
+    require(imgs >= 1 and count >= 0 and g0 >= 0 and g1 >= 0 and g2 >= 0, "a gradient band is outside")
+    require(g0 + gl <= gn and g1 + gl <= gn and g2 + gl <= gn, "a gradient band is short")
+    require(nt >= 1 and nt <= 9 and oo >= 0 and oo + nt <= on and reach >= 0, "the taps are short")
+    require(xo >= 0 and xo + (imgs - 1) * xs + count * N + reach <= xn, "an input band is short")
+    require(at0 >= 0 and at1 >= 0 and at2 >= 0, "a sum is outside")
+    require((at0 + nt) * N <= ln and (at1 + nt) * N <= ln and (at2 + nt) * N <= ln, "a sum is outside")
+    unsafe {
+        let t0 = offs.offset(oo + min(0, nt - 1)).read()
+        let t1 = offs.offset(oo + min(1, nt - 1)).read()
+        let t2 = offs.offset(oo + min(2, nt - 1)).read()
+        let t3 = offs.offset(oo + min(3, nt - 1)).read()
+        let t4 = offs.offset(oo + min(4, nt - 1)).read()
+        let t5 = offs.offset(oo + min(5, nt - 1)).read()
+        let t6 = offs.offset(oo + min(6, nt - 1)).read()
+        let t7 = offs.offset(oo + min(7, nt - 1)).read()
+        let t8 = offs.offset(oo + min(8, nt - 1)).read()
+        require(t0 >= 0 and t0 <= reach and t1 >= 0 and t1 <= reach and t2 >= 0 and t2 <= reach and t3 >= 0 and t3 <= reach and t4 >= 0 and t4 <= reach and t5 >= 0 and t5 <= reach and t6 >= 0 and t6 <= reach and t7 >= 0 and t7 <= reach and t8 >= 0 and t8 <= reach, "a tap is outside its reach")
+        var p00: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(0, nt - 1)) * N))
+        var p01: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(1, nt - 1)) * N))
+        var p02: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(2, nt - 1)) * N))
+        var p03: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(3, nt - 1)) * N))
+        var p04: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(4, nt - 1)) * N))
+        var p05: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(5, nt - 1)) * N))
+        var p06: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(6, nt - 1)) * N))
+        var p07: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(7, nt - 1)) * N))
+        var p08: Simd<f32, N> = Simd.loadPtr(lanes.offset((at0 + min(8, nt - 1)) * N))
+        var p10: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(0, nt - 1)) * N))
+        var p11: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(1, nt - 1)) * N))
+        var p12: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(2, nt - 1)) * N))
+        var p13: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(3, nt - 1)) * N))
+        var p14: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(4, nt - 1)) * N))
+        var p15: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(5, nt - 1)) * N))
+        var p16: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(6, nt - 1)) * N))
+        var p17: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(7, nt - 1)) * N))
+        var p18: Simd<f32, N> = Simd.loadPtr(lanes.offset((at1 + min(8, nt - 1)) * N))
+        var p20: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(0, nt - 1)) * N))
+        var p21: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(1, nt - 1)) * N))
+        var p22: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(2, nt - 1)) * N))
+        var p23: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(3, nt - 1)) * N))
+        var p24: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(4, nt - 1)) * N))
+        var p25: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(5, nt - 1)) * N))
+        var p26: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(6, nt - 1)) * N))
+        var p27: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(7, nt - 1)) * N))
+        var p28: Simd<f32, N> = Simd.loadPtr(lanes.offset((at2 + min(8, nt - 1)) * N))
+        let fused = FUSED
+        var gi = 0
+        var xi = 0
+        for _ in 0..<imgs {
+            var o = 0
+            let ga0 = g0.wrappingAdd(gi)
+            let gb0 = g1.wrappingAdd(gi)
+            let gc0 = g2.wrappingAdd(gi)
+            let xa0 = xo.wrappingAdd(xi)
+            for _ in 0..<count {
+                let ga: Simd<f32, N> = Simd.loadPtr(gp.offset(ga0.wrappingAdd(o)))
+                let gb: Simd<f32, N> = Simd.loadPtr(gp.offset(gb0.wrappingAdd(o)))
+                let gc: Simd<f32, N> = Simd.loadPtr(gp.offset(gc0.wrappingAdd(o)))
+                let r0 = xa0.wrappingAdd(o)
+                let x0: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t0)))
+                if fused {
+                    p00 = x0.fma(ga, p00)
+                    p10 = x0.fma(gb, p10)
+                    p20 = x0.fma(gc, p20)
+                } else {
+                    p00 = p00 + x0 * ga
+                    p10 = p10 + x0 * gb
+                    p20 = p20 + x0 * gc
+                }
+                let x1: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t1)))
+                if fused {
+                    p01 = x1.fma(ga, p01)
+                    p11 = x1.fma(gb, p11)
+                    p21 = x1.fma(gc, p21)
+                } else {
+                    p01 = p01 + x1 * ga
+                    p11 = p11 + x1 * gb
+                    p21 = p21 + x1 * gc
+                }
+                let x2: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t2)))
+                if fused {
+                    p02 = x2.fma(ga, p02)
+                    p12 = x2.fma(gb, p12)
+                    p22 = x2.fma(gc, p22)
+                } else {
+                    p02 = p02 + x2 * ga
+                    p12 = p12 + x2 * gb
+                    p22 = p22 + x2 * gc
+                }
+                let x3: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t3)))
+                if fused {
+                    p03 = x3.fma(ga, p03)
+                    p13 = x3.fma(gb, p13)
+                    p23 = x3.fma(gc, p23)
+                } else {
+                    p03 = p03 + x3 * ga
+                    p13 = p13 + x3 * gb
+                    p23 = p23 + x3 * gc
+                }
+                let x4: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t4)))
+                if fused {
+                    p04 = x4.fma(ga, p04)
+                    p14 = x4.fma(gb, p14)
+                    p24 = x4.fma(gc, p24)
+                } else {
+                    p04 = p04 + x4 * ga
+                    p14 = p14 + x4 * gb
+                    p24 = p24 + x4 * gc
+                }
+                let x5: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t5)))
+                if fused {
+                    p05 = x5.fma(ga, p05)
+                    p15 = x5.fma(gb, p15)
+                    p25 = x5.fma(gc, p25)
+                } else {
+                    p05 = p05 + x5 * ga
+                    p15 = p15 + x5 * gb
+                    p25 = p25 + x5 * gc
+                }
+                let x6: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t6)))
+                if fused {
+                    p06 = x6.fma(ga, p06)
+                    p16 = x6.fma(gb, p16)
+                    p26 = x6.fma(gc, p26)
+                } else {
+                    p06 = p06 + x6 * ga
+                    p16 = p16 + x6 * gb
+                    p26 = p26 + x6 * gc
+                }
+                let x7: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t7)))
+                if fused {
+                    p07 = x7.fma(ga, p07)
+                    p17 = x7.fma(gb, p17)
+                    p27 = x7.fma(gc, p27)
+                } else {
+                    p07 = p07 + x7 * ga
+                    p17 = p17 + x7 * gb
+                    p27 = p27 + x7 * gc
+                }
+                let x8: Simd<f32, N> = Simd.loadPtr(xp.offset(r0.wrappingAdd(t8)))
+                if fused {
+                    p08 = x8.fma(ga, p08)
+                    p18 = x8.fma(gb, p18)
+                    p28 = x8.fma(gc, p28)
+                } else {
+                    p08 = p08 + x8 * ga
+                    p18 = p18 + x8 * gb
+                    p28 = p28 + x8 * gc
+                }
+                o = o.wrappingAdd(N)
+            }
+            gi = gi.wrappingAdd(gs)
+            xi = xi.wrappingAdd(xs)
+        }
+        p00.storePtr(lanes.offset(at0 * N))
+        if nt > 1 {
+            p01.storePtr(lanes.offset((at0 + 1) * N))
+        }
+        if nt > 2 {
+            p02.storePtr(lanes.offset((at0 + 2) * N))
+        }
+        if nt > 3 {
+            p03.storePtr(lanes.offset((at0 + 3) * N))
+        }
+        if nt > 4 {
+            p04.storePtr(lanes.offset((at0 + 4) * N))
+        }
+        if nt > 5 {
+            p05.storePtr(lanes.offset((at0 + 5) * N))
+        }
+        if nt > 6 {
+            p06.storePtr(lanes.offset((at0 + 6) * N))
+        }
+        if nt > 7 {
+            p07.storePtr(lanes.offset((at0 + 7) * N))
+        }
+        if nt > 8 {
+            p08.storePtr(lanes.offset((at0 + 8) * N))
+        }
+        if nf > 1 {
+            p10.storePtr(lanes.offset(at1 * N))
+            if nt > 1 {
+                p11.storePtr(lanes.offset((at1 + 1) * N))
+            }
+            if nt > 2 {
+                p12.storePtr(lanes.offset((at1 + 2) * N))
+            }
+            if nt > 3 {
+                p13.storePtr(lanes.offset((at1 + 3) * N))
+            }
+            if nt > 4 {
+                p14.storePtr(lanes.offset((at1 + 4) * N))
+            }
+            if nt > 5 {
+                p15.storePtr(lanes.offset((at1 + 5) * N))
+            }
+            if nt > 6 {
+                p16.storePtr(lanes.offset((at1 + 6) * N))
+            }
+            if nt > 7 {
+                p17.storePtr(lanes.offset((at1 + 7) * N))
+            }
+            if nt > 8 {
+                p18.storePtr(lanes.offset((at1 + 8) * N))
+            }
+        }
+        if nf > 2 {
+            p20.storePtr(lanes.offset(at2 * N))
+            if nt > 1 {
+                p21.storePtr(lanes.offset((at2 + 1) * N))
+            }
+            if nt > 2 {
+                p22.storePtr(lanes.offset((at2 + 2) * N))
+            }
+            if nt > 3 {
+                p23.storePtr(lanes.offset((at2 + 3) * N))
+            }
+            if nt > 4 {
+                p24.storePtr(lanes.offset((at2 + 4) * N))
+            }
+            if nt > 5 {
+                p25.storePtr(lanes.offset((at2 + 5) * N))
+            }
+            if nt > 6 {
+                p26.storePtr(lanes.offset((at2 + 6) * N))
+            }
+            if nt > 7 {
+                p27.storePtr(lanes.offset((at2 + 7) * N))
+            }
+            if nt > 8 {
+                p28.storePtr(lanes.offset((at2 + 8) * N))
+            }
+        }
+    }
 }
