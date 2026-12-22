@@ -12,7 +12,8 @@
 //! Metal source there, as `name.ll`, `name.ptx` and `name.metal` (or
 //! `name.metal.txt` with why it has none), its AMD IR and code objects,
 //! `name.amdgpu.ll` and `name.gfx90a.hsaco` and so on, its WGSL,
-//! `name.wgsl` (or `name.wgsl.txt` with why it has none), and the IR made to run on the
+//! `name.wgsl` (or `name.wgsl.txt` with why it has none) and its SPIR-V
+//! for Vulkan, `name.spv`, and the IR made to run on the
 //! building machine, `name.host.ll`, for tests without a GPU.
 
 use dovy_mir::{Const, FuncId, Loc, MTy, Operand, Program, Rvalue, Stmt};
@@ -96,6 +97,18 @@ pub fn embed(program: &mut Program) -> Vec<Refused> {
             let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
             match dovy_codegen_gpu::wgsl::write(&k) {
                 Ok(text) => {
+                    match dovy_codegen_gpu::spirv::from_wgsl(&text, &name) {
+                        Ok(words) => {
+                            let _ =
+                                std::fs::write(dir.join(format!("{name}.spv")), dovy_codegen_gpu::spirv::bytes(&words));
+                        }
+                        Err(why) => {
+                            let _ = std::fs::write(
+                                dir.join(format!("{name}.spv.txt")),
+                                format!("naga refused the WGSL: {why}\n"),
+                            );
+                        }
+                    }
                     let _ = std::fs::write(dir.join(format!("{name}.wgsl")), text);
                 }
                 Err(why) => {
