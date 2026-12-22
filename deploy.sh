@@ -193,8 +193,8 @@ if command -v lftp >/dev/null 2>&1; then
         mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
         mirror --reverse --overwrite --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
         set xfer:use-temp-file no;
-        mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
-        mirror --reverse --overwrite --verbose --exclude-glob .DS_Store '$stage/releases' '$dir/releases';
+        mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
+        mirror --reverse --verbose --exclude-glob .DS_Store '$stage/releases' '$dir/releases';
         bye"
 else
     # OpenSSH sftp uploads and overwrites, but does not remove files the
