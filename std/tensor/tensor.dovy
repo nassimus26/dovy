@@ -808,6 +808,28 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         profileNote(begun, PROFILE_ADD, 1, n, rank, lastSize())
     }
 
+    // Adds `a @ b` to this tensor in place (27.8): a weight's gradient
+    // from a layer's input and its output's gradient, with no product to
+    // keep and no pass to add it. Each sum starts from what the tensor
+    // holds. A tensor that cannot take it in place (a first gradient
+    // still `zerosView()`, a view, another shape) takes `a @ b` through
+    // `accumulate`.
+    pub mut fun accumulateProduct(a: Tensor<T>, b: Tensor<T>) {
+        if a.rank != 2 or b.rank != 2 or a.dims[1] != b.dims[0] {
+            fail("accumulateProduct takes two matrices whose product exists, not ${a.shape} and ${b.shape}")
+        }
+        let (m, k, n) = (a.dims[0], a.dims[1], b.dims[1])
+        if isZeroView or rank != 2 or dims[0] != m or dims[1] != n or not isContiguous or half() or not packs(m, k, n) or a.steps[0] < 0
+            or a.steps[1] < 0 or b.steps[0] < 0 or b.steps[1] < 0 {
+            accumulate(a @ b)
+            return
+        }
+        let begun = profileStart()
+        let (at, zero, size) = (start, kind.zero, bytesOf(kind.name))
+        gemmStrided(a.data, a.start, b.data, b.start, Strides(a.steps[0], a.steps[1], b.steps[0], b.steps[1]), &data, at, m, k, n, zero, size)
+        profileNote(begun, a.productCode(b), 1, m, k, n)
+    }
+
     // `self * k`, in place as `scaledAdd`.
     pub mut fun scaleBy(k: T) {
         if not isContiguous {

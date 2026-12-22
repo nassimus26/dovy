@@ -104,6 +104,12 @@ a * b                 2496 in rows of 104, rank 2         20800      42.96     0
 
 A product reads `rows x inner by columns` (`96 of ...` for a batch), and `.t` marks an operand read across its rows. `parts` is how many pieces the parallel loop shared out for a call: `1.0` means it ran on one thread, which is worth a look when the operation is large. `GMAC/s` is billions of multiply-adds a second. The first line gives the time in these operations and the time from the first of them to the end of the program: the difference is spent elsewhere. An operation is timed on the thread that asks for it, so those of several tasks at once add up to more than the time that passed, and `parts` counts the loops of all of them.
 
+Three things the table often shows in a model written by hand, and what `tensor` has for each:
+
+- Many calls of a small operation on the same small shape (a recurrent cell written with tensors makes about forty results a step). `gruGates(gi, gh, h)` and `lstmGates(gi, gh, c)` give a step's gates and next state in one pass, `gruGatesBackward` and `lstmGatesBackward` the way back; `ml`'s `GRU` and `LSTM` use them.
+- `a.t @ b` followed by `a += b` on the same shape: a weight's gradient made, then added. `grad.accumulateProduct(a, b)` (`Parameter.accumulateProduct` in `ml`) sums the product where the gradient is.
+- `a @ b.t` with one or two rows at a few GMAC/s: a layer applied to a batch of one or two reads all of its weights for a few sums, at the pace memory gives them. Nothing in the program is wrong; a larger batch costs almost nothing more.
+
 ## The other build options
 
 | Option | What it does |
