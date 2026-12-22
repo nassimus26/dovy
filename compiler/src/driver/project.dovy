@@ -450,8 +450,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         addPythonExtension(unit)?
     }
     if top.javaRelease > 0 {
-        addJavaGlue(unit, top.javaGroup, top.javaArtifact, top.version?.text() ?? "0.1.0", top.javaRelease)?
-        unit.javaTargets = top.javaTargets
+        addJavaGlue(unit, top.javaGroup, top.javaArtifact, top.version?.text() ?? "0.1.0", top.javaRelease, top.javaTargets)?
     }
     foreignBindings(unit)?
     addStd(unit, std)?

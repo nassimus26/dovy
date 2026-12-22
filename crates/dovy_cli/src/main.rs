@@ -1818,8 +1818,13 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
                     natives.push((t.clone(), java::cross_natives(&root, t, args.release, &unit.name)?));
                 }
             }
-            let jar = java::build_jar(lib, &unit.name, &natives, &out)?;
+            // Android's libraries go in the AAR, the others in the jar.
+            let (android, desktop): (Vec<_>, Vec<_>) = natives.into_iter().partition(|(t, _)| t.starts_with("android-"));
+            let jar = java::build_jar(lib, &unit.name, &desktop, &out)?;
             written.extend(jar);
+            if !android.is_empty() {
+                written.push(java::build_aar(lib, &android, &out)?);
+            }
             return Ok(written);
         }
         let go = gobridge::go_package(unit.root.as_deref(), &unit.name, &written, &out, &libs)?;

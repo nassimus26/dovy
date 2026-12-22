@@ -310,3 +310,77 @@ fn a_java_library_jar_carries_every_target() {
     assert!(run.status.success(), "{}", text(&run));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "17 0 42\n");
 }
+
+#[test]
+fn a_java_library_listing_android_targets_writes_an_aar() {
+    // `[lib.java] targets = ["android-arm64"]`: an AAR with the classes, the
+    // JNI glue and library under `jni/arm64-v8a/`. With no NDK here, a
+    // stand-in one links with the system's clang against the Arm GNU
+    // sysroot (Bionic's symbols stay undefined in a shared library); the
+    // classes and the layout are what this checks. Needs a dovy carrying
+    // android-arm64's runtime (DOVY_RUNTIME_TARGETS=aarch64-linux-android).
+    let Some(home) = jdk() else { return };
+    let listing = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("targets").output().unwrap();
+    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+    let carried = listing.lines().any(|l| l.starts_with("android-arm64 ") && !l.contains("does not carry"));
+    if !carried || !stand_in_ndk_works() {
+        eprintln!("skipped: no android-arm64 runtime in this dovy, or no clang and Arm sysroot");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let ndk = stand_in_ndk(&dir, &home);
+    let project = dir.join("mt");
+    write(
+        &project.join("dovy.toml"),
+        "[package]\nname = \"mt\"\nversion = \"0.1.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\ntargets = [\"android-arm64\"]\n",
+    );
+    write(&project.join("src/lib.dovy"), "@Export\npub fun add(a: Int, b: Int): Int = a + b\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .current_dir(&project)
+        .env("JAVA_HOME", &home)
+        .env("DOVY_ANDROID_NDK", &ndk)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let list = |f: &Path| {
+        let o = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(f).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let java = project.join("target/dev/java");
+    let aar = list(&java.join("mt-0.1.0.aar"));
+    for want in [
+        "AndroidManifest.xml",
+        "classes.jar",
+        "R.txt",
+        "proguard.txt",
+        "jni/arm64-v8a/libmt.so",
+        "jni/arm64-v8a/libmt_jni.so",
+    ] {
+        assert!(aar.lines().any(|l| l == want), "{want} is not in the AAR:\n{aar}");
+    }
+    // Listing Android makes the classes call through JNI everywhere: the
+    // jar for the desktop carries the JNI glue, and the Kotlin interface
+    // is beside it.
+    let jar = list(&java.join("mt-0.1.0.jar"));
+    assert!(jar.contains("META-INF/native/linux-x64/libmt_jni.so"), "{jar}");
+    assert!(!jar.contains("android"), "{jar}");
+    assert!(std::fs::read_to_string(java.join("kotlin/com/acme/mt/Mt.kt")).unwrap().contains("fun add(a: Long, b: Long): Long = Mt.add(a, b)"));
+    let unpacked = dir.join("unpacked");
+    std::fs::create_dir_all(&unpacked).unwrap();
+    let x = Command::new(home.join("bin/jar"))
+        .arg("--extract")
+        .arg("--file")
+        .arg(java.join("mt-0.1.0.aar"))
+        .current_dir(&unpacked)
+        .output()
+        .unwrap();
+    assert!(x.status.success());
+    let classes = list(&unpacked.join("classes.jar"));
+    assert!(classes.contains("com/acme/mt/MtNative.class") && !classes.contains("META-INF/native"), "{classes}");
+    let elf = std::fs::read(unpacked.join("jni/arm64-v8a/libmt_jni.so")).unwrap();
+    assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183);
+    let manifest = std::fs::read_to_string(unpacked.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains("package=\"com.acme.mt\""), "{manifest}");
+}

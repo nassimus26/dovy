@@ -160,6 +160,72 @@ fn a_java_library_builds_the_same() {
     } else {
         eprintln!("skipped the jar of every target: linux-arm64 is not ready here");
     }
+    // An Android target: dovyc writes the AAR as dovy does, linked by a
+    // stand-in NDK, where this dovy carries android-arm64's runtime.
+    let listing_out = String::from_utf8_lossy(&targets.stdout).into_owned();
+    if listing_out.lines().any(|l| l.starts_with("android-arm64 ") && !l.contains("does not carry")) && stand_in_ndk_works() {
+        let ndk = stand_in_ndk(&dir, &home);
+        let cross = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "--target", "android-arm64", "hello.dovy"])
+            .current_dir(&runtime)
+            .env("DOVY_ANDROID_NDK", &ndk)
+            .output()
+            .unwrap();
+        // The program does not link against the stand-in (Bionic's symbols
+        // are missing); the runtime it extracted first is what dovyc needs.
+        let archive = runtime.join(".dovy-build/android-arm64/libdovy_runtime.a");
+        assert!(archive.is_file(), "{}", text(&cross));
+        let ma = dir.join("ma");
+        write(
+            &ma.join("dovy.toml"),
+            "[package]\nname = \"ma\"\nversion = \"0.1.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\ntargets = [\"android-arm64\"]\n",
+        );
+        write(&ma.join("src/lib.dovy"), "@Export\npub fun add(a: Int, b: Int): Int = a + b\n");
+        let theirs = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .current_dir(&ma)
+            .env("JAVA_HOME", &home)
+            .env("DOVY_ANDROID_NDK", &ndk)
+            .output()
+            .unwrap();
+        assert!(theirs.status.success(), "{}", text(&theirs));
+        let out = dir.join("ma-out");
+        let m = Command::new(&exe)
+            .arg("build")
+            .arg(".")
+            .arg("-o")
+            .arg(&out)
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(runtime.join(".dovy-build"))
+            .current_dir(&ma)
+            .env("JAVA_HOME", &home)
+            .env("DOVY_ANDROID_NDK", &ndk)
+            .output()
+            .unwrap();
+        assert!(m.status.success(), "{}", text(&m));
+        let list = |f: &Path| {
+            let o = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(f).output().unwrap();
+            let mut v: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect();
+            v.sort();
+            v
+        };
+        let a = list(&ma.join("target/dev/java/ma-0.1.0.aar"));
+        assert!(a.contains(&"jni/arm64-v8a/libma_jni.so".to_string()), "{a:?}");
+        assert_eq!(a, list(&out.join("java/ma-0.1.0.aar")), "the AARs differ");
+        for f in ["AndroidManifest.xml", "proguard.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(ma.join("target/dev/java/aar").join(f)).unwrap(),
+                std::fs::read_to_string(out.join("java/aar").join(f)).unwrap(),
+                "{f}"
+            );
+        }
+    } else {
+        eprintln!("skipped the AAR: no android-arm64 runtime here, or no stand-in NDK");
+    }
     // Release 17: the classes call through JNI glue, the same C file.
     if let Some(old) = jdk_from(17) {
         let project = project_for(&dir.join("jni"), Some(17));
@@ -198,6 +264,9 @@ fn builds_the_same(dir: &Path, exe: &Path, project: &Path, home: &Path, runtime:
         let theirs = project.join(if release { "target/release" } else { "target/dev" }).join("java");
         let ours = out.join("java");
         assert_eq!(listing(&theirs.join("src")), listing(&ours.join("src")), "the Java sources differ");
+        let kotlin = listing(&theirs.join("kotlin"));
+        assert!(kotlin.iter().any(|(_, t)| t.contains("@file:JvmName(\"TextkitKotlin\")")), "{kotlin:?}");
+        assert_eq!(kotlin, listing(&ours.join("kotlin")), "the Kotlin interfaces differ");
         assert_eq!(
             std::fs::read_to_string(theirs.join("textkit-1.2.0.pom")).unwrap(),
             std::fs::read_to_string(ours.join("textkit-1.2.0.pom")).unwrap()
