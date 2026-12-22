@@ -1311,12 +1311,24 @@ pub fun List<T>.toSet<T: Hash>(): Set<T> = Set.of(self)
 /// The elements grouped by `key`, each group in the order of the list,
 /// the groups in the order their keys first appear (28.5).
 pub fun List<T>.groupBy<T, K: Hash>(key: (T) -> K): Map<K, List<T>> {
-    var out: Map<K, List<T>> = [:]
+    // Each group grows in place in `groups`: copying it out of the map and
+    // storing it back would copy it at every element.
+    var at: Map<K, Int> = [:]
+    var keys: List<K> = []
+    var groups: List<List<T>> = []
     for x in self {
         let k = key(x)
-        var group = out[k] ?? []
-        group.add(x)
-        out[k] = group
+        let i = at[k] ?? {
+            at[k] = groups.count
+            keys.add(k)
+            groups.add([])
+            groups.count - 1
+        }
+        groups[i].add(x)
+    }
+    var out: Map<K, List<T>> = [:]
+    for i in 0..<keys.count {
+        out[keys[i]] = groups[i]
     }
     return out
 }
@@ -4201,6 +4213,12 @@ pub fun __errFrom<T, E, F: From<E>>(r: Result<T, E>): Result<T, F> = match r {
 pub fun __orFailError<T, E: Error>(r: Result<T, E>, message: String): T = match r {
     Ok(v) -> v
     Err(e) -> fail("$message: ${__errorChain(e)}")
+}
+
+/// `r.orElse { e -> ... }`: the value, or the one computed from the error.
+pub fun __orElseWith<T, E>(r: Result<T, E>, compute: (E) -> T): T = match r {
+    Ok(v) -> v
+    Err(e) -> compute(e)
 }
 
 /// `r.orFail(message)` for any other error: its text follows the message.

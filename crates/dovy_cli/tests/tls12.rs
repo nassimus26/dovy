@@ -162,4 +162,18 @@ fn the_client_speaks_tls_1_2_with_openssl() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
     assert!(stdout.starts_with("TLS 1.3 "), "{stdout}");
+    // A server that asks for a client certificate without requiring one,
+    // as MySQL does with its own CA: the client answers with none, in 1.3
+    // and in 1.2.
+    for (extra, versions, want) in [(&["-verify", "1"][..], "both", "TLS 1.3 "), (&["-verify", "1", "-tls1_2"][..], "1.2", "TLS 1.2 ")] {
+        let (_server, port) = serve(dir, "rsa.pem", "rsa.key", extra);
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["run", "main.dovy", "--", "rsa.pem", &port.to_string(), versions])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{versions}: {stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.starts_with(want), "{stdout}");
+    }
 }

@@ -957,12 +957,22 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `assert cond` without a message fails with the condition's source
-    /// and, for a comparison of numbers, strings, characters or booleans,
-    /// the value of each side, each evaluated once (chapter 19.3).
+    /// and, for a comparison of numbers, strings, characters, booleans or
+    /// values such as a `Result`, the value of each side, each evaluated
+    /// once (chapter 19.3). A class instance shows only its identity, so
+    /// it is left out.
     fn explained_assert(&mut self, cond: ExprId, text: &str, range: TextRange) -> ExprId {
         let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let shown = |ck: &Self, e: ExprId| {
-            matches!(ck.strip(ck.ty(e)), Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)
+        let shown = |ck: &mut Self, e: ExprId| {
+            let t = ck.strip(ck.ty(e));
+            match t {
+                Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => true,
+                Ty::Adt(_) | Ty::App(_) => {
+                    ck.cx.hir.adt_of(t).is_some_and(|(a, _)| ck.cx.hir.adts[a.0 as usize].kind != AdtKind::Class)
+                        && ck.showable(t)
+                }
+                _ => false,
+            }
         };
         if let ExprKind::Binary(op, l, r) = self.kind(cond).clone()
             && op.is_comparison()
@@ -6357,7 +6367,15 @@ impl<'a> BodyCk<'a> {
     /// `r.isErr()` test which it holds.
     fn result_method(&mut self, recv: ExprId, rt: Ty, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
         let (ok, _) = self.cx.hir.result_of(rt).unwrap();
-        let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        let mut exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        // `r.orElse { e -> ... }`: the value computed from the error.
+        let trailing = if name == "orElse" { self.extra_arg.take() } else { None };
+        let with_fn = trailing.is_some()
+            || (name == "orElse"
+                && exprs.len() == 1
+                && exprs[0].kind() == LAMBDA
+                && child(&exprs[0], LAMBDA_PARAMS).is_some_and(|p| p.children().any(|n| n.kind() == LAMBDA_PARAM)));
+        exprs.extend(trailing);
         let want = usize::from(!matches!(name, "ok" | "isOk" | "isErr"));
         if exprs.len() != want || args.iter().any(|a| a.name().is_some() || a.is_spread()) {
             let s = if want == 1 { "" } else { "s" };
@@ -6382,6 +6400,23 @@ impl<'a> BodyCk<'a> {
                 let default = self.alloc(ExprKind::Lit(Lit::Null), Ty::Null, range);
                 self.coerce(default, ty);
                 self.alloc(ExprKind::Elvis { value: recv, default }, ty, range)
+            }
+            "orElse" if with_fn => {
+                let (_, err) = self.cx.hir.result_of(rt).unwrap();
+                let fn_ty = self.cx.hir.fn_(vec![err], ok);
+                let f = self.expr(&exprs[0], Expect::Ty(fn_ty));
+                let Some(Item::Func(func)) = self.cx.prelude_item("__orElseWith") else { return self.error_expr(range) };
+                self.alloc(
+                    ExprKind::Call {
+                        func,
+                        receiver: None,
+                        args: vec![(0, recv), (1, f)],
+                        defaults: Vec::new(),
+                        targs: vec![ok, err],
+                    },
+                    ok,
+                    range,
+                )
             }
             "orElse" => {
                 let default = self.expr(&exprs[0], Expect::Ty(ok));
@@ -6795,10 +6830,14 @@ impl<'a> BodyCk<'a> {
                 }
                 Some((_, f)) => {
                     let trait_type = self.cx.hir.dyn_of(f).is_some();
+                    // A declared type can take the error with `From` (9.4).
+                    let declared = self.cx.hir.adt_of(f).is_some() && f != Ty::Str;
                     let (e, f) = (self.show(e), self.show(f));
                     let help = if trait_type {
                         let f = f.strip_prefix("any ").unwrap_or(&f);
                         format!("`{e}` does not implement `{f}`; list it after `:` where `{e}` is declared")
+                    } else if declared {
+                        format!("implement `From<{e}>` for `{f}` to convert it, handle the error with `match`, or make the error types the same")
                     } else {
                         "handle the error with `match`, or make the error types the same".to_string()
                     };

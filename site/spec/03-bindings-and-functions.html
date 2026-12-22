@@ -367,7 +367,7 @@ fun main(args: List&lt;String&gt;): Result&lt;Unit&gt; {
     process(path)?
     Ok(Unit)
 }</code></pre></div>
-<p>A program starts at <code>fun main</code> in <code>src/main.dovy</code>. It may take the command-line arguments and may return <code>Result&lt;Unit&gt;</code> or <code>Int</code>. An <code>Err</code> prints the error with its error return trace (<a href="09-errors.html#error-return-traces">9.4</a>) and exits with status 1.</p>
+<p>A program starts at <code>fun main</code> in <code>src/main.dovy</code>. It may take the command-line arguments and may return <code>Result&lt;Unit&gt;</code> or <code>Int</code>. An <code>Err</code> prints the error, with its causes for an <code>Error</code>, and its error return trace (<a href="09-errors.html#error-return-traces">9.4</a>) and exits with status 1.</p>
 <ul>
 <li>The arguments are a <code>List&lt;String&gt;</code> without the program's name. An <code>Int</code> result is the exit status. An <code>Err</code> prints <code>error: </code> and the error's <code>message</code> on the standard error; an error of a built-in type, such as <code>Result&lt;Unit, String&gt;</code>, is printed as its text (<code>run/main_result_string.dovy</code>).</li>
 <li><code>main</code> writes its result type when it returns a value, since that value becomes the exit status: <code>fun main() = 3</code> is an error.</li>

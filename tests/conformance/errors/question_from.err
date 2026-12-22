@@ -1,0 +1,8 @@
+error: `?` returns the error, a `String`, and this function's errors are `ConfigError`
+  --> question_from.dovy:17:13
+   |
+17 |     let n = parse(text)?
+   |             ^^^^^^^^^^^^
+   |
+help: implement `From<String>` for `ConfigError` to convert it, handle the error with `match`, or make the error types the same
+error: could not compile `question_from`: 1 error

@@ -202,6 +202,12 @@ f2.dovy:25  in main
 <li><strong>List growth, which may allocate</strong> in a building loop is expected; it is amortized, each list doubling when full.</li>
 <li>A floating-point sum (<code>sum += a[i] * b[i]</code> over <code>f64</code>) is <strong>not</strong> vectorized: floats must be added in the order written, or the result changes. Use <code>Simd&lt;f64, N&gt;</code> lanes (<a href="13-ai-and-numbers.html">AI and numbers</a>) when you accept a different rounding.</li>
 </ul>
+<h2 id="which-tensor-operations-dovytensorprofile">Which tensor operations: <code>DOVY_TENSOR_PROFILE</code></h2>
+<p>A profiler shows the loop a model spends its time in, not which product or which layer's shape ran it. Set <code>DOVY_TENSOR_PROFILE=1</code> when running a compiled program that uses <code>tensor</code> or <code>ml</code>, and it writes to standard error, as it ends, what each operation took, by kind and shape; <code>DOVY_TENSOR_PROFILE=path</code> writes that to a file. No rebuild is needed, and without the variable an operation only looks at one flag.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">operation             shape                               calls   total ms    ms/call   share   parts  GMAC/s
+a.t @ b               312x3840 by 104                        20      50.29     2.5145   10.5%   11.0    49.5
+a * b                 2496 in rows of 104, rank 2         20800      42.96     0.0020    9.0%    1.0</code></pre></div>
+<p>A product reads <code>rows x inner by columns</code> (<code>96 of ...</code> for a batch), and <code>.t</code> marks an operand read across its rows. <code>parts</code> is how many pieces the parallel loop shared out for a call: <code>1.0</code> means it ran on one thread, which is worth a look when the operation is large. <code>GMAC/s</code> is billions of multiply-adds a second. The first line gives the time in these operations and the time from the first of them to the end of the program: the difference is spent elsewhere. An operation is timed on the thread that asks for it, so those of several tasks at once add up to more than the time that passed, and <code>parts</code> counts the loops of all of them.</p>
 <h2 id="the-other-build-options">The other build options</h2>
 <div class="table"><table>
 <tr><th>Option</th><th>What it does</th></tr>
@@ -333,6 +339,7 @@ refusals 1</div></div>
 <ul>
 <li><a href="#measure-first-and-measure-release-builds">Measure first, and measure release builds</a></li>
 <li><a href="#what-the-optimizer-did-explain">What the optimizer did: --explain</a></li>
+<li><a href="#which-tensor-operations-dovytensorprofile">Which tensor operations: DOVY_TENSOR_PROFILE</a></li>
 <li><a href="#the-other-build-options">The other build options</a></li>
 <li><a href="#costs-to-know">Costs to know</a></li>
 <li><a href="#trap-building-strings-with">Trap: building strings with +=</a></li>

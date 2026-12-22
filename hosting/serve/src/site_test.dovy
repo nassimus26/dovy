@@ -398,6 +398,14 @@ test "SQL built from values becomes a query with parameters" {
     assert r.dovy.contains("TODO(php): this SQL is built from values")
 }
 
+test "a query read with fetch_assoc becomes a loop over its rows" {
+    let php = "<?php\n\$result = \$conn->query(\"\n    SELECT name FROM products\n\");\nwhile (\$row = \$result->fetch_assoc()) {\n    echo \$row[\"name\"];\n}\n\$conn->query(\" UPDATE t SET n = 1\");\n"
+    let r = convertPhp(php, "q.php")
+    assert r.dovy.contains("var result = db.query(\"\\n    SELECT name FROM products\\n\", [])")
+    assert r.dovy.contains("for row in result {")
+    assert r.dovy.contains("db.execute(\" UPDATE t SET n = 1\", [])")
+}
+
 test "passwords hashed by PHP's password_hash still check" {
     // Made by PHP's password_hash("secret") at cost 4.
     let php = "\$2y\$04\$KLb7wixzNhRlxmip8phDf.0bzFtKBVg5a3U.aw9lI76Xz8enaY5s6"
@@ -465,6 +473,23 @@ test "a template's errors name the template's lines" {
     let c = get(debug, "/c")
     assert c.status == 500
     assert bodyOf(c).contains("c.dhtml:3")
+    _ = fs.removeAll(dir)
+}
+
+test "a failure on a template's second line names that line" {
+    let dir = tempSite("dhtml-lines")
+    _ = fs.writeText(fs.join(dir, "d.dhtml"), "<p>d</p>\n<p>{{ fail(\"boom\") }}</p>\n")
+    _ = fs.writeText(fs.join(dir, "e.dhtml"), "<p>e</p>\n{%\nlet q = 2\nlet r = zork\n%}\n")
+    let site = Site.open(dir, SiteConfig(debug = true)).ok() ?? fail("open")
+    let d = get(site, "/d")
+    assert d.status == 500
+    assert bodyOf(d).contains("d.dhtml:2")
+    assert not bodyOf(d).contains("d.dhtml:1")
+    let e = match site.page("e.dhtml") {
+        Ok(_)  -> fail("e")
+        Err(x) -> x
+    }
+    assert e.message.contains("e.dhtml:4: error: unknown name `zork`")
     _ = fs.removeAll(dir)
 }
 

@@ -125,7 +125,8 @@ internal const OP_GE: Int = 12
 
 // A problem found while reading or checking a script.
 pub value Diagnostic(pub script: String, pub line: Int, pub message: String) {
-    pub fun show(): String = "$script:$line: error: $message"
+    // Without a line, for what the script lacks.
+    pub fun show(): String = if line > 0 then "$script:$line: error: $message" else "$script: error: $message"
 }
 
 // A record or enum a script or its host declares.
