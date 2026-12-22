@@ -4211,9 +4211,12 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
     // A tile is 12 rows of two registers (16 `f32` or 8 `f64` each) with
     // 32 registers, 6 rows with 16; a `c` one register wide or less takes
     // tiles of one register and twice the rows.
+    // The registers by the type where it says them (a condition the
+    // compiler decides for each type), so that a type's products carry
+    // only its own tiles.
     unsafe {
         if WIDE {
-            if size == 4 {
+            if __sameType<T, f32>() or (not __sameType<T, f64>() and not __sameType<T, f16>() and not __sameType<T, bf16>() and size == 4) {
                 if n <= 16 {
                     gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
                 } else {
@@ -4224,7 +4227,7 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
             } else {
                 gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
             }
-        } else if size == 4 {
+        } else if __sameType<T, f32>() or (not __sameType<T, f64>() and not __sameType<T, f16>() and not __sameType<T, bf16>() and size == 4) {
             if n <= 8 {
                 gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
             } else {
@@ -4382,7 +4385,8 @@ const PART_STACKS = 3
 const PLAN_SLOTS = 30
 
 // The products whose parts run on the parallel loop, by element type
-// and tile: 1 to 8, the kernels `gemmPart` knows; 0 for others.
+// and tile: 1 to 8, the kernels `gemmPart32` and `gemmPart64` know; 0
+// for others.
 fun productKind<T>(nr: Int, rows: Int): Int = match {
     __sameType<T, f32>() -> if nr == 16 and rows == 24 { 1 } else if nr == 32 and rows == 12 { 2 } else if nr == 8 and rows == 12 { 3 } else if nr == 16 and rows == 6 { 4 } else { 0 }
     __sameType<T, f64>() -> if nr == 8 and rows == 24 { 5 } else if nr == 16 and rows == 12 { 6 } else if nr == 4 and rows == 12 { 7 } else if nr == 8 and rows == 6 { 8 } else { 0 }
@@ -4402,7 +4406,7 @@ unsafe fun slot(plan: Ptr<u8>, i: Int): Int = unsafe { plan.offset(i * 8).cast<i
 unsafe fun slotPtr(plan: Ptr<u8>, i: Int): Ptr<u8> = unsafe { plan.offset(i * 8).cast<Ptr<u8>>().read() }
 
 // Parts `0..<count` of the product the plan describes: on the parallel
-// loop when `gemmPart` knows its kind, as tasks otherwise.
+// loop when `gemmPart32` or `gemmPart64` knows its kind, as tasks otherwise.
 unsafe fun runParts<T: Add + Sub + Mul + Div, N: Int, R: Int>(plan: Ptr<u8>, count: Int, kind: Int, zero: T, size: Int) {
     if count < 2 {
         for i in 0..<count {
@@ -4410,8 +4414,14 @@ unsafe fun runParts<T: Add + Sub + Mul + Div, N: Int, R: Int>(plan: Ptr<u8>, cou
         }
         return
     }
+    // A callback for each element type, so that a program of `f32`
+    // products does not carry the kernels of `f64` ones.
     if kind != 0 {
-        unsafe { dovy_rt_parallel(gemmPart, plan.cast<Unit>(), count) }
+        if __sameType<T, f32>() {
+            unsafe { dovy_rt_parallel(gemmPart32, plan.cast<Unit>(), count) }
+        } else {
+            unsafe { dovy_rt_parallel(gemmPart64, plan.cast<Unit>(), count) }
+        }
         return
     }
     var tasks = List<Task<Unit>>()
@@ -4427,25 +4437,43 @@ unsafe fun runParts<T: Add + Sub + Mul + Div, N: Int, R: Int>(plan: Ptr<u8>, cou
 
 // Part `i` of the product whose plan is at `arg`, an index of the
 // parallel loop: through addresses only, it neither allocates nor waits.
-fun gemmPart(arg: Ptr<Unit>?, i: Int) {
+fun gemmPart32(arg: Ptr<Unit>?, i: Int) {
     if arg == null {
         return
     }
     unsafe {
         let p = arg.cast<u8>()
         let kind = slot(p, 0)
-        if kind == 1 {
-            gemmPartOf<f32, 16, 24>(p, i, f32(0), 4)
-        } else if kind == 2 {
-            gemmPartOf<f32, 32, 12>(p, i, f32(0), 4)
+        // Only the tiles of this build's registers: the others are not
+        // compiled.
+        if WIDE {
+            if kind == 1 {
+                gemmPartOf<f32, 16, 24>(p, i, f32(0), 4)
+            } else if kind == 2 {
+                gemmPartOf<f32, 32, 12>(p, i, f32(0), 4)
+            }
         } else if kind == 3 {
             gemmPartOf<f32, 8, 12>(p, i, f32(0), 4)
         } else if kind == 4 {
             gemmPartOf<f32, 16, 6>(p, i, f32(0), 4)
-        } else if kind == 5 {
-            gemmPartOf<f64, 8, 24>(p, i, 0.0, 8)
-        } else if kind == 6 {
-            gemmPartOf<f64, 16, 12>(p, i, 0.0, 8)
+        }
+    }
+}
+
+// The same for a product of `f64`.
+fun gemmPart64(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let kind = slot(p, 0)
+        if WIDE {
+            if kind == 5 {
+                gemmPartOf<f64, 8, 24>(p, i, 0.0, 8)
+            } else if kind == 6 {
+                gemmPartOf<f64, 16, 12>(p, i, 0.0, 8)
+            }
         } else if kind == 7 {
             gemmPartOf<f64, 4, 12>(p, i, 0.0, 8)
         } else if kind == 8 {
@@ -4644,9 +4672,12 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
     size: Int,
     per: Int,
 ) {
+    // The registers by the type where it says them (a condition the
+    // compiler decides for each type), so that a type's products carry
+    // only its own tiles.
     unsafe {
         if WIDE {
-            if size == 4 {
+            if __sameType<T, f32>() or (not __sameType<T, f64>() and not __sameType<T, f16>() and not __sameType<T, bf16>() and size == 4) {
                 if n <= 16 {
                     stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
                 } else {
@@ -4657,7 +4688,7 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
             } else {
                 stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
             }
-        } else if size == 4 {
+        } else if __sameType<T, f32>() or (not __sameType<T, f64>() and not __sameType<T, f16>() and not __sameType<T, bf16>() and size == 4) {
             if n <= 8 {
                 stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
             } else {
@@ -4886,7 +4917,15 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                     let rows = if i1 - i < R { i1 - i } else { R }
                     let ai = ao + i * ars + pk * acs
                     if packA {
-                        if size == 4 {
+                        // The size by the type where it says it: the
+                        // other sizes are then not compiled for it.
+                        if __sameType<T, f32>() {
+                            packRows<T, R, 4>(a, ai, ars, acs, rows, kn, ap)
+                        } else if __sameType<T, f64>() {
+                            packRows<T, R, 8>(a, ai, ars, acs, rows, kn, ap)
+                        } else if __sameType<T, f16>() or __sameType<T, bf16>() {
+                            packRows<T, R, 2>(a, ai, ars, acs, rows, kn, ap)
+                        } else if size == 4 {
                             packRows<T, R, 4>(a, ai, ars, acs, rows, kn, ap)
                         } else if size == 8 {
                             packRows<T, R, 8>(a, ai, ars, acs, rows, kn, ap)
@@ -4986,7 +5025,13 @@ fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, row
 // `tileA` for the size of a `T`, known to it as a constant.
 unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, src: Ptr<u8>, srcLd: Int, next: Ptr<u8>, fetch: Bool, zero: T, size: Int) {
     unsafe {
-        if size == 4 {
+        if __sameType<T, f32>() {
+            tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+        } else if __sameType<T, f64>() {
+            tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+        } else if __sameType<T, f16>() or __sameType<T, bf16>() {
+            tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+        } else if size == 4 {
             tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
         } else if size == 8 {
             tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
