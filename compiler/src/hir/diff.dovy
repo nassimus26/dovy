@@ -4128,7 +4128,9 @@ fun supplied(of: String, gTree: Tree, g: Int, files: List<Tree>): DText {
     var f = -1
     // The one of its own file first: another package may have a function of
     // that name.
-    for tree in [gTree] + files {
+    var places = [gTree]
+    places.addAll(files)
+    for tree in places {
         for d in funsOf(tree) {
             if f < 0 and (nameOf(tree, d) ?? "") == of {
                 fTree = tree

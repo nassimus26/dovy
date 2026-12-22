@@ -4092,6 +4092,42 @@ that compares their dumps.
    dovy3d and ui are on the registry, switch them to `version`
    dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
 
+### GPU lane (22 Dec): tensors and training on a device
+
+Goal: a model trains on a GPU without leaving it, and beats PyTorch there.
+Spec 27.7 *Tensors on a device* and 27.8 *Training on a device* are the
+design. Where things are:
+
+- `std/gpu/gpu.dovy`: `Device.queued()` (launches that do not wait; failures
+  told by the next wait), `scratch`/`uploadScratch` (pooled buffers), best()
+  = CUDA, ROCm, Metal, CPU. `std/gpu/metal.dovy`: Metal through
+  `objc_msgSend`, as ui/metal does.
+- `std/gpu/tensor/`: `DeviceTensor` and its kernels (`dt...`; the `...Tiles`
+  ones sync and run on CUDA, ROCm and Metal only). Kernel names are global
+  to a program: keep the prefix.
+- `std/ml/device/`: `onDevice(model, dev)`, `DeviceAdam`, `DeviceSGD`.
+- `crates/dovy_cli/tests/gpu.rs`: every kernel compiled for each backend, and
+  `run/gpu_tensor` and `run/ml_device` run on Vulkan (lavapipe:
+  `apt-get update && apt-get install mesa-vulkan-drivers libvulkan-dev`) and
+  on Metal: on a Mac the real one, elsewhere `tests/gpu/metal/standin.cpp`,
+  which answers Metal's messages and runs the Metal source as C++.
+  `DOVY_TEST_DEVICE=cpu|vulkan|metal|best` chooses in those programs. A
+  merge had dropped a brace from this file, so none of its tests ran from
+  f5855f8f to this lane.
+- `bench/ai/gpu/run.sh`: the benchmark beside PyTorch, one command, macOS
+  included.
+
+Run on real hardware so far: nothing. No GPU, CUDA, ROCm or Apple machine
+was reachable; Metal and CUDA are compiled and checked, not executed on a
+GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then
+`cargo test --release -p dovy_cli --test gpu`.
+
+Left: `f32` forms of `exp`, `log`, `tanh` on CUDA (they compute in `f64`);
+`simdgroup_matrix` and tensor-core products; fusing elementwise chains;
+direct convolutions (they unfold now); `bf16`; layers with running
+statistics (`BatchNorm2d`); `onDevice` on the CPU device is 70 times slower
+than the model itself.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow

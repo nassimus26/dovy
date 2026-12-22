@@ -2918,3 +2918,35 @@ on one thread, 1.3 to 1.4 times PyTorch; ten rows go as 8 and 2.
 
 New test `tensor_small_stacks`: each product of a batch against the same
 one alone, exactly, and against `f64`.
+
+## 22 December: tensors and training on a GPU (not measured on one)
+
+`gpu.tensor` and `ml.device` keep a training step on the device: launches
+are queued, freed buffers are used again, all parameters lie in one block
+so that clipping and AdamW are one kernel each, and the first gradient of a
+step is written, not added to zeros. Attention's three projections are one
+product and its heads are read where they lie.
+
+There is no GPU here, so no figure of a GPU. What was run: the CPU device,
+Vulkan on lavapipe (software), and the Metal source compiled as C++ on a
+stand-in for Metal's framework. CUDA and ROCm code was compiled only; the
+26 kernels' PTX passes NVIDIA's `ptxas` 12.9 for `sm_70`.
+
+What can be said without one, of the code the build makes:
+
+- Kernels went to `llc` without LLVM's optimizer. The inner loop of a
+  product tested its bounds twice a turn and checked its counter for
+  overflow; through `opt -O3` it is four loads and `fma`s unrolled. Fused
+  attention's AMD code object went from 314 KB to 17 KB.
+- Building a program with 26 kernels: 32 s before, 7 s with the optimizer
+  (which makes `llc` quick) and the kernels compiled on every core.
+- `x.erf()` and the other `f32` functions compute in `f64` on CUDA, which
+  is 1/32 or 1/64 speed on most cards. GELU has its own `f32` `erf` now;
+  `exp`, `log` and `tanh` in kernels still go through `f64`: next.
+
+Losses after 6 steps, `Tensor` on the CPU against the kernels on the CPU
+device: transformer 4.0981636 and 4.0981636, perceptron 2.3388507 and
+2.3388505. The kernels on the CPU device are 70 times slower than `Tensor`
+(2.0 s a step against 30 ms on the transformer): they are for checking.
+
+To measure: `sh bench/ai/gpu/run.sh` on a Mac or a machine with a GPU.

@@ -710,6 +710,44 @@ true
 [1, 2, 4, 4]
 ```
 
+## Training on a GPU
+
+`onDevice(model, dev)` copies a model's parameters to a GPU and gives the same model there. Its tensors are `DeviceTensor`s, a type of their own, so the compiler refuses to mix one with a `Tensor` on the CPU. A training step runs entirely on the device: the clipping (`maxNorm`) and the optimizer are kernels too, and only reading `loss.value` waits for the result.
+
+```kotlin dovy
+import gpu.{Device}
+import gpu.tensor.{DeviceIds, crossEntropy}
+import ml.{Linear, ReLU, Sequential}
+import ml.device.{DeviceAdam, onDevice}
+import tensor.{Tensor, randn}
+
+fun main(): Result<Unit> {
+    let dev = Device.best()?                 // CUDA, ROCm, Metal, else the CPU
+    let model = Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)])
+    let net = onDevice(model, dev)?
+    let optimizer = DeviceAdam(net.parameters(), rate = 0.01, maxNorm = 1.0)
+    let x: Tensor<f32> = randn([16, 8], seed = 3)
+    let labels = DeviceIds(List.generate(16) { it % 3 }, [16], dev)
+    let before = crossEntropy(net.forwardFrom(x), labels).value
+    for _ in 0..<30 {
+        let loss = crossEntropy(net.forwardFrom(x), labels)
+        net.backwardParameters(loss.grad)
+        optimizer.step()
+    }
+    print(crossEntropy(net.forwardFrom(x), labels).value < before)
+    net.pull()                               // the trained weights, back in `model`
+    print(model.forward(x).shape)
+    Ok(Unit)
+}
+```
+
+```text
+true
+[16, 3]
+```
+
+`x.to(dev)` (from `gpu.tensor`) copies a tensor of your own to the device, the operations of `Tensor` work on the copy, and `toCpu()` brings a result back. Without a GPU `Device.best()` is the CPU, where the kernels give the same results far slower than `Tensor` does: train with the model itself there. The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. `sh bench/ai/gpu/run.sh` times them on yours, beside PyTorch.
+
 ## Parallel and distributed training
 
 `dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster, and `ml.cluster.DataParallel` is the trainer built on it: every node's share runs at once, the rows of a node lost during a step run again on the others, a node that joins takes a share from the next step, and `save` and `resume` checkpoint the run ([Parallel and distributed](../ai/docs/parallel-and-distributed.md)).
