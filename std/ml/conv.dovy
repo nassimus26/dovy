@@ -1131,6 +1131,9 @@ const GRAD_BAND = 1024
 @Foreign
 unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
 
+@Foreign
+unsafe fun memset(dst: Ptr<u8>?, value: i32, n: c.Size): Ptr<u8>?
+
 // The layout of a padded image: `channels` planes of `rows` rows of
 // `width` (the input's width plus both paddings), `plane` apart; zeros
 // around the input and after each plane.
@@ -3036,14 +3039,22 @@ fun phaseTaps(p: PhaseLayout, k: Int): List<Int> {
 // `at`, split in phases as `p`; `buf` holds zeros wherever the image
 // does not go, and every image writes the same elements.
 fun phaseImage(buf: inout List<f32>, at: Int, p: PhaseLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int) {
+    unsafe {
+        let bh = hold(buf)
+        phaseInto(bh, buf.count, at, p, x, xo, i, h, w)
+        unhold(bh)
+    }
+}
+
+// `phaseImage` into the list of `bn` elements at `bh`.
+unsafe fun phaseInto(bh: Ptr<f32>, bn: Int, at: Int, p: PhaseLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int) {
     let s = p.s
-    require(at >= 0 and at + s * s * p.channels * p.plane <= buf.count, "a phased image is outside")
+    require(at >= 0 and at + s * s * p.channels * p.plane <= bn, "a phased image is outside")
     require(xo >= 0 and xo + (i + 1) * p.channels * h * w <= x.count, "an image is outside")
     // Eight elements `s` apart at a time.
     let lanes: List<Int> = List.generate(8) { j -> j * s }
     let steps: Simd<Int, 8> = Simd.load(lanes, 0)
     let low: Simd<u64, 8> = Simd.splat(u64(4294967295))
-    let bh = unsafe { hold(buf) }
     let xh = unsafe { hold(x) }
     for c in 0..<p.channels {
         let src = xo + (i * p.channels + c) * h * w
@@ -3087,10 +3098,7 @@ fun phaseImage(buf: inout List<f32>, at: Int, p: PhaseLayout, x: List<f32>, xo: 
             }
         }
     }
-    unsafe {
-        unhold(bh)
-        unhold(xh)
-    }
+    unsafe { unhold(xh) }
 }
 
 // The first row of phase `r` (of stride `s`) under the input padded by
@@ -3615,14 +3623,14 @@ fun stridedGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: I
             for c in 0..<chunks {
                 let i0 = n * c / chunks
                 let i1 = n * (c + 1) / chunks
-                running.add(async { stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, i0, i1) })
+                running.add(async { stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, i0, i1, []) })
             }
             for t in running {
                 parts.add(await t)
             }
         } else {
             for c in 0..<chunks {
-                parts.add(stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, n * c / chunks, n * (c + 1) / chunks))
+                parts.add(stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, n * c / chunks, n * (c + 1) / chunks, []))
             }
         }
         var total = parts[0]
@@ -3634,14 +3642,38 @@ fun stridedGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: I
     let triples = (filters + 2) / 3
     let tasks = if shared { min(workers, triples) } else { 1 }
     if tasks < 2 {
-        let both = stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, 0, n)
+        let both = stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, 0, filters, 0, n, [])
         return (segmentF32(both, 0, filters * ckk), segmentF32(both, filters * ckk, bank))
     }
+    // Every task reads every image: they are split in phases once, an
+    // image per task at a time, for all the tasks to read.
+    let xs = layout.size
+    var phased: List<f32> = []
+    phased.__addUnset(n * xs, f32(0))
+    let base = unsafe { hold(phased) }
+    var filling = List<Task<Unit>>()
+    let fills = min(workers, n)
+    for t in 0..<fills {
+        let i0 = n * t / fills
+        let i1 = n * (t + 1) / fills
+        filling.add(async {
+            unsafe {
+                _ = memset(base.offset(i0 * xs).cast<u8>(), 0, u64((i1 - i0) * xs * 4))
+                for i in i0..<i1 {
+                    phaseInto(base, n * xs, i * xs, layout, x, xo, i, h, w)
+                }
+            }
+        })
+    }
+    for t in filling {
+        await t
+    }
+    let ready = phased
     var running = List<Task<List<f32>>>()
     for t in 0..<tasks {
         let f0 = min(filters, 3 * (triples * t / tasks))
         let f1 = min(filters, 3 * (triples * (t + 1) / tasks))
-        running.add(async { stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, f0, f1, 0, n) })
+        running.add(async { stridedGradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, s, pad, f0, f1, 0, n, ready) })
     }
     var dw: List<f32> = []
     dw.reserve(filters * ckk)
@@ -3653,6 +3685,7 @@ fun stridedGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: I
         dw.addAll(segmentF32(part, 0, nf * ckk))
         db.addAll(segmentF32(part, nf * ckk, part.count))
     }
+    unsafe { unhold(base) }
     return (dw, db)
 }
 
@@ -3675,6 +3708,7 @@ fun stridedGradFilters<N: Int>(
     f1: Int,
     i0: Int,
     i1: Int,
+    phased: List<f32>,
 ): List<f32> {
     let layout = phaseLayout(channels, h, w, k, s, pad, N)
     let rows = layout.rows
@@ -3701,8 +3735,14 @@ fun stridedGradFilters<N: Int>(
     }
     var lanes: List<f32> = []
     lanes.__addCopies(f32(0), nf * ckk * N)
+    // The images split in phases: all of them in `phased` when given,
+    // else a group at a time.
+    let given = phased.count > 0
+    require(not given or phased.count >= n * xs, "the phased images are short")
     var xbuf: List<f32> = []
-    xbuf.__addCopies(f32(0), group * xs)
+    if not given {
+        xbuf.__addCopies(f32(0), group * xs)
+    }
     var gbuf: List<f32> = []
     gbuf.__addCopies(f32(0), group * gs + N)
     let index = laneIndex(N)
@@ -3711,7 +3751,9 @@ fun stridedGradFilters<N: Int>(
         let imgs = min(group, i1 - j0)
         for j in 0..<imgs {
             let i = j0 + j
-            phaseImage(&xbuf, j * xs, layout, x, xo, i, h, w)
+            if not given {
+                phaseImage(&xbuf, j * xs, layout, x, xo, i, h, w)
+            }
             for f in 0..<nf {
                 let from = go + (i * filters + f0 + f) * rows * cols
                 let to = j * gs + f * gplane
@@ -3719,7 +3761,9 @@ fun stridedGradFilters<N: Int>(
                 acc[nf * ckk + f] = acc[nf * ckk + f] + laneSum<N>(gbuf, to, gplane / N)
             }
         }
-        let (xh, gh, th, lh) = unsafe { (hold(xbuf), hold(gbuf), holdInts(offs), hold(lanes)) }
+        let (xh0, gh, th, lh) = unsafe { (hold(if given { phased } else { xbuf }), hold(gbuf), holdInts(offs), hold(lanes)) }
+        let xh = if given { unsafe { xh0.offset(j0 * xs) } } else { xh0 }
+        let xn = if given { phased.count - j0 * xs } else { xbuf.count }
         var b0 = 0
         while b0 < gplane {
             let len = min(GRAD_BAND, gplane - b0)
@@ -3738,7 +3782,7 @@ fun stridedGradFilters<N: Int>(
                             f3 * gplane + b0,
                             gs,
                             xh,
-                            xbuf.count,
+                            xn,
                             c * layout.plane + b0,
                             xs,
                             imgs,
@@ -3763,7 +3807,7 @@ fun stridedGradFilters<N: Int>(
             b0 += len
         }
         unsafe {
-            unhold(xh)
+            unhold(xh0)
             unhold(gh)
             unhold(th.cast<f32>())
             unhold(lh)
