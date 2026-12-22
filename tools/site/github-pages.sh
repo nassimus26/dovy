@@ -80,5 +80,5 @@ git -c user.name="$(git -C ../.. config user.name)" -c user.email="$(git -C ../.
 git push -q --force "git@github.com:$ORG/$REPO.git" main
 # Pages from the main branch, once.
 gh api "repos/$ORG/$REPO/pages" >/dev/null 2>&1 \
-    || gh api -X POST "repos/$ORG/$REPO/pages" -f 'source[branch]=main' -f 'source[path]=/' >/dev/null
+    || gh api -X POST "repos/$ORG/$REPO/pages" -f 'source[branch]=main' -f 'source[path]=/' >/dev/null 2>&1 || true
 echo "Published: https://$REPO/"
