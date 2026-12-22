@@ -69,13 +69,25 @@ fun projectGraph(start: String, offline: Bool): Result<Graph, String> {
     return resolveGraph(root, false, how)
 }
 
+// The graph is shown whatever the features: one that cannot be enabled
+// is told, and every package then counts as used.
+fun shownFeatures(g: Graph, asked: FeaturesAsked): BuiltFeatures {
+    match featuresOfGraph(g, asked.names, asked.noDefault) {
+        Ok(built) -> return built
+        Err(e)    -> {
+            let _ = fs.stderr().writeLine("warning: $e")
+            return BuiltFeatures(g.packages.map({ [] }), g.packages.map({ true }), g.packages.map({ [] }))
+        }
+    }
+}
+
 // The dependencies of the project around `start`, as a tree, a package
 // met again marked `(*)`; or, with `json`, one object a package with its
 // name, version and directory.
 pub fun dependencyTree(start: String, json: Bool, offline: Bool): Result<String, String> {
     let g = projectGraph(start, offline)?
     let asked = askedFeatures()
-    let built = featuresOfGraph(g, asked.names, asked.noDefault)?
+    let built = shownFeatures(g, asked)
     if json {
         var items: List<String> = []
         var i = 1

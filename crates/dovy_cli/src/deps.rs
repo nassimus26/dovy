@@ -499,7 +499,13 @@ fn label(g: &Graph, i: usize) -> String {
 pub fn tree(json: bool, offline: bool) -> Result<(), String> {
     let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
     let (asked, no_default) = dovy_hir::facts::asked();
-    let built = dovy_pkg::features::of_graph(&g, &asked, no_default)?;
+    // The graph is shown whatever the features: one that cannot be
+    // enabled is told, and every package then counts as used.
+    let built = dovy_pkg::features::of_graph(&g, &asked, no_default).unwrap_or_else(|e| {
+        eprintln!("warning: {e}");
+        let count = g.packages.len();
+        Built { features: vec![Vec::new(); count], used: vec![true; count], off: vec![Vec::new(); count] }
+    });
     if json {
         let packages: Vec<serde_json::Value> = g
             .packages

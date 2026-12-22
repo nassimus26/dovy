@@ -1638,7 +1638,8 @@ fn dovyc_edits_the_dependencies_as_dovy_does() {
     assert!(step(&["cache", "clean"]).1.starts_with("Emptied SIDE"));
     assert!(!base.join("dovy/home/cache").exists());
     // Vendored sources build without the cache or the network.
-    assert_eq!(step(&["--offline", "tree"]).0, Some(0), "offline");
+    let offline = step(&["--offline", "tree"]);
+    assert_eq!(offline.0, Some(0), "{offline:?}");
     assert_eq!(step(&["remove", "near"]).1, "Removed near\n");
     assert_eq!(step(&["remove", "again"]).0, Some(0));
     assert_eq!(step(&["remove", "tip"]).0, Some(0));
