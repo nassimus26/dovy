@@ -1,0 +1,382 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Wavefront OBJ with its MTL materials, read and written. The reader takes
+// `v` (with the common `v x y z r g b` vertex colours), `vt`, `vn`, `f`
+// with any of `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative (relative)
+// indices, polygons cut into fans, and `usemtl`; MTL gives each material
+// `Kd` (base colour), `d` or `Tr` (opacity), `Ke` (emission), and the PBR
+// extension's `Pm` (metallic) and `Pr` (roughness), else a roughness from
+// `Ns`. A vertex of the mesh is each distinct position, texture and
+// normal triple the faces name.
+
+import fs
+
+/// An OBJ file and the MTL file its `mtllib` line names.
+pub value ObjFiles(pub obj: String, pub mtl: String, pub mtlName: String) {}
+
+/// The mesh of an OBJ file's text, its materials from `mtl`, the text of
+/// its MTL file (empty for none).
+pub fun decodeObj(obj: String, mtl: String = ""): Result<Mesh, MeshError> {
+    let materials = decodeMtl(mtl)?
+    var vs: List<Vec3> = []
+    var vcs: List<Rgba> = []
+    var vts: List<Vec2> = []
+    var vns: List<Vec3> = []
+    var ps: List<Vec3> = []
+    var cs: List<Rgba> = []
+    var ts: List<Vec2> = []
+    var ns: List<Vec3> = []
+    var fs: List<Face> = []
+    var fm: List<Int> = []
+    var ms: List<Material> = []
+    var current = -1
+    var index = Map<String, Int>()
+    var anyUv = false
+    var anyNormal = false
+    var lineNo = 0
+    let aligned = alignedObj(obj)
+    for raw in obj.split("\n") {
+        lineNo += 1
+        var line = raw
+        let hash = line.indexOf("#")
+        if hash != null {
+            line = line.slice(line.startIndex, hash)
+        }
+        let w = line.trim().split(" ").filter { not it.isEmpty }
+        if w.isEmpty {
+            continue
+        }
+        match w[0] {
+            "v"      -> {
+                if w.count < 4 {
+                    return Err(MeshError("OBJ line $lineNo: a vertex needs three coordinates"))
+                }
+                vs.add(Vec3(objNumber(w[1], lineNo)?, objNumber(w[2], lineNo)?, objNumber(w[3], lineNo)?))
+                if w.count >= 7 {
+                    vcs.add(Rgba.of(objNumber(w[4], lineNo)?, objNumber(w[5], lineNo)?, objNumber(w[6], lineNo)?))
+                }
+            }
+            "vt"     -> {
+                if w.count < 2 {
+                    return Err(MeshError("OBJ line $lineNo: a texture coordinate needs a value"))
+                }
+                vts.add(Vec2(objNumber(w[1], lineNo)?, if w.count >= 3 then objNumber(w[2], lineNo)? else 0.0))
+            }
+            "vn"     -> {
+                if w.count < 4 {
+                    return Err(MeshError("OBJ line $lineNo: a normal needs three coordinates"))
+                }
+                vns.add(Vec3(objNumber(w[1], lineNo)?, objNumber(w[2], lineNo)?, objNumber(w[3], lineNo)?))
+            }
+            "usemtl" -> {
+                let name = if w.count >= 2 then w[1] else "default"
+                var k = -1
+                for (i, m) in ms.indexed() {
+                    if m.name == name {
+                        k = i
+                    }
+                }
+                if k < 0 {
+                    k = ms.count
+                    ms.add(materials[name] ?? Material(name = name))
+                }
+                current = k
+            }
+            "f"      -> {
+                if w.count < 4 {
+                    return Err(MeshError("OBJ line $lineNo: a face needs three vertices"))
+                }
+                var corners: List<Int> = []
+                for i in 1..<w.count {
+                    let refs = w[i].split("/")
+                    let v = objIndex(refs[0], vs.count, lineNo)?
+                    let t = if refs.count >= 2 and refs[1] != "" then objIndex(refs[1], vts.count, lineNo)? else -1
+                    let n = if refs.count >= 3 and refs[2] != "" then objIndex(refs[2], vns.count, lineNo)? else -1
+                    // When every corner of the file names the same index
+                    // for its position, texture and normal (as this writer
+                    // and trimesh write), the vertices are the file's.
+                    if aligned {
+                        corners.add(v)
+                        continue
+                    }
+                    let key = "$v/$t/$n"
+                    var at = index[key] ?? -1
+                    if at < 0 {
+                        at = ps.count
+                        index[key] = at
+                        ps.add(vs[v])
+                        if vcs.count == vs.count {
+                            cs.add(vcs[v])
+                        }
+                        ts.add(if t >= 0 then vts[t] else Vec2.ZERO)
+                        ns.add(if n >= 0 then vns[n] else Vec3.ZERO)
+                        anyUv = anyUv or t >= 0
+                        anyNormal = anyNormal or n >= 0
+                    }
+                    corners.add(at)
+                }
+                if current < 0 and ms.isEmpty {
+                    ms.add(Material())
+                    current = 0
+                }
+                for k in 1..<corners.count - 1 {
+                    fs.add(Face(corners[0], corners[k], corners[k + 1]))
+                    fm.add(max(current, 0))
+                }
+            }
+            else     -> {}
+        }
+    }
+    if ms.isEmpty {
+        ms.add(Material())
+    }
+    if aligned {
+        ps = vs
+        cs = if vcs.count == vs.count then vcs else []
+        anyUv = vts.count == vs.count
+        anyNormal = vns.count == vs.count
+        ts = if anyUv then vts else []
+        ns = if anyNormal then vns else []
+    }
+    var mesh = Mesh(
+        positions = ps,
+        faces = fs,
+        colors = cs,
+        normals = if anyNormal then ns else [],
+        uvs = if anyUv then ts else [],
+        materials = ms,
+        faceMaterials = if ms.count > 1 then fm else [],
+    )
+    mesh.validate()?
+    return Ok(mesh)
+}
+
+// Whether every face corner of an OBJ file names one index for its
+// position, texture coordinate and normal, all counted from the start.
+internal fun alignedObj(obj: String): Bool {
+    var any = false
+    for raw in obj.split("\n") {
+        let t = raw.trim()
+        if not t.startsWith("f ") {
+            continue
+        }
+        let corners = t.drop(2).trim().split(" ").filter { not it.isEmpty }
+        for c in corners {
+            let refs = c.split("/")
+            let v = refs[0]
+            if v.startsWith("-") {
+                return false
+            }
+            for r in refs.drop(1) {
+                if r != "" and r != v {
+                    return false
+                }
+            }
+            any = true
+        }
+    }
+    return any
+}
+
+internal fun objNumber(text: String, line: Int): Result<f64, MeshError> {
+    let n = text.toFloat() ?? return Err(MeshError("OBJ line $line: `$text` is not a number"))
+    return Ok(n)
+}
+
+// A 1-based OBJ index, or a negative one counting back from the last of
+// `count`, as a 0-based index.
+internal fun objIndex(text: String, count: Int, line: Int): Result<Int, MeshError> {
+    let i = text.toInt() ?? return Err(MeshError("OBJ line $line: `$text` is not an index"))
+    let at = if i < 0 then count + i else i - 1
+    if at < 0 or at >= count {
+        return Err(MeshError("OBJ line $line: index $i of $count"))
+    }
+    return Ok(at)
+}
+
+/// The materials of an MTL file's text, by name.
+pub fun decodeMtl(text: String): Result<Map<String, Material>, MeshError> {
+    var out = Map<String, Material>()
+    var cur: Material? = null
+    var hasRoughness = false
+    for raw in text.split("\n") {
+        let w = raw.trim().split(" ").filter { not it.isEmpty }
+        if w.isEmpty or w[0].startsWith("#") {
+            continue
+        }
+        if w[0] == "newmtl" {
+            let done = cur
+            if done != null {
+                out[done.name] = done
+            }
+            cur = Material(name = if w.count >= 2 then w[1] else "default", roughness = 1)
+            hasRoughness = false
+            continue
+        }
+        var m = cur ?? continue
+        match w[0] {
+            "Kd" -> {
+                if w.count >= 4 {
+                    m.baseColor = Rgba.of(mtlNum(w[1]), mtlNum(w[2]), mtlNum(w[3]), f64(m.baseColor.a) / 255)
+                }
+            }
+            "d"  -> {
+                if w.count >= 2 {
+                    m.baseColor = m.baseColor.copy(a = unit(mtlNum(w[1])))
+                }
+            }
+            "Tr" -> {
+                if w.count >= 2 {
+                    m.baseColor = m.baseColor.copy(a = unit(1 - mtlNum(w[1])))
+                }
+            }
+            "Ke" -> {
+                if w.count >= 4 {
+                    m.emissive = Rgba.of(mtlNum(w[1]), mtlNum(w[2]), mtlNum(w[3]))
+                }
+            }
+            "Pm" -> {
+                if w.count >= 2 {
+                    m.metallic = clamp(mtlNum(w[1]), 0.0, 1.0)
+                }
+            }
+            "Pr" -> {
+                if w.count >= 2 {
+                    m.roughness = clamp(mtlNum(w[1]), 0.0, 1.0)
+                    hasRoughness = true
+                }
+            }
+            "Ns" -> {
+                // Blinn-Phong's exponent as a GGX roughness, when the file
+                // gives no `Pr`.
+                if w.count >= 2 and not hasRoughness {
+                    m.roughness = clamp((2 / (max(mtlNum(w[1]), 0.0) + 2)).sqrt(), 0.0, 1.0)
+                }
+            }
+            else -> {}
+        }
+        cur = m
+    }
+    let last = cur
+    if last != null {
+        out[last.name] = last
+    }
+    return Ok(out)
+}
+
+internal fun mtlNum(text: String): f64 = text.toFloat() ?? 0.0
+
+/// The mesh as OBJ text and the MTL text of its materials; the OBJ names
+/// the MTL file `mtlName`.
+pub fun encodeObj(mesh: Mesh, mtlName: String = "model.mtl"): ObjFiles {
+    var o = "# written by Dovy-3D\n"
+    o += "mtllib $mtlName\n"
+    if mesh.name != "" {
+        o += "o ${mesh.name}\n"
+    }
+    let colors = mesh.hasColors
+    for (i, p) in mesh.positions.indexed() {
+        if colors {
+            let c = mesh.colors[i]
+            o += "v ${num(p.x)} ${num(p.y)} ${num(p.z)} ${num(f64(c.r) / 255)} ${num(f64(c.g) / 255)} ${num(f64(c.b) / 255)}\n"
+        } else {
+            o += "v ${num(p.x)} ${num(p.y)} ${num(p.z)}\n"
+        }
+    }
+    let uvs = mesh.hasUvs
+    let normals = mesh.hasNormals
+    for t in mesh.uvs {
+        o += "vt ${num(t.x)} ${num(t.y)}\n"
+    }
+    for n in mesh.normals {
+        o += "vn ${num(n.x)} ${num(n.y)} ${num(n.z)}\n"
+    }
+    var used = -1
+    for (i, f) in mesh.faces.indexed() {
+        let k = if mesh.faceMaterials.isEmpty then 0 else mesh.faceMaterials[i]
+        if k != used {
+            o += "usemtl ${mtlNameOf(mesh, k)}\n"
+            used = k
+        }
+        o += "f ${corner(f.a, uvs, normals)} ${corner(f.b, uvs, normals)} ${corner(f.c, uvs, normals)}\n"
+    }
+    var m = "# written by Dovy-3D\n"
+    for k in 0..<mesh.materials.count {
+        let mat = mesh.materials[k]
+        let c = mat.baseColor.unitComponents()
+        let e = mat.emissive.unitComponents()
+        m += "newmtl ${mtlNameOf(mesh, k)}\n"
+        m += "Kd ${num(c.x)} ${num(c.y)} ${num(c.z)}\n"
+        m += "d ${num(c.w)}\n"
+        m += "Ke ${num(e.x)} ${num(e.y)} ${num(e.z)}\n"
+        m += "Pm ${num(mat.metallic)}\n"
+        m += "Pr ${num(mat.roughness)}\n"
+        m += "Ns ${num(max(0.0, 2 / max(mat.roughness * mat.roughness, 1e-4) - 2))}\n"
+    }
+    return ObjFiles(o, m, mtlName)
+}
+
+// The name of material `k` in the MTL file: its own, made unique and
+// without spaces.
+internal fun mtlNameOf(mesh: Mesh, k: Int): String {
+    let base = mesh.materials[k].name.replace(" ", "_")
+    let name = if base == "" then "material" else base
+    for j in 0..<k {
+        if mesh.materials[j].name.replace(" ", "_") == base {
+            return "${name}_$k"
+        }
+    }
+    return name
+}
+
+internal fun corner(v: Int, uvs: Bool, normals: Bool): String {
+    let i = v + 1
+    return match {
+        uvs and normals -> "$i/$i/$i"
+        uvs             -> "$i/$i"
+        normals         -> "$i//$i"
+        else            -> "$i"
+    }
+}
+
+/// The mesh in the OBJ file at `path`, with the materials of the MTL file
+/// its `mtllib` line names (beside it), if there is one.
+pub fun readObj(path: String): Result<Mesh, any Error> {
+    let text = fs.readText(path)?
+    var mtl = ""
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.startsWith("mtllib ") {
+            let name = t.drop(7).trim()
+            let file = siblingPath(path, name)
+            if fs.exists(file) {
+                mtl = fs.readText(file)?
+            }
+            break
+        }
+    }
+    return Ok(decodeObj(text, mtl)?)
+}
+
+/// Writes `mesh` to `path` as OBJ, and its materials beside it with the
+/// same name ending in `.mtl`.
+pub fun writeObj(path: String, mesh: Mesh): Result<Unit, any Error> {
+    let base = baseName(path)
+    let stem = if base.endsWith(".obj") then base.dropLast(4) else base
+    let files = encodeObj(mesh, "$stem.mtl")
+    fs.writeText(path, files.obj)?
+    fs.writeText(siblingPath(path, files.mtlName), files.mtl)?
+    return Ok(())
+}
+
+// `name` in the directory of the file `path`.
+internal fun siblingPath(path: String, name: String): String {
+    let parts = path.split("/")
+    if parts.count <= 1 {
+        return name
+    }
+    return parts.take(parts.count - 1).join("/") + "/" + name
+}
+
+internal fun baseName(path: String): String = path.split("/").last ?? path

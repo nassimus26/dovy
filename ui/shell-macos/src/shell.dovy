@@ -345,7 +345,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         let s = surface
         if r != null and s != null {
             let ops: List<Op> = ui.displayList()
-            match r.present(s, ops, scale) {
+            match r.present(s, ops, scale, ui) {
                 Ok(true) -> {
                     presented += 1
                 }

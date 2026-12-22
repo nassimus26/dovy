@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meshes · Dovy-3D documentation</title>
+<meta name="description" content="A Mesh is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.">
+<link rel="canonical" href="https://dovy.cc/dovy-3d/meshes.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/meshes.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, Meshes">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Meshes · Dovy-3D documentation">
+<meta property="og:description" content="A Mesh is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.">
+<meta property="og:url" content="https://dovy.cc/dovy-3d/meshes.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Meshes",
+  "description": "A Mesh is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.",
+  "url": "https://dovy.cc/dovy-3d/meshes.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-3D documentation", "item": "https://dovy.cc/dovy-3d/index.html"}, {"@type": "ListItem", "position": 3, "name": "Meshes", "item": "https://dovy.cc/dovy-3d/meshes.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-3D documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-3D</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="meshes.html" aria-current="page">Meshes</a></li>
+<li><a href="formats.html">Formats</a></li>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="viewport.html">The viewport</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-3d.html">Dovy-3D</a> / <a href="index.html">Documentation</a></p>
+<h1>Meshes</h1>
+<p class="hero-lead">A <code>Mesh</code> is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.</p>
+</header>
+<h2 id="what-a-mesh-holds">What a mesh holds</h2>
+<div class="table"><table>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+<tr><td><code>positions</code></td><td><code>List&lt;Vec3&gt;</code></td><td>The vertices</td></tr>
+<tr><td><code>faces</code></td><td><code>List&lt;Face&gt;</code></td><td>Triangles, three vertex indices each, counter-clockwise seen from the front</td></tr>
+<tr><td><code>colors</code></td><td><code>List&lt;Rgba&gt;</code></td><td>One colour per vertex, or empty</td></tr>
+<tr><td><code>normals</code></td><td><code>List&lt;Vec3&gt;</code></td><td>One unit normal per vertex, or empty</td></tr>
+<tr><td><code>uvs</code></td><td><code>List&lt;Vec2&gt;</code></td><td>One texture coordinate per vertex, or empty</td></tr>
+<tr><td><code>materials</code></td><td><code>List&lt;Material&gt;</code></td><td>At least one; the first is the mesh's own</td></tr>
+<tr><td><code>faceMaterials</code></td><td><code>List&lt;Int&gt;</code></td><td>The material of each face, or empty for the first</td></tr>
+<tr><td><code>name</code></td><td><code>String</code></td><td>Set from the file name by <code>load</code></td></tr>
+</table></div>
+<p>Optional attributes are either empty or exactly as long as <code>positions</code>; <code>hasColors</code>, <code>hasNormals</code> and <code>hasUvs</code> say which. <code>validate()</code> checks the lengths, that every face names existing vertices and that no position is NaN.</p>
+<p>A <code>Material</code> has a <code>baseColor</code> (sRGB, with alpha), <code>metallic</code> and <code>roughness</code> between 0 and 1, and an <code>emissive</code> colour: glTF's PBR metallic-roughness model, which the OBJ and PLY readers fill as closely as their files allow.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{Mesh, Face, Vec3, Rgba, Material}
+
+let triangle = Mesh(
+    positions = [Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0)],
+    faces = [Face(0, 1, 2)],
+    colors = [Rgba(255, 0, 0), Rgba(0, 255, 0), Rgba(0, 0, 255)],
+).withMaterial(Material(roughness = 0.8))</code></pre></div>
+<p><code>cube(size)</code>, <code>sphere(radius, segments, rings)</code> and <code>plane(size)</code> build the usual shapes, with normals and texture coordinates.</p>
+<h2 id="vectors-quaternions-and-matrices">Vectors, quaternions and matrices</h2>
+<p><code>Vec2</code>, <code>Vec3</code> and <code>Vec4</code> are <code>f64</code> values; <code>Vec3</code> has <code>+</code>, <code>-</code>, unary <code>-</code>, <code>* k</code> and <code>/ k</code>, <code>dot</code>, <code>cross</code>, <code>length</code>, <code>normalized()</code>, <code>distance</code>, <code>lerp</code>. <code>Quat</code> is a unit quaternion: <code>Quat.axisAngle(axis, angle)</code>, <code>Quat.euler(x, y, z)</code>, <code>Quat.between(a, b)</code>, <code>q * r</code>, <code>q.rotate(v)</code>, <code>q.slerp(r, t)</code>. <code>Mat4</code> is a 4×4 matrix stored by columns, as glTF and the GPU APIs store it: <code>translation</code>, <code>scaling</code>, <code>rotation(q)</code>, <code>lookAt</code>, <code>perspective</code>, <code>orthographic</code>, <code>a * b</code>, <code>point(p)</code>, <code>direction(d)</code>, <code>inverse()</code> (null when singular), <code>determinant()</code>.</p>
+<p>A <code>Transform</code> is a translation, a rotation and a scale, applied in that order from the outside in, as a glTF node's:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{Transform, Quat, Vec3, radians}
+
+let t = Transform(translation = Vec3(0, 1, 0), rotation = Quat.axisAngle(Vec3.Y, radians(90)), scale = Vec3(2, 2, 2))
+let moved = mesh.transformed(t.matrix())</code></pre></div>
+<p><code>transformed(m)</code> moves the positions by <code>m</code>, the normals by its inverse transpose, and turns the faces round when <code>m</code> mirrors, so that they still face out.</p>
+<h2 id="bounds-centring-and-normalising">Bounds, centring and normalising</h2>
+<p><code>bounds()</code> is the axis-aligned <code>Box3</code> around the vertices; <code>boundingSphere()</code> a sphere around them all (Ritter's, within a few percent of the smallest). <code>centered()</code> moves the box's centre to the origin; <code>normalized(radius)</code> centres the mesh and scales it so that the bounding sphere has the radius given, 1 by default. <code>area()</code> is the surface's, <code>faceNormal(i)</code> and <code>faceArea(i)</code> a face's.</p>
+<h2 id="normals-welding-edges">Normals, welding, edges</h2>
+<ul>
+<li><code>withNormals()</code> computes smooth vertex normals from the faces, each face weighted by its area.</li>
+<li><code>flatShaded()</code> gives every face its own three vertices, with the face's normal: the faceted look.</li>
+<li><code>welded(eps)</code> merges vertices at the same position (within <code>eps</code>) and of the same colour: what an STL file, which repeats every corner, needs before smooth shading.</li>
+<li><code>edges()</code> lists each edge once, as a pair of vertex indices.</li>
+<li><code>merged(other)</code> appends another mesh, its materials included.</li>
+</ul>
+<h2 id="simplification">Simplification</h2>
+<p><code>simplify(faces)</code> reduces a mesh to at most <code>faces</code> triangles by vertex clustering: space is cut into a grid of cells, the vertices in each cell become one at their average position (and average colour and texture coordinate), and faces whose corners fall into fewer than three cells disappear. The size of the grid is found by bisection, so the result is the largest the grid can give under the target. It is fast and keeps the overall shape, not fine detail; <code>clustered(mesh, cells)</code> uses a grid of a given size directly.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="formats.html"><small>Next</small>Formats</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#what-a-mesh-holds">What a mesh holds</a></li>
+<li><a href="#vectors-quaternions-and-matrices">Vectors, quaternions and matrices</a></li>
+<li><a href="#bounds-centring-and-normalising">Bounds, centring and normalising</a></li>
+<li><a href="#normals-welding-edges">Normals, welding, edges</a></li>
+<li><a href="#simplification">Simplification</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

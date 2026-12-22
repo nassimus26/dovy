@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The viewport · Dovy-3D documentation</title>
+<meta name="description" content="Viewport3D is a Dovy-UI component in the dovy3dui package: a mesh in a window, turned, moved and zoomed by the person.">
+<link rel="canonical" href="https://dovy.cc/dovy-3d/viewport.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/viewport.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, The viewport">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="The viewport · Dovy-3D documentation">
+<meta property="og:description" content="Viewport3D is a Dovy-UI component in the dovy3dui package: a mesh in a window, turned, moved and zoomed by the person.">
+<meta property="og:url" content="https://dovy.cc/dovy-3d/viewport.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "The viewport",
+  "description": "Viewport3D is a Dovy-UI component in the dovy3dui package: a mesh in a window, turned, moved and zoomed by the person.",
+  "url": "https://dovy.cc/dovy-3d/viewport.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-3D documentation", "item": "https://dovy.cc/dovy-3d/index.html"}, {"@type": "ListItem", "position": 3, "name": "The viewport", "item": "https://dovy.cc/dovy-3d/viewport.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-3D documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-3D</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="meshes.html">Meshes</a></li>
+<li><a href="formats.html">Formats</a></li>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="viewport.html" aria-current="page">The viewport</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-3d.html">Dovy-3D</a> / <a href="index.html">Documentation</a></p>
+<h1>The viewport</h1>
+<p class="hero-lead"><code>Viewport3D</code> is a Dovy-UI component in the <code>dovy3dui</code> package: a mesh in a window, turned, moved and zoomed by the person.</p>
+</header>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.{state, Modifier}
+import dovy3dui.{Viewport3D, OrbitCamera}
+
+let camera = state(OrbitCamera.framing(mesh))
+Viewport3D(mesh, camera, label = "Engine block", modifier = Modifier.fill())</code></pre></div>
+<p>The camera is a <code>State&lt;OrbitCamera&gt;</code> the caller owns, so the program can read where the person looks, set it (a "front view" button is <code>camera.value = camera.value.copy(yaw = 0, pitch = 0)</code>), or share it between two viewports. An <code>OrbitCamera</code> orbits a <code>target</code> at a <code>distance</code>, <code>yaw</code> radians about the vertical axis and <code>pitch</code> radians above the horizon; <code>orbited</code>, <code>panned</code> and <code>zoomed</code> return a moved copy, and <code>camera()</code> gives the <code>dovy3d.Camera</code> it stands for.</p>
+<h2 id="input">Input</h2>
+<div class="table"><table>
+<tr><th>Input</th><th>Does</th></tr>
+<tr><td>Drag (mouse, one finger, pen)</td><td>Orbit about the target</td></tr>
+<tr><td>Two-finger pan (touch, trackpad)</td><td>Pan the target across the view</td></tr>
+<tr><td>Pinch, mouse wheel</td><td>Zoom towards the target</td></tr>
+<tr><td>Arrow keys</td><td>Orbit by 5°</td></tr>
+<tr><td>Shift + arrow keys</td><td>Pan by a tenth of the view</td></tr>
+<tr><td>Page Up, Page Down</td><td>Zoom in, out</td></tr>
+<tr><td>Home</td><td>Frame the whole mesh again</td></tr>
+</table></div>
+<p>The viewport is focusable, so it takes keys once clicked or reached with Tab; a drag that leaves it keeps orbiting until the button is released. It uses three hooks Dovy-UI gained for it, usable by any component: <code>Modifier.onPointer</code> (press, move and release, captured until release, in the element's own coordinates), <code>Modifier.onWheel</code>, and <code>Modifier.onKey</code> (keys of the focused element, before shortcuts), and the <code>Canvas</code> component, which draws operations a function returns for its bounds.</p>
+<h2 id="drawing-gpu-when-there-is-one">Drawing: GPU when there is one</h2>
+<p>The options are <code>dovy3d.RenderOptions</code> (the size is the element's). How the mesh is drawn depends on the window:</p>
+<ul>
+<li><strong>On a window a GPU draws</strong> (Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS and iOS, which set <code>Window.gpuDrawn</code>), the mesh goes into the display list as polygons: <code>dovy3d.project</code> shades each face and sorts the faces from far to near, and the GPU fills them, antialiased, at the display's density. Meshes larger than <code>maxTriangles</code> (20,000) are simplified for this first.</li>
+<li><strong>Elsewhere</strong> (the CPU rasterizer of Dovy-UI, headless tests, a machine with no GPU), Dovy-3D's own rasterizer draws the mesh with a depth buffer and per-pixel shading into a picture, kept until the mesh, the camera, the options or the size change.</li>
+</ul>
+<p><code>renderer = ViewportRenderer.Cpu</code> or <code>ViewportRenderer.Gpu</code> forces one. The two agree to within a few levels on most pixels; per-pixel shading on the CPU is smoother on curved surfaces, flat faces on the GPU path are faster. The Vulkan test draws the viewport's display list with lavapipe and compares it with Dovy-UI's reference rasterizer.</p>
+<h2 id="testing-a-viewport">Testing a viewport</h2>
+<p>Dovy-UI's <code>render</code> test API drives it like a person: <code>screen.dispatch(InputEvent.PointerDown(x, y))</code>, moves and releases orbit it, <code>InputEvent.Wheel</code> and <code>Pinch</code> zoom, <code>screen.pressKeys(...)</code> turns it, and <code>screen.image()</code> gives the pixels for <code>expectGolden</code>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="rendering.html"><small>Previous</small>Rendering</a><a class="next" href="api-reference.html"><small>Next</small>API reference</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#input">Input</a></li>
+<li><a href="#drawing-gpu-when-there-is-one">Drawing: GPU when there is one</a></li>
+<li><a href="#testing-a-viewport">Testing a viewport</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

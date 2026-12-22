@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A model viewer: the file named on the command line in a Viewport3D, with
+// its name, its size and a choice of how it is drawn.
+
+import ui.{View, State, state, Column, Row, Text, Select, Modifier, Align, Spacer, Type, dp}
+import uishell
+import dovy3d.{Mesh, load, sphere, Material, Rgba, RenderOptions, DrawMode}
+import dovy3dui.{Viewport3D, OrbitCamera}
+
+pub const MODES: List<String> = ["Solid", "Wireframe", "Solid and edges", "Points"]
+
+pub fun modeOf(i: Int): DrawMode = match i {
+    1    -> DrawMode.Wireframe
+    2    -> DrawMode.SolidWireframe
+    3    -> DrawMode.Points
+    else -> DrawMode.Solid
+}
+
+@View
+pub fun ModelViewer(mesh: Mesh, name: String, camera: State<OrbitCamera>) {
+    let mode = state(0)
+    Column(gap = 8.dp, modifier = Modifier.padding(12.dp) + Modifier.fill()) {
+        Row(gap = 12.dp, align = Align.Center, modifier = Modifier.fillWidth()) {
+            Text(name, style = Type.Title)
+            Text("${mesh.vertexCount} vertices, ${mesh.faceCount} faces")
+            Spacer()
+            Select(mode, MODES, label = "Draw")
+        }
+        Viewport3D(mesh, camera, label = name, options = RenderOptions(mode = modeOf(mode.value), samples = 2), modifier = Modifier.fill())
+    }
+}
+
+fun main(args: List<String>): Result<Unit> {
+    let path = args.getOrNull(0)
+    var mesh = sphere(1, 48, 24).withMaterial(Material(baseColor = Rgba(220, 170, 60), metallic = 1, roughness = 0.3))
+    var name = "sphere"
+    if path != null {
+        mesh = load(path)?
+        name = mesh.name
+    }
+    uishell.run("Dovy-3D viewer", width = 900, height = 640) {
+        let camera = state(OrbitCamera.framing(mesh))
+        ModelViewer(mesh, name, camera)
+    }?
+    return Ok(())
+}
