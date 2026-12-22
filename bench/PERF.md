@@ -1225,3 +1225,177 @@ so their last bits can differ; no expected output changed.
 Tests: dev conformance `ml_,tensor,learn` passed, release
 `ml_layers` and the recurrent programs passed. The full dev suite on main
 before this change (546 programs, `tls.dovy` included): all passed, 1214 s.
+
+## 2026-12-21: small transformer, batch inference
+
+Four changes, each with the same bits as before on 1, 3 and 4 threads
+(digests of every kernel touched, on many shapes, and the loss lines
+of the three AI benchmarks), no expected output re-recorded:
+
+- **GELU and erf lane loops.** `lanesAt` called `laneFunction` once
+  per 16-lane vector (a jump table, the vector through memory); it now
+  runs one loop per function with the function inlined. `erfLanes`
+  takes |x| from its bits, at most 4 (the formula gives 1 in `f32`
+  from 3.92), and its `exp` skips `expLanes`'s range checks; softmax's
+  `exp` skips the overflow ones (its inputs are at most 0). Exact GELU
+  of [2048, 256] on one thread 718-890 us to 497-548; causal softmax
+  of [32, 4, 64, 64] 682-689 to 631-659.
+- **Bias in the tiles.** `matmulAdd` filled `c` with the bias (a
+  memmove of the whole result, 4% of the samples) before the tiles
+  loaded it back; the tiles now start their sums from the bias row.
+  Linear 64->256 on [32, 64, 64], 4 threads 236-262 us to 189-200.
+- **Heads merged by their products.** `Tensor.matmulHeads` writes each
+  head's product where its rows go in `[b, t, size]` (per-product
+  offsets in the batched product's table, rows `heads * n` apart);
+  attention's context, dq, dk and dv are no longer copied out of
+  `[b, heads, t, d]`. 113-128 us to 78-88 for the context.
+- **GELU in the product.** `Sequential.forward` runs a Linear followed
+  by a GELU as one product whose parts apply the GELU to each row of
+  tiles as soon as it is summed (`matmulAddGelu`); the GELU keeps the
+  product for its backward pass. Linear+GELU on [32, 64, 64], 4
+  threads 443-448 us to 411-418.
+
+Tried and dropped: the three projections of attention as one product
+(weights side by side, views of the result): no measurable change,
+the copy of the weights costing what the two loops saved. The tail of
+a causal softmax row as one masked vector: slower, and it changed the
+order of the sum.
+
+Alternated with main and PyTorch, loaded machine (load 5 to 8), ms,
+min-median:
+
+| | main | now | PyTorch |
+|---|---|---|---|
+| step, 4 threads | 6.42-8.90 | 5.71-8.70 | 8.87-19.4 |
+| batch of 32, 4 threads | 3.82-5.50 | 3.38-5.54 | 3.02-3.50 |
+| one, 4 threads | 0.359-0.417 | 0.285-0.322 | 0.380-0.513 |
+| step, 1 thread | 13.6-14.7 | 11.6-11.8 | 16.3-18.4 |
+| batch of 32, 1 thread | 10.8-11.8 | 8.50-8.93 | 7.31-10.3 |
+| one, 1 thread | 0.345-0.358 | 0.282-0.316 | 0.440-0.533 |
+
+The perceptron and classifier steps did not move (mlp 1.86-1.95 to
+1.51-1.81, cnn 4.52-4.80 to 4.19-4.55 under the same load). Peak
+memory: the heap (RssAnon) of lm is the same, 34.0 MB; the binary's
+mapped pages grew 0.8 MB (more code inlined), which is what
+`ru_maxrss` shows. What is left behind PyTorch is batch inference on
+four threads: on a loaded machine the carriers' spinning loses most
+(one thread is ahead of PyTorch), and softmax rows still cost about
+80 ns each (a scalar tail and a lane-by-lane horizontal sum whose
+order fixes the bits).
+
+Checks: dev conformance `tensor,ml_,autodiff,simd,learn,parallel_loop`
+passed; release `ml_norm,ml_transformer,ml_attention,tensor_matmul,
+autodiff_tensor` passed.
+## 22 December: the whole AI suite on a quiet machine
+
+Main at 13f3ac68, every program built once with `dovy build --release
+--cpu native`, nothing else running on the 4-core machine. For each model
+and thread count, Dovy and its PyTorch original ran in turn five times
+(`DOVY_THREADS` and `AI_THREADS` both 4, then both 1; `seq_train` with
+`BENCH_STEPS=20`); median, then the range, of what each prints, and the
+peak resident memory from `os.wait4`. Below 1 in the last column, Dovy is
+faster. The suite of `bench/ai/run.py` (perceptron, classifier, small
+transformer, with JAX) was run again and published as
+`bench/results/2026-12-22-ai-cpu-linux-x64.*` with its charts.
+
+| Model | Threads | Measure | Dovy | PyTorch | Dovy / PyTorch |
+|---|---|---|---|---|---|
+| Perceptron | 4 | step, ms | 0.930 (0.900-0.999) | 1.60 (1.47-1.70) | 0.58 |
+| Perceptron | 4 | batch inference, ms | 2.92 (2.48-3.15) | 3.47 (2.75-4.62) | 0.84 |
+| Perceptron | 4 | one example, ms | 0.022 (0.022-0.034) | 0.029 (0.026-0.033) | 0.76 |
+| Perceptron | 4 | peak memory, MB | 60.1 (59.9-60.3) | 786 (786-786) | 0.08 |
+| Perceptron | 1 | step, ms | 1.61 (1.59-2.21) | 2.45 (2.12-2.94) | 0.66 |
+| Perceptron | 1 | batch inference, ms | 10.9 (7.3-11.9) | 9.66 (7.59-11.24) | 1.13 |
+| Perceptron | 1 | one example, ms | 0.038 (0.022-0.042) | 0.039 (0.024-0.041) | 0.97 |
+| Perceptron | 1 | peak memory, MB | 59.8 (59.3-60.0) | 783 (782-783) | 0.08 |
+| Convolutional classifier | 4 | step, ms | 2.65 (2.13-3.53) | 4.25 (3.40-4.97) | 0.62 |
+| Convolutional classifier | 4 | batch inference, ms | 10.9 (9.8-11.4) | 34.9 (33.3-36.9) | 0.31 |
+| Convolutional classifier | 4 | one example, ms | 0.029 (0.027-0.047) | 0.085 (0.080-0.134) | 0.34 |
+| Convolutional classifier | 4 | peak memory, MB | 158 (155-159) | 787 (787-789) | 0.20 |
+| Convolutional classifier | 1 | step, ms | 3.89 (3.77-3.95) | 8.86 (7.40-10.59) | 0.44 |
+| Convolutional classifier | 1 | batch inference, ms | 28.6 (27.8-30.5) | 111 (102-115) | 0.26 |
+| Convolutional classifier | 1 | one example, ms | 0.028 (0.027-0.031) | 0.114 (0.096-0.152) | 0.24 |
+| Convolutional classifier | 1 | peak memory, MB | 126 (125-126) | 787 (787-788) | 0.16 |
+| Small transformer | 4 | step, ms | 6.26 (5.86-8.08) | 8.22 (7.84-12.21) | 0.76 |
+| Small transformer | 4 | batch inference, ms | 3.89 (3.14-4.05) | 2.53 (2.45-3.18) | 1.54 |
+| Small transformer | 4 | one example, ms | 0.381 (0.353-0.559) | 0.452 (0.431-0.516) | 0.84 |
+| Small transformer | 4 | peak memory, MB | 39.2 (38.7-39.6) | 792 (788-792) | 0.05 |
+| Small transformer | 1 | step, ms | 14.3 (11.1-16.7) | 15.0 (13.8-21.6) | 0.95 |
+| Small transformer | 1 | batch inference, ms | 9.62 (8.98-14.21) | 9.46 (7.36-10.11) | 1.02 |
+| Small transformer | 1 | one example, ms | 0.498 (0.322-0.549) | 0.527 (0.485-0.852) | 0.94 |
+| Small transformer | 1 | peak memory, MB | 39.4 (39.1-39.6) | 792 (786-797) | 0.05 |
+| Image model (bench/ai/image) | 4 | step, ms | 56.7 (52.1-61.9) | 35.5 (30.8-38.2) | 1.60 |
+| Image model (bench/ai/image) | 4 | peak memory, MB | 148 (143-150) | 815 (804-830) | 0.18 |
+| Image model (bench/ai/image) | 1 | step, ms | 140 (104-150) | 98.8 (80.1-109.2) | 1.42 |
+| Image model (bench/ai/image) | 1 | peak memory, MB | 108 (105-109) | 808 (808-834) | 0.13 |
+| Sequence inference (bench/ai/seq) | 4 | step, ms | 172 (160-190) | 162 (144-175) | 1.06 |
+| Sequence inference (bench/ai/seq) | 4 | peak memory, MB | 214 (214-214) | 929 (920-935) | 0.23 |
+| Sequence inference (bench/ai/seq) | 1 | step, ms | 339 (306-433) | 279 (263-371) | 1.22 |
+| Sequence inference (bench/ai/seq) | 1 | peak memory, MB | 214 (214-214) | 913 (894-921) | 0.23 |
+| Decoder training (seq_train, BENCH=decoder) | 4 | step, ms | 159 (154-168) | 124 (118-126) | 1.28 |
+| Decoder training (seq_train, BENCH=decoder) | 4 | peak memory, MB | 260 (259-260) | 915 (910-940) | 0.28 |
+| Decoder training (seq_train, BENCH=decoder) | 1 | step, ms | 372 (352-397) | 302 (261-355) | 1.23 |
+| Decoder training (seq_train, BENCH=decoder) | 1 | peak memory, MB | 266 (265-266) | 934 (922-939) | 0.28 |
+| GRU training (seq_train, BENCH=gru) | 4 | step, ms | 30.4 (28.7-34.1) | 38.6 (36.7-50.9) | 0.79 |
+| GRU training (seq_train, BENCH=gru) | 4 | peak memory, MB | 51.0 (50.9-51.3) | 808 (800-816) | 0.06 |
+| GRU training (seq_train, BENCH=gru) | 1 | step, ms | 35.3 (33.9-41.5) | 39.6 (39.1-47.6) | 0.89 |
+| GRU training (seq_train, BENCH=gru) | 1 | peak memory, MB | 50.9 (50.3-51.0) | 807 (804-820) | 0.06 |
+| Larger transformer (bench/ai/large) | 4 | step, ms | 548 (528-566) | 496 (425-506) | 1.10 |
+| Larger transformer (bench/ai/large) | 4 | peak memory, MB | 821 (821-822) | 1549 (1509-1581) | 0.53 |
+| Larger transformer (bench/ai/large) | 1 | step, ms | 1644 (1608-2006) | 1550 (1438-1636) | 1.06 |
+| Larger transformer (bench/ai/large) | 1 | peak memory, MB | 827 (827-828) | 1533 (1514-1565) | 0.54 |
+
+Dovy is ahead on the perceptron, the classifier (2.5 to 4 times faster in
+batch inference), the small transformer's training step and one-example
+inference, and GRU training; it uses 2 to 15 times less memory everywhere.
+It is behind on the image model (1.60 on four threads, 1.42 on one), the
+decoder's training (1.28), the small transformer's batch inference (1.54,
+the parallel loop's scheduling, being worked on in `tensor.dovy`), the
+larger transformer (1.10) and sequence inference (1.06 to 1.22). The image
+model, stride-1 convolutions, is the furthest behind outside the areas
+other agents hold: next.
+
+## 22 December: strided and transposed convolutions run directly
+
+`directFits` took only stride 1, so the strided `Conv2d` and the
+`ConvTranspose2d` of `bench/ai/image` went through unfold, a matrix
+product and fold: about half of the step for two layers of five (quiet
+machine, four threads: 56.7 ms against PyTorch's 35.5). Now:
+
+- a strided convolution (forward, both gradients, `conv2dVjp`) splits the
+  image into its phases and runs the direct kernels on them (`tapTile`,
+  `gradTile9`, `phaseInto`); the weight gradient splits the images once,
+  in parallel, for all its filter tasks; the input gradient computes only
+  the rows and columns each phase has;
+- `ConvTranspose2d` uses the same kernels with the roles swapped (padding
+  up to kernel - 1);
+- the stride-1 tiles read and write through held addresses (a retain, a
+  release and a checked `List.store` went at every kernel call);
+- a `GroupNorm` followed by a `SiLU` in a `Sequential` is one layer, as
+  `Conv2d` with `ReLU`: the normalization pass writes the SiLU, and going
+  back each row's gradient goes through the SiLU's slope inside the
+  normalization's pass.
+
+| image, ms a step (shared machine, minimum of alternated runs) | before | after | PyTorch |
+|---|---|---|---|
+| one thread | 105 to 131 | 77 to 78 | 71 to 76 |
+| four threads | 44 to 49 | 24.6 to 27.5 | 26.5 to 34 |
+
+The image classifier: step 3.07 to 2.44 ms on four threads, 3.57 to 3.38
+on one; batch inference on one thread 28.7 to 25.9. The same losses
+(1.035351 on one, three and four threads; 0.005131863). Profile after,
+one thread: `convTile` 16.5%, `tapTile` 14.7%, `gradTile9` 12.4%, the two
+normalization passes 22% (with the SiLU), `gradTile3` 8.9%, `copyRows`
+5.4%. Left: the gradient tiles reach about half of the FMA peak; Conv1d
+and padding above kernel - 1 still unfold.
+
+Tests: dev conformance `ml_,tensor,autodiff_tensor,learn,fused` and
+release `ml_conv,ml_layers,ml_cnn,ml_transformer,fused` passed on the
+merge with main; new checks in `ml_conv_direct` (strided, layer against
+function) and `ml_layers_more` (four transposed convolutions; the fused
+GroupNorm with SiLU equal to the two layers, gradients included). No
+expected output re-recorded.
+
+The port's model on main at 3e7b208 (before this entry's change), measured
+by its lane: 5.88 s an update against PyTorch's 7.63 s, 14.02 s against
+14.60 s; 1.56 GB against 3.29 GB, 2.12 GB against 4.81 GB.

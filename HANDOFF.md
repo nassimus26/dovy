@@ -3148,40 +3148,30 @@ that compares their dumps.
    `claude/peaceful-lovelace-nbwtw0-layernorm`, `-json`, `-cmap` on
    origin are merged in substance and can be deleted.
 
-   **Paused 21 Dec about 20:00 UTC on the owner's request. Where it
-   stopped:** (a) on main: the `tls.dovy` race is fixed (graceful close
-   after a fatal alert). (b) on branch `claude/peaceful-lovelace-nbwtw0`,
-   NOT on main, conformance not yet run: `GroupNorm` and `SiLU` in one
-   pass (`layerNormRows`/`layerNormBackRows` take `period`/`positions`;
-   `Tensor.silu`/`siluBackward`), and a new benchmark `bench/ai/image`
-   (conv encoder and decoder, the kind of model the GENTA port lane
-   reports 4 to 5 times slower than PyTorch). On it, one thread, loaded
-   machine: 194 to 257 ms a step before, 120 to 137 after, PyTorch 82 to
-   97; the same loss. To resume: run `DOVY_CONFORMANCE_ONLY=ml_,tensor,autodiff`
-   dev and release, add a conformance case for `GroupNorm(1, c)` and
-   `SiLU`, then profile again: what is left is the convolution itself
-   (`unfoldRows`, `foldRows`, `convTile`, `gradTile3`, packing) and that
-   four threads give little on this model. The GENTA lane was asked for
-   its step times and a profile. Its answer (20:00 UTC): the 4 to 5 times
-   was measured with a compiler from 21 Dec 01:27 (before the day's work),
-   built without `--cpu native`, threads at defaults (Dovy used 2.4 of 4
-   cores); so it must be measured again before anything is concluded.
-   Its text tasks have no convolution: a 4-layer transformer decoder with
-   cross-attention (width about 104, 4 heads, 700 classes, 96 tokens,
-   memory [24, 260, 104]), a GRU over [24, 160, 104], many small Linear,
-   LayerNorm and GELU layers repeated over a chain of recurrent steps,
-   backward over the whole chain (the backward and the decoder are most of
-   the time). Picture tasks (convolution, upsampling) were 10 to 15 times
-   slower in an earlier measure. Next: a public benchmark of those shapes
-   under `bench/ai` (random data, generic names), measured on main with
-   `--release --cpu native`. Sub-agent commits, local only: `perf-wrt`
-   7c3ac165 (unit tests and self-host comparison pass, conformance not
-   run), `perf-inf` eb04d93d (its softmax tail change is slower: drop it). (c) two sub-agent
-   worktrees in the cloud container (lost with it unless pushed):
-   `perf-inf` (small transformer batch inference) and `perf-wrt` (called
-   functions skip gradients `wrt` excludes); neither is merged. (d) not
-   done: the full 544 rerun after today's changes; `spec/roadmap.md`
-   still quotes the 17 December PyTorch figures.
+   **State 21 Dec 23:45 UTC (resumed after a pause).** On main: the
+   `tls.dovy` race fixed; `GroupNorm`/`SiLU` in one pass; called functions
+   skip the gradients `wrt` excludes (same-file callees; imports need the
+   import mapping to know `__vjp_<n>` names); GELU/erf lane loops inlined;
+   GRU and LSTM with one input product per sequence; `subtractedFrom`,
+   `dividing`, `concatenated` in vectors; the roadmap's PyTorch figures.
+   Full dev conformance on main at 3d3007a5: 546 programs, all passed.
+   New benchmarks: `bench/ai/image` (conv encoder/decoder), `bench/ai/seq`
+   (`seq`, and `seq_train` from the lane porting a multi-task model). That
+   lane's "4 to 5 times slower" was an old compiler without `--cpu native`;
+   measured again on main its updates take 6.33 s against PyTorch's 7.63 s
+   and 14.76 s against 14.60 s, half the memory. What is still behind
+   PyTorch: the small decoder at four threads (1.3 to 1.6 times: carriers
+   parking between many short parallel loops, passes around the products;
+   the product kernel itself is at parity on one thread), convolution
+   models (`image`: 1.4 times on one thread; strided and transposed
+   convolutions go through unfold/fold), batch inference of the small
+   transformer. In progress in the cloud container (local branches, lost
+   with it unless merged): `perf-inf` in `/home/user/dovy-ops` (bias inside
+   the product, attention heads without the copy, fewer parallel loops)
+   and `perf-conv` in `/home/user/dovy-merge` (strided and transposed
+   convolutions on the direct path). Not done: the self-host tests and the
+   release conformance suite in full after today's changes; the published
+   tables and charts (`bench/results`, README) still show 20 December.
 
 ## Deploying dovy.cc
 
