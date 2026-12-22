@@ -1966,3 +1966,31 @@ The release conformance suite in full was tried twice and given up: the
 machine learning and cluster programs take two to three minutes each
 in a release build on this machine, hours in all. Release subsets ran
 (tensor, attention, transformer, layers, fused, generic).
+
+## 22 December (night): fewer passes in cross-attention, column sums four rows at a time
+
+`MultiHeadAttention.attendApply` and `scaledDotProductAttentionApply` made
+separate passes over the scores for the scale, the causal mask and the
+softmax, and one more for the scale in the adjoint. Without a mask of the
+caller's they now use `scaledSoftmax(scale, causal)` and
+`softmaxBackward(dweights, scale)`, as self-attention did. With a mask the
+steps are unchanged.
+
+A bias's gradient (`g.sum(0)`) adds four rows a pass, in the same order, so
+with the same bits (checked on 7 shapes, 1, 3 and 4 threads). One thread, ns
+an element, best of 9 alternating runs: 2304x104 0.70 to 0.67, 2304x700 0.36
+to 0.22, 4096x1024 1.26 to 0.77, 1024x5000 1.11 to 0.81.
+
+Decoder step, 9 alternating runs on a noisy host, ms, median (range):
+
+| Threads | Before | After | PyTorch |
+|---|---|---|---|
+| 1 | 563 (471-772) | 544 (474-665) | 611 (445-733) |
+| 4 | 241 (229-274) | 231 (208-288) | 283 (255-334) |
+
+About 3% to 4%, within the noise of this host. The larger transformer does
+not show it (7 runs; 4 threads 1059 to 1011, 1 thread 3008 to 3317, ranges
+far wider than that).
+
+New test `ml_attention_unmasked`: unmasked against the same mask given, in
+output and gradients; its expected output is the previous compiler's.
