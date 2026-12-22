@@ -325,10 +325,10 @@ for u in user.changes() { render(u) }
 ```
 
 - **`Broadcast<T>`** delivers every value to every current subscriber. Each subscriber has its own buffer and an overflow policy: `Wait` (the sender parks, which is backpressure), `DropOldest`, `DropNewest` or `Fail`.
-- **`Signal<T>`** holds a current value. `changes()` yields the current value and then every change, skipping intermediate values a slow reader missed. Signals derived with `map` and `combine` update when their inputs change.
+- **`Signal<T>`** holds a current value. `changes()` yields the current value and then every change, skipping intermediate values a slow reader missed. Signals derived with `map` and `combine` update when their inputs change, without glitches: a derived value is computed from all its inputs at once, so it never pairs an input's new value with another's old one, even when both come from the same source.
 - **`@On` events** of [chapter 24](24-conveniences.md#249-events) are built on `Broadcast`.
 
-**Status:** `Broadcast<T>(buffer, overflow)` with `send`, `subscribe()`, `subscribers` and `close`, the four `Overflow` policies (`Wait` parks the sender, `Fail` fails the subscriber at its next read), and `Signal<T>` with `value`, `set`, `update`, `changes()` and `close` are in the prelude (`run/seq_push.dovy`). Signals derived with `signal.map { }` and `Signal.combine(a, b) { x, y -> }` compute their value from their inputs when read, and their `changes()` follow the inputs' changes; setting one fails. Not yet: `@On` events built on `Broadcast`.
+**Status:** `Broadcast<T>(buffer, overflow)` with `send`, `subscribe()`, `subscribers` and `close`, the four `Overflow` policies (`Wait` parks the sender, `Fail` fails the subscriber at its next read), and `Signal<T>` with `value`, `set`, `update`, `changes()` and `close` are in the prelude (`run/seq_push.dovy`). Signals derived with `signal.map { }` and `Signal.combine(a, b) { x, y -> }` compute their value from their inputs when read, and their `changes()` follow the inputs' changes, computed again from every settable signal they come from whenever one of them changes and kept only if none changed meanwhile, so they have no glitches (`run/signal_glitch.dovy`); setting one fails. Not yet: `@On` events built on `Broadcast`.
 
 ## 28.9 Parallel pipelines
 
