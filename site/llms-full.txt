@@ -4284,7 +4284,7 @@ A context value is Dovy's answer to Java's `ScopedValue` (JEP 506), the replacem
 - **Inherited by the tasks started inside.** A task started in the block sees the values bound when it was started, for its whole life, without copying (Java's `InheritableThreadLocal` copies a map per thread). Structured tasks (11.3) cannot outlive the block, so a value is never read after its scope in ordinary code.
 - **Cheap to read.** `get` walks the fiber's frame chain only on the first read of a key in a frame; later reads hit a one-entry cache per key, so a value read in a hot loop costs a load and a compare.
 
-```kotlin dovy
+```kotlin dovy design
 lazy let tenant = ContextKey<TenantId>()
 lazy let locale = ContextKey<Locale>(default = Locale.English)   // `get` never returns null
 

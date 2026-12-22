@@ -187,7 +187,7 @@ value SignUp(
 </ul>
 </details>
 <h3 id="inside-lists-maps-and-nested-values">Inside lists, maps and nested values</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">value Order(
     @NotEmpty @Length(max = 100) lines: List&lt;OrderLine&gt;,
     @Length(max = 10) notify: List&lt;@Email String&gt;,
     prices: Map&lt;@Length(3..3) String, @Positive Decimal&gt;,
@@ -201,7 +201,7 @@ value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)</code></pre
 </ul>
 <h3 id="your-own-constraints">Your own constraints</h3>
 <p><strong>Composed from others</strong>, as Jakarta's composed constraints:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
 
 @ReportAs("must be 3 to 30 lowercase letters, digits or _")
 annotation Handle = [Length(3..30), Pattern(r"[a-z0-9_]+")]
@@ -211,7 +211,7 @@ value Account(@Username name: String, @Handle handle: String)</code></pre></div>
 <li><code>@Username</code> is the same as writing each constraint it lists (13.6, *composed annotations*), and each reports its own violation. With <code>@ReportAs</code>, a composed constraint reports one violation with its own message.</li>
 </ul>
 <p><strong>With a rule of its own.</strong> A constraint is an annotation that implements <code>Constraint&lt;T&gt;</code> from the <code>validation</code> package:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint&lt;Int&gt; {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint&lt;Int&gt; {
     comptime fun apply(target: Decl) {
         if n &lt;= 0 { target.error("@MultipleOf needs a positive number") }
     }
@@ -229,7 +229,7 @@ value Pack(@MultipleOf(6) bottles: Int, sizes: List&lt;@MultipleOf(250) Int&gt;)
 </ul>
 <details class="deep"><summary>More details</summary>
 <p><strong>On a whole type.</strong> A constraint written <code>on Type</code> receives the whole value, and reports against one of its fields:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait HasPeriod {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">trait HasPeriod {
     fun start(): Date
     fun end(): Date
 }
@@ -248,7 +248,7 @@ annotation ValidPeriod on Type : Constraint&lt;HasPeriod&gt; {
 </details>
 <h3 id="groups">Groups</h3>
 <p>One type sometimes serves several actions, such as a form used both to create and to update. Groups choose which constraints apply to an action:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">object OnCreate : Group
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">object OnCreate : Group
 object OnUpdate : Group
 
 value UserForm(
@@ -269,7 +269,7 @@ UserForm.checked(id, name, password, groups = [OnUpdate])
 </ul>
 <h3 id="function-parameters-and-results">Function parameters and results</h3>
 <p>Constraints can be written on the parameters and the result of any function, as Spring's method validation does for beans:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">pub fun transfer(
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">pub fun transfer(
     @Length(max = 34) to: String,
     @Positive amount: Decimal,
     @Length(max = 140) note: String = "",

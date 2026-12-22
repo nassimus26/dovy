@@ -420,7 +420,7 @@ test "inserting a user" {
 <p>What JMH gives a Java project for benchmarks, and what a Java team builds by hand around it (allocation counters, heap checks, a profiler started from a test), is part of <code>dovy test</code> and <code>dovy bench</code>. The numbers come from the runtime's own counters (<a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a>), so a test needs no agent and no setup.</p>
 <h3 id="benchmarks">Benchmarks</h3>
 <p><code>bench</code> blocks (<a href="#1911-benchmarks">19.11</a>) have what JMH has:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Param("size", [100, 10_000, 1_000_000])
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Param("size", [100, 10_000, 1_000_000])
 bench "sorting" { size: Int -&gt;
     let items = randomList(size, seed = 1)
     measure(warmup = 1.s, time = 3.s) { consume(items.sorted()) }
