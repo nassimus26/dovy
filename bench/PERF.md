@@ -1225,3 +1225,64 @@ so their last bits can differ; no expected output changed.
 Tests: dev conformance `ml_,tensor,learn` passed, release
 `ml_layers` and the recurrent programs passed. The full dev suite on main
 before this change (546 programs, `tls.dovy` included): all passed, 1214 s.
+
+## 2026-12-21: small transformer, batch inference
+
+Four changes, each with the same bits as before on 1, 3 and 4 threads
+(digests of every kernel touched, on many shapes, and the loss lines
+of the three AI benchmarks), no expected output re-recorded:
+
+- **GELU and erf lane loops.** `lanesAt` called `laneFunction` once
+  per 16-lane vector (a jump table, the vector through memory); it now
+  runs one loop per function with the function inlined. `erfLanes`
+  takes |x| from its bits, at most 4 (the formula gives 1 in `f32`
+  from 3.92), and its `exp` skips `expLanes`'s range checks; softmax's
+  `exp` skips the overflow ones (its inputs are at most 0). Exact GELU
+  of [2048, 256] on one thread 718-890 us to 497-548; causal softmax
+  of [32, 4, 64, 64] 682-689 to 631-659.
+- **Bias in the tiles.** `matmulAdd` filled `c` with the bias (a
+  memmove of the whole result, 4% of the samples) before the tiles
+  loaded it back; the tiles now start their sums from the bias row.
+  Linear 64->256 on [32, 64, 64], 4 threads 236-262 us to 189-200.
+- **Heads merged by their products.** `Tensor.matmulHeads` writes each
+  head's product where its rows go in `[b, t, size]` (per-product
+  offsets in the batched product's table, rows `heads * n` apart);
+  attention's context, dq, dk and dv are no longer copied out of
+  `[b, heads, t, d]`. 113-128 us to 78-88 for the context.
+- **GELU in the product.** `Sequential.forward` runs a Linear followed
+  by a GELU as one product whose parts apply the GELU to each row of
+  tiles as soon as it is summed (`matmulAddGelu`); the GELU keeps the
+  product for its backward pass. Linear+GELU on [32, 64, 64], 4
+  threads 443-448 us to 411-418.
+
+Tried and dropped: the three projections of attention as one product
+(weights side by side, views of the result): no measurable change,
+the copy of the weights costing what the two loops saved. The tail of
+a causal softmax row as one masked vector: slower, and it changed the
+order of the sum.
+
+Alternated with main and PyTorch, loaded machine (load 5 to 8), ms,
+min-median:
+
+| | main | now | PyTorch |
+|---|---|---|---|
+| step, 4 threads | 6.42-8.90 | 5.71-8.70 | 8.87-19.4 |
+| batch of 32, 4 threads | 3.82-5.50 | 3.38-5.54 | 3.02-3.50 |
+| one, 4 threads | 0.359-0.417 | 0.285-0.322 | 0.380-0.513 |
+| step, 1 thread | 13.6-14.7 | 11.6-11.8 | 16.3-18.4 |
+| batch of 32, 1 thread | 10.8-11.8 | 8.50-8.93 | 7.31-10.3 |
+| one, 1 thread | 0.345-0.358 | 0.282-0.316 | 0.440-0.533 |
+
+The perceptron and classifier steps did not move (mlp 1.86-1.95 to
+1.51-1.81, cnn 4.52-4.80 to 4.19-4.55 under the same load). Peak
+memory: the heap (RssAnon) of lm is the same, 34.0 MB; the binary's
+mapped pages grew 0.8 MB (more code inlined), which is what
+`ru_maxrss` shows. What is left behind PyTorch is batch inference on
+four threads: on a loaded machine the carriers' spinning loses most
+(one thread is ahead of PyTorch), and softmax rows still cost about
+80 ns each (a scalar tail and a lane-by-lane horizontal sum whose
+order fixes the bits).
+
+Checks: dev conformance `tensor,ml_,autodiff,simd,learn,parallel_loop`
+passed; release `ml_norm,ml_transformer,ml_attention,tensor_matmul,
+autodiff_tensor` passed.

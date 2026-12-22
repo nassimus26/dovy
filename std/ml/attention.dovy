@@ -34,18 +34,18 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
         k = split(key.forward(x))
         v = split(value.forward(x))
         weights = product(q, k.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
-        return output.forward(merge(product(weights, v, precision)))
+        return output.forward(merged(weights, v))
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
         let dcontext = split(output.backward(grad))
         let dweights = product(dcontext, v.transposed(-2, -1), precision)
-        let dv = product(weights.transposed(-2, -1), dcontext, precision)
+        let dv = merged(weights.transposed(-2, -1), dcontext)
         // The softmax's adjoint, row by row: p * (d - sum(d * p)) * scale.
         let dscores = weights.softmaxBackward(dweights, scale())
-        let dq = product(dscores, k, precision)
-        let dk = product(dscores.transposed(-2, -1), q, precision)
-        return query.backward(merge(dq)) + key.backward(merge(dk)) + value.backward(merge(dv))
+        let dq = merged(dscores, k)
+        let dk = merged(dscores.transposed(-2, -1), q)
+        return query.backward(dq) + key.backward(dk) + value.backward(dv)
     }
 
     // The same steps through the projections' own pullbacks, with this
@@ -64,16 +64,16 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
         let (vy, vBack) = value.apply(x)
         let (cq, ck, cv) = (split(qy), split(ky), split(vy))
         let w = product(cq, ck.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
-        let (y, oBack) = output.apply(merge(product(w, cv, precision)))
+        let (y, oBack) = output.apply(merged(w, cv))
         return (y, { g ->
             shape = was
             let dcontext = split(oBack(g))
             let dweights = product(dcontext, cv.transposed(-2, -1), precision)
-            let dv = product(w.transposed(-2, -1), dcontext, precision)
+            let dv = merged(w.transposed(-2, -1), dcontext)
             let dscores = w.softmaxBackward(dweights, scale())
-            let dq = product(dscores, ck, precision)
-            let dk = product(dscores.transposed(-2, -1), cq, precision)
-            qBack(merge(dq)) + kBack(merge(dk)) + vBack(merge(dv))
+            let dq = merged(dscores, ck)
+            let dk = merged(dscores.transposed(-2, -1), cq)
+            qBack(dq) + kBack(dk) + vBack(dv)
         })
     }
 
@@ -117,15 +117,15 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
             scores = scores + causalMask(tq)
         }
         let w = scores.softmax(-1)
-        let (y, oBack) = output.apply(mergeAs(product(w, cv, precision), b, tq))
+        let (y, oBack) = output.apply(merged(w, cv))
         return (y, { g ->
             let dcontext = splitAs(oBack(g), b, tq)
             let dweights = product(dcontext, cv.transposed(-2, -1), precision)
-            let dv = product(w.transposed(-2, -1), dcontext, precision)
+            let dv = merged(w.transposed(-2, -1), dcontext)
             let dscores = w.softmaxBackward(dweights, f32(1)) * scale()
-            let dq = product(dscores, ck, precision)
-            let dk = product(dscores.transposed(-2, -1), cq, precision)
-            (qBack(mergeAs(dq, b, tq)), kBack(mergeAs(dk, b, tk)), vBack(mergeAs(dv, b, tk)))
+            let dq = merged(dscores, ck)
+            let dk = merged(dscores.transposed(-2, -1), cq)
+            (qBack(dq), kBack(dk), vBack(dv))
         })
     }
 
@@ -151,13 +151,19 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
     // [b, t, size] to [b, heads, t, size / heads].
     fun split(x: Tensor<f32>): Tensor<f32> = x.reshaped([shape[0], shape[1], heads, size / heads]).transposed(1, 2)
 
-    // [b, heads, t, size / heads] to [b, t, size].
-    fun merge(x: Tensor<f32>): Tensor<f32> = x.transposed(1, 2).reshaped([shape[0], shape[1], size])
+    // `product(a, b)` of `[b, heads, t, ...]` merged back into
+    // `[b, t, size]`: in `f32`, each head's product written where its
+    // rows go in the merged result, with no copy after.
+    fun merged(a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> {
+        if precision != Precision.F32 {
+            let r = product(a, b, precision)
+            return r.transposed(1, 2).contiguous().reshaped([r.shape[0], r.shape[2], size])
+        }
+        return a.matmulHeads(b)
+    }
 
-    // `split` and `merge` for `b` sequences of `t` positions.
+    // `split` for `b` sequences of `t` positions.
     fun splitAs(x: Tensor<f32>, b: Int, t: Int): Tensor<f32> = x.reshaped([b, t, heads, size / heads]).transposed(1, 2)
-
-    fun mergeAs(x: Tensor<f32>, b: Int, t: Int): Tensor<f32> = x.transposed(1, 2).contiguous().reshaped([b, t, size])
 }
 
 // The scores a mask gives a position that may not be looked at: added

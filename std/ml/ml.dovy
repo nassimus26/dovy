@@ -128,6 +128,24 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input, shape)
 
+    // `forward(x)` and the GELU of it (`GELU(exact)`'s), as a pair:
+    // in `f32` from one pass over the product (`matmulAddGelu`).
+    internal fun forwardGelu(x: Tensor<f32>, exact: Bool): (Tensor<f32>, Tensor<f32>) {
+        if precision != Precision.F32 {
+            let y = forward(x)
+            return (y, if exact { y.geluExact() } else { y.gelu() })
+        }
+        shape = x.shape
+        input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
+        let (y, g) = input.matmulAddGelu(weight.value.t, bias.value, exact)
+        if x.rank == 2 {
+            return (y, g)
+        }
+        var out = shape
+        out[out.count - 1] = outputs
+        return (y.reshaped(out), g.reshaped(out))
+    }
+
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
         let y = forward(x)
         let (seen, was) = (input, shape)
@@ -199,7 +217,7 @@ pub class Tanh() : Layer {
 // `approximate="tanh"` use: `x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`;
 // with `exact = true`, PyTorch's default `x/2 (1 + erf(x / sqrt(2)))`.
 pub class GELU(pub exact: Bool = false) : Layer {
-    var input: Tensor<f32> = zeros([0])
+    internal var input: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         input = x
@@ -222,15 +240,27 @@ pub class Sequential(layers: List<any Layer>) : Layer {
     // applied as the convolution stores its sums, and its gradient read
     // through the ReLU's output as the convolution's backward pass copies
     // it, so neither pass of the ReLU reads and writes a tensor of its own.
+    // So does a `Linear` followed by a `GELU` in the forward pass.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         var y = x
         var i = 0
         while i < layers.count {
             let conv = layers[i] as? Conv2d
             let relu = if i + 1 < layers.count { layers[i + 1] as? ReLU } else { null }
+            let linear = layers[i] as? Linear
+            let gelu = if i + 1 < layers.count { layers[i + 1] as? GELU } else { null }
             if conv != null and relu != null {
                 y = conv.forwardRelu(y)
                 relu.output = y
+                i += 2
+            } else if linear != null and gelu != null {
+                // A linear layer and a GELU: the GELU applied by the
+                // product's parts as they finish their rows. The GELU's
+                // last input is let go first: the pair is made at once.
+                gelu.input = zeros([0])
+                let (pre, post) = linear.forwardGelu(y, gelu.exact)
+                gelu.input = pre
+                y = post
                 i += 2
             } else {
                 y = layers[i].forward(y)
