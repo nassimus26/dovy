@@ -2541,3 +2541,31 @@ lanes); a transposed `b` with 2 rows (`x @ w.t`, a layer's forward at
 batch 2) is 2.4 times OpenBLAS's time on four threads; every operation
 still allocates its result, its shape and its steps (about 0.4
 microseconds).
+
+## 22 December: column sums (a bias's gradient) on every thread
+
+The first find of the tensor profile. A sum along the rows split its
+columns over the threads from 256 on only; with fewer it ran on one, through
+a path that added one row a call. Now from 33 columns on, when the sum is
+large (65,536 numbers), they go in runs of 32, and on one thread rows are added
+four a pass. Each column still adds its numbers from the first row to the
+last: the same bits (checked on 12 shapes, 1, 3 and 4 threads).
+
+`x.sum(0)`, us, best of 8 to 15 shuffled runs of 300:
+
+| Shape | Before | Now, 1 thread | Now, 4 threads |
+|---|---|---|---|
+| 2304x104 | 166 | 36 | 15 |
+| 6240x104 | 450 | 168 | 58 |
+| 1000x64 | 40 | 4.2 | (one thread) |
+| 1000x100 | 61 | 13 | 5.7 |
+| 2304x255 | 298 | 128 | 54 |
+| 700x40 | 39 | 4.4 | (one thread) |
+| 2304x416 | 167, 43 on 4 | level | level |
+
+"Before" is one thread, whatever `DOVY_THREADS`, but for the last row. In
+the decoder's profile (four threads) the sums of 2304x104 take 0.05 to 0.06 ms
+a call for 0.30, those of 6240x104 0.15 to 0.20 for 0.80: together about 1.5%
+of the tensor time instead of 6.2%.
+
+New test `tensor_column_sums`: each column against a plain loop, exactly.
