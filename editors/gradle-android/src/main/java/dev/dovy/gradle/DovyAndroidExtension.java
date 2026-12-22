@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package dev.dovy.gradle;
+
+import org.gradle.api.file.DirectoryProperty;
+import org.gradle.api.provider.ListProperty;
+import org.gradle.api.provider.Property;
+
+/**
+ * The {@code dovy { }} block of an Android module:
+ *
+ * <pre>
+ * dovy {
+ *     project = file("../dovy")        // the Dovy package (its dovy.toml), default: the module's src/main/dovy
+ *     abis = ["arm64-v8a", "x86_64"]   // the ABIs to build, default both
+ *     release = false                  // dovy build --release
+ *     dovy = "dovy"                    // the dovy command
+ *     library = "main"                 // the library's name (lib&lt;name&gt;.so), default: the package's name
+ * }
+ * </pre>
+ *
+ * The NDK is the one of {@code android.ndkDirectory}, else the one dovy finds
+ * (DOVY_ANDROID_NDK, ANDROID_NDK_HOME, the SDK's ndk directory).
+ */
+public abstract class DovyAndroidExtension {
+    public abstract DirectoryProperty getProject();
+
+    public abstract ListProperty<String> getAbis();
+
+    public abstract Property<Boolean> getRelease();
+
+    public abstract Property<String> getDovy();
+
+    public abstract Property<String> getLibrary();
+
+    public abstract DirectoryProperty getNdk();
+}

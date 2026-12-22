@@ -3215,6 +3215,65 @@ that compares their dumps.
    release conformance suite in full after today's changes; the published
    tables and charts (`bench/results`, README) still show 20 December.
 
+21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
+   `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
+   Done: targets `android-arm64`/`android-x64` in both compilers
+   (crates/dovy_cli targets.rs + toolchain.rs, compiler/src/driver
+   toolchain.dovy; NDK found via DOVY_ANDROID_NDK, ANDROID_NDK_HOME,
+   ANDROID_NDK_ROOT, the SDK's ndk/; API 26, `-z max-page-size=16384`,
+   `-ldl -lm -llog`); `os == "android"` in @When (both compilers, the
+   conditional_compilation .err lists it); the runtime builds for Bionic
+   (`__errno`, Linux constants under `any(linux, android)`; valgrind,
+   the fault handler and the TLS pool slot stay linux-only, and the LLVM
+   pool slot is off for Android in both codegens). A dovy that carries the
+   runtimes: `DOVY_RUNTIME_TARGETS=aarch64-linux-android,x86_64-linux-android`
+   (rustup targets of those names). Release builds do not carry them yet.
+   SHELL DESIGN: a Dovy function C calls runs on a Dovy pool thread while
+   the caller waits, so a JNIEnv must never be used from Dovy (it crashed
+   HotSpot in GetDirectBufferAddress). `jni/dovyjni.c` holds the
+   Java_cc_dovy_ui_DovyNative_* natives, makes every JNI call on the Java
+   thread (direct buffer, ANativeWindow_fromSurface), dlopens the app's
+   library and calls `dovy_shell_*` (src/jni.dovy) with plain numbers and
+   pointers; it is built by the same NDK clang into libdovyjni.so (apk.sh,
+   the Gradle plugin; host-check.sh with cc). Java: DovyActivity
+   (meta-data cc.dovy.ui.lib, intent extra `dovy.env`), DovyView
+   (SurfaceView, Choreographer beats, insets, InputConnection,
+   AccessibilityNodeProvider). Notes go to the Dovy loop through the
+   `inbox` channel; Java reads published state from the `Mirror` shared
+   class (beat flags). The app exports `dovy_android_main`, run on a Java
+   thread "dovy-main". exitNow closes fds 1/2 and waits 300 ms so the log
+   pipe drains.
+   SHARED RENDERER CHANGE: ui/vulkan only: `vkCreateAndroidSurfaceKHR`,
+   VK_KHR_android_surface in the instance extensions, and
+   `Swapchain.android(...)` with `upright` (identity preTransform when
+   supported). Nothing in ui/core gpuframe, GpuBackend or the instance
+   layout changed.
+   TESTS (all pass in the container): `dovy test` in ui/shell-android (14);
+   `ui/shell-android/host-check.sh [dovy]` (JVM + glue + stand-in
+   libandroid: tap, IME compose/commit/delete, TalkBack nodes and click,
+   keys, surface lost and given, CPU fallback note, then the example's own
+   DOVY_UI_TEST=1 check to "passed"); `gradle test` in
+   editors/gradle-android (TestKit, offline, Gradle 8.14 in /opt);
+   `cargo test -p dovy_cli --test android` (NDK builds skip with a reason).
+   LEFT: a link with a real NDK and a run on an emulator or phone. The
+   NDK and SDK come from dl.google.com, which the Default cloud
+   environment's proxy refuses (maven.google.com, Maven Central work);
+   moving to the "dovy" environment and adding dl.google.com was asked and
+   left unanswered: left for the owner. No /dev/kvm here, so an emulator
+   needs another machine. With an SDK: `ui/shell-android/apk.sh` then
+   `emulator-check.sh`; the Gradle sample is
+   ui/examples/hello-android/android (AGP 8.13, untried). Also left: the
+   generated Kotlin interface of 23.1 (spec 18.5 says the plugin adds it;
+   dovy generates none yet), AAB and Play signing, release builds carrying
+   the Android runtimes, the iOS toolchain in the Dovy compiler (it never
+   got one either).
+   FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
+   incremental` fails on main too (`DOVY_INCR_PROGRAM=inject_profiles`,
+   seed 7): after an edit renames `Failure` to `xFailure` in a return
+   type, the incremental check keeps `Report`/`Job` typed and misses the
+   two "`?` needs a value that may be null or a `Result`" errors the
+   check from scratch reports. Owner of the incremental checker: fix there.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,

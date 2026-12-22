@@ -1,0 +1,258 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Touches as Android reports them (MotionEvent: an action, the finger it
+// is about, and every finger down) become Dovy-UI's input (30.6): the
+// pointer follows the first finger down until it is lifted, as on iOS,
+// while pinch, pan and long press are recognised together beside it, as
+// UIKit's recognisers do, and go to the element that takes them
+// (`Modifier.onPinch`, `onPan`, `onLongPress`). Positions are in dp.
+
+import ui.{InputEvent, GesturePhase}
+
+/// One finger of a MotionEvent: its pointer id and where it is, in dp.
+pub value Finger(pub id: Int, pub x: f32, pub y: f32)
+
+// MotionEvent's actions (getActionMasked).
+pub const ACTION_DOWN: Int = 0
+pub const ACTION_UP: Int = 1
+pub const ACTION_MOVE: Int = 2
+pub const ACTION_CANCEL: Int = 3
+pub const ACTION_POINTER_DOWN: Int = 5
+pub const ACTION_POINTER_UP: Int = 6
+
+/// How far a finger moves, in dp, before it is a pan rather than a tap
+/// or a long press: Android's touch slop.
+pub const TOUCH_SLOP: f32 = 8
+
+/// How long a finger rests before it is a long press, in milliseconds:
+/// UIKit's 0.5 s (Android's own timeout is 400 to 500 ms).
+pub const LONG_PRESS_MS: Int = 500
+
+/// Turns MotionEvents into pointer and gesture events.
+pub class TouchMapper() {
+    // The finger the pointer follows; -1 when none.
+    internal var primary: Int = -1
+    internal var last: Finger = Finger(-1, 0, 0)
+    // Where and when the first finger went down, and whether it may still
+    // become a long press.
+    internal var downX: f32 = 0
+    internal var downY: f32 = 0
+    internal var downAt: Int = 0
+    internal var longArmed: Bool = false
+    // The pan: whether it began, where its fingers' centre started and
+    // how far it moved before the fingers changed.
+    internal var panning: Bool = false
+    internal var panX: f32 = 0
+    internal var panY: f32 = 0
+    internal var panDx: f32 = 0
+    internal var panDy: f32 = 0
+    internal var baseDx: f32 = 0
+    internal var baseDy: f32 = 0
+    internal var anchored: Bool = false
+    // The pinch: whether it began, the distance of the first two fingers
+    // when it started, and the scale before the fingers changed.
+    internal var pinching: Bool = false
+    internal var pinchFrom: f32 = 0
+    internal var pinchScale: f32 = 1
+    internal var pinchIds: (Int, Int) = (-1, -1)
+    /// How many fingers are down.
+    pub var fingers: Int = 0
+
+    /// The events of one MotionEvent: its masked action, the pointer id the
+    /// action is about, every finger down with the event (the lifted one
+    /// included), and its time in milliseconds.
+    pub fun map(action: Int, actionId: Int, fingers: List<Finger>, time: Int): List<InputEvent> {
+        var out: List<InputEvent> = []
+        if action == ACTION_DOWN {
+            self.reset()
+            let f = find(fingers, actionId) ?? return out
+            primary = f.id
+            last = f
+            downX = f.x
+            downY = f.y
+            downAt = time
+            longArmed = true
+            self.fingers = 1
+            out.add(InputEvent.PointerDown(f.x, f.y))
+            self.anchor(fingers)
+            return out
+        }
+        if action == ACTION_POINTER_DOWN {
+            self.fingers = fingers.count
+            // A second finger: no long press, and the gestures take the new
+            // fingers from where they were.
+            longArmed = false
+            self.rebase(fingers)
+            return out
+        }
+        if action == ACTION_MOVE {
+            let p = find(fingers, primary)
+            if p != null and (p.x != last.x or p.y != last.y) {
+                last = p
+                out.add(InputEvent.PointerMove(p.x, p.y))
+                if longArmed and dist(p.x - downX, p.y - downY) > TOUCH_SLOP {
+                    longArmed = false
+                }
+            }
+            self.gestures(fingers, &out)
+            return out
+        }
+        if action == ACTION_POINTER_UP {
+            let f = find(fingers, actionId)
+            if actionId == primary {
+                let at = f ?? last
+                out.add(InputEvent.PointerUp(at.x, at.y))
+                primary = -1
+                longArmed = false
+            }
+            var rest: List<Finger> = []
+            for g in fingers {
+                if g.id != actionId {
+                    rest.add(g)
+                }
+            }
+            self.fingers = rest.count
+            if pinching and rest.count < 2 {
+                let c = centre(if rest.count > 0 then rest else fingers)
+                out.add(InputEvent.Pinch(c.0, c.1, pinchScale, GesturePhase.Ended))
+                pinching = false
+            }
+            self.rebase(rest)
+            return out
+        }
+        if action == ACTION_UP or action == ACTION_CANCEL {
+            let f = find(fingers, actionId) ?? last
+            let cancelled = action == ACTION_CANCEL
+            if primary >= 0 {
+                out.add(InputEvent.PointerUp(f.x, f.y))
+            }
+            let phase = if cancelled then GesturePhase.Cancelled else GesturePhase.Ended
+            if pinching {
+                out.add(InputEvent.Pinch(f.x, f.y, pinchScale, phase))
+            }
+            if panning {
+                out.add(InputEvent.Pan(f.x, f.y, panDx, panDy, phase))
+            }
+            self.reset()
+            return out
+        }
+        return out
+    }
+
+    /// A long press when the first finger has rested long enough: call it
+    /// on every frame while a finger is down.
+    pub fun poll(time: Int): List<InputEvent> {
+        if longArmed and primary >= 0 and time - downAt >= LONG_PRESS_MS {
+            longArmed = false
+            return [InputEvent.LongPress(last.x, last.y)]
+        }
+        return []
+    }
+
+    /// When the next long press is due, in milliseconds, or null.
+    pub get longPressDue: Int? = if longArmed and primary >= 0 then downAt + LONG_PRESS_MS else null
+
+    internal fun reset() {
+        primary = -1
+        longArmed = false
+        panning = false
+        pinching = false
+        panDx = 0
+        panDy = 0
+        baseDx = 0
+        baseDy = 0
+        pinchScale = 1
+        anchored = false
+        self.fingers = 0
+    }
+
+    // The gestures' starting points for the fingers now down.
+    internal fun anchor(fingers: List<Finger>) {
+        let c = centre(fingers)
+        panX = c.0
+        panY = c.1
+        anchored = true
+        if fingers.count >= 2 {
+            pinchIds = (fingers[0].id, fingers[1].id)
+            pinchFrom = dist(fingers[0].x - fingers[1].x, fingers[0].y - fingers[1].y) / pinchScale
+        }
+    }
+
+    // The fingers changed: the pan goes on from where it was, the pinch
+    // from its scale, so neither jumps.
+    internal fun rebase(fingers: List<Finger>) {
+        baseDx = panDx
+        baseDy = panDy
+        if fingers.isEmpty {
+            anchored = false
+            return
+        }
+        self.anchor(fingers)
+    }
+
+    internal fun gestures(fingers: List<Finger>, out: inout List<InputEvent>) {
+        if fingers.isEmpty or not anchored {
+            return
+        }
+        let c = centre(fingers)
+        let dx = baseDx + c.0 - panX
+        let dy = baseDy + c.1 - panY
+        if not panning and dist(dx, dy) > TOUCH_SLOP {
+            panning = true
+            longArmed = false
+            panDx = dx
+            panDy = dy
+            out.add(InputEvent.Pan(c.0, c.1, dx, dy, GesturePhase.Began))
+        } else if panning and (dx != panDx or dy != panDy) {
+            panDx = dx
+            panDy = dy
+            out.add(InputEvent.Pan(c.0, c.1, dx, dy, GesturePhase.Changed))
+        }
+        if fingers.count < 2 or pinchFrom <= 0 {
+            return
+        }
+        let a = find(fingers, pinchIds.0) ?? return
+        let b = find(fingers, pinchIds.1) ?? return
+        let d = dist(a.x - b.x, a.y - b.y)
+        let scale = d / pinchFrom
+        let mx = (a.x + b.x) / 2
+        let my = (a.y + b.y) / 2
+        if not pinching {
+            // It begins once the fingers' distance changed by the slop.
+            if (d - pinchFrom * pinchScale).abs() > TOUCH_SLOP {
+                pinching = true
+                pinchScale = scale
+                out.add(InputEvent.Pinch(mx, my, scale, GesturePhase.Began))
+            }
+        } else if scale != pinchScale {
+            pinchScale = scale
+            out.add(InputEvent.Pinch(mx, my, scale, GesturePhase.Changed))
+        }
+    }
+}
+
+internal fun find(fingers: List<Finger>, id: Int): Finger? {
+    for f in fingers {
+        if f.id == id {
+            return f
+        }
+    }
+    return null
+}
+
+internal fun centre(fingers: List<Finger>): (f32, f32) {
+    if fingers.isEmpty {
+        return (0, 0)
+    }
+    var x: f32 = 0
+    var y: f32 = 0
+    for f in fingers {
+        x += f.x
+        y += f.y
+    }
+    let n = f32(fingers.count)
+    return (x / n, y / n)
+}
+
+internal fun dist(dx: f32, dy: f32): f32 = (dx * dx + dy * dy).sqrt()

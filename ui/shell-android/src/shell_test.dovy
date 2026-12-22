@@ -1,0 +1,303 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the Android shell decides without Android: touches to pointer and
+// gesture events, insets to the safe area, keys, the input method's edits
+// on a field, the accessibility nodes, and the notes the Java side sends
+// handled by a window. The application on a device or the emulator is
+// checked by `emulator-check.sh` (ui/examples/hello-android).
+
+import ui.{Window, InputEvent, GesturePhase, Insets, Key, Text, Button, TextField, Checkbox, Slider, Column, Type, state}
+
+test "the shell refuses to run anywhere but Android, with a reason" {
+    if onAndroid() {
+        return Ok(())
+    }
+    match run("test", content = { Text("hi") }) {
+        Ok(_) -> fail("ran outside Android")
+        Err(e) -> {
+            assert e.message.contains("only on Android")
+        }
+    }
+}
+
+test "a finger down, moved and lifted is the pointer" {
+    let m = TouchMapper()
+    let down = m.map(ACTION_DOWN, 7, [Finger(7, 10, 20)], 0)
+    assert down == [InputEvent.PointerDown(10, 20)]
+    let moved = m.map(ACTION_MOVE, 7, [Finger(7, 12, 21)], 16)
+    assert moved == [InputEvent.PointerMove(12, 21)]
+    // A move under the slop starts no pan.
+    let up = m.map(ACTION_UP, 7, [Finger(7, 12, 21)], 32)
+    assert up == [InputEvent.PointerUp(12, 21)]
+    assert m.fingers == 0
+}
+
+test "a finger dragged past the slop pans, and the pan ends with it" {
+    let m = TouchMapper()
+    let _ = m.map(ACTION_DOWN, 0, [Finger(0, 100, 100)], 0)
+    let a = m.map(ACTION_MOVE, 0, [Finger(0, 104, 100)], 10)
+    assert a == [InputEvent.PointerMove(104, 100)]
+    let b = m.map(ACTION_MOVE, 0, [Finger(0, 120, 110)], 20)
+    assert b == [InputEvent.PointerMove(120, 110), InputEvent.Pan(120, 110, 20, 10, GesturePhase.Began)]
+    let c = m.map(ACTION_MOVE, 0, [Finger(0, 130, 110)], 30)
+    assert c == [InputEvent.PointerMove(130, 110), InputEvent.Pan(130, 110, 30, 10, GesturePhase.Changed)]
+    let d = m.map(ACTION_UP, 0, [Finger(0, 130, 110)], 40)
+    assert d == [InputEvent.PointerUp(130, 110), InputEvent.Pan(130, 110, 30, 10, GesturePhase.Ended)]
+    // Panned: no long press after.
+    assert m.poll(1000).isEmpty
+}
+
+test "a finger resting half a second is a long press, once" {
+    let m = TouchMapper()
+    let _ = m.map(ACTION_DOWN, 0, [Finger(0, 50, 60)], 1000)
+    assert m.longPressDue == 1500
+    assert m.poll(1400).isEmpty
+    assert m.poll(1500) == [InputEvent.LongPress(50, 60)]
+    assert m.poll(1600).isEmpty
+    assert m.longPressDue == null
+    // Moving past the slop first cancels it.
+    let n = TouchMapper()
+    let _ = n.map(ACTION_DOWN, 0, [Finger(0, 50, 60)], 0)
+    let _ = n.map(ACTION_MOVE, 0, [Finger(0, 70, 60)], 100)
+    assert n.poll(800).isEmpty
+}
+
+test "two fingers pinch about their middle; the pointer follows the first" {
+    let m = TouchMapper()
+    let _ = m.map(ACTION_DOWN, 0, [Finger(0, 100, 100)], 0)
+    // The second finger: no events of its own, no long press any more.
+    let second = m.map(ACTION_POINTER_DOWN, 1, [Finger(0, 100, 100), Finger(1, 200, 100)], 10)
+    assert second.isEmpty
+    assert m.fingers == 2
+    assert m.longPressDue == null
+    // Spread to twice the distance, about the same middle.
+    let spread = m.map(ACTION_MOVE, 0, [Finger(0, 50, 100), Finger(1, 250, 100)], 20)
+    assert spread.contains(InputEvent.PointerMove(50, 100))
+    assert spread.contains(InputEvent.Pinch(150, 100, 2, GesturePhase.Began))
+    let more = m.map(ACTION_MOVE, 0, [Finger(0, 0, 100), Finger(1, 300, 100)], 30)
+    assert more.contains(InputEvent.Pinch(150, 100, 3, GesturePhase.Changed))
+    // The first finger lifts: the pointer is up, and the pinch ends.
+    let lift = m.map(ACTION_POINTER_UP, 0, [Finger(0, 0, 100), Finger(1, 300, 100)], 40)
+    assert lift[0] == InputEvent.PointerUp(0, 100)
+    assert lift.contains(InputEvent.Pinch(300, 100, 3, GesturePhase.Ended))
+    // The other finger moving on is no pointer.
+    let rest = m.map(ACTION_MOVE, 1, [Finger(1, 310, 100)], 50)
+    for e in rest {
+        assert not (e is PointerMove)
+    }
+    let end = m.map(ACTION_UP, 1, [Finger(1, 310, 100)], 60)
+    for e in end {
+        assert not (e is PointerUp)
+    }
+}
+
+test "a cancelled touch lifts the pointer and cancels the gestures" {
+    let m = TouchMapper()
+    let _ = m.map(ACTION_DOWN, 0, [Finger(0, 0, 0)], 0)
+    let _ = m.map(ACTION_MOVE, 0, [Finger(0, 40, 0)], 10)
+    let c = m.map(ACTION_CANCEL, 0, [Finger(0, 40, 0)], 20)
+    assert c == [InputEvent.PointerUp(40, 0), InputEvent.Pan(40, 0, 40, 0, GesturePhase.Cancelled)]
+}
+
+test "the safe area is the larger of the bars and the cutout, in dp" {
+    let i = SystemInsets(Insets(63, 0, 126, 0), Insets(84, 0, 0, 0), 0)
+    assert i.safeArea(2.625) == Insets(32, 0, 48, 0)
+    assert i.keyboard(2.625) == 0
+    let typing = SystemInsets(Insets(63, 0, 126, 0), Insets(), 840)
+    assert typing.keyboard(2.625) == 320
+    // Landscape: the cutout and the navigation bar on the sides.
+    let side = SystemInsets(Insets(0, 0, 0, 0), Insets(0, 0, 0, 90), 0)
+    assert side.safeArea(3) == Insets(0, 0, 0, 30)
+    assert dp(300, 3) == 100
+    assert dp(5, 0) == 5
+}
+
+test "Android's key codes are Dovy-UI's keys" {
+    assert keyOf(66) == Key.Enter
+    assert keyOf(67) == Key.Backspace
+    assert keyOf(112) == Key.Delete
+    assert keyOf(21) == Key.Left
+    assert keyOf(29) == Key.A
+    assert keyOf(54) == Key.Z
+    assert keyOf(4) == null
+    let m = modsOf(0x1000 | 0x1)
+    assert m.primary and m.shift and not m.alt
+    // Back and volume go to Android; a typed character is the shell's.
+    assert not takesKey(4, 0)
+    assert not takesKey(24, 0)
+    assert takesKey(0, 0x41)
+}
+
+test "the input method's UTF-16 offsets map to the field's characters" {
+    // "a😀b": the emoji is one character and two UTF-16 units.
+    assert utf16Count("a😀b") == 4
+    let m = TextModel("a😀b", 2, 2)
+    assert m.length == 4
+    assert m.selection == (3, 3)
+    assert m.textIn(1, 3) == "😀"
+    assert m.fieldIndex(3) == 2
+    assert m.fieldIndex(2) == 1
+    // A composition sits at the caret, in place of the selection.
+    let c = TextModel("abcd", 1, 3, "xy", 1)
+    assert c.document == "axyd"
+    assert c.composing == (1, 3)
+    assert c.selection == (2, 2)
+    assert c.fieldIndex(4) == 4
+    assert TextModel("ab").composing == (-1, -1)
+}
+
+test "the input method's edit codes" {
+    assert imeEdit(0, 0, 0, "hi") == ImeEdit.Commit("hi")
+    assert imeEdit(1, 2, 0, "ni") == ImeEdit.Compose("ni", 2)
+    assert imeEdit(3, 1, 0, "") == ImeEdit.Delete(1, 0)
+    assert imeEdit(9, 0, 0, "") == null
+}
+
+// A window with a field, focused, as the shell holds it.
+fun fieldWindow(): (AppWindow, Window) {
+    let w = Window("t") {
+        let name = state("")
+        Column {
+            TextField(name, label = "Name")
+            Button("Save") {}
+        }
+    }
+    let app = AppWindow(w)
+    app.deliver(Note.Size(800, 1200, 2, 1))
+    w.settle()
+    return (app, w)
+}
+
+fun focusField(app: AppWindow, w: Window) {
+    for h in readable(w.rootElement ?? fail("no root")) {
+        if h.editable {
+            h.focus()
+        }
+    }
+    w.settle()
+    assert app.keyboardWanted
+}
+
+test "composing, committing and deleting through the input method's edits" {
+    let (app, w) = fieldWindow()
+    focusField(app, w)
+    app.deliver(Note.Ime(ImeEdit.Compose("he", 2)))
+    var s = app.textState()
+    assert s.text == "he"
+    assert (s.compStart, s.compEnd) == (0, 2)
+    assert (s.selStart, s.selEnd) == (2, 2)
+    app.deliver(Note.Ime(ImeEdit.Compose("hello", 5)))
+    app.deliver(Note.Ime(ImeEdit.Commit("hello ")))
+    s = app.textState()
+    assert s.text == "hello "
+    assert (s.compStart, s.compEnd) == (-1, -1)
+    assert (s.selStart, s.selEnd) == (6, 6)
+    // A backspace into the word: the input method makes it a composition
+    // again, then replaces it.
+    app.deliver(Note.Ime(ImeEdit.Delete(1, 0)))
+    assert app.textState().text == "hello"
+    app.deliver(Note.Ime(ImeEdit.Region(0, 5)))
+    s = app.textState()
+    assert s.text == "hello"
+    assert (s.compStart, s.compEnd) == (0, 5)
+    app.deliver(Note.Ime(ImeEdit.Commit("help")))
+    assert app.textState().text == "help"
+    // Select, then finish with nothing composed changes nothing.
+    app.deliver(Note.Ime(ImeEdit.Select(1, 3)))
+    s = app.textState()
+    assert (s.selStart, s.selEnd) == (1, 3)
+    app.deliver(Note.Ime(ImeEdit.Finish))
+    assert app.textState().text == "help"
+    // Text after the caret goes too.
+    app.deliver(Note.Ime(ImeEdit.Select(1, 1)))
+    app.deliver(Note.Ime(ImeEdit.Delete(1, 2)))
+    assert app.textState().text == "p"
+}
+
+test "the nodes TalkBack reads, and its actions" {
+    let w = Window("t") {
+        let name = state("Ada")
+        let agree = state(true)
+        let level = state(5.0)
+        Column {
+            Text("Settings", style = Type.Title)
+            TextField(name, label = "Name")
+            Checkbox(agree, label = "Agree")
+            Slider(level, label = "Volume", min = 0, max = 10)
+            Button("Save", enabled = false) {}
+        }
+    }
+    let app = AppWindow(w)
+    app.deliver(Note.Size(800, 1200, 2, 1))
+    let nodes = app.a11yNodes()
+    assertThat(nodes.map { it.label }).containsExactly("Settings", "Name", "Agree", "Volume", "Save")
+    assert nodes[0].className == "android.widget.TextView"
+    assert (nodes[0].flags & A11Y_HEADING) != 0
+    assert nodes[1].className == "android.widget.EditText"
+    assert nodes[1].text == "Ada"
+    assert (nodes[1].flags & A11Y_EDITABLE) != 0
+    assert nodes[2].className == "android.widget.CheckBox"
+    assert (nodes[2].flags & (A11Y_CHECKABLE | A11Y_CHECKED)) == A11Y_CHECKABLE | A11Y_CHECKED
+    assert nodes[3].className == "android.widget.SeekBar"
+    assert nodes[3].value == 5
+    assert (nodes[4].flags & A11Y_ENABLED) == 0
+    // Bounds in pixels, at 2 pixels per dp.
+    assert nodes[1].right > nodes[1].left and nodes[1].bottom > nodes[1].top
+    // The same element keeps its id.
+    let again = app.a11yNodes()
+    assert again.map { it.id } == nodes.map { it.id }
+    // The line the Java side reads.
+    assert nodes[2].line.split("\t")[1] == "android.widget.CheckBox"
+    // A click on the checkbox unchecks it; the slider moves by a step.
+    assert app.a11yAction(nodes[2].id, ACTION_CLICK)
+    assert (app.a11yNodes()[2].flags & A11Y_CHECKED) == 0
+    assert app.a11yAction(nodes[3].id, ACTION_SCROLL_FORWARD)
+    assert (app.a11yNodes()[3].value ?? 0) > 5
+    assert app.a11yAction(nodes[1].id, ACTION_SET_TEXT, "Grace")
+    assert app.a11yNodes()[1].text == "Grace"
+    assert not app.a11yAction(999, ACTION_CLICK)
+}
+
+test "the notes the Java side sends size the window and lay it inside the insets" {
+    let w = Window("t") {
+        Button("Go") {}
+    }
+    var readyCalls = 0
+    let app = AppWindow(w)
+    app.ready = { _ -> readyCalls += 1 }
+    app.deliver(Note.Size(1080, 2400, 2.625, 1.3))
+    assert w.width > 411 and w.width < 412
+    assert readyCalls == 1
+    app.deliver(Note.Inset(SystemInsets(Insets(63, 0, 126, 0), Insets(), 0)))
+    assert w.deviceFacts.safeArea == Insets(24, 0, 48, 0)
+    assert w.deviceFacts.textScale == 1.3
+    // Rotation: a new size, and no second `ready`.
+    app.deliver(Note.Size(2400, 1080, 2.625, 1.3))
+    assert w.height > 411 and w.height < 412
+    assert readyCalls == 1
+    // Lifecycle: no frame while paused; beats still count.
+    app.deliver(Note.Pause)
+    app.deliver(Note.Beat(0))
+    app.deliver(Note.Resume)
+    assert app.suspends == 1 and app.resumes == 1 and app.beats == 1
+    app.deliver(Note.Trim(80))
+    assert app.trims == 1
+    // Without a surface nothing is presented, and no renderer was opened.
+    assert app.presented == 0
+    assert app.renderer == "cpu"
+}
+
+test "a tap through the touch path clicks the button under it" {
+    var clicks = 0
+    let w = Window("t") {
+        Button("Go") { clicks += 1 }
+    }
+    let app = AppWindow(w)
+    app.deliver(Note.Size(800, 800, 2, 1))
+    let b = readable(w.rootElement ?? fail("no root"))[0].bounds
+    app.tap(b.x + b.w / 2, b.y + b.h / 2)
+    assert clicks == 1
+    // A hardware key types into nothing focused, and Enter is a key.
+    app.deliver(Note.KeyPress(66, 0, 10))
+}

@@ -268,6 +268,10 @@ fn target_triple() -> &'static str {
         "x86_64-unknown-linux-gnu"
     } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
         "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "android")) {
+        "aarch64-linux-android"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "android")) {
+        "x86_64-linux-android"
     } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
         "x86_64-apple-darwin"
     } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
@@ -469,7 +473,7 @@ fn huge_pages(text: &[u8]) -> bool {
     if to <= from {
         return false;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         unsafe extern "C" {
             fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
@@ -478,7 +482,7 @@ fn huge_pages(text: &[u8]) -> bool {
         // caller holds; advice changes no contents.
         unsafe { madvise(from as *mut u8, to - from, 14) == 0 }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         false
     }
@@ -572,11 +576,12 @@ mod imp {
         fn lstat(path: *const c_char, buf: *mut u8) -> c_int;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+        #[cfg_attr(target_os = "freebsd", link_name = "__error")]
+        #[cfg_attr(target_os = "android", link_name = "__errno")]
         fn errno_location() -> *mut c_int;
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     mod flags {
         pub const CREAT: i32 = 0o100;
         pub const TRUNC: i32 = 0o1000;
@@ -592,7 +597,7 @@ mod imp {
         /// Where a `dirent`'s name starts.
         pub const NAME: usize = 19;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     mod flags {
         pub const CREAT: i32 = 0x200;
         pub const TRUNC: i32 = 0x400;
@@ -622,14 +627,14 @@ mod imp {
     /// then nanoseconds), or `None` where the layout is not known here.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96, 48));
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "x86_64"))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48, 88));
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "aarch64"))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48, 88));
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
-        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+        all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))
     )))]
     const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = None;
 

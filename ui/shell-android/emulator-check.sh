@@ -1,0 +1,45 @@
+#!/bin/sh
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Runs the hello-android app's own check on a running emulator or a
+# connected device: installs the APK apk.sh made, starts it with
+# DOVY_UI_TEST=1, sends it to the background and back when it asks, and
+# waits for "dovy-ui-test: passed" in the log. DOVY_UI_RENDERER=cpu checks
+# the CPU fallback instead of Vulkan.
+#
+#   ui/shell-android/emulator-check.sh [app.apk] [cc.dovy.hello]
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+apk=${1:-$here/../examples/hello-android/target/main.apk}
+app=${2:-cc.dovy.hello}
+adb=${ADB:-adb}
+envs="DOVY_UI_TEST=1"
+[ -n "${DOVY_UI_RENDERER:-}" ] && envs="$envs;DOVY_UI_RENDERER=$DOVY_UI_RENDERER"
+"$adb" wait-for-device
+"$adb" install -r "$apk" >/dev/null
+"$adb" shell am force-stop "$app"
+"$adb" logcat -c
+"$adb" shell am start -n "$app/cc.dovy.ui.DovyActivity" --es dovy.env "'$envs'" >/dev/null
+sent=
+for _ in $(seq 1 120); do
+    sleep 1
+    log=$("$adb" logcat -d -s dovy:* 2>/dev/null | grep "dovy-ui" || true)
+    if [ -z "$sent" ] && echo "$log" | grep -q "waiting for the background"; then
+        "$adb" shell input keyevent KEYCODE_HOME
+        sleep 2
+        "$adb" shell am start -n "$app/cc.dovy.ui.DovyActivity" >/dev/null
+        sent=1
+    fi
+    if echo "$log" | grep -q "dovy-ui-test: passed"; then
+        echo "$log"
+        exit 0
+    fi
+    if echo "$log" | grep -q "dovy-ui-test: failed"; then
+        echo "$log"
+        exit 1
+    fi
+done
+echo "emulator-check.sh: no result after 120 s"
+"$adb" logcat -d | tail -50
+exit 1

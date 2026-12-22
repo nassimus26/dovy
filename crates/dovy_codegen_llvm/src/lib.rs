@@ -347,7 +347,10 @@ impl<'p> Module<'p> {
             program,
             arch: dovy_codegen::c_arch(triple),
             darwin: triple.operating_system.is_like_darwin(),
+            // Not Android: its programs are shared libraries, where the
+            // executable's static TLS block is not theirs.
             pool_slot: triple.operating_system == target_lexicon::OperatingSystem::Linux
+                && triple.environment != target_lexicon::Environment::Android
                 && triple.architecture == target_lexicon::Architecture::X86_64,
             triple: triple.clone(),
             cpu: options.cpu.clone(),

@@ -100,6 +100,7 @@ Builds are reproducible: the same sources (including embedded files and declared
 - `dovy test --target` runs tests through qemu or wine ([19.12](19-testing.md#1912-running-tests)).
 - `--cpu` sets the baseline of release code: `native`, a level such as `x86-64-v3`, or a processor's name.
 - Tested from Linux: `linux-arm64` under qemu, static `linux-x64-musl` and `windows-x64-gnu`, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan.
+- Android (`android-arm64`, `android-x64`): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through `DOVY_ANDROID_NDK`, `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` or the SDK's `ndk` folder, and `os == "android"` selects code in `@When`. The Dovy-UI shell for Android (`ui/shell-android`) and the Gradle plugin of 18.5 build on them. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.
 
 Not yet: fetching pinned LLVM tools and sysroots, `windows-x64` (MSVC) from other hosts, `macos-*` from other hosts (Apple's licence), `@MultiVersion`, `--target all` and `@When`.
 
