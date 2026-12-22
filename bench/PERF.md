@@ -2211,3 +2211,91 @@ alone, where the operands are warm; to measure again with 2 MiB pages.
 A note on method: always running the same binary first after PyTorch made it
 look 10% to 20% slower. Earlier tables tonight ran in a fixed order, so
 differences of that size in them are not proof of anything.
+## 22 December: what a release build of an `f32` model still carries (not changed)
+
+After the handler fix, `bench/ai/seq/seq_train.dovy` is 757,000 lines of
+IR. By the element type in the kernels' names: `f16` and `bf16`
+products, tiles and folds are 260,000 lines (34%) and `f64` ones 75,000
+(10%), in a program that only ever multiplies `f32`. The half types are
+reachable because mixed precision is a field read when a layer runs:
+`ml.product(a, b, precision)` matches on `Precision`, and
+`Layer.autocast`, which sets it, is in every layer's method table
+whether or not the program calls it. The `f32` tiles of 4 and 8 lanes
+beside those of 16 are the edges of a 16-lane product, wanted.
+
+Dropping the half kernels from programs that never ask for them needs
+the compiler to leave out methods no reachable code calls by name (and
+the half product reached only from `autocast`), in both compilers. It
+would take about a third off an ML program's release build (18 s here)
+and its binary (5.9 MB). Not started: it changes no step time.
+
+## 22 December: products of a small batch (few rows, or few steps)
+
+The lane porting a multi-task model measured its image, audio and video
+steps at 1.5 to 3 times PyTorch's time, with one busy thread in 42 of 45
+samples and `gemm`/`gemmRows` under `Tape.backward` on top. Reproduced
+with `bench/ai/matmul/small_batch.dovy` (`small_batch.py` is the PyTorch
+side, not run here: this container has no PyTorch):
+
+- `packs(m, k, n)` sent a product to the tiles only from 12 rows and 8
+  steps of `k`. Below that it went to `gemm`, the first kernel written:
+  8 lanes, `b` copied whole one element at a time, shared out by rows
+  only (`m / 16` parts). So `g @ w` with a batch of 2 to 11 (the input
+  gradient of every linear layer) ran at 0.7 to 3 thousand million
+  multiply-adds a second on one thread whatever the machine, and
+  `x.t @ g` with `k` below 8 (the weight's gradient from a batch under
+  8) the same.
+- A transposed `b` with few rows (`x @ w.t`, a layer's forward pass)
+  goes to the dot products, which shared out rows (16 at least) and
+  blocks of `k`, never columns: one thread for any batch under 32.
+
+Changed in `std/tensor/tensor.dovy`:
+
+- `packs` asks only for 16 columns and 65,536 multiply-adds: few rows
+  and few steps go to the tiles, which take any number of both (an edge
+  tile reads its last row again) and share a product with few rows out
+  by columns (`PART_COLUMNS`);
+- `directB`: with 12 rows or fewer, `b` is read where it is whatever
+  its size. Packing 64 MiB to go over it once cost more than the
+  product;
+- `dotProducts` shares out columns, in bands of whole blocks of 12 (the
+  3 and 4 columns `dotBlock` takes at a time, so each sum is the same
+  in any number of bands), when rows and blocks of `k` give one part.
+
+`--cpu native`, best time in ms, one thread (best of 3 runs of the
+program in turn) and four threads:
+
+| product | 1 thread before | after | 4 threads before | after |
+|---|---|---|---|---|
+| `[2, 4096] @ [4096, 4096]` | 54.3 | 10.1 | 76.0 | 3.37 |
+| `[8, 4096] @ [4096, 4096]` | 41.0 | 8.64 | 44.2 | 2.27 |
+| `[8, 1024] @ [1024, 1024]` | 1.14 | 0.243 | 2.05 | 0.073 |
+| `[8, 256] @ [256, 256]` | 0.080 | 0.012 | 0.154 | 0.012 |
+| `[8, 512] @ [512, 4096]` | 3.82 | 0.591 | 6.42 | 0.237 |
+| `[8, 4096] @ [4096, 512]` | 2.83 | 0.536 | 2.83 | 0.146 |
+| `[2, 4096] @ [4096, 4096].t` | 6.6 | same road | 10.1 | 2.20 |
+| `[8, 4096] @ [4096, 4096].t` | 9.56 | same road | 12.0 | 2.57 |
+| `[8, 1024] @ [1024, 1024].t` | 0.49 | same road | 0.709 | 0.128 |
+| `[4096, 2] @ [2, 4096]` | 21.0 | 3.71 | 13.5 | 1.54 |
+| `[4096, 7] @ [7, 4096]` | 27.1 | 3.67 | 15.3 | 1.49 |
+| `[1024, 4] @ [4, 1024]` | 1.21 | 0.179 | 0.952 | 0.102 |
+| `[256, 2] @ [2, 256]` | 0.059 | 0.008 | 0.136 | 0.011 |
+| `[4096, 2] @ [2, 512]` | 1.91 | 0.319 | 1.03 | 0.116 |
+
+A whole training step (forward, backward, Adam) of three linear layers
+4096 wide with GELU between, four threads, while the conformance suite
+ran beside it: batch 2, 290 ms before and 67 after; batch 8, 213 and
+85; batch 16 (not reached by the change), 88 and 88. What is left at
+batch 2 is mostly Adam going over 35 million weights.
+
+Shapes the change does not reach (12 rows and more with 8 steps and
+more) read the same in runs taken in turn; the first run of a quiet
+machine was 20 to 30% faster than any later one for either binary, so a
+single before-then-after pass misleads here.
+
+New test `tensor_product_small_batch`: 102 products with few rows or
+few steps, operands in place and transposed, equal to a plain triple
+loop exactly (whole-number elements).
+
+Left: the dot products themselves run 8 lanes; a transposed `b` with
+few rows could be packed by the parts that share it instead.

@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Products with a few rows (a small batch through a layer) or a few
+// steps (the gradient of a weight from a small batch), which go to the
+// tiles as larger products do and are shared out by columns: exactly the
+// sums of a plain triple loop, for operands read where they are and
+// transposed ones. The elements are small whole numbers, so every sum is
+// exact whatever its order.
+
+import tensor.{Tensor, tensor}
+
+fun whole(count: Int, by: Int): List<f32> = List.generate(count) { i -> f32(i * by % 13 - 6) }
+
+fun plain(a: List<f32>, b: List<f32>, m: Int, k: Int, n: Int): List<f32> {
+    var c = List.generate(m * n) { _ -> f32(0) }
+    for i in 0..<m {
+        for p in 0..<k {
+            let x = a[i * k + p]
+            for j in 0..<n {
+                c[i * n + j] = c[i * n + j] + x * b[p * n + j]
+            }
+        }
+    }
+    return c
+}
+
+fun same(x: Tensor<f32>, y: List<f32>): Bool {
+    let a = x.toList()
+    if a.count != y.count or a.count == 0 {
+        return false
+    }
+    for i in 0..<a.count {
+        if a[i] < y[i] or a[i] > y[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// `a @ b` three ways: both where they are, `b` a transpose, `a` a transpose.
+fun check(m: Int, k: Int, n: Int): Int {
+    let (x, y) = (whole(m * k, 7), whole(k * n, 5))
+    let want = plain(x, y, m, k, n)
+    let a = tensor(x, [m, k])
+    let b = tensor(y, [k, n])
+    let bt = b.t.contiguous()
+    let at = a.t.contiguous()
+    var good = 0
+    if same(a @ b, want) {
+        good += 1
+    }
+    if same(a @ bt.t, want) {
+        good += 1
+    }
+    if same(at.t @ b, want) {
+        good += 1
+    }
+    return good
+}
+
+fun main() {
+    var good = 0
+    var all = 0
+    for m in [1, 2, 5, 8, 11] {
+        for (k, n) in [(1, 40), (7, 130), (300, 50), (40, 16), (1024, 600)] {
+            good += check(m, k, n)
+            all += 3
+        }
+    }
+    print("few rows: ${good} of ${all}")
+    good = 0
+    all = 0
+    for k in [1, 2, 7] {
+        for (m, n) in [(130, 70), (600, 520), (12, 4000)] {
+            good += check(m, k, n)
+            all += 3
+        }
+    }
+    print("few steps: ${good} of ${all}")
+    // Whole numbers of 64 bits take the same road.
+    let c = tensor(List.generate(3 * 500) { i -> i * 7 % 13 - 6 }, [3, 500])
+    let d = tensor(List.generate(500 * 90) { i -> i * 5 % 11 - 5 }, [500, 90])
+    let e = (c @ d).toList()
+    var sum = 0
+    for v in e {
+        sum += v
+    }
+    var want = 0
+    for i in 0..<3 {
+        for p in 0..<500 {
+            for j in 0..<90 {
+                want += (((i * 500 + p) * 7) % 13 - 6) * (((p * 90 + j) * 5) % 11 - 5)
+            }
+        }
+    }
+    print("Int: ${sum == want}")
+}

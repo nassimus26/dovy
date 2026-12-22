@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Products of a small batch: a few rows through a layer (`plain`, and
+// `b.t` as a linear layer's forward pass reads its weight), and the
+// gradient of a weight from a few examples (`a.t`, `fewk`). Best time of
+// each, and millions of multiply-adds a millisecond. `small_batch.py` is
+// the PyTorch side; DOVY_THREADS and AI_THREADS set the threads.
+
+import tensor.{Tensor, randn}
+import time.{Instant}
+
+fun timeIt(name: String, a: Tensor<f32>, b: Tensor<f32>, rounds: Int): f32 {
+    var best = 1.0e30
+    var keep = f32(0)
+    for r in 0..<rounds {
+        let started = Instant.now()
+        let c = a @ b
+        let ms = started.elapsed().toSeconds() * 1000.0
+        keep += c.sum().item()
+        if ms < best {
+            best = ms
+        }
+    }
+    let work = f64(a.shape[0]) * f64(a.shape[1]) * f64(b.shape[1])
+    print("${name} ${a.shape}@${b.shape} ${best} ms ${work / best / 1.0e6} G/s")
+    return keep
+}
+
+fun main() {
+    var keep = f32(0)
+    // Few rows: a small batch through a layer and back.
+    for kn in [(256, 256), (1024, 1024), (4096, 4096), (4096, 512), (512, 4096), (64, 4096), (4096, 64), (1024, 16)] {
+        let (k, n) = kn
+        let w: Tensor<f32> = randn([k, n], seed = 2)
+        let wt: Tensor<f32> = randn([n, k], seed = 3)
+        for m in [1, 2, 4, 8, 11, 12, 16, 24] {
+            let x: Tensor<f32> = randn([m, k], seed = 1)
+            let rounds = if k * n >= 4000000 { 5 } else { 30 }
+            keep += timeIt("plain", x, w, rounds)
+            keep += timeIt("b.t", x, wt.t, rounds)
+        }
+    }
+    // Few steps: the gradient of a weight from a small batch.
+    for mn in [(256, 256), (1024, 1024), (4096, 4096), (4096, 512), (512, 4096)] {
+        let (m, n) = mn
+        for k in [1, 2, 4, 7, 8, 16] {
+            let x: Tensor<f32> = randn([k, m], seed = 1)
+            let g: Tensor<f32> = randn([k, n], seed = 4)
+            let xm: Tensor<f32> = randn([m, k], seed = 5)
+            let rounds = if m * n >= 4000000 { 5 } else { 30 }
+            keep += timeIt("a.t", x.t, g, rounds)
+            keep += timeIt("fewk", xm, g, rounds)
+        }
+    }
+    print("${keep}")
+}
