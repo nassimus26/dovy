@@ -1,0 +1,88 @@
+// Traits with fields (5.3): the fields come first in each implementing
+// type, from the arguments after the trait's name; the trait's members
+// read and change them.
+trait Entity(pub id: Int, pub var version: Int = 0) {
+    fun table(): String
+
+    mut fun touch() {
+        version += 1
+    }
+
+    fun describe() = "${table()}#$id v$version"
+
+    init {
+        require(id > 0, "invalid id")
+    }
+}
+
+trait Auditable {
+    fun audit(): String
+}
+
+class Customer(id: Int, var name: String) : Entity(id), Auditable {
+    fun table() = "customers"
+    fun audit() = "customer $name ($id)"
+}
+
+value Sku(id: Int, code: String) : Entity(id, 3) {
+    fun table() = "skus"
+}
+
+trait Boxed<T>(pub item: T) {
+    fun show2() = "box of $item"
+}
+
+value IntBox(n: Int) : Boxed<Int>(n * 2)
+
+fun bump(e: any Entity) {
+    print(e.describe())
+}
+
+fun touched<T: Entity>(t: T): T {
+    var u = t
+    u.touch()
+    return u
+}
+
+fun main() {
+    let c = Customer(7, "Ada")
+    c.touch()
+    c.touch()
+    print(c.describe())
+    print(c.audit())
+    var s = Sku(2, "A")
+    s.touch()
+    print(s.describe())
+    print(s.version)
+    bump(c)
+    bump(s)
+    print(IntBox(5).show2())
+    print(IntBox(5).item)
+    print(touched(s).version)
+    lines()
+}
+
+open class Doc(id: Int, pub title: String) : Entity(id) {
+    open fun table() = "docs"
+}
+
+class Memo(id: Int, title: String, pub to: String) : Doc(id, title) {
+    override fun table() = "memos"
+}
+
+fun shown<T: Entity>(t: T) = "${t.table()} ${t.id} v${t.version}"
+
+fun lines() {
+    let m = Memo(4, "hi", "Ada")
+    m.touch()
+    m.version += 5
+    print(shown(m))
+    print("${m.title} ${m.to}")
+    let d: Doc = m
+    d.touch()
+    print(shown(d))
+    let all: List<any Entity> = [Doc(1, "a"), m]
+    for e in all {
+        print("${e.table()} ${e.version}")
+    }
+}

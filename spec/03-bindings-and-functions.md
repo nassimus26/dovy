@@ -122,7 +122,7 @@ connect(host = "db", tls = false)
 - Any parameter may be passed by name.
 - Positional arguments come first. After the first named argument, the rest are named.
 - A default value is an expression evaluated at each call. It may refer to earlier parameters.
-- Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it (`run/default_earlier.dovy`); the compiler written in Dovy leaves such calls unported. A default does not yet read the fields of `self`.
+- Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it (`run/default_earlier.dovy`), in both compilers. A default does not yet read the fields of `self`.
 
 This replaces builders and most overloads.
 
@@ -162,7 +162,7 @@ An `inout` parameter lets a function mutate the caller's value. The call site ma
 - While the call runs, a closure the function can call cannot reach the variable, and no other fiber can: an `async` block cannot capture a `var` (3.7).
 - The compiler proves these rules for local variables and their fields and elements. When the storage is a `var` field of a class, which other references to the object could reach during the call, it cannot always prove them, so the access is checked at run time: a second access to the same field of the same object while the `inout` is active fails. Release builds remove the check wherever the compiler proves that no other path exists.
 
-**Status:** a `var` and its value fields are passed by pointer. An element of a collection (`&xs[i]`, `&ps[i].x` on a value element) and a `var` field of a class (`&account.balance`) are copied into a temporary that is passed, then stored back when the call returns, with the index computed once; two elements of one collection in one call are refused, and `list.swap(i, j)` exchanges them (`run/inout_places.dovy`, `errors/inout_places.dovy`). Not yet: the run-time check of a second access to a class field while it is passed `inout`; the compiler written in Dovy leaves such calls unported.
+**Status:** a `var` and its value fields are passed by pointer. An element of a collection (`&xs[i]`, `&ps[i].x` on a value element) and a `var` field of a class (`&account.balance`) are copied into a temporary that is passed, then stored back when the call returns, with the index computed once; two elements of one collection in one call are refused, and `list.swap(i, j)` exchanges them (`run/inout_places.dovy`, `errors/inout_places.dovy`). Not yet: the run-time check of a second access to a class field while it is passed `inout`, in both compilers.
 
 This is what lets the compiler pass an `inout` argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an `inout` parameter can never observe a change it did not make.
 

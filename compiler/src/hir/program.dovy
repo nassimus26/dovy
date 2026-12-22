@@ -33,6 +33,9 @@ pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int
     pub var members: List<TraitMember> = []
     // The traits it extends.
     pub var supers: List<TraitRef> = []
+    // The fields in its header (5.3): each implementing type holds them
+    // first, in this order.
+    pub var fields: List<FieldDef> = []
 }
 
 // A field of a type or of an enum's variant.
