@@ -3822,6 +3822,22 @@ that compares their dumps.
    150 and 125 there before changing the default); `size.rs`
    `unreached_runtime_components_are_left_out` fails on main since
    before 23e4f68b (not this lane's).
+   **22 Dec 23:30 UTC** (main 4b790f2e3). Added since 21:00: small
+   products and dot products of f32 at addresses (`smallProductAt`,
+   `dots32`); `Tensor.accumulateProduct` / `Parameter.accumulateProduct`
+   (a weight's gradient summed in place; `Linear`, `GRU`, `LSTM` use
+   it); no poll at the entry of an `@Inline` function (opt.rs
+   `inlined_polls`, opt.dovy `inlinedPolls`); two declarations of one C
+   symbol with different types get two thunks (the macOS dashboard
+   build failed on `ffi$$dlsym`; fixed on Linux, not rebuilt on a Mac).
+   `DOVY_KEEP_PERCENT` stays 213: 100 costs up to 12% of a step here.
+   Open: the port lane's re-timing at this main and its memory runs
+   (large pages off, heap for blocks under 32 MiB); stacks of tiny
+   products still 1.2 to 1.8x OpenBLAS; `a.t @ b` packing with the
+   worker (still 1.3 to 1.6x PyTorch on narrow gradients, worker's
+   own PyTorch timings). The `interp` test runs 446 programs (floor
+   78); its `script_*` programs need `dovy` on PATH. The macOS
+   dashboard build is confirmed by the owner.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.

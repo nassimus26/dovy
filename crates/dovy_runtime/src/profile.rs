@@ -21,7 +21,7 @@ const FRAMES: usize = 256;
 const ROWS: usize = 40;
 
 /// The operations, by the codes `tensor` and `ml` note them with.
-const NAMES: [&str; 34] = [
+const NAMES: [&str; 35] = [
     "a @ b",
     "a @ b.t",
     "a.t @ b",
@@ -56,6 +56,7 @@ const NAMES: [&str; 34] = [
     "zip (a closure)",
     "layer norm",
     "layer norm adjoint",
+    "a += view of b",
 ];
 /// The codes below this one are products, and those from `CONV` to
 /// `CONV + 1` convolutions: their shape gives their multiply-adds.

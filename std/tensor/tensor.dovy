@@ -794,6 +794,18 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             start = other.start
             return
         }
+        if __sameType<T, f32>() and isContiguous and count >= 16 and (dims != other.dims or not other.isContiguous) and broadcast(dims, other.dims) == dims {
+            // A view (a transposed gradient) or fewer axes, added where
+            // this tensor's elements are, with no tensor made for it.
+            let begun = profileStart()
+            let (d, _, sb) = merged(dims, rowMajor(dims), expandedSteps(other.dims, other.steps, dims))
+            var own = __as<List<T>, List<f32>>(data)
+            data = []
+            addView(&own, start, d, __as<List<T>, List<f32>>(other.data), other.start, sb)
+            data = __as<List<f32>, List<T>>(own)
+            profileNote(begun, PROFILE_ADD_VIEW, 1, count, rank, lastSize())
+            return
+        }
         if dims != other.dims or not isContiguous or not other.isContiguous {
             let next = self + other
             data = next.data
@@ -2874,6 +2886,7 @@ const PROFILE_COPY = 26
 const PROFILE_UPDATE = 27
 const PROFILE_MAP = 30
 const PROFILE_ZIP = 31
+const PROFILE_ADD_VIEW = 34
 
 lazy let PROFILED: Bool = unsafe { dovy_rt_profile_on() } != 0
 
@@ -4135,6 +4148,98 @@ fun lanewiseN<T: Add + Sub + Mul + Div, N: Int>(a: List<T>, b: List<T>, op: Int,
         i += 1
     }
     return out
+}
+
+// The view of `b` from `bo` with axes `d` (merged ones) in steps of `sb`
+// added to the elements of `c` from `co`, which are in order. The last
+// two axes are a matrix, whose rows go in groups of `VIEW_TILE` to the
+// parallel loop when they are many.
+fun addView(c: inout List<f32>, co: Int, d: List<Int>, b: List<f32>, bo: Int, sb: List<Int>) {
+    let r = d.count
+    let (rows, cols) = (if r > 1 { d[r - 2] } else { 1 }, if r > 0 { d[r - 1] } else { 1 })
+    let (rowStep, step) = (if r > 1 { sb[r - 2] } else { 0 }, if r > 0 { sb[r - 1] } else { 0 })
+    let blocks = product(d) / (rows * cols)
+    // Where each matrix starts, each checked to be in the list.
+    var starts = unset(0, blocks)
+    let index = Odometer(segment(d, 0, max(r - 2, 0)), segment(sb, 0, max(r - 2, 0)), segment(sb, 0, max(r - 2, 0)))
+    let (down, along) = ((rows - 1) * rowStep, (cols - 1) * step)
+    for at in 0..<blocks {
+        let from = bo + index.at
+        require(from + min(down, 0) + min(along, 0) >= 0 and from + max(down, 0) + max(along, 0) < b.count, "a view is outside its list")
+        starts[at] = from
+        index.advance()
+    }
+    let n = blocks * rows * cols
+    require(co >= 0 and co + n <= c.count, "a run is outside its list")
+    // A buffer of its own, written in place.
+    c[co] = c[co]
+    let groups = (rows + VIEW_TILE - 1) / VIEW_TILE
+    unsafe {
+        let ch = __bufferHold(c) ?? fail("an empty run")
+        let bh = __bufferHold(b) ?? fail("an empty view")
+        let sh = __bufferHold(starts) ?? fail("an empty view")
+        let plan = malloc(u64(VIEW_SLOTS * 8)) ?? fail("out of memory")
+        setPtr(plan, 0, ch.offset(co * 4))
+        setPtr(plan, 1, bh)
+        setPtr(plan, 2, sh)
+        setSlot(plan, 3, rows)
+        setSlot(plan, 4, cols)
+        setSlot(plan, 5, rowStep)
+        setSlot(plan, 6, step)
+        if sharedRun<f32>(n) {
+            dovy_rt_parallel(viewPart, plan.cast<Unit>(), blocks * groups)
+        } else {
+            for i in 0..<blocks * groups {
+                viewPart(plan.cast<Unit>(), i)
+            }
+        }
+        free(plan)
+        __bufferRelease(sh)
+        __bufferRelease(bh)
+        __bufferRelease(ch)
+    }
+}
+
+// The rows, and the columns, that `addView` goes through together: the
+// lines both sides touch for them stay in the first cache.
+const VIEW_TILE = 32
+const VIEW_SLOTS = 7
+
+// Group `i` of rows of the plan of `addView` at `arg`: 0-2 the addresses
+// of the elements added to, of the view's list and of the matrices'
+// starts in it, 3-4 the rows and columns, 5-6 the steps between them.
+fun viewPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let (rows, cols, rowStep, step) = (slot(p, 3), slot(p, 4), slot(p, 5), slot(p, 6))
+        let groups = (rows + VIEW_TILE - 1) / VIEW_TILE
+        let (block, r0) = (i / groups, i % groups * VIEW_TILE)
+        let r1 = if r0 + VIEW_TILE < rows { r0 + VIEW_TILE } else { rows }
+        let c = slotPtr(p, 0).cast<f32>().offset(block * rows * cols)
+        let b = slotPtr(p, 1).cast<f32>().offset(slot(slotPtr(p, 2), block))
+        if step == 1 or step == 0 {
+            for r in r0..<r1 {
+                let to = c.offset(r * cols)
+                spreadAt(0, to, to, 1, b.offset(r * rowStep), step, cols)
+            }
+            return
+        }
+        var j0 = 0
+        while j0 < cols {
+            let j1 = if j0 + VIEW_TILE < cols { j0 + VIEW_TILE } else { cols }
+            for r in r0..<r1 {
+                let to = c.offset(r * cols)
+                let from = b.offset(r * rowStep)
+                for j in j0..<j1 {
+                    to.offset(j).write(to.offset(j).read() + from.offset(j * step).read())
+                }
+            }
+            j0 = j1
+        }
+    }
 }
 
 // `c[co + i] += b[bo + i]` for `i` below `n`, a vector of lanes at a time.

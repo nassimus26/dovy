@@ -197,6 +197,7 @@ pub fn lower(
         crate::opt::components(&mut l.program);
         if crate::opt::chunks_polls() {
             for f in &mut l.program.functions {
+                crate::opt::inlined_polls(f);
                 crate::opt::chunk_polls(f);
             }
         }
