@@ -298,7 +298,7 @@ print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 <tr><th><code>page.</code></th><th></th></tr>
 <tr><td><code>method()</code>, <code>path()</code>, <code>url()</code>, <code>host()</code>, <code>isHttps()</code>, <code>remoteAddress()</code></td><td>The request</td></tr>
 <tr><td><code>query(name)</code>, <code>form(name)</code>, <code>param(name)</code>, <code>queryAll(name)</code>, <code>formAll(name)</code>, <code>params()</code>, <code>body()</code>, <code>header(name)</code>, <code>cookie(name)</code></td><td>What it sent (<code>queryAll</code> and <code>formAll</code> give every value of a repeated name, such as <code>tags[]</code>)</td></tr>
-<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>setScriptCookie(...)</code>, <code>deleteCookie(name)</code>, <code>redirect(url)</code></td><td>The response</td></tr>
+<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>setScriptCookie(name, value, maxAge)</code>, <code>deleteCookie(name)</code>, <code>redirect(url)</code></td><td>The response. <code>setCookie</code> makes the cookie <code>HttpOnly</code> and <code>SameSite=Lax</code> (and <code>Secure</code> over HTTPS), so the page's JavaScript cannot read it; <code>setScriptCookie</code> is the one way to leave out <code>HttpOnly</code>, for a value JavaScript must read, such as a theme, and never for a session or a token</td></tr>
 <tr><td><code>escape(text)</code></td><td>Text made safe inside HTML</td></tr>
 <tr><td><code>log(text)</code></td><td>A line in the site's error log, as PHP's <code>error_log</code></td></tr>
 <tr><td><code>session(name)</code>, <code>setSession(name, value)</code>, <code>removeSession(name)</code>, <code>endSession()</code>, <code>renewSession()</code>, <code>flash(name, message)</code>, <code>takeFlash(name)</code></td><td>The visitor's session, kept on the server; values keep their type; <code>renewSession</code> gives it a new id when a visitor signs in</td></tr>
@@ -396,7 +396,7 @@ site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
 <tr><th>How</th><th>Command</th></tr>
 <tr><td>Alone, or behind nginx, Apache or Caddy as a reverse proxy</td><td><code>dovy serve site --listen 127.0.0.1:8080</code></td></tr>
 <tr><td>FastCGI, as PHP-FPM</td><td><code>dovy serve site --fastcgi 127.0.0.1:9000</code></td></tr>
-<tr><td>CGI, on hosting that runs CGI scripts</td><td><code>dovy-serve</code> in the site's <code>cgi-bin/</code>, with the rewrite rules of the <a href="../tutorials/16-scripting-and-web-pages.html#putting-a-site-online">tutorial</a></td></tr>
+<tr><td>CGI, on hosting that runs CGI scripts</td><td><code>dovy-serve</code> in the site's <code>cgi-bin/</code>, with the <code>.htaccess</code> files <code>dovy serve --init-cgi site</code> writes (the <a href="../tutorials/16-scripting-and-web-pages.html#putting-a-site-online">tutorial</a> shows them; <code>--keep-php</code> while PHP pages remain)</td></tr>
 <tr><td>Many sites, by host name</td><td><code>dovy serve --sites /srv/sites --listen ...</code></td></tr>
 </table></div>
 <p><code>dovy serve</code> runs <code>dovy-serve</code>, one static program (about 15 MB, no dependency) from the release archives, so the server needs neither the compiler nor anything installed besides that file. With nginx in front, a FastCGI configuration is:</p>
