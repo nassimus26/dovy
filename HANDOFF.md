@@ -3108,6 +3108,17 @@ that compares their dumps.
    itself name its types without `__gpu.`, `gpu_prefix`/`gpuPrefixOf`),
    `tests/gpu/own_harness.c` + `block_threads.h`. gpu row 50%, 5.4 81%,
    overall 97.1.
+   Attention (22 Dec): `gpu.attention` / `attentionBackward` in
+   `std/gpu/kernels.dovy` (online softmax over 16-key shared tiles, dq per
+   query row, dk/dv per key row; ~17 KB threadgroup each),
+   `tests/gpu/attention_harness.c`, `run/gpu_attention`. gpu row 58%.
+   Vector math in @Fused (22 Dec): f32 `exp`/`tanh` as templates (Dovy
+   loop + MLIR arith, constants by bits) in `fused.rs` and `fused.dovy`,
+   bits equal to tensor's `expLanes`/`tanhLanes`; 66 -> 23 ms on 4M
+   values. MLIR row 37%, 5.4 82%, overall 98.8. Incremental fuzz fix on
+   `setters_lazy_fields` landed (`reuse_body`, inferring + unstarted read).
+   Then f32 `log`/`log1p` templates too (MLIR row 40%), and the fuzz fix
+   for `run/wrap_call_site` (annotation fingerprint drops the cache).
    Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
    (attention next), vendor bindings;
    then the MLIR backend row.

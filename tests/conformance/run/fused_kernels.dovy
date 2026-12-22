@@ -4,11 +4,28 @@
 // `@Fused` functions (chapters 27.6 and 21.8): computed element by
 // element as one loop, with no tensor in between. A build with MLIR's
 // tools compiles the loop to a kernel, any other runs it as Dovy. The
-// kernel calls the C library's functions on each element, while Dovy
-// computes `f32` lanes with vector math within 2 ulp, so `f32` results
-// are printed to four decimals, the same on both.
+// kernel and the loop compute `exp`, `tanh`, `log` and `log1p` of `f32` by
+// polynomials (`exp` and `tanh` those `tensor` uses on vector lanes, so
+// they give `tensor`'s bits); the other functions are the C library's,
+// called on each element, so `f32` results are printed to four decimals.
 
 import tensor.{Tensor, tensor, vector}
+
+@Fused
+fun expTanh(x: Tensor<f32>): Tensor<f32> = x.exp() + x.tanh()
+
+@Fused
+fun logOf(x: Tensor<f32>): Tensor<f32> = x.log()
+
+@Fused
+fun log1pOf(x: Tensor<f32>): Tensor<f32> = x.log1p()
+
+// How many units in the last place of `want`, rounded to `f32`, `got` is
+// off.
+fun ulps(got: f32, want: f64): f64 {
+    let w = f32(want).abs()
+    return (f64(got) - want).abs() / (f64(__f32FromBits(__f32Bits(w) + 1)) - f64(w))
+}
 
 @Fused
 fun step(a: Tensor<f32>, b: Tensor<f32>, s: f32): Tensor<f32> = (a * b + s).tanh()
@@ -46,6 +63,41 @@ fun main() {
     print(step(a.t, b.t, f32(0)).shape)
     print(fourDecimals(step(a.t, b.t, f32(0)).toList()))
     print(fourDecimals(scaled(vector([f32(0.5), f32(1), f32(4)]), f32(2)).toList()))
+
+    // `exp` and `tanh` of `f32` give the bits of `tensor`'s, kernel or
+    // loop, over the whole range and at its ends.
+    var wide: List<f32> = []
+    for i in 0..<4001 {
+        wide.add(f32(i - 2000) * 0.0517)
+    }
+    wide.add(f32(1) / f32(0))
+    wide.add(f32(-1) / f32(0))
+    wide.add(f32(100))
+    wide.add(f32(-100))
+    let w = vector(wide)
+    let fusedBits = expTanh(w).toList().map { __f32Bits(it) }
+    let tensorBits = (w.exp() + w.tanh()).toList().map { __f32Bits(it) }
+    print("exp and tanh as tensor's: ${fusedBits == tensorBits}")
+
+    // `log` within 1 ulp and `log1p` within 3, subnormals included, and
+    // their values at the ends.
+    var xs: List<f32> = []
+    var bits = 1
+    while bits < 2139095040 {
+        xs.add(__f32FromBits(bits))
+        bits += 65521
+    }
+    let logs = logOf(vector(xs)).toList()
+    let log1ps = log1pOf(vector(xs)).toList()
+    var worstLog: f64 = 0.0
+    var worstLog1p: f64 = 0.0
+    for i in 0..<xs.count {
+        worstLog = max(worstLog, ulps(logs[i], f64(xs[i]).log()))
+        worstLog1p = max(worstLog1p, ulps(log1ps[i], f64(xs[i]).log1p()))
+    }
+    print("log within 1 ulp: ${worstLog < 1.0}, log1p within 3: ${worstLog1p < 3.0}")
+    let ends = vector([f32(0), f32(-1), f32(1), f32(1) / f32(0), f32(-0.5)])
+    print("${logOf(ends).toList()} ${log1pOf(ends).toList()}")
 
     // An empty tensor.
     print(step(vector([f32(1)]).slice(0, 0, 0), vector([f32(1)]).slice(0, 0, 0), f32(1)).count)
