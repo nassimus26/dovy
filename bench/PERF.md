@@ -2883,3 +2883,38 @@ slower; the packed copy is denser and read 13 times); fetching `a` ahead in the
 packed tile's loop, which made every packed product 1.15 to 1.26 times
 slower even with the fetch switched off by a constant: that loop is best
 left alone.
+
+## 22 December: batches of small products
+
+`192 x [6, 64] @ [64, 6]` took 440 ns a product, on one thread however many
+there were. Three causes:
+
+- The sharing rule counted multiply-adds only (442,000 here, "nothing to
+  share"), while a small product costs as much again to set up. It now
+  counts 4096 more for each, and a part of the loop is worth 131,072.
+- The kernel went over 6 columns as 4 and then 2, four rows at a time: each
+  sum waited for its last addition. `smallRows8` takes eight rows, and the columns
+  left in one register that reads past the row of `b` (the list is checked
+  to go on; the last product of a list may take the old kernel).
+- Each product held and checked its operands: now once for the batch.
+
+Same additions in the same order, so the same bits (480 shapes, the
+operands lying five ways, 1, 3 and 4 threads, with and without AVX-512).
+
+us for 192 products, best of 9 shuffled runs of 300:
+
+| Product | 1 thread | PyTorch | 4 threads | PyTorch |
+|---|---|---|---|---|
+| [6,64] @ [64,6] | 84 to 54 | 55 | 84 to 20 | 24 |
+| [6,64] @ [6,64].t | 105 to 69 | 346 | 106 to 24 | 97 |
+| [10,64] @ [10,64].t | 210 to 180 | 379 | 213 to 55 | 103 |
+| [10,64] @ [64,10] | 140 to 116 | 87 | 74 to 35 | 30 |
+| [6,6] @ [6,64] | 60 to 45 | 41 | 59 to 18 | 20 |
+| [10,10] @ [10,64] | 89 to 87 | 63 | 35 to 27 | 24 |
+| [16,16] @ [16,16] | 65 to 48 | 45 | 44 to 18 | 21 |
+
+(PyTorch here is the MKL build; OpenBLAS was not measured.) Left: 10 rows
+on one thread, 1.3 to 1.4 times PyTorch; ten rows go as 8 and 2.
+
+New test `tensor_small_stacks`: each product of a batch against the same
+one alone, exactly, and against `f64`.

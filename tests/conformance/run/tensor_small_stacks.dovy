@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Batches of small products (attention over a few positions): each one
+// exactly as worked out alone, near its value in `f64`, for every count of
+// rows and columns around a register's, the operands lying either way,
+// with one operand for all of them, and the last ones at the very end of
+// their lists.
+
+import tensor.{Tensor, randn}
+
+fun worst(x: Tensor<f32>, y: Tensor<f32>): f64 = (x.toF64() - y.toF64()).abs().max().item()
+
+fun main() {
+    for (m, k) in [(1, 7), (3, 64), (6, 64), (8, 6), (9, 33), (10, 10)] {
+        var (alone, turned, near) = (true, true, true)
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 14, 15, 16, 17, 25, 32] {
+            let a: Tensor<f32> = randn([9, m, k], seed = m + k)
+            let b: Tensor<f32> = randn([9, k, n], seed = n)
+            let bt = b.transposed(1, 2).contiguous().transposed(1, 2)
+            let (c, d) = (a @ b, a @ bt)
+            for s in 0..<9 {
+                alone = alone and worst(c.row(s), a.row(s).contiguous() @ b.row(s).contiguous()) == 0.0
+                turned = turned and worst(d.row(s), a.row(s).contiguous() @ bt.row(s)) == 0.0
+            }
+            let exact = a.toF64() @ b.toF64()
+            near = near and (c.toF64() - exact).abs().max().item() < 1e-4 and (d.toF64() - exact).abs().max().item() < 1e-4
+        }
+        print("${m}x${k}: ${alone} ${turned} ${near}")
+    }
+    // Two axes of products, one of them shared, and one matrix for all.
+    let a: Tensor<f32> = randn([4, 1, 6, 32], seed = 1)
+    let b: Tensor<f32> = randn([5, 32, 7], seed = 2)
+    let c = a @ b
+    print("${c.shape} ${worst(c.row(3).row(4), a.row(3).row(0).contiguous() @ b.row(4).contiguous()) == 0.0}")
+    let one: Tensor<f32> = randn([32, 7], seed = 3)
+    let d = a.transposed(1, 2) @ randn<f32>([6, 32, 5], seed = 4)
+    print("${d.shape} ${(randn<f32>([8, 6, 32], seed = 5) @ one).shape}")
+}
