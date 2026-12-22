@@ -73,6 +73,10 @@ name     = "ui"
 source   = "path+ui/core"
 
 [[package]]
+name     = "uid3d12"
+source   = "path+ui/d3d12"
+
+[[package]]
 name     = "uimetal"
 source   = "path+ui/metal"
 
