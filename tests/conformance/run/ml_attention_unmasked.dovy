@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Attention without a mask of the caller's takes the scale and the
+// causal mask in the softmax's own pass: the same outputs and gradients
+// as with that mask given, for as many keys as queries and for others.
+
+import tensor.{Tensor, randn, zeros}
+import ml.{MultiHeadAttention, causalMask, causalMaskOf, scaledDotProductAttentionApply}
+
+fun near(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    let (x, y) = (a.toList(), b.toList())
+    var most = 0.0
+    for i in 0..<x.count {
+        most = max(most, (f64(x[i]) - f64(y[i])).abs())
+    }
+    return a.shape == b.shape and x.count > 0 and most < 1e-5
+}
+
+fun main() {
+    for (tq, tk) in [(1, 1), (5, 5), (20, 20), (33, 33), (20, 7), (6, 40)] {
+        let queries: Tensor<f32> = randn([2, tq, 24], seed = 1)
+        let keys: Tensor<f32> = randn([2, tk, 24], seed = 2)
+        let up: Tensor<f32> = randn([2, tq, 24], seed = 3)
+        for causal in [false, true] {
+            let plain = MultiHeadAttention(24, 3, causal = causal, seed = 5)
+            let given = MultiHeadAttention(24, 3, causal = false, seed = 5)
+            let mask = if causal and tq == tk { causalMask(tq) } else { zeros([tq, tk]) }
+            let (y, back) = plain.attendApply(queries, keys, keys)
+            let (z, backGiven) = given.attendApply(queries, keys, keys, mask)
+            let (a, b) = (back(up), backGiven(up))
+            let grads = near(a.0, b.0) and near(a.1, b.1) and near(a.2, b.2)
+            print("attend ${tq}x${tk} causal ${causal}: ${near(y, z)} ${grads} ${near(plain.query.weight.grad, given.query.weight.grad)}")
+        }
+
+        let q: Tensor<f32> = randn([2, 4, tq, 8], seed = 6)
+        let k: Tensor<f32> = randn([2, 2, tk, 8], seed = 7)
+        let v: Tensor<f32> = randn([2, 2, tk, 8], seed = 8)
+        let g: Tensor<f32> = randn([2, 4, tq, 8], seed = 9)
+        for causal in [false, true] {
+            let mask = if causal { causalMaskOf(tq, tk) } else { zeros([tq, tk]) }
+            let (y, back) = scaledDotProductAttentionApply(q, k, v, causal = causal)
+            let (z, backGiven) = scaledDotProductAttentionApply(q, k, v, mask = mask)
+            let (a, b) = (back(g), backGiven(g))
+            print("function ${tq}x${tk} causal ${causal}: ${near(y, z)} ${near(a.0, b.0) and near(a.1, b.1) and near(a.2, b.2)}")
+        }
+    }
+}
