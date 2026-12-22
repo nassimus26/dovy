@@ -256,7 +256,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). Its desktop 
 | ⬜ | A Java application on the embedded H2 database migrated with H2 replaced by Dovy's database in its embedded mode (Phase 5): H2's SQL dialect and JDBC calls mapped to the `sql` package, the schema and its data carried over by `dovy migrate`, the tests passing on the new database | 0% | 9% |
 | ⬜ | Benchmark of memory, startup and throughput against the original, published | 0% | 9% |
 
-### Phase 7. Usable 0.x: 40%
+### Phase 7. Usable 0.x: 41%
 
 | | Item | Done | Weight |
 |---|---|---|---|
