@@ -208,7 +208,7 @@ Each product is a project of its own in this repository, built only when asked f
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
 | [Dovy-AI](ai/) | PyTorch | 🔄 76% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
-| [Dovy-UI](ui/) | Flutter | 🔄 74% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows, Android and the web next |
+| [Dovy-UI](ui/) | Flutter | 🔄 76% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows, Android and the web next |
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
 
