@@ -1875,9 +1875,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let shape = broadcast(dims, other.dims)
         let n = product(shape)
         let (d, a, b) = merged(shape, expandedSteps(dims, steps, shape), expandedSteps(other.dims, other.steps, shape))
-        var out = unset(kind.zero, n)
         let r = d.count
         if r == 0 {
+            var out = unset(kind.zero, n)
             if n == 1 {
                 out[0] = apply(op, data[start], other.data[other.start])
             }
@@ -1901,6 +1901,28 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             return Tensor(__as<List<f32>, List<T>>(shared), shape, rowMajor(shape), 0, kind)
         }
         let index = Odometer(segment(d, 0, r - 1), segment(a, 0, r - 1), segment(b, 0, r - 1))
+        // Large `f32` operands of any other layout (an axis of 1 in the
+        // middle, a view whose last axis is not its closest): where each
+        // run starts is written down first, then the runs go to the
+        // parallel loop.
+        if sharedRun<T>(n) and inner >= TABLE_INNER and n > 0 {
+            var shared = unset(f32(0), n)
+            let x = __as<List<T>, List<f32>>(data)
+            let y = __as<List<T>, List<f32>>(other.data)
+            let runs = n / inner
+            var xs = unset(0, runs)
+            var ys = unset(0, runs)
+            var at = 0
+            while index.more {
+                xs[at] = start + index.at
+                ys[at] = other.start + index.bt
+                at += 1
+                index.advance()
+            }
+            tableInto(op, &shared, x, xs, y, ys, inner, sa, sb)
+            return Tensor(__as<List<f32>, List<T>>(shared), shape, rowMajor(shape), 0, kind)
+        }
+        var out = unset(kind.zero, n)
         var o = 0
         while index.more {
             combineRun(&out, o, data, start + index.at, sa, other.data, other.start + index.bt, sb, inner, op)
@@ -2986,6 +3008,108 @@ fun spreadInto(
         __bufferRelease(oh)
         __bufferRelease(yh)
         __bufferRelease(xh)
+    }
+}
+
+// A run of the last axis this long at least, for runs whose starts are
+// written down first (`tableInto`): shorter, the table costs as much as
+// the runs.
+const TABLE_INNER = 8
+
+// `x op y` in `xs.count` runs of `inner` elements into `out` from 0: run
+// `r` reads `x` from `xs[r]` in steps of `sx` and `y` from `ys[r]` in
+// steps of `sy`. Groups of runs on the parallel loop.
+fun tableInto(op: Int, out: inout List<f32>, x: List<f32>, xs: List<Int>, y: List<f32>, ys: List<Int>, inner: Int, sx: Int, sy: Int) {
+    let runs = xs.count
+    if runs <= 0 or inner <= 0 {
+        return
+    }
+    require(runs * inner <= out.count and ys.count == runs, "a run is outside its lists")
+    // Every run inside its list, whichever way its steps go.
+    let (xReach, yReach) = ((inner - 1) * sx, (inner - 1) * sy)
+    for r in 0..<runs {
+        let (xa, ya) = (xs[r], ys[r])
+        let (xl, xh) = if xReach < 0 { (xa + xReach, xa) } else { (xa, xa + xReach) }
+        let (yl, yh) = if yReach < 0 { (ya + yReach, ya) } else { (ya, ya + yReach) }
+        require(xl >= 0 and xh < x.count and yl >= 0 and yh < y.count, "a run is outside its lists")
+    }
+    let per = if inner >= COMBINE_GROUP { 1 } else { COMBINE_GROUP / inner }
+    let parts = (runs + per - 1) / per
+    unsafe {
+        let xh = __bufferHold(x) ?? fail("an empty run")
+        let yh = __bufferHold(y) ?? fail("an empty run")
+        let oh = __bufferHold(out) ?? fail("an empty run")
+        let xt = __bufferHold(xs) ?? fail("an empty run")
+        let yt = __bufferHold(ys) ?? fail("an empty run")
+        let plan = malloc(u64(SPREAD_SLOTS * 8)) ?? fail("out of memory")
+        setSlot(plan, 0, op)
+        setPtr(plan, 1, oh)
+        setPtr(plan, 2, xh)
+        setPtr(plan, 3, yh)
+        setSlot(plan, 4, runs)
+        setSlot(plan, 5, per)
+        setSlot(plan, 6, inner)
+        setPtr(plan, 7, xt)
+        setPtr(plan, 8, yt)
+        setSlot(plan, 10, sx)
+        setSlot(plan, 11, sy)
+        if parts < 2 {
+            tablePart(plan.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(tablePart, plan.cast<Unit>(), parts)
+        }
+        free(plan)
+        __bufferRelease(yt)
+        __bufferRelease(xt)
+        __bufferRelease(oh)
+        __bufferRelease(yh)
+        __bufferRelease(xh)
+    }
+}
+
+// Index `i` of the loop of `tableInto` whose plan is at `arg`: slots as
+// `spreadInto`'s, but 7 and 8 are the tables of where runs start.
+fun tablePart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let op = slot(p, 0)
+        let out = slotPtr(p, 1).cast<f32>()
+        let x = slotPtr(p, 2).cast<f32>()
+        let y = slotPtr(p, 3).cast<f32>()
+        let runs = slot(p, 4)
+        let per = slot(p, 5)
+        let inner = slot(p, 6)
+        let (xs, ys) = (slotPtr(p, 7), slotPtr(p, 8))
+        let (sx, sy) = (slot(p, 10), slot(p, 11))
+        let lanes = (sx == 0 or sx == 1) and (sy == 0 or sy == 1) and sx + sy > 0
+        var r = i * per
+        let to = if runs - r < per { runs } else { r + per }
+        while r < to {
+            let (xr, yr, o) = (x.offset(slot(xs, r)), y.offset(slot(ys, r)), out.offset(r * inner))
+            if lanes {
+                spreadAt(op, o, xr, sx, yr, sy, inner)
+            } else if op == 0 {
+                for j in 0..<inner {
+                    o.offset(j).write(xr.offset(j * sx).read() + yr.offset(j * sy).read())
+                }
+            } else if op == 1 {
+                for j in 0..<inner {
+                    o.offset(j).write(xr.offset(j * sx).read() - yr.offset(j * sy).read())
+                }
+            } else if op == 2 {
+                for j in 0..<inner {
+                    o.offset(j).write(xr.offset(j * sx).read() * yr.offset(j * sy).read())
+                }
+            } else {
+                for j in 0..<inner {
+                    o.offset(j).write(apply(op, xr.offset(j * sx).read(), yr.offset(j * sy).read()))
+                }
+            }
+            r += 1
+        }
     }
 }
 
