@@ -3584,8 +3584,13 @@ that compares their dumps.
    (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
    records are 160 floats (88 env params, 96 rotation, 112 irradiance),
    env levels placed in the pictures texture. GPU limit 8 lights.
-   Left: the viewport on a Mac (Metal) and Windows; showing the
-   environment as the background.
+   Left: the viewport on a Mac (Metal) and Windows.
+   BACKGROUND (done): `RenderOptions.showEnvironment` /
+   `Scene3D.showEnvironment` draw the environment's level 0 where nothing
+   is covered. Vulkan draws it as a fullscreen triangle first
+   (`BACKGROUND` SceneMesh, mesh record float 48 = 1, depth 1.0, view
+   direction from the projection's p0/p5/p8/p9); Metal/D3D12 get it
+   through `sceneImage`.
    SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
    Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
    poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,

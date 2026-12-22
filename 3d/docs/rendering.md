@@ -21,6 +21,7 @@ A `Camera` looks from `eye` at `target` with `up` as the up direction, with a ve
 | `lights` | `Light.studio()` | Directional and point lights (`Light.point(position, color, intensity, range)`); `fromCamera` lights turn with the camera, as in a viewer |
 | `ambient` | 0.25 | Light from everywhere, so that unlit sides are not black |
 | `environment` | none | Light from the surroundings, `Environment.of(picture)`, in place of `ambient` |
+| `showEnvironment` | false | Draw the environment behind the mesh, in place of `background` |
 | `cullBackFaces` | false | Skip faces seen from behind (two-sided otherwise) |
 | `smooth` | true | Interpolate vertex normals; faceted when false or when the mesh has none |
 | `lineColor`, `pointColor`, `pointSize` | | Wireframe and point drawing |
@@ -49,10 +50,12 @@ let sky = Environment.of(image.read("sky.png")?)
 let shot = render(mesh, Camera.of(mesh), RenderOptions(environment = sky, lights = [Light.point(Vec3(2, 3, 2), intensity = 8)]))
 ```
 
+With `showEnvironment = true` the picture also shows behind the mesh, where it covers nothing, in each pixel's direction (`environment.background(direction)`). It is drawn from the sharpest of the environment's levels, 64 by 32 texels, so it looks soft: it is a setting for the mesh, not a photograph. The viewport draws it on the GPU too (Vulkan's scene pipeline, and the reference rasterizer's image on Metal and Direct3D 12).
+
 ## Screen shapes for other renderers
 
 `project(mesh, camera, options)` does the same work up to the screen and stops there: it returns the visible triangles, each shaded with one colour and sorted from far to near, and the edges and points in screen coordinates. A renderer that fills polygons, a vector format for one, draws them in order (the painter's algorithm, which cannot draw faces that cut through each other). `Viewport3D` uses it for points; its surfaces and edges go to the GPU as `Op.Scene`, which has a depth buffer (see [The viewport](viewport.md)).
 
 ## Golden images
 
-`expectGolden(img, name)` compares an image with `goldens/NAME` (the directory is `DOVY_GOLDENS`, `goldens` by default) and fails with the number of pixels that differ; a failing image is written to `goldens/failures/` beside it. `dovy test --update-goldens` writes the goldens instead. Its tolerance is per channel (6 levels by default) and a share of pixels allowed to miss (0.2%), so a change of floating-point order on another machine does not fail it. Dovy-3D's own goldens are a cube, a sphere, a metal sphere, a cube in wireframe, a textured cube and a metal sphere lit by a sky; `dovy3dui`'s are the viewport drawn on the CPU and on the GPU path.
+`expectGolden(img, name)` compares an image with `goldens/NAME` (the directory is `DOVY_GOLDENS`, `goldens` by default) and fails with the number of pixels that differ; a failing image is written to `goldens/failures/` beside it. `dovy test --update-goldens` writes the goldens instead. Its tolerance is per channel (6 levels by default) and a share of pixels allowed to miss (0.2%), so a change of floating-point order on another machine does not fail it. Dovy-3D's own goldens are a cube, a sphere, a metal sphere, a cube in wireframe, a textured cube, a metal sphere lit by a sky and the same sphere in front of it; `dovy3dui`'s are the viewport drawn on the CPU and on the GPU path.

@@ -28,6 +28,19 @@ mat4 mat(int o) {
 void main() {
     int s = pc.scene;
     int m = pc.mesh;
+    if (d[m + 48] > 0.5) {
+        // The environment behind everything: a triangle over the whole
+        // target at the far plane, carrying each point's view direction
+        // (straight ahead when orthographic, else through the frustum).
+        mat4 p0 = mat(s);
+        vPos = d[s + 83] > 0.5 ? vec3(0.0, 0.0, -1.0)
+            : vec3((inPos.x + p0[2][0]) / p0[0][0], (inPos.y + p0[2][1]) / p0[1][1], -1.0);
+        vNormal = vec3(0.0, 0.0, 1.0);
+        vUv = vec2(0.0);
+        vColor = vec4(1.0);
+        gl_Position = vec4(inPos.x, -inPos.y, 1.0, 1.0);
+        return;
+    }
     mat4 proj = mat(s);
     mat4 mv = mat(m);
     bool lines = d[m + 39] > 0.5;
