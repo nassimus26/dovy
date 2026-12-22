@@ -6,4 +6,6 @@ true
 [0.4621, 0.7616, -0.964, 0.1489, -0.7616, -0.978]
 [-0.1335, -0.2642, -0.2702]
 exp and tanh as tensor's: true
+log within 1 ulp: true, log1p within 3: true
+[-inf, NaN, 0, inf, NaN] [0, -inf, 0.6931472, inf, -0.6931472]
 0

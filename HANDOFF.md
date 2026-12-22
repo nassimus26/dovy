@@ -3021,6 +3021,8 @@ that compares their dumps.
    bits equal to tensor's `expLanes`/`tanhLanes`; 66 -> 23 ms on 4M
    values. MLIR row 37%, 5.4 82%, overall 98.8. Incremental fuzz fix on
    `setters_lazy_fields` landed (`reuse_body`, inferring + unstarted read).
+   Then f32 `log`/`log1p` templates too (MLIR row 40%), and the fuzz fix
+   for `run/wrap_call_site` (annotation fingerprint drops the cache).
    Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
    (attention next), vendor bindings;
    then the MLIR backend row.
