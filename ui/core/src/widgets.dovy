@@ -224,6 +224,16 @@ internal fun avatarColor(name: String): Color {
     return colors[h % colors.count]
 }
 
+// The theme's paper or ink, whichever contrasts more with `fill`: an
+// avatar's initials follow the theme instead of a fixed white.
+internal fun avatarInk(fill: Color, pal: Palette): Color {
+    let lum = { c: Color -> 0.2126 * f64(c.r) + 0.7152 * f64(c.g) + 0.0722 * f64(c.b) }
+    let f = lum(fill)
+    let paper = (lum(pal.paper) - f).abs()
+    let ink = (lum(pal.ink) - f).abs()
+    return if paper >= ink then pal.paper else pal.ink
+}
+
 internal fun initialsOf(name: String): String {
     var out = ""
     for part in name.trim().split(" ") {
@@ -259,12 +269,14 @@ extend Window {
                 ops.add(Op.Text(b.x + ((b.w - s.w) / 2).floor(), b.y + ((b.h - s.h) / 2).floor(), p.label, 12, Weight.SemiBold, pal.onAccent))
             }
             C_AVATAR       -> {
+                // The initials in the theme's paper or ink, whichever stands
+                // out from the circle's colour.
                 ops.add(Op.Round(b, b.w / 2, avatarColor(p.label)))
                 let size = (b.h * 0.4).round()
                 let text = initialsOf(p.label)
                 let s = textSize(text, size, INF, Weight.SemiBold)
                 ops.add(
-                    Op.Text(b.x + ((b.w - s.w) / 2).floor(), b.y + ((b.h - s.h) / 2).floor(), text, size, Weight.SemiBold, Color.WHITE),
+                    Op.Text(b.x + ((b.w - s.w) / 2).floor(), b.y + ((b.h - s.h) / 2).floor(), text, size, Weight.SemiBold, avatarInk(avatarColor(p.label), pal)),
                 )
             }
             C_SPINNER      -> {

@@ -1828,6 +1828,12 @@ that compares their dumps.
      glyph instead of 1 MB).
      SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
      .filledTo getters (read-only, nothing else uses them yet).
+     THEMES (22 Dec): Window.setTheme (and currentTheme) moved from an
+     `extend Window` in theme.dovy into the class: extension members are
+     not visible to other packages, so programs could not call it. Same
+     trap for any new public Window member. ui/core/src/theme_dark_test
+     + goldens/theme-dark.png; shell-linux test checks X pixels on dark.
+     Linux X window: background pixmap None (no white flash on resize).
      LIVE RELOAD OF FUNCTIONS (22 Dec): crates/dovy_cli/src/hot.rs +
      watchrun.rs; dovy_codegen::Hot {Off, Exports, Patch{n, imports}}
      (Cranelift only; mixed @Optimize builds are off while hot); the

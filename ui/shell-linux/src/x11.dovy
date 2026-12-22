@@ -55,6 +55,9 @@ internal unsafe fun XCreateSimpleWindow(
 ): u64
 
 @Foreign
+internal unsafe fun XSetWindowBackgroundPixmap(d: Ptr<Unit>?, w: u64, pixmap: u64): c.Int
+
+@Foreign
 internal unsafe fun XDestroyWindow(d: Ptr<Unit>?, w: u64): c.Int
 
 @Foreign

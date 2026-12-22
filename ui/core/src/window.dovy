@@ -975,6 +975,16 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         self.keepForInspector()
     }
 
+    /// The window's theme; changing it restyles every component (30.5).
+    /// A member of the class, so programs and shells outside `ui` call it.
+    pub fun setTheme(t: Theme) {
+        themeState.value = t
+        needsLayout = true
+    }
+
+    /// The window's theme now.
+    pub get currentTheme: Theme = themeState.peek()
+
     /// Loads the patch `dovy run --watch` names, when there is a new one,
     /// and runs every component again: true when it did (live reload of
     /// changed functions, 30.8, hotpatch.dovy). A shell calls it as it
