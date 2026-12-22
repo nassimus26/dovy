@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A trait with one required method and no state is implemented by a
+// lambda wherever the trait is the expected type (5.3).
+
+value User(name: String, age: Int)
+
+trait Comparator<T> {
+    fun compare(a: T, b: T): Int
+}
+
+trait Scorer {
+    fun score(word: String): Int
+
+    fun best(words: List<String>): String = words.maxBy { score(it) } ?? ""
+}
+
+trait Listener {
+    fun heard(event: String)
+}
+
+class Bus {
+    var listeners: List<any Listener> = []
+
+    pub fun listen(l: any Listener) {
+        listeners.add(l)
+    }
+
+    pub fun send(event: String) {
+        for l in listeners {
+            l.heard(event)
+        }
+    }
+}
+
+class ByAge : Comparator<User> {
+    fun compare(a: User, b: User): Int = a.age - b.age
+}
+
+fun sorted(users: List<User>, by: any Comparator<User>): List<String> =
+    users.sortedWith { a, b -> by.compare(a, b) }.map { it.name }
+
+fun main() {
+    let users = [User("cy", 41), User("ann", 30), User("bob", 25)]
+    let byName: any Comparator<User> = { a, b -> a.name.compare(b.name) }
+    print(sorted(users, byName))
+    // A full implementation and a lambda are taken alike.
+    print(sorted(users, ByAge()))
+    print(sorted(users) { a, b -> b.age - a.age })
+
+    let byLength: any Scorer = { w -> w.byteCount }
+    print(byLength.best(["a", "abc", "ab"]))
+    var calls = 0
+    let counting: any Scorer = { w ->
+        calls += 1
+        w.chars().toList().filter { it == 'a' }.count
+    }
+    print(counting.best(["banana", "apple", "kiwi"]))
+    print(calls)
+
+    let bus = Bus()
+    var log: List<String> = []
+    bus.listen { e -> log.add("first $e") }
+    bus.listen { e -> log.add("second $e") }
+    bus.send("start")
+    bus.send("stop")
+    print(log)
+}

@@ -211,6 +211,10 @@ pub class Program {
     pub var warnings: List<Problem> = []
     // The declarations the compiler wrote itself, parsed.
     pub var generated: List<Tree> = []
+    // The hidden class of each trait a lambda can implement (5.3).
+    pub var lambdaImpls: Map<Int, Int> = [:]
+    // Every such class, kept when its trait's types do not resolve.
+    pub var lambdaClasses: List<Int> = []
     // The same as text, each with the type it is for.
     pub var written: List<Written> = []
     // Each member an annotation's `apply` generated with `quote` (13.9),

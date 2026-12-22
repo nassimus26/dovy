@@ -197,7 +197,7 @@ seq     blocking    field    any    some    dyn    out     read</code></pre></di
 <tr><td><code>\0</code></td><td>Null character</td></tr>
 <tr><td><code>\u{...}</code></td><td>Unicode scalar, 1 to 6 hex digits</td></tr>
 </table></div>
-<p><code>$name</code> interpolates a single identifier. <code>${expr}</code> interpolates any expression, optionally followed by <code>:</code> and a format specification.</p>
+<p><code>$name</code> interpolates a single identifier. <code>${expr}</code> interpolates any expression, optionally followed by <code>:</code> and a format specification. So <code>"$user.name"</code> shows <code>user</code> followed by the text <code>.name</code>; when <code>user</code> has a field <code>name</code>, the compiler warns and suggests <code>${user.name}</code> (<code>run/interp_member.dovy</code>).</p>
 <p>Multi-line strings use three quotes. The common leading indentation and the first and last line breaks are removed:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let sql = """
     select id, name

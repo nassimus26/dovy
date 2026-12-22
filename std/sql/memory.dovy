@@ -735,10 +735,53 @@ fun aggregateOf(e: Expr, t: Table, rows: List<List<SqlValue>>, params: List<SqlV
         }
         else -> {}
     }
+    // An aggregate inside an expression, `coalesce(sum(n), 0)`: each one
+    // computed over the rows, then the expression over the first row, or
+    // over a row of nulls when there is none.
+    if hasAggregate(e) {
+        let whole = aggregatesComputed(e, t, rows, params, tables)?
+        let row = if rows.count > 0 { rows[0] } else { t.columns.map { c -> SqlValue.Null } }
+        return eval(whole, Scope(t, row, params, null, tables))
+    }
     if rows.count == 0 {
         return Ok(SqlValue.Null)
     }
     return eval(e, Scope(t, rows[0], params, null, tables))
+}
+
+// Whether `e` counts or aggregates rows anywhere in it.
+fun hasAggregate(e: Expr): Bool {
+    match e {
+        Expr.Op(op, args) -> {
+            if op == "count" or isAggregate(op) {
+                return true
+            }
+            for a in args {
+                if hasAggregate(a) {
+                    return true
+                }
+            }
+            return false
+        }
+        else -> return false
+    }
+}
+
+// `e` with each aggregate in it replaced by its value over `rows`.
+fun aggregatesComputed(e: Expr, t: Table, rows: List<List<SqlValue>>, params: List<SqlValue>, tables: List<Table>): Result<Expr, DbError> {
+    match e {
+        Expr.Op(op, args) -> {
+            if op == "count" or isAggregate(op) {
+                return Ok(Expr.Lit(aggregateOf(e, t, rows, params, tables)?))
+            }
+            var out: List<Expr> = []
+            for a in args {
+                out.add(aggregatesComputed(a, t, rows, params, tables)?)
+            }
+            return Ok(Expr.Op(op, out))
+        }
+        else -> return Ok(e)
+    }
 }
 
 fun parseStatement(text: String): Result<Stmt, DbError> {
@@ -963,8 +1006,8 @@ fun operator(op: String, args: List<Expr>, s: Scope): Result<SqlValue, DbError> 
         let a = eval(args[0], s)?
         return Ok(if isNull(a) { SqlValue.Null } else { SqlValue.Boolean(not truth(a)) })
     }
-    if op == "count" {
-        return Err(syntax("`count` outside the columns of a `select`"))
+    if op == "count" or isAggregate(op) {
+        return Err(syntax("`$op` outside the columns of a `select`"))
     }
     var vs: List<SqlValue> = []
     for a in args {
@@ -1459,13 +1502,8 @@ pub class MemoryDriver() : Driver {
         }
         var counting = false
         for item in items {
-            match item.expr {
-                Expr.Op(op, _) -> {
-                    if op == "count" or isAggregate(op) {
-                        counting = true
-                    }
-                }
-                else -> {}
+            if hasAggregate(item.expr) {
+                counting = true
             }
         }
         let grouping = q.groupBy

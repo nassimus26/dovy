@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `coalesce` in the database in memory, also over aggregates.
+import sql
+
+fun q(db: sql.Database, text: String) {
+    match db.query(text) {
+        Ok(r) -> print("${r.columns}: ${r.rows}")
+        Err(e) -> print("error: ${e.message}")
+    }
+}
+
+fun main() {
+    let db = sql.memory()
+    _ = db.execute("create table t (id integer primary key, name text, nick text, n integer)")
+    _ = db.execute("insert into t (id, name, nick, n) values (1, 'ann', null, 3), (2, 'bob', 'bobby', null), (3, 'cy', null, 4)")
+    q(db, "select id, coalesce(nick, name) as shown from t order by id")
+    q(db, "select coalesce(sum(n), 0) as total from t")
+    q(db, "select coalesce(max(n), 0) as m from t where id > 5")
+    q(db, "select count(*) + 1 as c from t")
+    q(db, "select name from t where coalesce(nick, '') = ''")
+    q(db, "select coalesce(n, 0) + 1 as k from t order by id")
+    q(db, "select coalesce(nick, 'none') as k, count(*) as c from t group by coalesce(nick, 'none')")
+    q(db, "select coalesce(null, null) as z from t where id = 1")
+    q(db, "select name from t where sum(n) > 1")
+}

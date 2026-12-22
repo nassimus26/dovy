@@ -512,6 +512,14 @@ pub class Checker(pub cx: Collected) {
             }
             held = []
         }
+        // A member of a trait's hidden class (5.3) reports nothing: its
+        // types are the trait's, whose errors are reported there.
+        let owner = program.funcs[f].owner
+        if owner >= 0 and program.funcs[f].kind != FuncKind.Member and program.lambdaClasses.contains(owner) {
+            while errors.count > errorsBefore {
+                _ = errors.removeLast()
+            }
+        }
         retState[f] = RET_KNOWN
         checked[f] = DONE
         if ck.unported != "" and unported[f] == null {
@@ -592,6 +600,12 @@ pub class Checker(pub cx: Collected) {
     // declared; -1 when `f` is not generated for a type.
     internal fun generatedAt(f: Int): Int {
         if cx.source(f).kind != SOURCE_GENERATED {
+            // A member of a trait's hidden class (5.3) has the position
+            // of the trait's name, as check.rs's `synthetic` functions.
+            let owner = program.funcs[f].owner
+            if owner >= 0 and program.funcs[f].kind != FuncKind.Member and program.lambdaClasses.contains(owner) {
+                return cx.generatedAt(f, false)
+            }
             return -1
         }
         let owner = program.funcs[f].owner
@@ -1320,6 +1334,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if source.kind == SOURCE_SCRIPT {
             scriptBody(source.node)
         } else if source.kind == SOURCE_CONST or source.kind == SOURCE_DEFAULT {
+            if program.funcs[func].params.count > 0 {
+                self.notPorted("a default that reads earlier parameters")
+            }
             let node = source.node
             let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
             finishInferred(root)
@@ -3166,6 +3183,42 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return "`${show(t)}` holds $range"
     }
 
+    // `"$user.name"` shows `user` followed by the text `.name` (1.7):
+    // check.rs's `member_after_interp`.
+    internal fun memberAfterInterp(interp: Int, e: Int, after: String) {
+        let text = tree.textOf(interp)
+        if text.startsWith("\${") or not after.startsWith(".") {
+            return
+        }
+        var field = StringBuilder()
+        for c in after.chars().drop(1) {
+            if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' {
+                field.append("$c")
+            } else {
+                break
+            }
+        }
+        let name = field.build()
+        if name == "" or (name.startsWith("0") or name.startsWith("1") or name.startsWith("2") or name.startsWith("3") or name.startsWith("4") or name.startsWith("5") or name.startsWith("6") or name.startsWith("7") or name.startsWith("8") or name.startsWith("9")) {
+            return
+        }
+        let adt = program.types.adtOf(body.exprs[e].ty)
+        if adt < 0 {
+            return
+        }
+        var found = false
+        for f in program.adts[adt].fields {
+            if f.name == name {
+                found = true
+            }
+        }
+        if not found {
+            return
+        }
+        let shown = text.drop(1)
+        ck.cx.warn(file, tree.starts[interp], tree.ends[interp] + 1 + name.byteCount, "`\$$shown` shows `$shown`, and `.$name` after it is text", "to show the field, write `\${$shown.$name}`")
+    }
+
     internal fun stringLit(node: Int): Int {
         var raw = StringBuilder()
         var interps: List<Int> = []
@@ -3204,6 +3257,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 if en >= 0 {
                     var e = expr(en, INFER)
+                    self.memberAfterInterp(interp, e, pieces[i])
                     checkShowable(e)
                     let spec = if fmt >= 0 then tree.token(fmt, Kind.FORMAT_SPEC) else -1
                     if spec >= 0 {
@@ -5131,6 +5185,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let query = self.sqlLambdaTarget(expect)
         if query != null {
             return self.sqlLambda(node, query)
+        }
+        // A lambda implementing a trait (5.3): check.rs's
+        // `lambda_as_trait`, not ported yet.
+        let hinted = expect.hint
+        if hinted != null {
+            let tr = types.dynOf(hinted)
+            if tr != null and program.lambdaImpls[tr.id] != null {
+                return notPorted("a lambda implementing a trait")
+            }
         }
         let start = tree.starts[node]
         let end = tree.ends[node]
@@ -7556,6 +7619,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         while i < fd.params.count {
             if not written.places.contains(i) {
                 defaults.add(i)
+                // A default that reads earlier parameters: check.rs's
+                // `dependent_defaults`, not ported yet.
+                let d = fd.params[i].fallback
+                if d >= 0 and program.funcs[d].params.count > 0 {
+                    self.notPorted("a default that reads earlier parameters")
+                }
             }
             i += 1
         }
@@ -7958,6 +8027,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var exprs: List<Int> = []
         var nodes: List<Int> = []
         var amps: List<Bool> = []
+        // The collections an element of which is passed `inout` already.
+        var elementBases: List<String> = []
         for a in args {
             let e = argExpr(a)
             if e < 0 {
@@ -8129,7 +8200,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
                 if amp and inner >= 0 and tree.kinds[inner] == Kind.INDEX_EXPR {
+                    // One element of a collection per call, and the
+                    // collection in a `var`, as `inout_copy` says.
+                    let baseNode = tree.firstNode(inner)
+                    let base = if baseNode >= 0 then tree.textOf(baseNode) else ""
+                    if elementBases.contains(base) {
+                        errorAt(e, "an element of `$base` is already passed `inout` to this call", "pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`")
+                    } else {
+                        elementBases.add(base)
+                        expr(e, INFER)
+                        let l = if baseNode >= 0 and tree.kinds[baseNode] == Kind.PATH_EXPR then lookupLocal(base) else -1
+                        if l >= 0 and inner == e and not body.locals[l].mutable and not body.locals[l].isSelf and not body.params.contains(l) {
+                            errorAt(e, "`set` changes `$base`, which is not a `var`", "declare it with `var $base`")
+                        }
+                    }
                     self.notPorted("an element passed `inout`")
+                    ok = false
+                    continue
                 }
                 let v = expr(e, INFER)
                 if not amp {
