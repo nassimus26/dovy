@@ -2471,3 +2471,11 @@ First finds, `seq_train`, 10 steps, four threads, slow host:
   on one thread, 6.2% of the tensor time: columns are shared out from 256 on
   only. Weight gradients (`a.t @ b`) run at 25 to 45 GMAC/s, the forward
   products of the same sizes at 56 to 85.
+
+Looked at and dropped: rows of `b` a power of two apart falling on the same
+sets of the first cache. One thread, `a` of 2048 rows, best of 12 shuffled
+runs of 20, ps a multiply-add, Dovy / PyTorch: `b` of 2048x504 18.7 / 17.0,
+x512 17.8 / 15.9, x520 18.4 / 16.7, x528 18.1 / 16.1; `b` of 512x2040
+18.3 / 15.9, x2048 17.8 / 15.7, x2056 18.5 / 15.8, x2080 18.3 / 15.7. The
+power of two is Dovy's cheapest of each four, not its dearest: with 2048 rows of
+`a`, `b` is packed, not read where it is.
