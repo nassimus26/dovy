@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sums along the rows (a bias's gradient) are each column's numbers added
+// from the first row to the last, exactly, whatever the rows and columns:
+// a few, many, shared out over the threads or not, in one block or more.
+
+import tensor.{Tensor, randn, tensor}
+
+fun main() {
+    for (blocks, rows, n) in [(1, 1, 40), (1, 2, 33), (1, 5, 3), (1, 32, 10), (1, 700, 40), (1, 1000, 100), (1, 640, 104), (1, 300, 256), (3, 9, 20), (2, 700, 50)] {
+        let x: Tensor<f32> = randn([blocks, rows, n], seed = rows + n)
+        let a = x.toList()
+        let got = x.sum(1).toList()
+        var good = x.sum(1).shape == [blocks, n]
+        for b in 0..<blocks {
+            for j in 0..<n {
+                var s = a[b * rows * n + j]
+                for r in 1..<rows {
+                    s += a[(b * rows + r) * n + j]
+                }
+                good = good and s >= got[b * n + j] and s <= got[b * n + j]
+            }
+        }
+        print("${blocks}x${rows}x${n}: ${good}")
+    }
+    print(tensor(List.generate(30) { it }, [6, 5]).sum(0).toList())
+}

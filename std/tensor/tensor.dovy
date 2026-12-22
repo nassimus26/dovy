@@ -1782,9 +1782,19 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         var out: List<T> = []
         out.reserve(outer * inner)
-        let width = if inner >= 256 { 128 } else { inner }
+        // Columns are added up in runs of these when the sum is worth
+        // sharing out: narrower ones when the rows are many, or a bias's
+        // gradient (a few dozen columns, all the rows of a batch) would
+        // be one part.
+        let shared = sharedRun<T>(outer * n * inner)
+        let width = match {
+            not shared -> inner
+            inner >= 256 -> 128
+            inner > 32 and n * inner >= 2 * COMBINE_GROUP -> 32
+            else -> inner
+        }
         let parts = if inner == 1 { outer } else { outer * ((inner + width - 1) / width) }
-        if how == 0 and n > 0 and parts >= 2 and sharedRun<T>(outer * n * inner) {
+        if how == 0 and n > 0 and parts >= 2 and shared {
             // Large sums on the parallel loop: each row's along the last
             // axis, groups of columns along another, every element added
             // in the order below.
@@ -1826,9 +1836,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
                     if o > 0 {
                         out.addAll(data.slice(block, block + inner))
                     }
-                    for i in 1..<n {
-                        addRun(&out, row, data, block + i * inner, inner)
-                    }
+                    addRows(&out, row, data, block + inner, n - 1, inner)
                 }
             }
             var summed = dims
@@ -2270,6 +2278,45 @@ fun addRunN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, x: List
     while i < n {
         c[co + i] = c[co + i] + x[xo + i]
         i += 1
+    }
+}
+
+// The `rows` rows of `n` elements of `x` from `xo` added to those of `c`
+// from `co`, one after the other.
+fun addRows<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, x: List<T>, xo: Int, rows: Int, n: Int) {
+    if WIDE and __sameType<T, f32>() {
+        addRowsN<T, 16>(&c, co, x, xo, rows, n)
+        return
+    }
+    addRowsN<T, 8>(&c, co, x, xo, rows, n)
+}
+
+// Four rows a pass, in their order: `c` is read and written once for
+// the four.
+fun addRowsN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, x: List<T>, xo: Int, rows: Int, n: Int) {
+    var r = 0
+    while r + 4 <= rows {
+        let x0 = xo + r * n
+        let (x1, x2, x3) = (x0 + n, x0 + 2 * n, x0 + 3 * n)
+        var i = 0
+        while i + N <= n {
+            let u: Simd<T, N> = Simd.load(c, co + i)
+            let v0: Simd<T, N> = Simd.load(x, x0 + i)
+            let v1: Simd<T, N> = Simd.load(x, x1 + i)
+            let v2: Simd<T, N> = Simd.load(x, x2 + i)
+            let v3: Simd<T, N> = Simd.load(x, x3 + i)
+            c.store(co + i, u + v0 + v1 + v2 + v3)
+            i += N
+        }
+        while i < n {
+            c[co + i] = c[co + i] + x[x0 + i] + x[x1 + i] + x[x2 + i] + x[x3 + i]
+            i += 1
+        }
+        r += 4
+    }
+    while r < rows {
+        addRunN<T, N>(&c, co, x, xo + r * n, n)
+        r += 1
     }
 }
 
