@@ -4315,6 +4315,37 @@ fun dotBlock<T: Add + Sub + Mul + Div>(
 ) {
     let rows4 = m - m % 4
     let cols3 = n - n % 3
+    // Two or three rows (a batch of 2 through a layer whose weights are
+    // transposed): a pair of rows goes along each 4 columns of `b` once,
+    // for all the runs of `k`, where a row at a time read `b` twice.
+    // Each sum is that of `dot1x4` and `dotRun`, run after run.
+    if rows4 == 0 and m >= 2 {
+        var j = 0
+        while j + 4 <= n {
+            var p0 = 0
+            while p0 < k {
+                let kn = if k - p0 < DOT_RUN { k - p0 } else { DOT_RUN }
+                dot2x4(a, ao + p0, aRow, b, bo + j * bColumn + p0, bColumn, &c, j, n, kn, zero)
+                if m == 3 {
+                    dot1x4(a, ao + 2 * aRow + p0, b, bo + j * bColumn + p0, bColumn, &c, 2 * n + j, kn, zero)
+                }
+                p0 += DOT_RUN
+            }
+            j += 4
+        }
+        while j < n {
+            var p0 = 0
+            while p0 < k {
+                let kn = if k - p0 < DOT_RUN { k - p0 } else { DOT_RUN }
+                for i in 0..<m {
+                    c[i * n + j] = c[i * n + j] + dotRun(a, ao + i * aRow + p0, b, bo + j * bColumn + p0, kn, zero)
+                }
+                p0 += DOT_RUN
+            }
+            j += 1
+        }
+        return
+    }
     var p0 = 0
     while p0 < k {
         let kn = if k - p0 < DOT_RUN { k - p0 } else { DOT_RUN }
@@ -4493,6 +4524,53 @@ fun dot1x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, b
     addDot(&c, at + 1, s1.sum(), a, ao + p, b, b1 + p, rest)
     addDot(&c, at + 2, s2.sum(), a, ao + p, b, b2 + p, rest)
     addDot(&c, at + 3, s3.sum(), a, ao + p, b, b3 + p, rest)
+}
+
+// Eight dot products of `dot1x4`, two rows of `a` (`aRow` apart) by
+// columns `j..<j + 4` of `b`, added to `c` from `at` (rows `n` apart):
+// each element of `b` is read once for the two rows.
+fun dot2x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, aRow: Int, b: List<T>, bo: Int, bColumn: Int, c: inout List<T>, at: Int, n: Int, k: Int, zero: T) {
+    var s0: Simd<T, 8> = Simd.splat(zero)
+    var s1: Simd<T, 8> = Simd.splat(zero)
+    var s2: Simd<T, 8> = Simd.splat(zero)
+    var s3: Simd<T, 8> = Simd.splat(zero)
+    var t0: Simd<T, 8> = Simd.splat(zero)
+    var t1: Simd<T, 8> = Simd.splat(zero)
+    var t2: Simd<T, 8> = Simd.splat(zero)
+    var t3: Simd<T, 8> = Simd.splat(zero)
+    let a1 = ao + aRow
+    let b1 = bo + bColumn
+    let b2 = bo + 2 * bColumn
+    let b3 = bo + 3 * bColumn
+    // The rows and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and aRow >= 0 and bColumn >= 0 and a1 + k <= a.count and b3 + k <= b.count, "a dot product is outside its lists")
+    var p = 0
+    while p + LANES <= k {
+        let x: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
+        let w: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a1.wrappingAdd(p)) }
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let y3: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b3.wrappingAdd(p)) }
+        s0 = s0 + x * y0
+        s1 = s1 + x * y1
+        s2 = s2 + x * y2
+        s3 = s3 + x * y3
+        t0 = t0 + w * y0
+        t1 = t1 + w * y1
+        t2 = t2 + w * y2
+        t3 = t3 + w * y3
+        p += LANES
+    }
+    let rest = k - p
+    addDot(&c, at, s0.sum(), a, ao + p, b, bo + p, rest)
+    addDot(&c, at + 1, s1.sum(), a, ao + p, b, b1 + p, rest)
+    addDot(&c, at + 2, s2.sum(), a, ao + p, b, b2 + p, rest)
+    addDot(&c, at + 3, s3.sum(), a, ao + p, b, b3 + p, rest)
+    addDot(&c, at + n, t0.sum(), a, a1 + p, b, bo + p, rest)
+    addDot(&c, at + n + 1, t1.sum(), a, a1 + p, b, b1 + p, rest)
+    addDot(&c, at + n + 2, t2.sum(), a, a1 + p, b, b2 + p, rest)
+    addDot(&c, at + n + 3, t3.sum(), a, a1 + p, b, b3 + p, rest)
 }
 
 // `c[at] += sum + a[ao + p] * b[bo + p]` summed over `p` below `rest`, in
@@ -7211,4 +7289,368 @@ class XorShift(seed: Int) {
 
     // A number in `(0, 1)`, never 0 (Box-Muller takes its logarithm).
     internal fun unit(): f64 = (f64(next() >> u64(11)) + 0.5) / 9007199254740992.0
+}
+
+// A GRU step's gates in one pass (14.9), from the input's part `gi` and
+// the state's part `gh` of the gates (`[batch, 3 * hidden]`: reset,
+// update, new) and the state `h` (`[batch, hidden]`): the gates `r`, `z`
+// and `n` side by side, `[batch, 3 * hidden]`, and the next state.
+// `r = s(gi_r + gh_r)`, `z = s(gi_z + gh_z)`, `n = tanh(gi_n + r * gh_n)`,
+// `h' = n + z * (h - n)`, with `s(x) = tanh(x / 2) / 2 + 1 / 2`: element
+// for element what the same formulas give through tensors, without their
+// seventeen results.
+pub fun gruGates(gi: Tensor<f32>, gh: Tensor<f32>, h: Tensor<f32>): (Tensor<f32>, Tensor<f32>) {
+    if h.rank != 2 or gi.rank != 2 or gh.rank != 2 or gi.dims[0] != h.dims[0] or gh.dims[0] != h.dims[0] or gi.dims[1] != 3 * h.dims[1]
+        or gh.dims[1] != 3 * h.dims[1] {
+        fail("gruGates takes [batch, 3 * hidden] twice and [batch, hidden], not ${gi.shape}, ${gh.shape} and ${h.shape}")
+    }
+    let (batch, hidden) = (h.dims[0], h.dims[1])
+    let (a, b, c) = (gi.contiguous(), gh.contiguous(), h.contiguous())
+    let gates = unset(f32(0), batch * 3 * hidden)
+    let next = unset(f32(0), batch * hidden)
+    if batch * hidden > 0 {
+        let begun = profileStart()
+        require(a.start >= 0 and a.start + batch * 3 * hidden <= a.data.count and b.start >= 0 and b.start + batch * 3 * hidden <= b.data.count
+            and c.start >= 0 and c.start + batch * hidden <= c.data.count, "a gate is short")
+        unsafe {
+            let ah = __bufferHold(a.data) ?? fail("an empty gate")
+            let bh = __bufferHold(b.data) ?? fail("an empty gate")
+            let ch = __bufferHold(c.data) ?? fail("an empty state")
+            let gs = __bufferHold(gates) ?? fail("an empty gate")
+            let ns = __bufferHold(next) ?? fail("an empty state")
+            let (pa, pb, pc) = (ah.cast<f32>().offset(a.start), bh.cast<f32>().offset(b.start), ch.cast<f32>().offset(c.start))
+            for i in 0..<batch {
+                if WIDE {
+                    gruRow<16>(pa.offset(i * 3 * hidden), pb.offset(i * 3 * hidden), pc.offset(i * hidden), gs.cast<f32>().offset(i * 3 * hidden), ns.cast<f32>().offset(i * hidden), hidden)
+                } else {
+                    gruRow<8>(pa.offset(i * 3 * hidden), pb.offset(i * 3 * hidden), pc.offset(i * hidden), gs.cast<f32>().offset(i * 3 * hidden), ns.cast<f32>().offset(i * hidden), hidden)
+                }
+            }
+            __bufferRelease(ns)
+            __bufferRelease(gs)
+            __bufferRelease(ch)
+            __bufferRelease(bh)
+            __bufferRelease(ah)
+        }
+        profileNote(begun, PROFILE_FUNCTION, 1, batch * 3 * hidden, 2, 3 * hidden)
+    }
+    return (tensor(gates, [batch, 3 * hidden]), tensor(next, [batch, hidden]))
+}
+
+// One row of `gruGates`: `hidden` units.
+unsafe fun gruRow<N: Int>(gi: Ptr<f32>, gh: Ptr<f32>, h: Ptr<f32>, gates: Ptr<f32>, next: Ptr<f32>, hidden: Int) {
+    let half: Simd<f32, N> = Simd.splat(f32(0.5))
+    var j = 0
+    unsafe {
+        while j < hidden {
+            // The last units, fewer than a vector: the vector that ends
+            // the row, some of its units worked out twice; a row shorter
+            // than a vector goes unit by unit.
+            let whole = hidden >= N
+            let at = if j + N <= hidden or not whole { j } else { hidden - N }
+            let ir: Simd<f32, N> = if whole { Simd.loadPtr(gi.offset(at)) } else { Simd.splat(gi.offset(at).read()) }
+            let iz: Simd<f32, N> = if whole { Simd.loadPtr(gi.offset(hidden + at)) } else { Simd.splat(gi.offset(hidden + at).read()) }
+            let inew: Simd<f32, N> = if whole { Simd.loadPtr(gi.offset(2 * hidden + at)) } else { Simd.splat(gi.offset(2 * hidden + at).read()) }
+            let hr: Simd<f32, N> = if whole { Simd.loadPtr(gh.offset(at)) } else { Simd.splat(gh.offset(at).read()) }
+            let hz: Simd<f32, N> = if whole { Simd.loadPtr(gh.offset(hidden + at)) } else { Simd.splat(gh.offset(hidden + at).read()) }
+            let hn: Simd<f32, N> = if whole { Simd.loadPtr(gh.offset(2 * hidden + at)) } else { Simd.splat(gh.offset(2 * hidden + at).read()) }
+            let was: Simd<f32, N> = if whole { Simd.loadPtr(h.offset(at)) } else { Simd.splat(h.offset(at).read()) }
+            let r = tanhLanes<N>((ir + hr) * half) * half + half
+            let z = tanhLanes<N>((iz + hz) * half) * half + half
+            let n = tanhLanes<N>(inew + r * hn)
+            let out = n + z * (was - n)
+            if whole {
+                r.storePtr(gates.offset(at))
+                z.storePtr(gates.offset(hidden + at))
+                n.storePtr(gates.offset(2 * hidden + at))
+                out.storePtr(next.offset(at))
+                j += N
+            } else {
+                gates.offset(at).write(r.get(0))
+                gates.offset(hidden + at).write(z.get(0))
+                gates.offset(2 * hidden + at).write(n.get(0))
+                next.offset(at).write(out.get(0))
+                j += 1
+            }
+        }
+    }
+}
+
+// The way back through `gruGates`, from the next state's gradient `d`
+// plus `more` (both `[batch, hidden]`): the gradients of `gi` and of
+// `gh`, and the share of the state's gradient that does not go through
+// the gates (`(d + more) * z`). `gates` is what `gruGates` gave, `gh`
+// and `h` what it took.
+pub fun gruGatesBackward(d: Tensor<f32>, more: Tensor<f32>?, gates: Tensor<f32>, gh: Tensor<f32>, h: Tensor<f32>): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    if h.rank != 2 or d.shape != h.shape or (more != null and more.shape != h.shape) or gates.rank != 2 or gh.shape != gates.shape
+        or gates.dims[0] != h.dims[0] or gates.dims[1] != 3 * h.dims[1] {
+        fail("gruGatesBackward takes [batch, hidden] and [batch, 3 * hidden], not ${d.shape}, ${gates.shape}, ${gh.shape} and ${h.shape}")
+    }
+    let (batch, hidden) = (h.dims[0], h.dims[1])
+    let (dc, gc, bc, hc) = (d.contiguous(), gates.contiguous(), gh.contiguous(), h.contiguous())
+    let mc = if more != null { more.contiguous() } else { dc }
+    let dgi = unset(f32(0), batch * 3 * hidden)
+    let dgh = unset(f32(0), batch * 3 * hidden)
+    let direct = unset(f32(0), batch * hidden)
+    if batch * hidden > 0 {
+        let begun = profileStart()
+        require(dc.start >= 0 and dc.start + batch * hidden <= dc.data.count and mc.start >= 0 and mc.start + batch * hidden <= mc.data.count
+            and hc.start >= 0 and hc.start + batch * hidden <= hc.data.count and gc.start >= 0 and gc.start + batch * 3 * hidden <= gc.data.count
+            and bc.start >= 0 and bc.start + batch * 3 * hidden <= bc.data.count, "a gate is short")
+        unsafe {
+            let dh = __bufferHold(dc.data) ?? fail("an empty gradient")
+            let mh = __bufferHold(mc.data) ?? fail("an empty gradient")
+            let gh0 = __bufferHold(gc.data) ?? fail("an empty gate")
+            let bh = __bufferHold(bc.data) ?? fail("an empty gate")
+            let hh = __bufferHold(hc.data) ?? fail("an empty state")
+            let o1 = __bufferHold(dgi) ?? fail("an empty gate")
+            let o2 = __bufferHold(dgh) ?? fail("an empty gate")
+            let o3 = __bufferHold(direct) ?? fail("an empty state")
+            let pd = dh.cast<f32>().offset(dc.start)
+            let pm = mh.cast<f32>().offset(mc.start)
+            let pg = gh0.cast<f32>().offset(gc.start)
+            let pb = bh.cast<f32>().offset(bc.start)
+            let ph = hh.cast<f32>().offset(hc.start)
+            let both = more != null
+            for i in 0..<batch {
+                let (w, v) = (i * 3 * hidden, i * hidden)
+                if WIDE {
+                    gruRowBack<16>(pd.offset(v), pm.offset(v), both, pg.offset(w), pb.offset(w), ph.offset(v), o1.cast<f32>().offset(w), o2.cast<f32>().offset(w), o3.cast<f32>().offset(v), hidden)
+                } else {
+                    gruRowBack<8>(pd.offset(v), pm.offset(v), both, pg.offset(w), pb.offset(w), ph.offset(v), o1.cast<f32>().offset(w), o2.cast<f32>().offset(w), o3.cast<f32>().offset(v), hidden)
+                }
+            }
+            __bufferRelease(o3)
+            __bufferRelease(o2)
+            __bufferRelease(o1)
+            __bufferRelease(hh)
+            __bufferRelease(bh)
+            __bufferRelease(gh0)
+            __bufferRelease(mh)
+            __bufferRelease(dh)
+        }
+        profileNote(begun, PROFILE_SLOPE, 1, batch * 3 * hidden, 2, 3 * hidden)
+    }
+    return (tensor(dgi, [batch, 3 * hidden]), tensor(dgh, [batch, 3 * hidden]), tensor(direct, [batch, hidden]))
+}
+
+// One row of `gruGatesBackward`.
+unsafe fun gruRowBack<N: Int>(d: Ptr<f32>, more: Ptr<f32>, both: Bool, gates: Ptr<f32>, gh: Ptr<f32>, h: Ptr<f32>, dgi: Ptr<f32>, dgh: Ptr<f32>, direct: Ptr<f32>, hidden: Int) {
+    let one: Simd<f32, N> = Simd.splat(f32(1))
+    var j = 0
+    unsafe {
+        while j < hidden {
+            let whole = hidden >= N
+            let at = if j + N <= hidden or not whole { j } else { hidden - N }
+            let d0: Simd<f32, N> = if whole { Simd.loadPtr(d.offset(at)) } else { Simd.splat(d.offset(at).read()) }
+            let d1: Simd<f32, N> = if whole { Simd.loadPtr(more.offset(at)) } else { Simd.splat(more.offset(at).read()) }
+            let r: Simd<f32, N> = if whole { Simd.loadPtr(gates.offset(at)) } else { Simd.splat(gates.offset(at).read()) }
+            let z: Simd<f32, N> = if whole { Simd.loadPtr(gates.offset(hidden + at)) } else { Simd.splat(gates.offset(hidden + at).read()) }
+            let n: Simd<f32, N> = if whole { Simd.loadPtr(gates.offset(2 * hidden + at)) } else { Simd.splat(gates.offset(2 * hidden + at).read()) }
+            let hn: Simd<f32, N> = if whole { Simd.loadPtr(gh.offset(2 * hidden + at)) } else { Simd.splat(gh.offset(2 * hidden + at).read()) }
+            let was: Simd<f32, N> = if whole { Simd.loadPtr(h.offset(at)) } else { Simd.splat(h.offset(at).read()) }
+            let dn = if both { d0 + d1 } else { d0 }
+            let dz = dn * (was - n)
+            let dnPre = dn * (one - z) * (one - n * n)
+            let drPre = dnPre * hn * r * (one - r)
+            let dzPre = dz * z * (one - z)
+            let dnr = dnPre * r
+            let through = dn * z
+            if whole {
+                drPre.storePtr(dgi.offset(at))
+                dzPre.storePtr(dgi.offset(hidden + at))
+                dnPre.storePtr(dgi.offset(2 * hidden + at))
+                drPre.storePtr(dgh.offset(at))
+                dzPre.storePtr(dgh.offset(hidden + at))
+                dnr.storePtr(dgh.offset(2 * hidden + at))
+                through.storePtr(direct.offset(at))
+                j += N
+            } else {
+                dgi.offset(at).write(drPre.get(0))
+                dgi.offset(hidden + at).write(dzPre.get(0))
+                dgi.offset(2 * hidden + at).write(dnPre.get(0))
+                dgh.offset(at).write(drPre.get(0))
+                dgh.offset(hidden + at).write(dzPre.get(0))
+                dgh.offset(2 * hidden + at).write(dnr.get(0))
+                direct.offset(at).write(through.get(0))
+                j += 1
+            }
+        }
+    }
+}
+
+// `N` elements at `p`, or the one there in every lane unless `whole`.
+@Inline
+unsafe fun gateLanes<N: Int>(p: Ptr<f32>, whole: Bool): Simd<f32, N> = unsafe { if whole { Simd.loadPtr(p) } else { Simd.splat(p.read()) } }
+
+// `v` to `p`, or its first lane alone unless `whole`.
+@Inline
+unsafe fun gateStore<N: Int>(v: Simd<f32, N>, p: Ptr<f32>, whole: Bool) {
+    unsafe {
+        if whole {
+            v.storePtr(p)
+        } else {
+            p.write(v.get(0))
+        }
+    }
+}
+
+// An LSTM step's gates in one pass (14.9), from the input's part `gi`
+// and the state's part `gh` of the gates (`[batch, 4 * hidden]`: input,
+// forget, cell, output) and the cell `c` (`[batch, hidden]`): the gates
+// `i`, `f`, `g`, `o` and `tanh(c')` side by side, `[batch, 5 * hidden]`,
+// the next state `o * tanh(c')` and the next cell `c' = f * c + i * g`.
+// Element for element what the same formulas give through tensors.
+pub fun lstmGates(gi: Tensor<f32>, gh: Tensor<f32>, c: Tensor<f32>): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    if c.rank != 2 or gi.rank != 2 or gh.shape != gi.shape or gi.dims[0] != c.dims[0] or gi.dims[1] != 4 * c.dims[1] {
+        fail("lstmGates takes [batch, 4 * hidden] twice and [batch, hidden], not ${gi.shape}, ${gh.shape} and ${c.shape}")
+    }
+    let (batch, hidden) = (c.dims[0], c.dims[1])
+    let (a, b, cc) = (gi.contiguous(), gh.contiguous(), c.contiguous())
+    let gates = unset(f32(0), batch * 5 * hidden)
+    let next = unset(f32(0), batch * hidden)
+    let cell = unset(f32(0), batch * hidden)
+    if batch * hidden > 0 {
+        let begun = profileStart()
+        require(a.start >= 0 and a.start + batch * 4 * hidden <= a.data.count and b.start >= 0 and b.start + batch * 4 * hidden <= b.data.count
+            and cc.start >= 0 and cc.start + batch * hidden <= cc.data.count, "a gate is short")
+        unsafe {
+            let ah = __bufferHold(a.data) ?? fail("an empty gate")
+            let bh = __bufferHold(b.data) ?? fail("an empty gate")
+            let ch = __bufferHold(cc.data) ?? fail("an empty cell")
+            let gs = __bufferHold(gates) ?? fail("an empty gate")
+            let ns = __bufferHold(next) ?? fail("an empty state")
+            let cs = __bufferHold(cell) ?? fail("an empty cell")
+            let (pa, pb, pc) = (ah.cast<f32>().offset(a.start), bh.cast<f32>().offset(b.start), ch.cast<f32>().offset(cc.start))
+            for r in 0..<batch {
+                let (w, v) = (r * 4 * hidden, r * hidden)
+                if WIDE {
+                    lstmRow<16>(pa.offset(w), pb.offset(w), pc.offset(v), gs.cast<f32>().offset(r * 5 * hidden), ns.cast<f32>().offset(v), cs.cast<f32>().offset(v), hidden)
+                } else {
+                    lstmRow<8>(pa.offset(w), pb.offset(w), pc.offset(v), gs.cast<f32>().offset(r * 5 * hidden), ns.cast<f32>().offset(v), cs.cast<f32>().offset(v), hidden)
+                }
+            }
+            __bufferRelease(cs)
+            __bufferRelease(ns)
+            __bufferRelease(gs)
+            __bufferRelease(ch)
+            __bufferRelease(bh)
+            __bufferRelease(ah)
+        }
+        profileNote(begun, PROFILE_FUNCTION, 1, batch * 4 * hidden, 2, 4 * hidden)
+    }
+    return (tensor(gates, [batch, 5 * hidden]), tensor(next, [batch, hidden]), tensor(cell, [batch, hidden]))
+}
+
+// One row of `lstmGates`; the last units as in `gruRow`.
+unsafe fun lstmRow<N: Int>(gi: Ptr<f32>, gh: Ptr<f32>, c: Ptr<f32>, gates: Ptr<f32>, next: Ptr<f32>, cell: Ptr<f32>, hidden: Int) {
+    let half: Simd<f32, N> = Simd.splat(f32(0.5))
+    let whole = hidden >= N
+    var j = 0
+    unsafe {
+        while j < hidden {
+            let at = if j + N <= hidden or not whole { j } else { hidden - N }
+            let ai = gateLanes<N>(gi.offset(at), whole) + gateLanes<N>(gh.offset(at), whole)
+            let af = gateLanes<N>(gi.offset(hidden + at), whole) + gateLanes<N>(gh.offset(hidden + at), whole)
+            let ag = gateLanes<N>(gi.offset(2 * hidden + at), whole) + gateLanes<N>(gh.offset(2 * hidden + at), whole)
+            let ao = gateLanes<N>(gi.offset(3 * hidden + at), whole) + gateLanes<N>(gh.offset(3 * hidden + at), whole)
+            let was = gateLanes<N>(c.offset(at), whole)
+            let i = tanhLanes<N>(ai * half) * half + half
+            let f = tanhLanes<N>(af * half) * half + half
+            let g = tanhLanes<N>(ag)
+            let o = tanhLanes<N>(ao * half) * half + half
+            let now = f * was + i * g
+            let tc = tanhLanes<N>(now)
+            gateStore<N>(i, gates.offset(at), whole)
+            gateStore<N>(f, gates.offset(hidden + at), whole)
+            gateStore<N>(g, gates.offset(2 * hidden + at), whole)
+            gateStore<N>(o, gates.offset(3 * hidden + at), whole)
+            gateStore<N>(tc, gates.offset(4 * hidden + at), whole)
+            gateStore<N>(o * tc, next.offset(at), whole)
+            gateStore<N>(now, cell.offset(at), whole)
+            j += if whole { N } else { 1 }
+        }
+    }
+}
+
+// The way back through `lstmGates`, from the gradients of the next
+// state (`dh` plus `more`) and of the next cell: the gates' gradient
+// (`[batch, 4 * hidden]`, that of `gi` and of `gh`) and the starting
+// cell's. `gates` is what `lstmGates` gave, `c` the cell it took.
+pub fun lstmGatesBackward(dh: Tensor<f32>, more: Tensor<f32>?, dc: Tensor<f32>, gates: Tensor<f32>, c: Tensor<f32>): (Tensor<f32>, Tensor<f32>) {
+    if c.rank != 2 or dh.shape != c.shape or dc.shape != c.shape or (more != null and more.shape != c.shape) or gates.rank != 2
+        or gates.dims[0] != c.dims[0] or gates.dims[1] != 5 * c.dims[1] {
+        fail("lstmGatesBackward takes [batch, hidden] and [batch, 5 * hidden], not ${dh.shape}, ${dc.shape}, ${gates.shape} and ${c.shape}")
+    }
+    let (batch, hidden) = (c.dims[0], c.dims[1])
+    let (x, y, g, cc) = (dh.contiguous(), dc.contiguous(), gates.contiguous(), c.contiguous())
+    let m = if more != null { more.contiguous() } else { x }
+    let dgates = unset(f32(0), batch * 4 * hidden)
+    let dstart = unset(f32(0), batch * hidden)
+    if batch * hidden > 0 {
+        let begun = profileStart()
+        require(x.start >= 0 and x.start + batch * hidden <= x.data.count and y.start >= 0 and y.start + batch * hidden <= y.data.count
+            and m.start >= 0 and m.start + batch * hidden <= m.data.count and cc.start >= 0 and cc.start + batch * hidden <= cc.data.count
+            and g.start >= 0 and g.start + batch * 5 * hidden <= g.data.count, "a gate is short")
+        unsafe {
+            let xh = __bufferHold(x.data) ?? fail("an empty gradient")
+            let yh = __bufferHold(y.data) ?? fail("an empty gradient")
+            let mh = __bufferHold(m.data) ?? fail("an empty gradient")
+            let gh = __bufferHold(g.data) ?? fail("an empty gate")
+            let ch = __bufferHold(cc.data) ?? fail("an empty cell")
+            let o1 = __bufferHold(dgates) ?? fail("an empty gate")
+            let o2 = __bufferHold(dstart) ?? fail("an empty cell")
+            let px = xh.cast<f32>().offset(x.start)
+            let py = yh.cast<f32>().offset(y.start)
+            let pm = mh.cast<f32>().offset(m.start)
+            let pg = gh.cast<f32>().offset(g.start)
+            let pc = ch.cast<f32>().offset(cc.start)
+            let both = more != null
+            for r in 0..<batch {
+                let v = r * hidden
+                if WIDE {
+                    lstmRowBack<16>(px.offset(v), pm.offset(v), both, py.offset(v), pg.offset(r * 5 * hidden), pc.offset(v), o1.cast<f32>().offset(r * 4 * hidden), o2.cast<f32>().offset(v), hidden)
+                } else {
+                    lstmRowBack<8>(px.offset(v), pm.offset(v), both, py.offset(v), pg.offset(r * 5 * hidden), pc.offset(v), o1.cast<f32>().offset(r * 4 * hidden), o2.cast<f32>().offset(v), hidden)
+                }
+            }
+            __bufferRelease(o2)
+            __bufferRelease(o1)
+            __bufferRelease(ch)
+            __bufferRelease(gh)
+            __bufferRelease(mh)
+            __bufferRelease(yh)
+            __bufferRelease(xh)
+        }
+        profileNote(begun, PROFILE_SLOPE, 1, batch * 4 * hidden, 2, 4 * hidden)
+    }
+    return (tensor(dgates, [batch, 4 * hidden]), tensor(dstart, [batch, hidden]))
+}
+
+// One row of `lstmGatesBackward`.
+unsafe fun lstmRowBack<N: Int>(dh: Ptr<f32>, more: Ptr<f32>, both: Bool, dc: Ptr<f32>, gates: Ptr<f32>, c: Ptr<f32>, dgates: Ptr<f32>, dstart: Ptr<f32>, hidden: Int) {
+    let one: Simd<f32, N> = Simd.splat(f32(1))
+    let whole = hidden >= N
+    var j = 0
+    unsafe {
+        while j < hidden {
+            let at = if j + N <= hidden or not whole { j } else { hidden - N }
+            let d0 = gateLanes<N>(dh.offset(at), whole)
+            let d = if both { d0 + gateLanes<N>(more.offset(at), whole) } else { d0 }
+            let dnext = gateLanes<N>(dc.offset(at), whole)
+            let i = gateLanes<N>(gates.offset(at), whole)
+            let f = gateLanes<N>(gates.offset(hidden + at), whole)
+            let g = gateLanes<N>(gates.offset(2 * hidden + at), whole)
+            let o = gateLanes<N>(gates.offset(3 * hidden + at), whole)
+            let tc = gateLanes<N>(gates.offset(4 * hidden + at), whole)
+            let was = gateLanes<N>(c.offset(at), whole)
+            let dcell = dnext + d * o * (one - tc * tc)
+            gateStore<N>(dcell * g * i * (one - i), dgates.offset(at), whole)
+            gateStore<N>(dcell * was * f * (one - f), dgates.offset(hidden + at), whole)
+            gateStore<N>(dcell * i * (one - g * g), dgates.offset(2 * hidden + at), whole)
+            gateStore<N>(d * tc * o * (one - o), dgates.offset(3 * hidden + at), whole)
+            gateStore<N>(dcell * f, dstart.offset(at), whole)
+            j += if whole { N } else { 1 }
+        }
+    }
 }

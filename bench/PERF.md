@@ -2541,3 +2541,70 @@ lanes); a transposed `b` with 2 rows (`x @ w.t`, a layer's forward at
 batch 2) is 2.4 times OpenBLAS's time on four threads; every operation
 still allocates its result, its shape and its steps (about 0.4
 microseconds).
+
+## 22 December: a recurrent step's gates in one pass
+
+After the entry above, the profile of the GRU of `seq_train` still
+showed, for each of its 160 steps, 6 copies of gates (columns of
+`[24, 312]`), 17 element-wise results on the way forward and about 20
+on the way back, and `h @ W_hh.t` packing the same transposed weights
+again at every step.
+
+- `gruGates` and `gruGatesBackward`, `lstmGates` and
+  `lstmGatesBackward` (`std/tensor`): the gates of a step from the two
+  parts of its products, and the way back, each in one pass over the
+  rows, with the vector `tanh` the tensors use. Element for element the
+  results of the formulas written with tensors
+  (`tests/conformance/run/tensor_gru_gates`), so `ml_recurrent` prints
+  what it printed. `GRUCell`, `LSTMCell`, `GRU` and `LSTM` go through
+  them.
+- A sequence lays `W_hh` out transposed once (`contiguous()`), and its
+  steps' products read it where it is: 43 to 29 microseconds a product
+  in the profile.
+- The last units of a row, fewer than a vector, take the vector that
+  ends the row (104 units: 6 vectors and 1, not 6 and 8 units each
+  through a vector of their own).
+
+`[24, 160, 104]` forward and back, best of 12, milliseconds (the host
+is noisy: three rounds, interleaved):
+
+| | before | after |
+|---|---|---|
+| GRU, 4 threads | 27.7 to 31.6 | 23.5 to 27.8 |
+| GRU, 1 thread | 37.7 | 23.0 |
+| LSTM, 4 threads | 35.1 to 48.1 | 24.4 to 26.0 |
+| LSTM, 1 thread | 46.3 | 40.2 |
+| GRU step of `seq_train` | 31.7 to 38.6 | 23.4 to 27.2 |
+
+Same sums of the outputs and gradients, same loss.
+
+What a GRU step costs now, by the profiler (per training step of 160
+steps, 22 ms in tensor operations): the two products of 24 rows 9.2 ms
+(27 GMAC/s where the same product alone runs at 40: their operands and
+results come from memory the step has not touched for 160 steps), the
+gates 2.6 ms and their way back 2.7 ms (4 microseconds alone, 17 in
+the step, for the same reason), the three products over the whole
+sequence 5.5 ms.
+
+Left: each step's results live until the way back, 25 MB a training
+step that goes round the second cache; the gates could keep 4 of the 7
+blocks they keep. `tanh` has a division in it (22 ns for 16 lanes).
+
+## 22 December: two rows by transposed weights
+
+`x @ w.t` with 2 or 3 rows of `x` (a layer's forward at a batch of 2,
+weights `[out, in]` as PyTorch keeps them) went a row at a time
+(`dot1x4`): `w` was read once for each row, and again for each run of
+512 steps of `k`. `dot2x4` takes a pair of rows along 4 columns of `b`
+for all the runs before moving on, each sum the one `dot1x4` made (the
+same bits, compared on 40 shapes at 1 and 4 threads); with the columns
+shared out from 1,048,576 multiply-adds (entry above):
+
+| `a @ b.t` | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[2, 563]` by `[1689, 563]` | 342 to 394 | 75 to 77 | 129 | 332 | 301 | 401 |
+| `[2, 1689]` by `[563, 1689]` | 261 to 294 | 61 to 67 | 126 | 251 | 167 | 400 |
+| `[2, 256]` by `[768, 256]` | 36 to 39 | 20 to 34 | 84 | 34 | 26 | 79 |
+
+On one thread the first shape is bound by memory: 3.8 MB of weights in
+0.3 ms.
