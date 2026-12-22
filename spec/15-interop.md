@@ -367,7 +367,27 @@ Span wider = Textkit.widen(new Span(4, 9), 2);     // an Err throws TextkitExcep
 
 ## 15.6 C++
 
-`dovy bind cpp` generates bindings for a practical subset: classes with their methods, constructors and destructors, explicitly instantiated templates, `std::string`, `std::vector`, `std::unique_ptr` and `std::shared_ptr`. Templates in general, exceptions crossing the boundary and multiple inheritance are outside the subset; the supported route for those is a thin C wrapper.
+`import cpp "shapes.hpp" as shapes` binds a practical subset of a C++ header: classes with their methods, constructors and destructors, explicitly instantiated templates, `std::string`, `std::vector`, `std::unique_ptr` and `std::shared_ptr`. Templates in general and multiple inheritance are outside the subset; the supported route for those is a thin wrapper written in C++. clang++ reads the header, and the bindings call it through `extern "C"` shims that `dovy` writes and compiles with clang++, so nothing has to be written by hand on either side.
+
+```kotlin dovy
+import cpp "shapes.hpp" as shapes
+
+fun area(): f64 = unsafe {
+    use r = shapes.Rect.create(2, 3)     // `new geo::Rect(2, 3)`
+    r.scale(2)
+    r.area()                             // 24.0; `delete` when the block ends
+}
+```
+
+- **What is bound.** The classes, structs and free functions the header itself declares, not those of the headers it includes; a namespace's names are bound without it. A class's public constructors become `create` (`create2` and on for overloads), its methods and static functions keep their names, and a struct with no constructor of its own gets `create()` from C++'s implicit one.
+- **Objects.** A bound class is a Dovy class holding the C++ object, `Closeable` ([9.7](09-errors.md#97-deterministic-cleanup)): `delete` runs when it is closed, by `use` or `close()`, or when Dovy no longer reaches it. Using it after `close()` fails.
+- **Types.** Integers of every width are `Int`, `float` and `double` are `f64`, `bool` is `Bool`; `std::string`, `std::string_view` and `const char*` are `String`; `std::vector` of numbers or strings is a `List`. A bound class is taken by value, by reference or by pointer, and given back by value or as `std::unique_ptr`, whose object Dovy then owns. Strings and lists are copied across.
+- **Exceptions.** A shim catches what the C++ code throws, and the call fails with its `what()` (a `fail`, [9.6](09-errors.md#96-bugs-fail-require-assert)); nothing unwinds through the boundary.
+- **Safety.** Every binding is an `unsafe` function, as a C function is ([15.9](#159-safety-at-the-boundary)).
+- **What is not.** Operators, templates, variadic functions, references and pointers C++ may write through, and references returned (who owns them is not known) are left out; the package lists each with why, and using one says so.
+- **Cached.** The bindings and the compiled shims are kept in `target/<profile>/cpp/` and made again only when the header or a file it includes changes. The standard library's headers it includes are read once into a precompiled header beside them, which keeps clang++'s description of the header small.
+
+**Status:** `import cpp` is implemented in both compilers, the same bindings byte for byte (`run/cpp_import.dovy`, `errors/cpp_import.dovy`, the `bind/cpp` fixture of `dovyc_lays_out_the_units_of_dovy`), on Linux, where clang++ and libstdc++ are tested; macOS (libc++) and Windows are linked but not run here. Not yet: `std::shared_ptr`, explicitly instantiated templates, callbacks, enums, inheritance (a derived class passed as its base), `dovy bind cpp` writing the bindings into a project, and cross builds.
 
 ## 15.7 WebAssembly and JavaScript
 

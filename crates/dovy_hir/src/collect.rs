@@ -641,6 +641,8 @@ impl Cx {
                 let help = why.map(|w| {
                     if shown.starts_with("the Rust module") {
                         format!("the crate declares it, but it is not bound yet: {w} (chapter 15.4)")
+                    } else if shown.starts_with("the C++ header") {
+                        format!("the header declares it, but it is not bound yet: {w} (chapter 15.6)")
                     } else {
                         format!("the header declares it, but it is not bound yet: {w} (chapter 15.2)")
                     }

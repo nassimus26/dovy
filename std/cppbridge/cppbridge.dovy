@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C++ libraries, `import cpp "header.h"` (chapter 15.6). The bindings
+// `dovy` generates for a header call its classes and functions through
+// `extern "C"` shims compiled with clang++, and use these to cross what C
+// has no type for. A string, a list or an error the shim gives back is a
+// buffer of `malloc` that starts with its length or count (8 bytes, the
+// machine's order), which these copy and free. A shim catches what the C++
+// code throws and writes its text in the slot `__errors` makes, and
+// `__check` fails with it.
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+// A slot for what a call throws, empty.
+pub fun __errors(): Ptr<u8>? {
+    unsafe {
+        let p = malloc(8) ?? fail("out of memory for a C++ call")
+        p.cast<i64>().write(i64(0))
+        return p
+    }
+}
+
+// Free the slot `e`, failing with what the call threw if it holds it.
+pub fun __check(e: Ptr<u8>?) {
+    var thrown = ""
+    var threw = false
+    unsafe {
+        let slot = e ?? fail("no slot for a C++ call's error")
+        let p = slot.cast<Ptr<u8>>().read()
+        if p.address != 0 {
+            threw = true
+            thrown = __takeString(p)
+        }
+        free(e)
+    }
+    if threw {
+        fail("the C++ code threw: $thrown")
+    }
+}
+
+// The bytes of a length-prefixed buffer, which is freed.
+pub fun __takeBytes(p: Ptr<u8>?): Bytes {
+    unsafe {
+        let at = p ?? fail("a C++ call gave no answer")
+        let n = Int(at.cast<i64>().read())
+        let b = Bytes.zeros(n)
+        if n > 0 {
+            let dst = __bufferHold(b.toList())
+            _ = memcpy(dst, at.offset(8), u64(n))
+            __bufferRelease(dst)
+        }
+        free(p)
+        return b
+    }
+}
+
+pub fun __takeString(p: Ptr<u8>?): String = __takeBytes(p).decodeUtf8() ?? fail("a string from C++ is not UTF-8")
+
+// The numbers of a counted buffer of 64-bit integers, which is freed.
+pub fun __takeInts(p: Ptr<u8>?): List<Int> {
+    var out: List<Int> = []
+    unsafe {
+        let at = p ?? fail("a C++ call gave no answer")
+        let n = Int(at.cast<i64>().read())
+        out.reserve(n)
+        for i in 0..<n {
+            out.add(Int(at.offset(8 + 8 * i).cast<i64>().read()))
+        }
+        free(p)
+    }
+    return out
+}
+
+// The numbers of a counted buffer of doubles, which is freed.
+pub fun __takeFloats(p: Ptr<u8>?): List<f64> {
+    var out: List<f64> = []
+    unsafe {
+        let at = p ?? fail("a C++ call gave no answer")
+        let n = Int(at.cast<i64>().read())
+        out.reserve(n)
+        for i in 0..<n {
+            out.add(at.offset(8 + 8 * i).cast<f64>().read())
+        }
+        free(p)
+    }
+    return out
+}
+
+// The strings of a buffer holding their count, then each one's length and
+// bytes, which is freed.
+pub fun __takeStrings(p: Ptr<u8>?): List<String> {
+    let b = __takeBytes(p)
+    var out: List<String> = []
+    let n = b.readI64(0)
+    var at = 8
+    for _ in 0..<n {
+        let len = b.readI64(at)
+        at += 8
+        out.add(b.slice(at, at + len).decodeUtf8() ?? fail("a string from C++ is not UTF-8"))
+        at += len
+    }
+    return out
+}
+
+// Strings for C++, in the same form: their count, then each one's length
+// and bytes.
+pub fun __packStrings(xs: List<String>): Bytes {
+    var out = ByteBuffer()
+    _ = out.addI64(xs.count)
+    for x in xs {
+        let b = x.bytes()
+        _ = out.addI64(b.count)
+        _ = out.addBytes(b)
+    }
+    return out.toBytes()
+}

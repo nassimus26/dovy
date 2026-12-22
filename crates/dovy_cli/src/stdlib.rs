@@ -191,6 +191,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("learn", "learn/select.dovy", include_str!("../../../std/learn/select.dovy")),
     ("golang", "golang/golang.dovy", include_str!("../../../std/golang/golang.dovy")),
     ("javalib", "javalib/javalib.dovy", include_str!("../../../std/javalib/javalib.dovy")),
+    ("cppbridge", "cppbridge/cppbridge.dovy", include_str!("../../../std/cppbridge/cppbridge.dovy")),
     ("rustbridge", "rustbridge/rustbridge.dovy", include_str!("../../../std/rustbridge/rustbridge.dovy")),
     ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
     ("python.numpy", "python/numpy.dovy", include_str!("../../../std/python/numpy.dovy")),

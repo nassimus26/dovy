@@ -10,6 +10,7 @@ mod cbom;
 mod cbuild;
 mod changed;
 mod cimport;
+mod cppbridge;
 mod clib;
 mod config;
 mod confine;
