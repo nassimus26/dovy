@@ -531,6 +531,10 @@ internal fun a11yAddress(): String? {
     if env != null and env != "" {
         return env
     }
+    // No session bus to ask: libdbus is not even loaded.
+    if not sessionBusNamed() or not dbusPresent() {
+        return null
+    }
     unsafe {
         let err = calloc(1, 64) ?? return null
         dbus_error_init(err)

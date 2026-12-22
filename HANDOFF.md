@@ -1841,12 +1841,72 @@ that compares their dumps.
      hotWatched; shell-linux pump calls it, waits at most 200 ms). Only
      for units with package `ui` (dovyc's watch has no hot mode, and the
      selfhost_unit watch comparison needs plain programs unchanged).
-     Linux x86-64 only: 14-byte `jmp [rip]` fits as functions are
-     16-aligned. Next: aarch64 (16-byte ldr x16/br x16, check alignment),
-     macOS/Windows shells calling takePatches. DOVY_HOT=0 turns it off.
+     Since the second pass: no code is written. Every function of a hot
+     exe (and of a patch) has an exported 8-byte slot `<sym>$slot` and
+     starts by calling what it holds when non-null (Cranelift, FnGen::run);
+     hotpatch.dovy writes the patch's address into the slots
+     (Window.hotSlots keeps, per replaced function, the exe's slot and each
+     earlier patch's, all rewritten by a later patch). So Linux any arch
+     and macOS (dlsym RTLD_DEFAULT=-2, patch linked with -undefined
+     dynamic_lookup) are on in hot::supported(); macOS NOT run on a Mac.
+     The program writes `0 ready` to <exe>.ui-hot-done at its first
+     takePatches; without it the watch restarts at once (no 3 s wait), so
+     a shell that never calls takePatches costs nothing. ui/shell-macos's
+     pump now calls `ui.takePatches()` and waitForInput caps its wait at
+     200 ms while `ui.hotWatched` (22 Dec, written from the UI lane at the
+     coordinator's request, as shell-linux does): it type-checks and the
+     shell's Linux tests pass, but it is UNVERIFIED ON A MAC. MAC LANE: run
+     `dovy run --watch` on a Dovy-UI program there, change a function
+     body, and check `reloaded: 1 function replaced` with the same pid;
+     crates/dovy_cli/tests/hot_reload.rs runs on macOS as it is. WINDOWS (windows-*-gnu
+     only): exe linked with -Wl,--export-all-symbols; hot.rs
+     link_windows_patch reads the running exe's exports and the patch
+     object's undefined names (object crate), writes a .def with
+     LIBRARY "<live exe name, hot.run1.exe>", llvm-dlltool makes the
+     implib, clang/lld links the DLL (data via pseudo-relocs). The watch
+     runs cross programs under test::runner_program (DOVY_TEST_RUNNER),
+     paths given as Z:\... under wine (watchrun for_program). Test:
+     DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx
+     cargo test --release -p dovy_cli --test hot_reload (the wine test
+     skips without that env). MSVC-linked programs: off (link.exe has no
+     data auto-import; would need __imp_ loads in codegen + a /DEF).
+     Fixed on the way: watchrun's run copy on Windows was named hot.exe
+     itself (set_extension replaced .runN), so a restart deleted the
+     new build. DOVY_HOT=0 turns it off.
+     WAYLAND FRACTIONAL SCALE + OWN TITLE BAR (22 Dec): wayland.dovy binds
+     wp_fractional_scale_manager_v1 + wp_viewporter; preferred_scale/120
+     sets app.scale unless fixed (scale arg or DOVY_UI_SCALE); present
+     sets the viewport destination (sizeSurface) instead of
+     buffer_scale. Pointer coordinates are no longer divided by scale
+     (surface-local = dp; the old division was wrong at scale 2). No
+     zxdg_decoration_manager -> ui.drawTitleBar (core titlebar.dovy,
+     WindowAction, Icons.Maximize added) and Wayland.windowAction;
+     Backend.Auto no longer falls back to XWayland for that. Tests:
+     sway headless (`WLR_BACKENDS=headless WLR_RENDERER=pixman sway`,
+     scale set by swaymsg in the test) and weston --backend=headless.
+     X11 EMBEDDING (22 Dec, shell-linux embed.dovy): openWindow(parent=)
+     / DOVY_UI_PARENT creates the X window under that parent (Wayland
+     skipped then); AppWindow.embedNative(xid, id) reparents a foreign
+     window and placeNatives() (after present in pump) moves/maps it over
+     byId(id)'s bounds, unmaps when gone. Not done: XEmbed protocol
+     messages (focus handoff), Windows/macOS embedding.
+     BOOK GAPS QUEUE (22 Dec, from the Dovy books vs 0.4.0): (1) done in
+     dovy: inject::profile() = --profile, DOVY_PROFILE, [inject] profile,
+     then `dev` for run/test (set_command_profile); the fingerprint
+     includes it; run/watch pass it to the program as DOVY_PROFILE
+     (tests/cache.rs a_change_of_profile_builds_again). dovyc still builds
+     its graph with no profile (hir/inject.dovy bindings(null)).
+     BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
+     buffer of its own (putRows wraps the frame bytes in an XImage per
+     call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
+     a11yAddress skips it with no DBUS_SESSION_BUS_ADDRESS and no
+     $XDG_RUNTIME_DIR/bus). Empty window 17.3 -> 13.7 MB. METAL GOLDEN
+     TEST: needs a Mac (ui/metal is the Mac lane's), not done here.
      PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
      (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
-     13/15 met. Linux shell: first frame on the CPU, GPU opens at the next
+     13/15 met on the first VM; 11/15 on a slower one later the same day
+     (the scrolling p99 rows, machine-bound: the earlier commit gives 15-18
+     ms there too). Linux shell: first frame on the CPU, GPU opens at the next
      pump (AppWindow.gpuLater); no /dev/dri/renderD* and no /dev/nvidiactl
      -> CPU renderer unless DOVY_UI_RENDERER=vulkan (DOVY_UI_GPU_NODES for
      tests). NOT MET, owners outside this lane: the runtime's pool refill

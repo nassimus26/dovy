@@ -553,6 +553,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let _ = OFFLINE.set(cli.offline);
     dovy_hir::inject::set_profile(cli.profile.clone());
+    // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
+    // (24.3).
+    if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
+        dovy_hir::inject::set_command_profile(Some("dev".into()));
+    }
     dovy_hir::facts::ask(cli.features.clone(), cli.no_default_features);
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
@@ -1734,7 +1739,10 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
         select_target(&triple)?;
-        if for_run && targets::cross() {
+        // `dovy run --watch` runs a program of another system under the
+        // program that runs its tests (Wine for Windows, 19.12).
+        let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
+        if for_run && targets::cross() && !runs_here {
             return Err(format!(
                 "`dovy run` runs programs for this machine ({}); build for {name} with `dovy build --target {name}`, \
                  then run the program there",
@@ -2028,7 +2036,7 @@ fn emit(
     let mut libs = link_libs(unit)?;
     // A hot program (30.8) gives the patches it loads its symbols.
     if !release && hot::applies(unit) {
-        libs.push("-rdynamic".into());
+        libs.push(if hot::windows() { "-Wl,--export-all-symbols" } else { "-rdynamic" }.into());
     }
     timings::time("link", || link::link(&obj_path, &[], &runtime, exe, targets::current(), &libs, recording))
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
@@ -2278,10 +2286,9 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
     let mut command = std::process::Command::new(exe);
-    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
-    if std::env::var_os("DOVY_PROFILE").is_none() {
-        command.env("DOVY_PROFILE", "dev");
-    }
+    // The program's configuration reads the profiles the build was for
+    // (24.3): `--profile`, `DOVY_PROFILE`, the manifest's, else `dev`.
+    command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     Ok(match status.code() {
         Some(code) => ExitCode::from(code as u8),

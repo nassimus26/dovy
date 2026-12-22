@@ -10,7 +10,7 @@
 // `WLR_BACKENDS=headless WLR_RENDERER=pixman sway`). Without a display they
 // say so and pass.
 
-import ui.{Theme, Tabs, Checkbox, Scroll, Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
+import ui.{InputEvent, byId, Theme, Tabs, Checkbox, Scroll, Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
 import fs
 import json
@@ -1294,5 +1294,202 @@ test "a window given the dark theme shows no white on the screen: text fields, b
             fail("$renderer: ${whiteIn(app.screenshot())} white pixels on the dark theme")
         }
         app.close()
+    }
+}
+
+// Whether the `w` by `h` pixels at the top left of `a` (rows `aw` wide)
+// and of `b` (rows `bw` wide) are the same but for under 2% of them,
+// none of the rest off by more than 32 in a channel.
+fun sameCorner(a: List<u8>, aw: Int, b: List<u8>, bw: Int, w: Int, h: Int): Bool {
+    if w < 1 or h < 1 or w > aw or w > bw {
+        return false
+    }
+    var off = 0
+    for row in 0..<h {
+        for col in 0..<w {
+            let i = (row * aw + col) * 4
+            let j = (row * bw + col) * 4
+            for k in 0..<3 {
+                let d = Int(a[i + k]) - Int(b[j + k])
+                if d > 32 or d < -32 {
+                    off += 1
+                    break
+                }
+            }
+        }
+    }
+    return off * 50 < w * h
+}
+
+// The sway IPC socket of this session, when sway runs.
+fun swaySocket(): String? {
+    let dir = os.env("XDG_RUNTIME_DIR") ?? return null
+    let sock = (fs.list(dir).ok() ?? []).filter { it.startsWith("sway-ipc.") }.first ?? return null
+    return "$dir/$sock"
+}
+
+@Serial
+test "on Wayland, a fractional scale from the compositor is drawn at and shown at the window's size" {
+    let sock = swaySocket()
+    if sock == null {
+        print("no sway here (its outputs' scale is set through its IPC): test skipped")
+        return Ok(())
+    }
+    let shown = Clicks()
+    let app = openWindow("fractional", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let way = app.wl ?? fail("not on Wayland")
+    if way.fractional == null {
+        print("the compositor offers no fractional scale: test skipped")
+        app.close()
+        return Ok(())
+    }
+    let set = { s: String -> os.run("swaymsg", ["-s", sock, "output", "*", "scale", s], timeout = 5s).ok() }
+    set("1.5")
+    let scaled = until(app) { app.scale == 1.5 }
+    let width = app.window.width
+    let height = app.window.height
+    let frame = app.window.drawn(app.scale)
+    // What sway shows is that frame at the window's place, as many pixels
+    // as it has: a window 849 dp wide at 1.5 is 1273.5 pixels, so the
+    // compositor resamples by half a pixel and the edges may take a row
+    // of its border; all but a few pixels are the frame's.
+    let drawnPx = frame.rgba()
+    let onScreen = until(app) {
+        let seen = compositorShot("fractional") ?? []
+        let rows = frame.height
+        let seenW = if rows > 0 then seen.count / (4 * rows) else 0
+        let seenH = if seenW > 0 then seen.count / (4 * seenW) else 0
+        let w = min(seenW, frame.width) - 1
+        let h = min(seenH, frame.height) - 1
+        sameCorner(seen, seenW, drawnPx, frame.width, w, h)
+    }
+    set("1")
+    assert(scaled)
+    assert(onScreen)
+    assert(way.preferredScales >= 1)
+    // The frame has the scale's pixels, the window keeps its size in dp.
+    assert(frame.width == Int((width * 1.5).ceil()))
+    assert(frame.height == Int((height * 1.5).ceil()))
+    assert(until(app) { app.scale == 1 })
+    app.close()
+}
+
+@Serial
+test "on Wayland without borders from the compositor, the window draws its own title bar and its requests reach the compositor" {
+    let shown = Clicks()
+    let app = openWindow("own title bar", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let way = app.wl ?? fail("not on Wayland")
+    if way.decorations != null {
+        // sway and KDE draw borders: the window draws none.
+        assert(not app.window.drawsTitleBar)
+        app.close()
+        return Ok(())
+    }
+    assert(app.window.drawsTitleBar)
+    let screen = Screen(app.window)
+    screen.find(byLabel("Maximize")).click()
+    assert(until(app) { way.maximized })
+    screen.find(byLabel("Maximize")).click()
+    assert(until(app) { not way.maximized })
+    screen.find(byLabel("Minimize")).click()
+    // A press on the bar asks to move the window, with that press's serial.
+    app.window.send(InputEvent.PointerDown(150, 18))
+    app.window.send(InputEvent.PointerUp(150, 18))
+    let _ = until(app) { way.windowRequests.count >= 4 }
+    assert(way.windowRequests == ["Maximize", "Maximize", "Minimize", "Move"])
+    // The compositor took every request: the connection is still up.
+    assert(app.pump())
+    screen.find(byLabel("Close")).click()
+    let _ = until(app) { not app.open }
+    assert(not app.open)
+    app.close()
+}
+
+@Serial
+test "a window opened inside another program's X window shows there and takes its clicks" {
+    let other = unsafe { XOpenDisplay(null) }
+    if other == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let host = unsafe { XCreateSimpleWindow(other, XRootWindow(other, XDefaultScreen(other)), 0, 0, 600, 400, 0, 0, 0x202020) }
+    unsafe {
+        XMapWindow(other, host)
+        XSync(other, 0)
+    }
+    let shown = Clicks()
+    let app = openWindow("embedded", 400, 300, scale = 1, backend = Backend.X11, parent = Int(host)) { Counter(shown) }.ok() ?? fail("no window")
+    assert(parentOf(app.display, app.xid) == host)
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    app.close()
+    unsafe {
+        XDestroyWindow(other, host)
+        XCloseDisplay(other)
+    }
+}
+
+@View
+fun WithMap(on: State<Bool>) {
+    Column {
+        Text("Map below")
+        if on.value {
+            Box(modifier = Modifier.size(Dp(120), Dp(80)) + Modifier.id("map")) {}
+        }
+    }
+}
+
+@Serial
+test "another program's X window embedded in the tree stays over its element and hides with it" {
+    let other = unsafe { XOpenDisplay(null) }
+    if other == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    // A red window of another client, as a map or a video would be.
+    let map = unsafe { XCreateSimpleWindow(other, XRootWindow(other, XDefaultScreen(other)), 0, 0, 50, 50, 0, 0, 0xff0000) }
+    unsafe { XSync(other, 0) }
+    var on: State<Bool>? = null
+    let app = openWindow("native view", 400, 300, scale = 1, backend = Backend.X11) {
+        let s = state(true)
+        on = s
+        WithMap(s)
+    }.ok() ?? fail("no window")
+    assert(app.embedNative(Int(map), "map"))
+    assert(until(app) { parentOf(app.display, map) == app.xid })
+    let box = Screen(app.window).find(byId("map")).first()?.bounds ?? fail("no box")
+    let red = { ->
+        let px = app.screenshot()
+        let w = Int((app.window.width * app.scale).ceil())
+        let x = Int((box.x + box.w / 2).floor())
+        let y = Int((box.y + box.h / 2).floor())
+        let i = (y * w + x) * 4
+        px.count > i + 2 and px[i] > u8(240) and px[i + 1] < u8(16) and px[i + 2] < u8(16)
+    }
+    assert(until(app) { red() })
+    // The element gone: the window hidden, the frame shown there again.
+    let s = on ?? fail("no state")
+    s.value = false
+    assert(until(app) { not red() })
+    app.releaseNative(Int(map))
+    assert(parentOf(app.display, map) != app.xid)
+    app.close()
+    unsafe {
+        XDestroyWindow(other, map)
+        XCloseDisplay(other)
     }
 }

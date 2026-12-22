@@ -1903,3 +1903,66 @@ inference went from 24.7 to 44.8 ms on 4 threads and 53.4 to 92.9 on one
 `pool.rs`): 248 260 page faults a run against 32 410. Its training step is
 unchanged. Inference outside a training loop seems to give its blocks back
 on every batch; the fix belongs to the runtime's allocator.
+
+## 22 December (night): the softmax's adjoint on 16 lanes
+
+`softmaxBack16`: a row's last part of a vector is a whole vector (its last 16
+elements, those already summed masked out), one fused chain for the sum,
+summed by halves. One thread, ns a row, best (median) of 8 alternating runs:
+
+| Row length | Before | After |
+|---|---|---|
+| 16 | 13.2 (13.3) | 7.5 (7.5) |
+| 40 | 53.0 (53.4) | 18.9 (19.4) |
+| 64 | 33.4 (49.5) | 29.8 (30.8) |
+| 96 | 48.0 (59.2) | 46.9 (51.2) |
+| 128 | 74.3 (105) | 71.1 (78.4) |
+| 160 | 105 (177) | 131 (184) |
+
+The gain is in short rows and rows with a tail. From 64 up, whole vectors,
+memory decides and the difference is within the noise. The benchmark models
+have rows of whole vectors and spend 0.8% to 2.6% there on one thread, so
+no visible gain is expected on them. Two sums side by side gave nothing
+more and were dropped.
+
+Test: `tensor_softmax_rows` gains the adjoint for 12 lengths against `f64`;
+its new lines are the output of the compiler before the change. Same output
+built `--cpu native` on 1, 3 and 4 threads.
+
+Looked at while there, not changed: the language benchmarks against C
+on this machine (CPU seconds, best of 7; C's time over Dovy's): `dot`
+1.04, `json` 1.05, `knucleotide` 1.03, `montecarlo` 1.11, `words` 0.98,
+`nbody` 0.97, `simd-dot` 0.97, `fft` 0.94, `spectral-norm` 0.93, `logs`
+0.90, `pipeline` 0.68. A program that prints one line starts in 1.2 ms
+against C's 0.9. `pipeline` is fused into one loop without lists in
+both; clang sees in the C text that `xs[i] * round + 1` is even only
+when both factors are odd and skips the five even rounds whole, which
+LLVM does not see through Dovy's overflow-checked multiplication.
+
+## 22 December: kept blocks a loop takes again do not count against the peak
+
+The worker lane measured batch inference of the convolutional
+classifier at 24.7 to 44.8 ms after this morning's change (page faults
+32,000 to 248,000); its training step was the same. A model run layer
+by layer makes one large array after another and has few of them live
+at once, so its peak is small and "kept and live within the peak" let
+it keep almost none.
+
+A list of kept blocks that a block was taken from in the last ten
+seconds no longer counts against that bound: only the sizes nothing
+asked for again do (a table that was outgrown). The kept blocks are
+bounded in all by the peak and an eighth, so a program holds at most
+twice its peak and an eighth.
+
+`bench/ai/dovy/cnn.dovy` here, main and then with the change: batch
+inference 21.1 and 9.9 ms, page faults 289,000 and 43,000, peak 139 and
+156 MB. Decoder 81,500 and 65,400 faults, 256 and 260 MB; the larger
+transformer 206,500 and 204,500, 801 MB both; step times inside the
+noise. The language benchmarks keep the peak of the allocator left
+alone (`hashmap` 41 / 40 MB, `sort` 57 / 55, `set` 77 / 76, `map` 104 /
+103, `tasks` 348 / 349).
+
+The release conformance suite in full was tried twice and given up: the
+machine learning and cluster programs take two to three minutes each
+in a release build on this machine, hours in all. Release subsets ran
+(tensor, attention, transformer, layers, fused, generic).

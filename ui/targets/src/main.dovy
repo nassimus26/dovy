@@ -79,7 +79,7 @@ fun residentByMapping(): String {
     for (k, v) in sums {
         pairs.add((k, v))
     }
-    let top = pairs.sortedBy { -it.1 }.take(12)
+    let top = pairs.sortedBy { -it.1 }.take(30)
     return "  " + top.map { "${it.0} ${it.1}" }.join(", ")
 }
 

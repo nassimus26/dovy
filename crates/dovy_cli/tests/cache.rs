@@ -113,3 +113,33 @@ fn unchanged_builds_are_skipped() {
     assert_eq!(run(), (true, "two!\n".to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The profile is part of what a build is made from (24.3, 24.4): `dovy
+/// run --profile dev` after `--profile prod` builds again, and plain
+/// `dovy run` is in `dev`, at build time and in the program.
+#[test]
+fn a_change_of_profile_builds_again() {
+    let dir = std::env::temp_dir().join(format!("dovy-profile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("t.dovy"),
+        "import os\n\ntrait Mailer {\n    fun name(): String\n}\n\n@Component(profile = \"dev\")\nclass Console() : Mailer {\n    pub fun name(): String = \"console\"\n}\n\n@Component(profile = \"prod\")\nclass Smtp() : Mailer {\n    pub fun name(): String = \"smtp\"\n}\n\n@Component\nclass App(mailer: any Mailer) {\n    pub fun name(): String = mailer.name()\n}\n\nfun main() {\n    let app = wire<App>()\n    print(\"${app.name()} ${os.env(\"DOVY_PROFILE\") ?? \"none\"}\")\n}\n",
+    )
+    .unwrap();
+    let run = |profile: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        cmd.args(["run", "t.dovy"]);
+        if let Some(p) = profile {
+            cmd.args(["--profile", p]);
+        }
+        let out = cmd.current_dir(&dir).env("NO_COLOR", "1").env_remove("DOVY_PROFILE").output().expect("dovy runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert_eq!(run(Some("prod")), "smtp prod\n");
+    assert_eq!(run(Some("dev")), "console dev\n");
+    assert_eq!(run(Some("prod")), "smtp prod\n");
+    assert_eq!(run(None), "console dev\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
