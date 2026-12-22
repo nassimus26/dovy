@@ -2753,3 +2753,25 @@ near its machine's memory sets the variable. What the port's peak
 still has over the allocator's own settings (3.0 GB against 4.2 at
 100) is not the kept blocks: next to look at are the blocks of 1 MiB
 and more mapped one by one, and large pages (`DOVY_LARGE_PAGES=0`).
+
+## 22 December: no poll at the entry of a function inlined everywhere
+
+A function polls for preemption at its entry. An `@Inline` function
+(the members of `Simd`, the tensor kernels' steps) brought that poll
+into its caller's loop each time it was inlined: the loop of a dot
+product over four rows had seven loads of the flag and seven branches
+for four multiply-adds. The poll at the entry of a function that is
+always inlined is left out (its caller polls at its own entry and at
+every turn of its loops; the function's own loops keep theirs). The
+reference interpreter keeps every poll. Stacks of dot products,
+microseconds, best of three rounds in turn:
+
+| | before | after |
+|---|---|---|
+| 16 of `[1, 64]` by `[314, 64].t` | 40 | 33 |
+| 16 of `[1, 314]` by `[64, 314].t` | 32 | 26 |
+| 16 of `[8, 64]` by `[314, 64].t` | 142 | 108 |
+| 192 of `[6, 64]` by `[6, 64].t` | 53 | 48 to 61 |
+
+A whole training step (`seq_train`) does not move beyond the noise of
+this machine. Whole dev suite and `selfhost_lower` pass.
