@@ -46,6 +46,8 @@ struct Object {
     std::shared_ptr<Memory> memory;
     Entry entry = nullptr;
     bool syncs = false;
+    // Whether its blocks run as one thread, a SIMD group.
+    bool grouped = false;
     int buffers = 0;
     // An encoder's state and a command buffer's launches.
     Object *commands = nullptr;
@@ -82,8 +84,9 @@ Object *library(const std::string &source, void **err) {
     std::string dir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
     std::string base = dir + "/dovy-metal-" + std::to_string(getpid()) + "-" + std::to_string(made++);
     std::string text = source;
-    const std::string from = "threadgroup alignas(16) uchar", to = "alignas(16) static uchar";
-    for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
+    for (auto [from, to] : {std::pair<std::string, std::string>{"threadgroup alignas(16) uchar", "alignas(16) static uchar"},
+                            {"    threadgroup float ", "    static float "}})
+        for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
     size_t at = text.rfind("kernel void ");
     std::string name = text.substr(at + 12, text.find('(', at) - at - 12);
     {
@@ -91,20 +94,26 @@ Object *library(const std::string &source, void **err) {
         f << text << R"(
 #include <type_traits>
 #include <utility>
-template <typename T> T dovy_arg(void **args, const uint3 *place, size_t i, size_t n) {
+template <typename A> constexpr bool dovy_bound = std::is_reference_v<A> || std::is_pointer_v<A>;
+// The arguments after the buffers: where the thread is, in the order the
+// writer of kernels has them; a source of its own that has fewer has only
+// its block, then its lane in the SIMD group (which runs as one).
+template <typename T> T dovy_arg(void **args, const uint3 *place, size_t i, size_t n, size_t all) {
     if constexpr (std::is_reference_v<T>) return *(std::remove_reference_t<T> *)args[i];
     else if constexpr (std::is_pointer_v<T>) return (T)args[i];
-    else return place[i - n];
+    else if constexpr (std::is_same_v<T, uint>) return uint(i - n - 1);
+    else return all - n == 5 ? place[i - n] : place[2];
 }
 template <typename... A, size_t... I> void dovy_call(void (*f)(A...), void **args, const uint3 *place, std::index_sequence<I...>) {
-    f(dovy_arg<A>(args, place, I, sizeof...(A) - 5)...);
+    constexpr size_t n = (size_t(dovy_bound<A>) + ...);
+    f(dovy_arg<A>(args, place, I, n, sizeof...(A))...);
 }
 template <typename... A> void dovy_call(void (*f)(A...), void **args, const uint3 *place) {
     dovy_call(f, args, place, std::index_sequence_for<A...>());
 }
-template <typename... A> constexpr int dovy_count(void (*)(A...)) { return int(sizeof...(A)) - 5; }
+template <typename... A> constexpr int dovy_count(void (*)(A...)) { return (int(dovy_bound<A>) + ...); }
 extern "C" void dovy_entry(void **args, const uint *place, void (*barrier)()) {
-    dovy_barrier = barrier;
+    metal::dovy_barrier = barrier;
     dovy_call()" << name << R"(, args, (const uint3 *)place);
 }
 extern "C" int dovy_buffers = dovy_count()" << name << R"();
@@ -126,6 +135,7 @@ extern "C" int dovy_buffers = dovy_count()" << name << R"();
     o->entry = (Entry)dlsym(lib, "dovy_entry");
     o->buffers = *(int *)dlsym(lib, "dovy_buffers");
     o->syncs = text.find("threadgroup_barrier(mem_flags::mem_threadgroup);", at) != std::string::npos;
+    o->grouped = text.find("simdgroup_multiply", at) != std::string::npos;
     return o;
 }
 
@@ -152,6 +162,7 @@ void run(Object *p, std::vector<void *> args, uint32_t blocks, uint32_t size) {
         uint32_t v[15] = {b * size + t, 0, 0, t, 0, 0, b, 0, 0, size, 1, 1, blocks, 1, 1};
         memcpy(out, v, sizeof v);
     };
+    if (p->grouped) size = 1;
     for (uint32_t b = 0; b < blocks; b++) {
         if (!p->syncs) {
             for (uint32_t t = 0; t < size; t++) {
@@ -247,17 +258,18 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
             auto *n = make("MTLComputePipelineState");
             auto *f = (Object *)a;
             if (!f) return *(void **)b = error("no function"), nullptr;
-            n->text = f->text, n->entry = f->entry, n->syncs = f->syncs, n->buffers = f->buffers;
+            n->text = f->text, n->entry = f->entry, n->syncs = f->syncs, n->buffers = f->buffers, n->grouped = f->grouped;
             return n;
         }
     }
     if (k == "MTLLibrary" && s == "newFunctionWithName:") {
         if (((Object *)a)->text != o->text) return nullptr;
         auto *n = make("MTLFunction");
-        n->text = o->text, n->entry = o->entry, n->syncs = o->syncs, n->buffers = o->buffers;
+        n->text = o->text, n->entry = o->entry, n->syncs = o->syncs, n->buffers = o->buffers, n->grouped = o->grouped;
         return n;
     }
     if (k == "MTLComputePipelineState" && s == "maxTotalThreadsPerThreadgroup") return (void *)1024;
+    if (k == "MTLComputePipelineState" && s == "threadExecutionWidth") return (void *)32;
     if (k == "MTLBuffer" && s == "contents") return o->memory->words.data();
     if (k == "MTLCommandQueue" && s == "commandBuffer") {
         auto *n = make("MTLCommandBuffer");

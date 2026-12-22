@@ -4,9 +4,12 @@
 // The mathematical functions a `@Kernel` may call (chapter 27.7), for
 // GPUs, which have no C library: plain arithmetic on doubles, compiled
 // once to LLVM IR (`math.ll`, written by `generate.py`) that the PTX
-// writer puts in every kernel that calls one. The `float` functions of
-// Dovy's `f32` call these and round, so both types stay within an ulp or
-// two of the C library the CPU calls (the tolerances are in
+// writer puts in every kernel that calls one. Of the `float` functions
+// of Dovy's `f32`, those a training step is made of (`exp`, `log`, `tanh`,
+// `erf` and the roundings) compute in `float`, which a GPU does 2 to 64
+// times faster than `double`; the others call the `double` ones and round.
+// Both types stay within an ulp or two of the C library the CPU calls
+// (the tolerances are in
 // spec/27-performance.md and checked by crates/dovy_cli/tests/gpu.rs).
 //
 // The algorithms and their coefficients are those of FreeBSD's msun and
@@ -869,16 +872,160 @@ double dovy_gpu_pow(double x, double y) {
     return sign * (r + r * tl);
 }
 
-// Dovy's `f32` functions: computed on doubles, rounded once.
+// Dovy's `f32` functions computed in `float`: the argument reduced as in
+// the `double` ones, polynomials fitted for `float`, and `fma` where a
+// product must not round before its sum.
+
+static float float_of(u32 b) {
+    float f;
+    __builtin_memcpy(&f, &b, 4);
+    return f;
+}
+
+static u32 bits_of(float f) {
+    u32 b;
+    __builtin_memcpy(&b, &f, 4);
+    return b;
+}
+
+float dovy_gpu_expf(float x) {
+    if (x != x) return x;
+    if (x > 88.72284f) return float_of(0x7f800000);
+    if (x < -103.97208f) return 0.0f;
+    float n = x * 1.44269504f;
+    int i = (int)(n < 0.0f ? n - 0.5f : n + 0.5f);
+    n = (float)i;
+    float r = __builtin_fmaf(n, -6.93145752e-1f, x);
+    r = __builtin_fmaf(n, -1.42860677e-6f, r);
+    float p = 1.37805939e-3f;
+    p = __builtin_fmaf(p, r, 8.37312452e-3f);
+    p = __builtin_fmaf(p, r, 4.16695364e-2f);
+    p = __builtin_fmaf(p, r, 1.66664720e-1f);
+    p = __builtin_fmaf(p, r, 4.99999851e-1f);
+    p = __builtin_fmaf(p, r, 1.0f);
+    p = __builtin_fmaf(p, r, 1.0f);
+    // By 2^i in two steps: 2^128 and the subnormals are past one.
+    int h = i / 2;
+    return p * float_of((u32)(h + 127) << 23) * float_of((u32)(i - h + 127) << 23);
+}
+
+float dovy_gpu_logf(float x) {
+    if (!(x > 0.0f)) return x == 0.0f ? -float_of(0x7f800000) : float_of(0x7fc00000);
+    if (x == float_of(0x7f800000)) return x;
+    float k = 0.0f;
+    if (x < 1.17549435e-38f) {
+        x *= 8388608.0f;
+        k = -23.0f;
+    }
+    // x = 2^e m, with m from 2/3 to 4/3.
+    int e = (int)(bits_of(x) - 0x3f2aaaabU) >> 23;
+    float f = float_of(bits_of(x) - ((u32)e << 23)) - 1.0f;
+    k += (float)e;
+    float s = f * f;
+    float r = __builtin_fmaf(-0.130310059f, f, 0.140869141f);
+    float t = __builtin_fmaf(-0.121483803f, f, 0.139814854f);
+    r = __builtin_fmaf(r, s, t);
+    r = __builtin_fmaf(r, f, -0.166846052f);
+    r = __builtin_fmaf(r, f, 0.200120345f);
+    r = __builtin_fmaf(r, f, -0.249996200f);
+    r = __builtin_fmaf(r, f, 0.333331972f);
+    r = __builtin_fmaf(r, f, -0.5f);
+    r = __builtin_fmaf(r, s, f);
+    return __builtin_fmaf(k, 0.693147182f, r);
+}
+
+float dovy_gpu_tanhf(float x) {
+    float a = float_of(bits_of(x) & 0x7fffffffU);
+    if (a < 0.6f) {
+        float s = x * x;
+        float p = 2.193083256e-03f;
+        p = __builtin_fmaf(p, s, -8.229019282e-03f);
+        p = __builtin_fmaf(p, s, 2.172030475e-02f);
+        p = __builtin_fmaf(p, s, -5.395010280e-02f);
+        p = __builtin_fmaf(p, s, 1.333323045e-01f);
+        p = __builtin_fmaf(p, s, -3.333333137e-01f);
+        return __builtin_fmaf(p * s, x, x);
+    }
+    // 1 - 2 / (exp(2a) + 1), which is 1 from 9.02 on.
+    float r = a > 9.1f ? 1.0f : 1.0f - 2.0f / (dovy_gpu_expf(2.0f * a) + 1.0f);
+    if (x != x) return x;
+    return x < 0.0f ? -r : r;
+}
+
+// fdlibm's s_erff.c; the square in the tail's exponent is kept whole by an
+// `fma` where fdlibm cuts the argument's bits.
+float dovy_gpu_erff(float x) {
+    float a = float_of(bits_of(x) & 0x7fffffffU);
+    if (x != x) return x;
+    if (a < 0.84375f) {
+        float z = x * x;
+        float r = 1.2837916613e-01f + z * (-3.2504209876e-01f + z * (-2.8481749818e-02f + z * (-5.7702702470e-03f
+            + z * -2.3763017452e-05f)));
+        float s = 1.0f + z * (3.9791721106e-01f + z * (6.5022252500e-02f + z * (5.0813062117e-03f
+            + z * (1.3249473704e-04f + z * -3.9602282413e-06f))));
+        return __builtin_fmaf(x, r / s, x);
+    }
+    float y = 1.0f;
+    if (a < 1.25f) {
+        float s = a - 1.0f;
+        float p = -2.3621185683e-03f + s * (4.1485610604e-01f + s * (-3.7220788002e-01f + s * (3.1834661961e-01f
+            + s * (-1.1089469492e-01f + s * (3.5478305072e-02f + s * -2.1663755178e-03f)))));
+        float q = 1.0f + s * (1.0642088205e-01f + s * (5.4039794207e-01f + s * (7.1828655899e-02f
+            + s * (1.2617121637e-01f + s * (1.3637083583e-02f + s * 1.1984500103e-02f)))));
+        y = 8.4506291151e-01f + p / q;
+    } else if (a < 4.0f) {
+        float s = 1.0f / (a * a);
+        float R, S;
+        if (a < 1.0f / 0.35f) {
+            R = -9.8649440333e-03f + s * (-6.9385856390e-01f + s * (-1.0558626175e+01f + s * (-6.2375331879e+01f
+                + s * (-1.6239666748e+02f + s * (-1.8460508728e+02f + s * (-8.1287437439e+01f + s * -9.8143291473e+00f))))));
+            S = 1.0f + s * (1.9651271820e+01f + s * (1.3765776062e+02f + s * (4.3456588745e+02f + s * (6.4538726807e+02f
+                + s * (4.2900814819e+02f + s * (1.0863500214e+02f + s * (6.5702495575e+00f + s * -6.0424413532e-02f)))))));
+        } else {
+            R = -9.8649431020e-03f + s * (-7.9928326607e-01f + s * (-1.7757955551e+01f + s * (-1.6063638306e+02f
+                + s * (-6.3756646729e+02f + s * (-1.0250950928e+03f + s * -4.8351919556e+02f)))));
+            S = 1.0f + s * (3.0338060379e+01f + s * (3.2579251099e+02f + s * (1.5367296143e+03f + s * (3.1998581543e+03f
+                + s * (2.5530502930e+03f + s * (4.7452853394e+02f + s * -2.2440952301e+01f))))));
+        }
+        float q = a * a;
+        float left = __builtin_fmaf(a, a, -q);
+        y = 1.0f - dovy_gpu_expf(-q) * dovy_gpu_expf(R / S - 0.5625f - left) / a;
+    }
+    return x < 0.0f ? -y : y;
+}
+
+// Rounding to a whole number: from 2^23 on, every `float` is one.
+static float with_sign(float a, float x) { return float_of(bits_of(a) | (bits_of(x) & 0x80000000U)); }
+
+float dovy_gpu_truncf(float x) {
+    float a = float_of(bits_of(x) & 0x7fffffffU);
+    return a < 8388608.0f ? with_sign((float)(int)a, x) : x;
+}
+
+float dovy_gpu_floorf(float x) {
+    float t = dovy_gpu_truncf(x);
+    return t > x ? t - 1.0f : t;
+}
+
+float dovy_gpu_ceilf(float x) {
+    float t = dovy_gpu_truncf(x);
+    return t < x ? with_sign(t + 1.0f, x) : t;
+}
+
+float dovy_gpu_roundf(float x) {
+    float t = dovy_gpu_truncf(x);
+    float a = float_of(bits_of(x - t) & 0x7fffffffU);
+    return a >= 0.5f ? t + with_sign(1.0f, x) : t;
+}
+
+// The others: computed on doubles, rounded once.
 #define F1(name)                                                                                                 \
     float dovy_gpu_##name##f(float x) { return (float)dovy_gpu_##name((double)x); }
 #define F2(name)                                                                                                 \
     float dovy_gpu_##name##f(float x, float y) { return (float)dovy_gpu_##name((double)x, (double)y); }
 
-F1(exp)
 F1(exp2)
 F1(expm1)
-F1(log)
 F1(log2)
 F1(log10)
 F1(log1p)
@@ -890,17 +1037,11 @@ F1(acos)
 F1(atan)
 F1(sinh)
 F1(cosh)
-F1(tanh)
 F1(asinh)
 F1(acosh)
 F1(atanh)
 F1(cbrt)
-F1(floor)
-F1(ceil)
-F1(round)
-F1(trunc)
 F1(fabs)
-F1(erf)
 F1(erfc)
 F2(pow)
 F2(atan2)

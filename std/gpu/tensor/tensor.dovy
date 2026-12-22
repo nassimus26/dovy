@@ -389,6 +389,10 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
         return
     }
     let shift = bias ?? c
+    if s.m * s.n >= 64 and fitsSimd(s, on) {
+        simdProduct(a, b, c, shift, s, blocks, on)
+        return
+    }
     if sharesBlocks(on) and s.m >= TILE / 2 and s.n >= TILE / 2 {
         let tiles = ((s.m + TILE - 1) / TILE) * ((s.n + TILE - 1) / TILE)
         done(launchDtProductTiles(a, b, c, shift, s, on = on, threads = blocks * tiles * TILE * TILE, block = TILE * TILE))

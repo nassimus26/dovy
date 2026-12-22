@@ -678,8 +678,9 @@ fn built(dir: &Path, program: &str, emit: Option<&Path>) -> PathBuf {
 /// What `exe`, given the device to run on in `DOVY_TEST_DEVICE`, prints on
 /// Metal: on a Mac with Apple silicon its GPU, elsewhere the stand-in of
 /// tests/gpu/metal/standin.cpp, which runs the kernels' Metal source on the
-/// CPU. `None` where there is neither (no clang++).
-fn on_metal(dir: &Path, exe: &Path) -> Option<String> {
+/// CPU. `None` where there is neither (no clang++). On the stand-in the
+/// second text names each launch.
+fn on_metal(dir: &Path, exe: &Path) -> Option<(String, String)> {
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
         eprintln!("skipped: no Metal, and no clang++ for its stand-in");
@@ -698,7 +699,7 @@ fn on_metal(dir: &Path, exe: &Path) -> Option<String> {
             .unwrap();
         assert!(o.status.success(), "the stand-in does not build:\n{}", text(&o.stderr));
         run.env("DOVY_METAL_LIBRARY", &lib).env("DOVY_METAL_HEADERS", root().join("tests/gpu/metal"));
-        run.env("TMPDIR", dir);
+        run.env("TMPDIR", dir).env("DOVY_METAL_LOG", "1");
     }
     let run = run.output().expect("the program runs");
     if mac && text(&run.stderr).contains("no Metal") {
@@ -706,7 +707,7 @@ fn on_metal(dir: &Path, exe: &Path) -> Option<String> {
         return None;
     }
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
-    Some(text(&run.stdout))
+    Some((text(&run.stdout), text(&run.stderr)))
 }
 
 /// `Device.openMetal()` launches kernels: their arguments bound as the
@@ -715,7 +716,7 @@ fn on_metal(dir: &Path, exe: &Path) -> Option<String> {
 fn a_program_runs_its_kernels_on_metal() {
     let dir = tempfile::tempdir().unwrap();
     let exe = built(dir.path(), "tests/gpu/metal/metal.dovy", None);
-    let Some(got) = on_metal(dir.path(), &exe) else { return };
+    let Some((got, _)) = on_metal(dir.path(), &exe) else { return };
     let (device, rest) = got.split_once('\n').unwrap();
     assert!(!device.is_empty());
     assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
@@ -755,8 +756,12 @@ fn runs_on_every_device(name: &str) {
         }
     }
     assert!(kernels > 10, "{kernels} kernels");
-    if let Some(got) = on_metal(dir.path(), &exe) {
+    if let Some((got, log)) = on_metal(dir.path(), &exe) {
         assert_eq!(got, want, "on Metal");
+        // The product of SIMD groups is chosen once it has given what the
+        // portable kernel gives: a mistake in it would only show as the
+        // slower kernel's launches.
+        assert!(log.is_empty() || log.contains("dtProductSimd"), "the product in SIMD groups was not chosen:\n{log}");
     }
     if cfg!(windows) || cfg!(target_os = "macos") {
         return;

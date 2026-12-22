@@ -19,7 +19,7 @@
 //     BENCH_RUNS     runs (5)
 
 import gpu.{Backend, Device, GpuError}
-import gpu.tensor.{DeviceIds}
+import gpu.tensor.{DeviceIds, matrixUnits}
 import gpu.tensor as device
 import ml.{Adam, Conv2d, Embedding, Flatten, GELU, Layer, LayerNorm, Linear, MaxPool2d, MultiHeadAttention}
 import ml.{PositionalEmbedding, ReLU, Residual, Sequential, clipGradients, crossEntropy}
@@ -181,6 +181,9 @@ fun main(): Result<Unit> {
             } else if on.trim() == "best" and dev.backend == Backend.Cpu {
                 printError("no GPU here that Dovy runs kernels on (CUDA, ROCm or Metal)")
             } else {
+                if dev.backend == Backend.Metal and not matrixUnits(dev) {
+                    printError("products do not use the GPU's matrix units here: please report it with this machine's model")
+                }
                 onGpu(job, dev, steps, runs)?
             }
         }

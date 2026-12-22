@@ -270,6 +270,19 @@ internal class Metal(table: Ptr<u8>) {
         return Ok(state)
     }
 
+    // How many threads a SIMD group of this GPU has: `threadExecutionWidth`
+    // of a kernel that does nothing.
+    internal fun simdWidth(): Int {
+        let source = "#include <metal_stdlib>\nkernel void dovy_width(device long* x [[buffer(0)]]) { x[0] = 0; }\n"
+        let pool = push()
+        let width = match pipeline(KernelCode("dovy_width", "", source)) {
+            Ok(state) -> Int(number(state, "threadExecutionWidth"))
+            Err(_) -> 0
+        }
+        pop(pool)
+        return width
+    }
+
     /// Encodes a launch of `code` over `threads` threads in blocks of
     /// `block` (0 for 256, or fewer when the kernel's pipeline takes
     /// fewer), a failing thread writing its index plus one at `failed`.
