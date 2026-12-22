@@ -383,12 +383,22 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
         alloc_class(size.div_ceil(STEP).max(1))
     } else {
         crate::fiber::charge(size);
-        let kept = if size >= KEEP_FROM { kept_take(size) } else { core::ptr::null_mut() };
+        let kept = if size >= HUGE_FROM {
+            huge_take(size)
+        } else if size >= KEEP_FROM {
+            kept_take(size)
+        } else {
+            core::ptr::null_mut()
+        };
         let p = if kept.is_null() { big_alloc(size) } else { kept };
         if !p.is_null() && size >= KEEP_FROM {
             let live = BIG_LIVE.fetch_add(size, Ordering::Relaxed) + size;
             if live > BIG_PEAK.load(Ordering::Relaxed) {
                 BIG_PEAK.fetch_max(live, Ordering::Relaxed);
+            }
+            if kept.is_null() && size >= HUGE_FROM {
+                // A new block beside the kept ones: they make way for it.
+                huge_fit(live);
             }
         }
         if !p.is_null() {
@@ -529,7 +539,13 @@ unsafe fn free_large(p: *mut u8) {
             // the count never goes below zero.
             let _ = BIG_LIVE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(room)));
         }
-        let out = if kept_size(room) { kept_put(p, room) } else { p };
+        let out = if room >= HUGE_FROM {
+            huge_put(p, room)
+        } else if kept_size(room) {
+            kept_put(p, room)
+        } else {
+            p
+        };
         if !out.is_null() {
             sys::dealloc(big_raw(out));
         }
@@ -653,6 +669,157 @@ fn kept_put(p: *mut u8, room: usize) -> *mut u8 {
         unsafe { sys::dealloc(big_raw(g)) };
     }
     gone[0]
+}
+
+/// From this size the C library maps each block on its own and unmaps it
+/// when it is freed, whatever its thresholds say (32 MiB is the most its
+/// `M_MMAP_THRESHOLD` takes): every page of such a block is a page fault
+/// each time, and with several threads they wait on one another for the
+/// address space. So these are kept apart from the smaller ones, by a
+/// rule that costs no memory at the peak: kept and live blocks together
+/// stay within the most the program held live at once, and an eighth
+/// more. A loop that makes and frees arrays of tens of megabytes finds
+/// each of them again; a program whose arrays grow sheds what it kept as
+/// it sets a new peak.
+const HUGE_FROM: usize = 32 << 20;
+const HUGE_SLOTS: usize = 32;
+/// A kept block nothing asked for in this long goes back to the system
+/// when one is next kept or taken: after a peak that does not come
+/// again, its memory is not held for good.
+const HUGE_IDLE_NANOS: u64 = 10_000_000_000;
+
+struct Huge {
+    /// The block, its room and when it was kept.
+    blocks: [(*mut u8, usize, u64); HUGE_SLOTS],
+    bytes: usize,
+}
+
+static HUGE_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut HUGE: Huge = Huge { blocks: [(core::ptr::null_mut(), 0, 0); HUGE_SLOTS], bytes: 0 };
+
+/// The blocks that leave the kept ones in one call, freed once the lock
+/// is released.
+struct Gone([*mut u8; HUGE_SLOTS + 1], usize);
+
+impl Gone {
+    fn push(&mut self, p: *mut u8) {
+        self.0[self.1] = p;
+        self.1 += 1;
+    }
+
+    fn free(&self) {
+        for &g in &self.0[..self.1] {
+            // SAFETY: a block that left the kept ones, used by nothing.
+            unsafe { sys::dealloc(big_raw(g)) };
+        }
+    }
+}
+
+/// Runs `f` on the kept huge blocks, alone, then frees what it gave up.
+fn huge<R>(f: impl FnOnce(&mut Huge, &mut Gone) -> R) -> R {
+    let mut gone = Gone([core::ptr::null_mut(); HUGE_SLOTS + 1], 0);
+    while HUGE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+    // SAFETY: the lock makes this the only reference.
+    let r = f(unsafe { &mut *(&raw mut HUGE) }, &mut gone);
+    HUGE_LOCK.store(false, Ordering::Release);
+    gone.free();
+    r
+}
+
+impl Huge {
+    fn drop_at(&mut self, i: usize, gone: &mut Gone) {
+        gone.push(self.blocks[i].0);
+        self.bytes -= self.blocks[i].1;
+        self.blocks[i] = (core::ptr::null_mut(), 0, 0);
+    }
+
+    /// The block kept longest, if any.
+    fn oldest(&self) -> Option<usize> {
+        (0..HUGE_SLOTS).filter(|&i| !self.blocks[i].0.is_null()).min_by_key(|&i| self.blocks[i].2)
+    }
+
+    /// Gives up the blocks idle since before `now - HUGE_IDLE_NANOS`, then
+    /// the oldest ones until `most` bytes or fewer are kept.
+    fn shed(&mut self, most: usize, now: u64, gone: &mut Gone) {
+        for i in 0..HUGE_SLOTS {
+            if !self.blocks[i].0.is_null() && now.saturating_sub(self.blocks[i].2) > HUGE_IDLE_NANOS {
+                self.drop_at(i, gone);
+            }
+        }
+        while self.bytes > most {
+            let Some(i) = self.oldest() else { break };
+            self.drop_at(i, gone);
+        }
+    }
+}
+
+/// How many bytes of huge blocks may be kept while `live` bytes of large
+/// blocks are in use.
+fn huge_most(live: usize) -> usize {
+    let peak = BIG_PEAK.load(Ordering::Relaxed);
+    peak.saturating_sub(live) + peak / 8
+}
+
+/// A kept huge block with room for `size` bytes and not much more (an
+/// eighth), the tightest there is; null if none.
+fn huge_take(size: usize) -> *mut u8 {
+    let most = size + size / 8;
+    huge(|h, _| {
+        if h.bytes < size {
+            return core::ptr::null_mut();
+        }
+        let mut best = HUGE_SLOTS;
+        for (i, &(p, room, _)) in h.blocks.iter().enumerate() {
+            if !p.is_null() && room >= size && room <= most && (best == HUGE_SLOTS || room < h.blocks[best].1) {
+                best = i;
+            }
+        }
+        if best == HUGE_SLOTS {
+            return core::ptr::null_mut();
+        }
+        let (p, room, _) = h.blocks[best];
+        h.blocks[best] = (core::ptr::null_mut(), 0, 0);
+        h.bytes -= room;
+        p
+    })
+}
+
+/// After a new huge block was made with `live` bytes then in use: the
+/// kept ones make way until they fit beside it.
+fn huge_fit(live: usize) {
+    // Unlocked: nothing kept is the common case.
+    // SAFETY: a word read; a stale value only delays the shedding.
+    if unsafe { (&raw const HUGE.bytes).read() } == 0 {
+        return;
+    }
+    let now = sys::now();
+    huge(|h, gone| h.shed(huge_most(live), now, gone));
+}
+
+/// Keeps the freed huge block `p` of `room` bytes; what the caller must
+/// free instead: null, or `p` when it does not fit.
+fn huge_put(p: *mut u8, room: usize) -> *mut u8 {
+    let most = huge_most(BIG_LIVE.load(Ordering::Relaxed));
+    if room > most {
+        return p;
+    }
+    let now = sys::now();
+    huge(|h, gone| {
+        h.shed(most - room, now, gone);
+        let at = match h.blocks.iter().position(|b| b.0.is_null()) {
+            Some(at) => at,
+            None => {
+                let at = h.oldest().unwrap_or(0);
+                h.drop_at(at, gone);
+                at
+            }
+        };
+        h.blocks[at] = (p, room, now);
+        h.bytes += room;
+    });
+    core::ptr::null_mut()
 }
 
 /// How many bytes the block `p` holds, which is at least what was asked

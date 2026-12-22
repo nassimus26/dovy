@@ -4098,7 +4098,91 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Val::Op(Operand::Copy(result))
     }
 
+    /// Whether `e` holds, when that is known as this instance is lowered:
+    /// a literal, a comparison of size parameters and numbers, the
+    /// prelude's `__sameType`, and those joined by `and`, `or` and `not`.
+    /// None of them does anything but give its value.
+    fn known_bool(&mut self, e: ExprId) -> Option<bool> {
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(hir::Lit::Bool(b)) => Some(*b),
+            ExprKind::Unary(hir::UnOp::Not, a) => {
+                let a = *a;
+                self.known_bool(a).map(|b| !b)
+            }
+            ExprKind::Logic(op, a, b) => {
+                let (op, a, b) = (*op, *a, *b);
+                let (x, y) = (self.known_bool(a), self.known_bool(b));
+                match (op, x, y) {
+                    (hir::Logic::And, Some(false), _) => Some(false),
+                    (hir::Logic::And, Some(true), y) => y,
+                    (hir::Logic::Or, Some(true), _) => Some(true),
+                    (hir::Logic::Or, Some(false), y) => y,
+                    _ => None,
+                }
+            }
+            ExprKind::Binary(op, a, b) => {
+                let (op, a, b) = (*op, *a, *b);
+                let (x, y) = (self.known_int(a)?, self.known_int(b)?);
+                match op {
+                    hir::BinOp::Eq => Some(x == y),
+                    hir::BinOp::Ne => Some(x != y),
+                    hir::BinOp::Lt => Some(x < y),
+                    hir::BinOp::Le => Some(x <= y),
+                    hir::BinOp::Gt => Some(x > y),
+                    hir::BinOp::Ge => Some(x >= y),
+                    _ => None,
+                }
+            }
+            ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.len() == 2 => {
+                let def = self.l.hir.func(*func);
+                if !matches!(def.kind, FuncKind::Free) || def.name != "__sameType" {
+                    return None;
+                }
+                let (a, b) = (targs[0], targs[1]);
+                let a = self.l.tys.subst(a, &self.subst);
+                let b = self.l.tys.subst(b, &self.subst);
+                Some(a == b)
+            }
+            // A constant, which the compiler worked out: its body is its
+            // value.
+            ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.is_empty() => {
+                let body = self.l.hir.func(*func).body.as_ref()?;
+                match &body.expr(body.root?).kind {
+                    ExprKind::Lit(hir::Lit::Bool(b)) => Some(*b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The number `e` is, when it is a literal or a size parameter.
+    fn known_int(&mut self, e: ExprId) -> Option<i128> {
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(hir::Lit::Int(n)) => Some(*n),
+            ExprKind::SizeParam(p) => match self.l.tys.subst(Ty::Param(*p), &self.subst) {
+                Ty::Size(n) => Some(i128::from(n)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn if_expr(&mut self, ty: Ty, cond: ExprId, then: ExprId, els: Option<ExprId>) -> Val {
+        // A condition known for this instance: only the branch taken is
+        // lowered, so that what the other one calls is not made an
+        // instance of (a kernel for each size of a vector register, of
+        // which a type uses one).
+        if let Some(known) = self.known_bool(cond) {
+            let result = self.l.mty(ty).map(|t| self.temp(t));
+            if known {
+                self.branch_into(result, ty, |f| f.expr(then));
+            } else if let Some(e) = els {
+                self.branch_into(result, ty, |f| f.expr(e));
+            }
+            let v = self.result_of(result);
+            return self.own(v, ty);
+        }
         let c = self.expr(cond);
         let c = self.op(c, MTy::I8);
         let result = self.l.mty(ty).map(|t| self.temp(t));

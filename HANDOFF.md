@@ -3008,12 +3008,18 @@ that compares their dumps.
    tests publish to a directory (gpg-signed too), to a local HTTP server in the test
    (`javacommon::maven_server`), and compare both compilers' layouts. (e) A Kotlin caller:
    `editors/gradle-android` `kotlinCallsADovyJavaLibrary` (release 17, JNI, JDK 21).
-   Row 30% -> 70%.
+   (f) `[lib.java] targets`: the build cross-builds each other target with itself and
+   `DOVY_JAVA_NATIVE_ONLY=1` (stops after the C library and JNI glue), `build_jar`/
+   `buildJavaJar` take `(target, files)` pairs; dovyc reads the target's runtime from
+   `<runtime>/<target>` (where `dovy build --target` extracts it, `.dovy-build/<t>/`).
+   Tested with linux-arm64 only where the dovy carries its runtime: build it with
+   `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and apt `gcc-aarch64-linux-gnu
+   libc6-dev-arm64-cross qemu-user` (the test runs the Arm library under qemu).
+   Row 30% -> 80%.
    Left (recommended order): callbacks (`(String) -> Bool` as generated
    functional interfaces through FFM upcall stubs);
-   `ByteBuffer` for read-only `Bytes`; the
-   targets of `[lib.java] targets` in one jar (cross builds of the C library
-   per target); Android AARs; Maven Central's portal upload (a bundle
+   `ByteBuffer` for read-only `Bytes`;
+   Android AARs; Maven Central's portal upload (a bundle
    POST, not PUTs); macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
@@ -3314,6 +3320,25 @@ that compares their dumps.
    convolutions on the direct path). Not done: the self-host tests and the
    release conformance suite in full after today's changes; the published
    tables and charts (`bench/results`, README) still show 20 December.
+
+   **State 22 Dec 05:00 UTC.** `perf-inf` and `perf-conv` are merged. Since
+   then on main: the allocator returns large blocks without page faults
+   (`sys::tune_allocator`), the last panel of a product in narrower
+   registers, carriers that stay awake between parallel loops, softmax by
+   rows, stride-1 weight gradients in bands; then an `if` decided when an
+   instance is lowered (release builds of ML programs: 38 s to 23 s, half
+   the binary) and freed blocks of 32 MiB or more kept within the peak
+   (`pool.rs`, `HUGE_FROM`). Quiet-machine tables are the dated files in
+   `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
+   child cloud session), which is now on the compiler's SIMD lowering
+   (`Simd.shuffle` with constant indices, `Mask.select`). The port's model:
+   5.45 s and 10.54 s an update against PyTorch's 7.63 s and 14.60 s, half
+   the memory. Still behind PyTorch: the larger transformer (1.12 times;
+   products with `k` of 2048, packing a transposed `a`, batches of small
+   products) and the small decoder on one thread (about 1.1 times). Every
+   entry, kept or not, is in `bench/PERF.md`. Not rerun since: the release
+   conformance suite in full; README tables. The self-host test takes 28
+   minutes here; `selfhost_lower` one.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
