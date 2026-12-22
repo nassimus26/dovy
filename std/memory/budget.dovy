@@ -348,6 +348,19 @@ pub value MemoryStats(
     pub get pageBytes: Int = classes.sumOf { it.bytes }
 }
 
+@Foreign
+unsafe fun dovy_rt_memory_release()
+
+/// Gives back to the system the freed memory the program holds for its
+/// next requests (27.9): the large blocks kept for a loop that takes the
+/// same arrays again, and the free top of the heap. For the pause between
+/// two phases of a long program (after an update of a model, before the
+/// next): the peak of each phase stays what it was, what is held between
+/// them falls, and the next phase takes its page faults again.
+pub fun release() {
+    unsafe { dovy_rt_memory_release() }
+}
+
 // The allocator's use now, the calling fiber's share, and the use of
 // each budget alive, as a tree
 // from the budgets without a parent. Counting is done per page, never per

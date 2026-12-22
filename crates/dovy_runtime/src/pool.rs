@@ -907,6 +907,34 @@ impl Huge {
     }
 }
 
+/// Gives back to the system every freed block the runtime keeps for the
+/// next request of its size, and what the C library holds free at the top
+/// of its heap (`memory.release()`): for a program between two phases, an
+/// update done and the next not begun, that would rather take the page
+/// faults again than hold the memory meanwhile.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_memory_release() {
+    let now = sys::now();
+    huge(|h| {
+        let mut gone = core::ptr::null_mut();
+        h.shed(0, 0, now, &mut gone);
+        ((), gone)
+    });
+    let mut gone = [core::ptr::null_mut::<u8>(); KEEP_SLOTS];
+    kept(|k| {
+        for (g, b) in gone.iter_mut().zip(k.blocks.iter_mut()) {
+            *g = b.0;
+            *b = (core::ptr::null_mut(), 0);
+        }
+        k.bytes = 0;
+    });
+    for &g in gone.iter().filter(|g| !g.is_null()) {
+        // SAFETY: a block that left the kept ones, used by nothing.
+        unsafe { big_release(g) };
+    }
+    sys::trim();
+}
+
 /// How many bytes of huge blocks may be kept while `live` bytes of large
 /// blocks are in use.
 fn huge_most(live: usize) -> usize {
