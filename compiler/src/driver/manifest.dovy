@@ -56,6 +56,9 @@ internal class Manifest(pub name: String) {
     pub var javaArtifact: String? = null
     // `[lib.java] repository`: where `publish --maven` deploys.
     pub var javaRepository: String? = null
+    // `[lib.java] targets`: the targets whose native libraries the jar
+    // carries; the machine's own when empty.
+    pub var javaTargets: List<String> = []
     pub var javaRelease: Int = 0
     // `[package] dovy = "0.1"`: the toolchain versions the project builds with.
     pub var dovy: Req? = null
@@ -821,7 +824,21 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         }
         if java != null {
             let j = tableOf(java) ?? return Err("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")
-            onlyKeys(j, ["group", "artifact", "release", "repository"], "[lib.java]", "`group`, `artifact`, `release` and `repository`")?
+            onlyKeys(j, ["group", "artifact", "release", "repository", "targets"], "[lib.java]", "`group`, `artifact`, `release`, `repository` and `targets`")?
+            let targets = memberOf(j, "targets")
+            if targets != null {
+                let list = match targets {
+                    JsonValue.Array(items) -> items
+                    else -> return Err("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]")
+                }
+                for t in list {
+                    let name = stringOf(t) ?? ""
+                    if name.isEmpty {
+                        return Err("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]")
+                    }
+                    m.javaTargets.add(name)
+                }
+            }
             let repository = memberOf(j, "repository")
             if repository != null {
                 let r = stringOf(repository) ?? ""
