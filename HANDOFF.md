@@ -3550,9 +3550,14 @@ that compares their dumps.
 
 ## Deploying dovy.cc
 
-- Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
-  `docs/`, `tutorials/`, `spec/` and the skill by FTP. Secrets
-  `OVH_FTP_USER`, `OVH_FTP_PASSWORD`. Never print or commit them.
+- **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
+  upload from GitHub, with lftp deleting each page before sending it again,
+  left dovy.cc showing a bare directory listing for over 15 minutes after a
+  merge. `./deploy.sh` on the owner's Mac is the only way the site is
+  published. Never re-enable the workflow. Pages now go up through a
+  temporary file renamed over the old one (`xfer:use-temp-file`); release
+  archives are sent directly. Secrets `OVH_FTP_USER`, `OVH_FTP_PASSWORD`
+  stay; never print or commit them.
 - The job often waits for hours behind CI on free runners. The fast path is
   `./deploy.sh` on the owner's Mac: a fresh clone of main into a temporary
   folder, `.deploy.env` copied from the Mac checkout, and the password in the
