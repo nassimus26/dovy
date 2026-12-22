@@ -1,4 +1,4 @@
-import ml.{GRU, LSTM, GRUCell, LSTMCell, Layer, Parameter, SiLU, GroupNorm, PixelShuffle, Conv1d, ConvTranspose2d, Embedding, orthogonal, xavierUniform, Linear, MultiHeadAttention, TransformerEncoderLayer, TransformerDecoderLayer, causalMask, paddingMask}
+import ml.{GRU, LSTM, GRUCell, LSTMCell, Layer, Parameter, Sequential, Conv2d, SiLU, GroupNorm, PixelShuffle, Conv1d, ConvTranspose2d, Embedding, orthogonal, xavierUniform, Linear, MultiHeadAttention, TransformerEncoderLayer, TransformerDecoderLayer, causalMask, paddingMask}
 import tensor.{Tensor, tensor, randn}
 
 // The layers std/ml adds for recurrent, convolutional and transformer
@@ -103,6 +103,59 @@ fun check(name: String, layer: any Layer, x: Tensor<f32>) {
     print("$name ${y.shape} ${worst < 2e-2}")
 }
 
+// `Sequential` runs a `GroupNorm` followed by a `SiLU` as one layer:
+// the same numbers as the layers called one by one, forward, backward
+// and for the parameters only (with the pair first, whose input gradient
+// is not needed).
+fun fusedNorm(first: Bool) {
+    let make = { -> [
+        GroupNorm(1, 3) as any Layer, SiLU() as any Layer,
+        Conv2d(3, 8, 3, padding = 1, seed = 1) as any Layer, GroupNorm(2, 8) as any Layer, SiLU() as any Layer,
+        Conv2d(8, 4, 3, stride = 2, padding = 1, seed = 2) as any Layer, GroupNorm(4, 4) as any Layer, SiLU() as any Layer,
+        ConvTranspose2d(4, 3, 4, stride = 2, padding = 1, seed = 3) as any Layer,
+    ].drop(if first then 0 else 2) }
+    let a = make()
+    let b = make()
+    let model = Sequential(a)
+    let x: Tensor<f32> = randn([3, 3, 14, 11], seed = 4)
+    let y = model.forward(x)
+    var h = x
+    for l in b {
+        h = l.forward(h)
+    }
+    let g: Tensor<f32> = randn(y.shape, seed = 6)
+    let dx = model.backward(g)
+    var d = g
+    var i = b.count - 1
+    while i >= 0 {
+        d = b[i].backward(d)
+        i -= 1
+    }
+    var same = y.toList() == h.toList() and dx.toList() == d.toList()
+    for (p, q) in model.parameters().zip(Sequential(b).parameters()) {
+        same = same and p.grad.toList() == q.grad.toList()
+        p.zeroGrad()
+        q.zeroGrad()
+    }
+    _ = model.forward(x)
+    model.backwardParameters(g)
+    h = x
+    for l in b {
+        h = l.forward(h)
+    }
+    d = g
+    i = b.count - 1
+    while i > 0 {
+        d = b[i].backward(d)
+        i -= 1
+    }
+    b[0].backwardParameters(d)
+    for (p, q) in model.parameters().zip(Sequential(b).parameters()) {
+        same = same and p.grad.toList() == q.grad.toList()
+    }
+    print("Sequential, GroupNorm + SiLU${if first then " first" else ""}: ${y.shape} same as one by one ${same}")
+}
+
 fun main() {
     let seq: Tensor<f32> = randn([2, 4, 3], seed = 1)
     check("gru", GRU(3, 5, seed = 2), seq)
@@ -126,6 +179,16 @@ fun main() {
     let line: Tensor<f32> = randn([2, 3, 7], seed = 11)
     check("conv1d", Conv1d(3, 2, 3, stride = 2, padding = 1, seed = 12), line)
     check("convT", ConvTranspose2d(4, 2, 3, stride = 2, padding = 1, seed = 13), img)
+    // Transposed convolutions on rows long enough for whole vectors: the
+    // 4x4 kernel of stride 2 that doubles an image, a 3x3 one, stride 1,
+    // and a kernel smaller than its stride.
+    let wideIn: Tensor<f32> = randn([2, 3, 9, 10], seed = 15)
+    check("convT k4 s2", ConvTranspose2d(3, 5, 4, stride = 2, padding = 1, seed = 16), wideIn)
+    check("convT k3 s2", ConvTranspose2d(3, 4, 3, stride = 2, padding = 1, seed = 17), wideIn)
+    check("convT k3 s1", ConvTranspose2d(3, 9, 3, stride = 1, padding = 1, seed = 18), wideIn)
+    check("convT k2 s3", ConvTranspose2d(3, 2, 2, stride = 3, padding = 0, seed = 19), wideIn)
+    fusedNorm(false)
+    fusedNorm(true)
     print(PixelShuffle(2).forward(tensor([0.0, 1.0, 2.0, 3.0, 10.0, 11.0, 12.0, 13.0, 20.0, 21.0, 22.0, 23.0, 30.0, 31.0, 32.0, 33.0], [1, 4, 2, 2])).toList())
     let e = Embedding(5, 3, padding = 0)
     print(e.weight.value.slice(0, 0, 1).toList())

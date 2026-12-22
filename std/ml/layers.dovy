@@ -9,7 +9,7 @@ import tensor.{Tensor, zeros, ones, randn, uniform, tensor}
 
 // `x * sigmoid(x)`, also called swish.
 pub class SiLU() : Layer {
-    var input: Tensor<f32> = zeros([0])
+    internal var input: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         input = x
@@ -33,7 +33,14 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
     var normal: Tensor<f32> = zeros([0])
     var inverse: Tensor<f32> = zeros([0])
 
-    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = normalize(x, false).0
+
+    // `forward` then a SiLU, in one pass (`Sequential` fuses the pair):
+    // the SiLU's output, then its input (this layer's output).
+    internal fun forwardSilu(x: Tensor<f32>): (Tensor<f32>, Tensor<f32>) = normalize(x, true)
+
+    // The output, and with `silu` its SiLU first.
+    fun normalize(x: Tensor<f32>, silu: Bool): (Tensor<f32>, Tensor<f32>) {
         if x.rank < 2 or x.shape[1] != channels or channels % groups != 0 {
             fail("GroupNorm(${groups}, ${channels}) takes [batch, ${channels}, ...] with channels a multiple of groups, not ${x.shape}")
         }
@@ -50,27 +57,36 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
         inverses.__addUnset(rows, f32(0))
         var out: List<f32> = []
         out.__addUnset(c.count, f32(0))
+        var act: List<f32> = []
+        if silu {
+            act.__addUnset(c.count, f32(0))
+        }
         let w = overPositions(weight.value, n * groups / channels)
         let b = overPositions(bias.value, n * groups / channels)
-        layerNormRows(c.storage, c.storageStart, rows, n, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, groups, &normals, &inverses, &out)
+        layerNormRows(c.storage, c.storageStart, rows, n, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, groups, &normals, &inverses, &out, silu, &act)
         normal = tensor(normals, x.shape)
         inverse = tensor(inverses, [rows])
-        return tensor(out, x.shape)
+        let y = tensor(out, x.shape)
+        return if silu { (tensor(act, x.shape), y) } else { (y, y) }
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse, null)
+
+    // `backward` of the gradient of a SiLU after this layer, whose input
+    // was `pre`, read through the SiLU as each row is.
+    internal fun backwardSilu(grad: Tensor<f32>, pre: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse, pre)
 
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
         let y = forward(x)
         let (n, inv) = (normal, inverse)
-        return (y, { g -> backThrough(g, n, inv) })
+        return (y, { g -> backThrough(g, n, inv, null) })
     }
 
     // As `LayerNorm`'s, per row of a group, in one pass
     // (`layerNormBackRows`): `(m d - sum(d) - xhat sum(d xhat)) * inverse
     // / m`, with `d` the gradient of `xhat`. The sums for the weight and
     // the bias come per sample and channel and are added over the samples.
-    fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>): Tensor<f32> {
+    fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>, pre: Tensor<f32>?): Tensor<f32> {
         let g = if grad.isContiguous { grad } else { grad.contiguous() }
         let rows = inverse.count
         let n = if rows == 0 { 0 } else { g.count / rows }
@@ -84,7 +100,11 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
         var gb: List<f32> = []
         gb.__addCopies(f32(0), batch * channels)
         let w = overPositions(weight.value, positions)
-        layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, n, w.storage, w.storageStart, groups, positions, &gw, &gb, &out)
+        let p = if pre != null { pre.contiguous() } else { g }
+        if pre != null and p.count != g.count {
+            fail("GroupNorm: the SiLU's input has ${p.count} elements, its gradient ${g.count}")
+        }
+        layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, n, w.storage, w.storageStart, groups, positions, &gw, &gb, &out, pre != null, p.storage, p.storageStart)
         weight.accumulate(tensor(gw, [batch, channels]).sum(0))
         bias.accumulate(tensor(gb, [batch, channels]).sum(0))
         return tensor(out, grad.shape)
@@ -93,7 +113,15 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
 
     // `[channels]` with each value repeated `positions` times, in order.
-    fun overPositions(v: Tensor<f32>, positions: Int): Tensor<f32> = v.reshaped([channels, 1]) * ones([channels, positions])
+    fun overPositions(v: Tensor<f32>, positions: Int): Tensor<f32> {
+        let values = v.toList()
+        var out: List<f32> = []
+        out.reserve(channels * positions)
+        for c in 0..<channels {
+            out.__addCopies(values[c], positions)
+        }
+        return tensor(out, [channels, positions])
+    }
 }
 
 // `[batch, channels * r * r, height, width]` to `[batch, channels,

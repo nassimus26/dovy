@@ -1354,3 +1354,48 @@ the parallel loop's scheduling, being worked on in `tensor.dovy`), the
 larger transformer (1.10) and sequence inference (1.06 to 1.22). The image
 model, stride-1 convolutions, is the furthest behind outside the areas
 other agents hold: next.
+
+## 22 December: strided and transposed convolutions run directly
+
+`directFits` took only stride 1, so the strided `Conv2d` and the
+`ConvTranspose2d` of `bench/ai/image` went through unfold, a matrix
+product and fold: about half of the step for two layers of five (quiet
+machine, four threads: 56.7 ms against PyTorch's 35.5). Now:
+
+- a strided convolution (forward, both gradients, `conv2dVjp`) splits the
+  image into its phases and runs the direct kernels on them (`tapTile`,
+  `gradTile9`, `phaseInto`); the weight gradient splits the images once,
+  in parallel, for all its filter tasks; the input gradient computes only
+  the rows and columns each phase has;
+- `ConvTranspose2d` uses the same kernels with the roles swapped (padding
+  up to kernel - 1);
+- the stride-1 tiles read and write through held addresses (a retain, a
+  release and a checked `List.store` went at every kernel call);
+- a `GroupNorm` followed by a `SiLU` in a `Sequential` is one layer, as
+  `Conv2d` with `ReLU`: the normalization pass writes the SiLU, and going
+  back each row's gradient goes through the SiLU's slope inside the
+  normalization's pass.
+
+| image, ms a step (shared machine, minimum of alternated runs) | before | after | PyTorch |
+|---|---|---|---|
+| one thread | 105 to 131 | 77 to 78 | 71 to 76 |
+| four threads | 44 to 49 | 24.6 to 27.5 | 26.5 to 34 |
+
+The image classifier: step 3.07 to 2.44 ms on four threads, 3.57 to 3.38
+on one; batch inference on one thread 28.7 to 25.9. The same losses
+(1.035351 on one, three and four threads; 0.005131863). Profile after,
+one thread: `convTile` 16.5%, `tapTile` 14.7%, `gradTile9` 12.4%, the two
+normalization passes 22% (with the SiLU), `gradTile3` 8.9%, `copyRows`
+5.4%. Left: the gradient tiles reach about half of the FMA peak; Conv1d
+and padding above kernel - 1 still unfold.
+
+Tests: dev conformance `ml_,tensor,autodiff_tensor,learn,fused` and
+release `ml_conv,ml_layers,ml_cnn,ml_transformer,fused` passed on the
+merge with main; new checks in `ml_conv_direct` (strided, layer against
+function) and `ml_layers_more` (four transposed convolutions; the fused
+GroupNorm with SiLU equal to the two layers, gradients included). No
+expected output re-recorded.
+
+The port's model on main at 3e7b208 (before this entry's change), measured
+by its lane: 5.88 s an update against PyTorch's 7.63 s, 14.02 s against
+14.60 s; 1.56 GB against 3.29 GB, 2.12 GB against 4.81 GB.
