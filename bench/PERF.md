@@ -2707,3 +2707,28 @@ much as the product), and working such a product out on its side.
 Left: a dot product pays as much for adding its 8 lanes up as for its
 64 steps (two thirds of what is left against OpenBLAS on the
 transposed stacks); stacks of them are shared out through lists.
+
+## 22 December: a weight's gradient summed where it is
+
+The port's profile has, for every step of a GRU at a batch of 2,
+`a.t @ b` of `[256, 2]` by 639 (0.11 ms) and then `a += b` of the same
+163,584 elements (0.11 to 0.13 ms): an outer product written to a
+fresh 650 KB block, read again to be added to the gradient, and
+dropped. `Tensor.accumulateProduct(a, b)` (and `Parameter`'s) sums
+`a @ b` into the tensor: the tiles start from what it holds.
+Microseconds, four threads, three gradients in turn:
+
+| gradient | `accumulate(a @ b)` | `accumulateProduct(a, b)` |
+|---|---|---|
+| `[256, 2]` by 639 | 64 | 28 |
+| `[213, 2]` by 639 | 75 | 35 |
+| `[512, 2]` by 512 | 275 | 58 |
+| `[312, 3840]` by 104 | 1675 | 1529 |
+| `[512, 768]` by 512 | 1608 | 1286 |
+
+`Linear` (at `f32`), `GRU`, `LSTM` and their cells use it. A gradient
+that was zero gets the bits it got (the sums start from zero either
+way), which is every gradient of a layer applied once a step: the
+`ml_` and `autodiff_` programs print what they printed. A weight used
+several times a step now adds each product's terms to the running
+sum, not the products to each other.

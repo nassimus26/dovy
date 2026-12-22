@@ -24,7 +24,7 @@ internal fun gateWeights(gates: Int, rows: Int, columns: Int, hidden: Int, seed:
 
 // The weights' gradients of an affine step and the input's.
 internal fun affineBack(d: Tensor<f32>, x: Tensor<f32>, w: Parameter, b: Parameter): Tensor<f32> {
-    w.accumulate(d.t @ x)
+    w.accumulateProduct(d.t, x)
     b.accumulate(d.sum(0))
     return d @ w.value
 }
@@ -321,9 +321,9 @@ pub class GRU(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bidi
                 // over the whole sequence.
                 let dgi = rowsOf(dgis.reversed())
                 let dgh = rowsOf(dghs.reversed())
-                cell.weightIh.accumulate(dgi.t @ rowsIn[k])
+                cell.weightIh.accumulateProduct(dgi.t, rowsIn[k])
                 cell.biasIh.accumulate(dgi.sum(0))
-                cell.weightHh.accumulate(dgh.t @ rowsOf(kept[k].map { it.h }))
+                cell.weightHh.accumulateProduct(dgh.t, rowsOf(kept[k].map { it.h }))
                 cell.biasHh.accumulate(dgh.sum(0))
                 let features = rowsIn[k].shape[1]
                 d = (dgi @ cell.weightIh.value).reshaped([steps, batch, features]).transposed(0, 1).contiguous()
@@ -471,9 +471,9 @@ pub class LSTM(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bid
                 dstartC.add(dc)
                 let dg = rowsOf(dgs.reversed())
                 let sums = dg.sum(0)
-                cell.weightIh.accumulate(dg.t @ rowsIn[k])
+                cell.weightIh.accumulateProduct(dg.t, rowsIn[k])
                 cell.biasIh.accumulate(sums)
-                cell.weightHh.accumulate(dg.t @ rowsOf(kept[k].map { it.h }))
+                cell.weightHh.accumulateProduct(dg.t, rowsOf(kept[k].map { it.h }))
                 cell.biasHh.accumulate(sums)
                 let features = rowsIn[k].shape[1]
                 d = (dg @ cell.weightIh.value).reshaped([steps, batch, features]).transposed(0, 1).contiguous()

@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `accumulateProduct(a, b)` adds `a @ b` to a tensor in place: what
+// `accumulate(a @ b)` gives, for small products, a few rows, a few
+// steps (a weight's gradient from a batch of 2), transposed operands,
+// a first gradient still a `zerosView()` and a tensor that is a view.
+// The elements are small whole numbers, so every sum is exact whatever
+// its order.
+
+import tensor.{Tensor, tensor, zeros}
+
+fun whole(count: Int, by: Int): List<f32> = List.generate(count) { i -> f32(i * by % 11 - 5) }
+
+fun same(x: Tensor<f32>, y: Tensor<f32>): Bool = x.shape == y.shape and x.toList() == y.toList()
+
+fun main() {
+    var good = 0
+    var all = 0
+    for (m, k, n) in [(1, 1, 1), (3, 2, 5), (6, 64, 6), (2, 40, 64), (2, 40, 70), (256, 2, 639), (40, 3, 33), (24, 104, 312), (130, 70, 90), (5, 600, 7)] {
+        let a = tensor(whole(m * k, 7), [m, k])
+        let b = tensor(whole(k * n, 3), [k, n])
+        let at = a.t.contiguous()
+        let bt = b.t.contiguous()
+        let start = tensor(whole(m * n, 5), [m, n])
+        let want = start + (a @ b) + (a @ b)
+        var plain = start
+        plain.accumulateProduct(a, b)
+        plain.accumulateProduct(a, b)
+        var across = start
+        across.accumulateProduct(at.t, b)
+        across.accumulateProduct(a, bt.t)
+        var first = zeros<f32>([m, n]).zerosView()
+        first.accumulateProduct(a, b)
+        var view = tensor(whole(n * m, 5), [n, m]).t
+        view.accumulateProduct(a, b)
+        all += 5
+        if same(plain, want) {
+            good += 1
+        }
+        if same(across, want) {
+            good += 1
+        }
+        if same(first, a @ b) {
+            good += 1
+        }
+        if same(view.contiguous(), tensor(whole(n * m, 5), [n, m]).t.contiguous() + (a @ b)) {
+            good += 1
+        }
+        // The tensor it started from is not changed.
+        if same(start, tensor(whole(m * n, 5), [m, n])) {
+            good += 1
+        }
+    }
+    print("accumulateProduct: ${good} of ${all}")
+}
