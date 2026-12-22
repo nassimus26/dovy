@@ -90,6 +90,14 @@ impl FnLower<'_, '_> {
     }
 
     /// The handler for a failure raised here, if anything here is owned.
+    ///
+    /// Handlers are a chain: what is owned is a stack (the variables of
+    /// the open scopes, then the temporaries), and the handler of a stack
+    /// releases its top and goes on to the handler of the rest, which the
+    /// calls before it share; the handler of nothing raises the failure
+    /// again. One block for each stack the function has, so their size
+    /// grows with the function's, not with calls times values owned (a
+    /// `main` of 100 lines holding 30 tensors was 22,000 releases).
     pub(super) fn handler(&mut self) -> Option<BlockId> {
         if self.in_handler {
             return None;
@@ -98,23 +106,50 @@ impl FnLower<'_, '_> {
         if self.owned.is_empty() && vars.is_empty() {
             return None;
         }
-        let key = format!("{:?}{vars:?}", self.owned);
-        if let Some(b) = self.handlers.get(&key) {
-            return Some(*b);
-        }
+        let owned = self.owned.clone();
+        let count = vars.len() + owned.len();
         let exn = self.exn_local();
         let back = self.cur;
-        let b = self.new_block();
-        self.switch(b);
         self.in_handler = true;
-        self.unwind(0, 0);
-        let args = vec![Operand::Copy(Place::local(exn, MTy::Ptr))];
-        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rethrow), args });
-        self.set_term(Terminator::Unreachable);
+        let mut key = String::new();
+        let mut below = None;
+        for k in 0..=count {
+            use std::fmt::Write as _;
+            if k > 0 {
+                let _ = match k - 1 < vars.len() {
+                    true => write!(key, "v{:?},", vars[k - 1]),
+                    false => write!(key, "o{:?},", owned[k - 1 - vars.len()]),
+                };
+            }
+            if let Some(b) = self.handlers.get(&key) {
+                below = Some(*b);
+                continue;
+            }
+            let b = self.new_block();
+            self.switch(b);
+            match below {
+                None => {
+                    let args = vec![Operand::Copy(Place::local(exn, MTy::Ptr))];
+                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rethrow), args });
+                    self.set_term(Terminator::Unreachable);
+                }
+                Some(next) => {
+                    if k - 1 < vars.len() {
+                        let (l, ty) = vars[k - 1];
+                        self.release_var(l, ty);
+                    } else {
+                        let (p, ty) = owned[k - 1 - vars.len()];
+                        self.release(super::rc::at(p), ty);
+                    }
+                    self.set_term(Terminator::Goto(next));
+                }
+            }
+            self.handlers.insert(key.clone(), b);
+            below = Some(b);
+        }
         self.in_handler = false;
         self.switch(back);
-        self.handlers.insert(key, b);
-        Some(b)
+        below
     }
 
     /// The prelude's `runCaught(body)`: call the function value, with a
