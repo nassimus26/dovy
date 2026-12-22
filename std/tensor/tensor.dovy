@@ -4911,10 +4911,19 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                             if ld {
                                 copyTile(src, srcLd, ep, nr * size, rows, cols, zero, size)
                             }
-                            if packA {
-                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, ep, nr * size, ld, ep, nr * size, next, false, zero, size)
+                            // The last panel when `c` has few columns
+                            // left: a tile half or a quarter as wide
+                            // sums the same products in the same order
+                            // in half or a quarter of the lanes.
+                            let lanes = if cols * 4 <= nr { nr / 4 } else if cols * 2 <= nr { nr / 2 } else { nr }
+                            if N == 32 and lanes == 16 {
+                                edgeTile<T, 16, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                            } else if N >= 16 and lanes == 8 {
+                                edgeTile<T, 8, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                            } else if N == 16 and lanes == 4 {
+                                edgeTile<T, 4, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
                             } else {
-                                tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, ep, nr * size, next, false, zero, size)
+                                edgeTile<T, N, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
                             }
                             copyTile(ep, nr * size, at, rowBytes, rows, cols, zero, size)
                         }
@@ -4934,6 +4943,35 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                 jc = je
             }
             pk += KC
+        }
+    }
+}
+
+// The tile of `blocks` past the last full panel, summed in place in the
+// edge tile at `e` (rows `eLd` bytes apart) in registers of `N` lanes:
+// from the packed rows at `ap` when `packA`, from `a` otherwise.
+unsafe fun edgeTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
+    packA: Bool,
+    ap: Ptr<u8>,
+    a: Ptr<u8>,
+    ai: Int,
+    ars: Int,
+    acs: Int,
+    rows: Int,
+    b: Ptr<u8>,
+    brs: Int,
+    kn: Int,
+    e: Ptr<u8>,
+    eLd: Int,
+    load: Bool,
+    zero: T,
+    size: Int,
+) {
+    unsafe {
+        if packA {
+            packedTile<T, N, R>(ap, rows, b, brs, kn, e, eLd, load, e, eLd, e, false, zero, size)
+        } else {
+            tile<T, N, R>(a, ai, ars, acs, rows, b, brs, kn, e, eLd, load, e, eLd, e, false, zero, size)
         }
     }
 }
