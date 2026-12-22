@@ -1822,8 +1822,12 @@ that compares their dumps.
      fallback: device lost -> new canvas, {t:"gpu"} to the program, pixel
      frames. WebStats.gpuReferences keeps the reference frames of the
      last 16 GPU frames (hashFrames only); the scroll move on the page is
-     browser-tested (WebStats.gpuMoves). The atlas goes whole (1 MB) each
-     time it changes: send dirty rows.
+     browser-tested (WebStats.gpuMoves). The atlas goes as rows: header
+     slot 8 = rows sent, slot 17 = first row; WebGpu keeps the page's
+     atlas generation and the shelf top last sent (a few rows per new
+     glyph instead of 1 MB).
+     SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
+     .filledTo getters (read-only, nothing else uses them yet).
      WINDOWS SHELL UNDER WINE: 10/10 now (22 Dec): the UIA test's nameOf
      called slot 4 (GetPatternProvider) instead of 5 (GetPropertyValue);
      the shell's own table was right.

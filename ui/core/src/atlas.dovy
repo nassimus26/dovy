@@ -36,6 +36,13 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
     /// The glyphs placed since the atlas was last emptied.
     pub get count: Int = slots.count
 
+    /// The top row of the shelf being filled: until the atlas is emptied,
+    /// glyphs placed from now on change no row above it.
+    pub get shelfTop: Int = shelfY
+
+    /// The rows below this one hold no glyph yet.
+    pub get filledTo: Int = shelfY + shelfH
+
     /// The slot of the glyph keyed `key`, placing `m` when it is not there
     /// yet; null when the mask is larger than the whole atlas.
     pub fun place(key: Int, m: Mask): AtlasSlot? {

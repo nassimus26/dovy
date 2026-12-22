@@ -150,7 +150,7 @@
           g.width = W;
           g.height = H;
         }
-        if (f.atlas) q.writeTexture({ texture: g.atlas }, f.atlas, { bytesPerRow: ATLAS }, [ATLAS, ATLAS]);
+        if (f.atlas) q.writeTexture({ texture: g.atlas, origin: [0, f.atlas.y] }, f.atlas.data, { bytesPerRow: ATLAS }, [ATLAS, f.atlas.rows]);
         for (const p of f.pictures) {
           q.writeTexture({ texture: g.pictures, origin: [p.at % 4096, Math.floor(p.at / 4096)] }, p.data, { bytesPerRow: p.w * 4 }, [p.w, p.h]);
         }
@@ -309,7 +309,7 @@
         }
         if (f.atlas) {
           gl.activeTexture(gl.TEXTURE1);
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ATLAS, ATLAS, gl.RED, gl.UNSIGNED_BYTE, f.atlas);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, f.atlas.y, ATLAS, f.atlas.rows, gl.RED, gl.UNSIGNED_BYTE, f.atlas.data);
         }
         gl.activeTexture(gl.TEXTURE2);
         for (const p of f.pictures) {
@@ -411,10 +411,11 @@
   }
 
   // A GPU frame: an 80-byte header (kind 2, width, height, pixels per dp
-  // times 100, whole, instance floats, line floats, batches, atlas sent,
-  // pictures, moved, the moved box x0 y0 x1 y1, dx, dy), then the
-  // instances, the lines, the batches (first, count, x0, y0, x1, y1), the
-  // atlas, and the pictures (at, width, height, RGBA padded to 4 bytes).
+  // times 100, whole, instance floats, line floats, batches, atlas rows
+  // sent, pictures, moved, the moved box x0 y0 x1 y1, dx, dy, the first
+  // atlas row sent), then the instances, the lines, the batches (first,
+  // count, x0, y0, x1, y1), the atlas rows (1024 bytes each), and the
+  // pictures (at, width, height, RGBA padded to 4 bytes).
   function gpuFrame(buf) {
     const v = new DataView(buf);
     const h32 = (i) => v.getInt32(i * 4, true);
@@ -432,9 +433,9 @@
       const x1 = Math.min(W, batches[b * 6 + 4]), y1 = Math.min(H, batches[b * 6 + 5]);
       if (count > 0 && x1 > x0 && y1 > y0) f.batches.push({ first, count, x0, y0, x1, y1 });
     }
-    if (h32(8) === 1) {
-      f.atlas = new Uint8Array(buf, at, ATLAS * ATLAS);
-      at += ATLAS * ATLAS;
+    if (h32(8) > 0) {
+      f.atlas = { y: h32(17), rows: h32(8), data: new Uint8Array(buf, at, h32(8) * ATLAS) };
+      at += h32(8) * ATLAS;
     }
     for (let k = 0; k < nPictures; k++) {
       const pat = v.getInt32(at, true), pw = v.getInt32(at + 4, true), ph = v.getInt32(at + 8, true);

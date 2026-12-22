@@ -216,6 +216,51 @@ test "in Chromium the page shows the program, takes a person's input and a scree
     assert(host.sentHash(hash))
 }
 
+// The header's `i`th 32-bit value.
+fun headerAt(m: Bytes, i: Int): Int {
+    let b = m.toList()
+    return Int(b[i * 4]) | (Int(b[i * 4 + 1]) << 8) | (Int(b[i * 4 + 2]) << 16) | (Int(b[i * 4 + 3]) << 24)
+}
+
+test "a GPU frame carries only the glyph atlas rows that changed" {
+    let w = counterWindow()
+    let g = WebGpu()
+    let first = (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    // The first frame: the rows holding glyphs, from the top, not all 1024.
+    let rows = headerAt(first, 8)
+    assert(headerAt(first, 17) == 0)
+    assert(rows > 0 and rows < 128)
+    assert(rows == g.frame.atlas.filledTo)
+    // A new digit: only rows from the shelf being filled down.
+    let shelf = g.frame.atlas.shelfTop
+    Screen(w).find(byText("Clicked 0")).first()?.click()
+    w.settle()
+    let second = (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    assert(headerAt(second, 17) == shelf)
+    assert(headerAt(second, 8) == g.frame.atlas.filledTo - shelf)
+    assert(headerAt(second, 8) < 64)
+    // Up to "Clicked 10", then "Clicked 11", whose glyphs are all there:
+    // no rows.
+    Screen(w).find(byText("Clicked 1")).first()?.click()
+    Screen(w).find(byText("Clicked 2")).first()?.click()
+    Screen(w).find(byText("Clicked 3")).first()?.click()
+    Screen(w).find(byText("Clicked 4")).first()?.click()
+    Screen(w).find(byText("Clicked 5")).first()?.click()
+    Screen(w).find(byText("Clicked 6")).first()?.click()
+    Screen(w).find(byText("Clicked 7")).first()?.click()
+    Screen(w).find(byText("Clicked 8")).first()?.click()
+    Screen(w).find(byText("Clicked 9")).first()?.click()
+    w.settle()
+    (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    let sent = g.atlasRows
+    Screen(w).find(byText("Clicked 10")).first()?.click()
+    w.settle()
+    let last = (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
+    assert(headerAt(last, 8) == 0)
+    assert(g.atlasRows == sent)
+    assert(sent < 3 * rows)
+}
+
 // The page drawing GPU frames with WebGPU (SwiftShader in headless
 // Chromium): its kept frame after the first frame and after a click,
 // read back as hex, and whether the canvas shows it.

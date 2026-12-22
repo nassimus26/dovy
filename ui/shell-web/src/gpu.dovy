@@ -3,12 +3,12 @@
 
 // The GPU renderer on the web (30.3, 30.7): when the page has WebGPU, the
 // program sends its frames as the shared front end builds them (`GpuFrame`:
-// instances, shapes' lines, batches, the glyph atlas when it changed, the
-// pictures the page does not hold yet, and a scroll's move), and the page
-// draws them with the Vulkan shaders in WGSL (`gpu.wgsl`, host.js). Only
-// what changed is drawn, over the frame the page keeps. A page without
-// WebGPU, or `DOVY_UI_WEB_RENDERER=cpu`, gets the reference rasterizer's
-// pixels.
+// instances, shapes' lines, batches, the glyph atlas rows that changed,
+// the pictures the page does not hold yet, and a scroll's move), and the
+// page draws them with the Vulkan shaders, in WGSL on WebGPU (`gpu.wgsl`)
+// or in GLSL ES on WebGL 2 (`gl.vert`, `gl.frag`; host.js). Only what
+// changed is drawn, over the frame the page keeps. A page with neither,
+// or `DOVY_UI_WEB_RENDERER=cpu`, gets the reference rasterizer's pixels.
 
 import ui.{Window, Image, GpuFrame, GpuBackend, GpuError, drawFrame, displayList}
 import os
@@ -26,6 +26,12 @@ internal class WebGpu() : GpuBackend {
     internal var held: List<PageHeld> = []
     /// Bytes sent so far.
     internal var bytes: Int = 0
+    // The atlas the page holds: its generation (-1: none yet), and the
+    // first row that can have changed since.
+    internal var atlasGeneration: Int = -1
+    internal var atlasFrom: Int = 0
+    /// Atlas rows sent so far.
+    internal var atlasRows: Int = 0
 
     init {
         frame.canShift = (os.env("DOVY_UI_GPU_LAYERS") ?? "1") != "0"
@@ -52,7 +58,19 @@ internal class WebGpu() : GpuBackend {
         let f = frame
         let out = ByteBuffer()
         let sh = f.shift
-        let atlas = f.atlasChanged
+        // The atlas rows that changed: all those holding glyphs after the
+        // atlas was emptied, else those from the shelf last sent down.
+        var atlasY = 0
+        var atlasN = 0
+        if f.atlasChanged {
+            let a = f.atlas
+            atlasY = if a.generation == atlasGeneration then atlasFrom else 0
+            atlasN = max(0, min(a.height, a.filledTo) - atlasY)
+            atlasGeneration = a.generation
+            atlasFrom = a.shelfTop
+            f.atlasUploaded()
+        }
+        atlasRows += atlasN
         // The pictures the page does not hold as they are.
         var fresh: List<Int> = []
         for k in 0..<f.pictures.count {
@@ -62,10 +80,10 @@ internal class WebGpu() : GpuBackend {
         }
         let header = [
             2, f.width, f.height, Int((f64(scale) * 100).round()), if f.damage == null then 1 else 0,
-            f.instances.count, f.lines.count, f.batches.count, if atlas then 1 else 0, fresh.count,
+            f.instances.count, f.lines.count, f.batches.count, atlasN, fresh.count,
             if sh != null then 1 else 0,
             sh?.from?.x0 ?? 0, sh?.from?.y0 ?? 0, sh?.from?.x1 ?? 0, sh?.from?.y1 ?? 0, sh?.dx ?? 0, sh?.dy ?? 0,
-            0, 0, 0,
+            atlasY, 0, 0,
         ]
         for v in header {
             putI32(out, v)
@@ -77,11 +95,10 @@ internal class WebGpu() : GpuBackend {
                 putI32(out, v)
             }
         }
-        if atlas {
-            f.atlasUploaded()
-            for p in f.atlas.pixels {
-                out.add(p)
-            }
+        let px = f.atlas.pixels
+        let w = f.atlas.width
+        for i in (atlasY * w)..<((atlasY + atlasN) * w) {
+            out.add(px[i])
         }
         for k in fresh {
             let img = f.pictures[k]
