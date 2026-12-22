@@ -1123,10 +1123,13 @@ const FUSED: Bool = Target.cpuHas("fma")
 const WIDE_LANES: Bool = Target.cpuHas("avx512f")
 // The fewest multiply-adds worth sharing a convolution over the cores.
 const DIRECT_SHARED = 1000000
-// The positions of an image's planes summed at once by the weight
+// The most positions of an image's planes summed at once by the weight
 // gradient, so that a band of every channel stays in cache while all the
-// filters read it.
-const GRAD_BAND = 1024
+// filters read it. A plane is cut into bands of equal length, never into
+// one long band and a short one, which would pay a call for a few runs.
+const GRAD_BAND = 2048
+// The bands of the strided convolutions' weight gradients.
+const PHASE_BAND = 1024
 
 @Foreign
 unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
@@ -2637,10 +2640,12 @@ fun gradFilters<N: Int>(
                 acc[nf * ckk + f] = acc[nf * ckk + f] + laneSum<N>(gbuf, to, gplane / N)
             }
         }
+        let bands = (gplane + GRAD_BAND - 1) / GRAD_BAND
+        let even = (gplane / N + bands - 1) / bands * N
         let (gh, xh, lh) = unsafe { (hold(gbuf), hold(xbuf), hold(lanes)) }
         var b0 = 0
         while b0 < gplane {
-            let len = min(GRAD_BAND, gplane - b0)
+            let len = min(even, gplane - b0)
             if k == 3 {
                 var f = 0
                 while f < nf {
@@ -3766,7 +3771,7 @@ fun stridedGradFilters<N: Int>(
         let xn = if given { phased.count - j0 * xs } else { xbuf.count }
         var b0 = 0
         while b0 < gplane {
-            let len = min(GRAD_BAND, gplane - b0)
+            let len = min(PHASE_BAND, gplane - b0)
             var f = 0
             while f < nf {
                 let f2 = min(f + 1, nf - 1)
