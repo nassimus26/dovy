@@ -389,11 +389,11 @@ impl FnLower<'_, '_> {
                     let x = f.compute(MTy::F64, Rvalue::Cast { from: num, to: wide, value: o, site });
                     let y = f.compute(MTy::F64, Rvalue::Un(UnOp::Sqrt, wide, x, site));
                     let big = Operand::Const(crate::Const::F64(4_503_599_627_370_496.0));
-                    let up = f.compute(MTy::F64, Rvalue::Bin(BinOp::Add, wide, y.clone(), big.clone(), site));
+                    let up = f.compute(MTy::F64, Rvalue::Bin(BinOp::Add, wide, y, big, site));
                     let near = f.compute(MTy::F64, Rvalue::Bin(BinOp::Sub, wide, up, big, site));
-                    let over = f.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, wide, near.clone(), y, site));
+                    let over = f.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, wide, near, y, site));
                     let t = f.temp(MTy::F64);
-                    f.assign(t, Rvalue::Use(near.clone()));
+                    f.assign(t, Rvalue::Use(near));
                     let (yes, done) = (f.new_block(), f.new_block());
                     f.term_to(Terminator::Branch { cond: over, then: yes, els: done }, yes);
                     let one = Operand::Const(crate::Const::F64(1.0));

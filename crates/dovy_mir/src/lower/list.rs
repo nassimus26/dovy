@@ -714,7 +714,7 @@ impl FnLower<'_, '_> {
                 let site = self.l.program.add_data(Vec::new());
                 let num = Num::Int { bits: 64, signed: true };
                 let zero = self.int(0, MTy::I64);
-                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n.clone(), zero, site));
+                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n, zero, site));
                 let (go, done) = (self.new_block(), self.new_block());
                 self.term_to(Terminator::Branch { cond: positive, then: go, els: done }, go);
                 self.reserve(slot, lt, 0);
