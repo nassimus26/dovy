@@ -2405,3 +2405,26 @@ host). In an earlier 20 rounds with the first two only: 0.87 and 0.89, and
 Checked: the debug assertion on the 71 programs of the repository that
 generate code; the same output as before, positions included, on those and
 the programs of `tests/conformance/errors`.
+
+## 22 December: a profile of the tensor operations
+
+`DOVY_TENSOR_PROFILE=1` (or a path) makes a program that uses `tensor` or
+`ml` write what each operation took, by kind and shape, with the parts its
+loops shared out and the multiply-adds a second (`docs/18-performance.md`;
+`crates/dovy_runtime/src/profile.rs`). Without it an operation looks at one
+flag: 12 shuffled rounds of the small transformer, the decoder and the GRU
+on one and four threads, median of the ratios to a build without it, 0.88 to
+0.97, noise. Such a program is 0.17 to 0.18 MB larger (2.5% to 2.8%).
+
+Not timed on their own: general convolutions (their products are), group and
+batch norm, `fill`; they are in the difference the first line shows.
+
+First finds, `seq_train`, 10 steps, four threads, slow host:
+
+- GRU: 45% of the time is outside tensor operations; inside, products of 24
+  rows run at 14 GMAC/s on one thread, and some 55,000 operations on 2496
+  elements take 2 to 6 us each.
+- Decoder: the bias gradients (sums of 2304x104 and 6240x104 by columns) run
+  on one thread, 6.2% of the tensor time: columns are shared out from 256 on
+  only. Weight gradients (`a.t @ b`) run at 25 to 45 GMAC/s, the forward
+  products of the same sizes at 56 to 85.

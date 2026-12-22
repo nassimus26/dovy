@@ -31,6 +31,7 @@ mod net;
 mod pool;
 mod search;
 mod process;
+mod profile;
 mod stats;
 mod sys;
 mod unwind;

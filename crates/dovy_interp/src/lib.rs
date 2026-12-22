@@ -1177,6 +1177,8 @@ impl<'p> Machine<'p> {
                     // split work by (their results do not depend on it):
                     // the interpreter runs one carrier.
                     Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_worker_count" => Some(1),
+                    // `DOVY_TENSOR_PROFILE` is for compiled programs.
+                    Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_profile_on" => Some(0),
                     // The kernel of a `@Fused` function (27.6) is not
                     // linked here: the function runs its loop.
                     Callee::Foreign(id)
