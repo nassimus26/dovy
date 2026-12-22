@@ -398,6 +398,14 @@ test "SQL built from values becomes a query with parameters" {
     assert r.dovy.contains("TODO(php): this SQL is built from values")
 }
 
+test "a query read with fetch_assoc becomes a loop over its rows" {
+    let php = "<?php\n\$result = \$conn->query(\"\n    SELECT name FROM products\n\");\nwhile (\$row = \$result->fetch_assoc()) {\n    echo \$row[\"name\"];\n}\n\$conn->query(\" UPDATE t SET n = 1\");\n"
+    let r = convertPhp(php, "q.php")
+    assert r.dovy.contains("var result = db.query(\"\\n    SELECT name FROM products\\n\", [])")
+    assert r.dovy.contains("for row in result {")
+    assert r.dovy.contains("db.execute(\" UPDATE t SET n = 1\", [])")
+}
+
 test "passwords hashed by PHP's password_hash still check" {
     // Made by PHP's password_hash("secret") at cost 4.
     let php = "\$2y\$04\$KLb7wixzNhRlxmip8phDf.0bzFtKBVg5a3U.aw9lI76Xz8enaY5s6"
