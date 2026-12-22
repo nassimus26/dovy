@@ -2774,3 +2774,28 @@ Not kept: both operands packed once and a grid of tiles by panels shared out
 (same bits as before): 1.39 times slower for 104x2304 by 104, 1.11 by 416.
 Each core then reads what another packed. Nor the runs for a result of
 700x104: 1.10. Still 1.3 to 1.6 times PyTorch's time for the narrow ones.
+
+## 22 December: `accumulate` of a view, in place
+
+A gradient that comes as a view (a transposed matrix, swapped axes, a slice,
+fewer axes) was added by `self + other`: a new tensor, the view stepped
+through a number at a time. A contiguous `f32` tensor of 16 numbers or more now
+takes it where its own elements are, 32 rows by 32 columns at a time, on
+every thread from 65,536 numbers on. A buffer someone else holds is copied
+first, as for any `accumulate`; the values are the same. The profile shows
+it as `a += view of b`.
+
+us, best of 9 shuffled runs of 40:
+
+| Added | Before, 1 thread | Now, 1 thread | Before, 4 | Now, 4 |
+|---|---|---|---|---|
+| 512x512 transposed | 543 | 268 | 234 | 89 |
+| 104x416 transposed | 235 | 35 | 235 | 35 |
+| 64x64 transposed | 26 | 3.9 | 26 | 3.9 |
+| [8, 64, 96, 32], axes 1 and 2 swapped | 4690 | 3469 | 1920 | 386 |
+| a row to 2048x512 | 355 | 188 | 101 | 90 |
+| a column to 2048x512 | 355 | 179 | 97 | 84 |
+
+New test `tensor_accumulate_views`: against `self + other` exactly, for
+twelve kinds of view, a tensor and its own transpose, and tensors that
+share their elements. Not measured: a whole model with such gradients.
