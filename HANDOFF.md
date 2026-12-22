@@ -1884,6 +1884,12 @@ that compares their dumps.
      Backend.Auto no longer falls back to XWayland for that. Tests:
      sway headless (`WLR_BACKENDS=headless WLR_RENDERER=pixman sway`,
      scale set by swaymsg in the test) and weston --backend=headless.
+     X11 EMBEDDING (22 Dec, shell-linux embed.dovy): openWindow(parent=)
+     / DOVY_UI_PARENT creates the X window under that parent (Wayland
+     skipped then); AppWindow.embedNative(xid, id) reparents a foreign
+     window and placeNatives() (after present in pump) moves/maps it over
+     byId(id)'s bounds, unmaps when gone. Not done: XEmbed protocol
+     messages (focus handoff), Windows/macOS embedding.
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi

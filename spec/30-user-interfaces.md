@@ -129,7 +129,7 @@ fun Mail(model: Inbox) = Adaptive { size ->
 
 On Wayland the window draws at the compositor's scale, whole or fractional (wp-fractional-scale-v1, the frame shown at the window's size through wp-viewporter), and where the compositor draws no borders (GNOME), the window draws its own title bar: its title and buttons to minimize, maximize and close, a press on the bar moving the window and a double press maximizing it (`Window.drawTitleBar`, whose `WindowAction`s the shell turns into the compositor's requests).
 
-Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree.
+Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree. On X11 the window opens inside another program's window given to `openWindow(parent = ...)`, or named by `DOVY_UI_PARENT` for a program another starts, and `AppWindow.embedNative(window, id)` shows another program's X window over the element with that id, at its place and size, hidden while the element is not shown (`releaseNative` gives it back). Wayland has no embedding between programs.
 
 ## 30.7 The web
 
