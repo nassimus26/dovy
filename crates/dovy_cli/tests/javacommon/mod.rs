@@ -192,6 +192,33 @@ pub shared class Counter(start: Int) {
 }
 
 @Export
+pub fun sumAll(xs: List<Int>): Int {
+    var t = 0
+    for x in xs {
+        t += x
+    }
+    return t
+}
+
+@Export
+pub fun scale(xs: List<f64>, k: f64): List<f64> {
+    var out: List<f64> = []
+    for x in xs {
+        out.add(x * k)
+    }
+    return out
+}
+
+@Export
+pub fun squares(n: i32, small: List<i16>, f: List<f32>): List<i32> {
+    var out: List<i32> = []
+    for i in 0..<Int(n) {
+        out.add(i32(i * i + small.count + f.count))
+    }
+    return out
+}
+
+@Export
 pub fun counters(n: Int): List<Counter> {
     var out: List<Counter> = []
     for i in 0..<n {
@@ -250,6 +277,8 @@ public class Main {
             th.join();
         }
         System.out.println(Arrays.toString(sums));
+        System.out.println(Textkit.sumAll(new long[] {1, 2, 3}) + " " + Textkit.sumAll(List.of(4L, 5L)) + " " + Arrays.toString(Textkit.scaleArray(new double[] {1.5, 2}, 2.0)) + " " + Textkit.scale(List.of(1.0), 3.0));
+        System.out.println(Arrays.toString(Textkit.squaresArray(4, new short[] {1}, new float[0])) + " " + Textkit.squares(2, List.of(), List.of(1.0f, 2.0f)));
         Counter c = new Counter(5);
         System.out.println(c.add(3) + " " + c.total() + " " + c.label("n=") + " " + Counter.sum(c, Counter.zero()).total());
         try {
@@ -288,6 +317,8 @@ Failure: boom 1
 [ünï, cødé, 😀]
 Red [Pixel[at=Span[start=1, end=1], color=Green]] [Pixel[at=Span[start=2, end=2], color=Blue]]
 [124750, 125250, 125750, 126250, 126750, 127250, 127750, 128250]
+6 9 [3.0, 4.0] [3.0]
+[1, 2, 5, 10] [2, 3]
 8 8 n=8 8
 Err: no prefix
 2

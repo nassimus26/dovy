@@ -24,6 +24,9 @@ const J_VALUE: Int = 6
 const J_UNIT: Int = 7
 const J_ENUM: Int = 8
 const J_CLASS: Int = 9
+// A list of numbers as Java's primitive array, in the array form of a
+// function (`Ty::Array` of java.rs); `name` is the number.
+const J_ARRAY: Int = 10
 
 // What a wire function is to Java (`Kind` of java.rs): a function of the
 // library's class, the constructor, a method (the object first) or a
@@ -54,6 +57,9 @@ internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
         }
         if kind == J_LIST {
             return "List<${args[0].dovy()}>"
+        }
+        if kind == J_ARRAY {
+            return "List<$name>"
         }
         if kind == J_MAP {
             return "Map<${args[0].dovy()}, ${args[1].dovy()}>"
@@ -89,6 +95,9 @@ internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
         }
         if kind == J_CLASS {
             return "C$name"
+        }
+        if kind == J_ARRAY {
+            return "A$name"
         }
         return "Unit"
     }
@@ -161,6 +170,9 @@ internal value JTy(kind: Int, name: String = "", args: List<JTy> = []) {
         }
         if kind == J_VALUE or kind == J_ENUM or kind == J_CLASS {
             return name
+        }
+        if kind == J_ARRAY {
+            return "${JTy(J_PRIM, name).java(false)}[]"
         }
         return "void"
     }
@@ -692,6 +704,9 @@ fun javaPackageOf(group: String, artifact: String): String {
 // Java code that reads a `t` from the reader `__r`; the helpers are
 // methods of the class `native`.
 fun javaRead(t: JTy, native: String): String {
+    if t.kind == J_ARRAY {
+        return "__r.get${arrayWordOf(t.name)}s()"
+    }
     if t.kind == J_VALUE or t.kind == J_ENUM or t.kind == J_CLASS {
         return "${t.name}.read(__r)"
     }
@@ -701,11 +716,73 @@ fun javaRead(t: JTy, native: String): String {
 
 // A Java statement that writes `e`, a `t`, with the writer `__w`.
 fun javaWrite(t: JTy, e: String, native: String): String {
+    if t.kind == J_ARRAY {
+        return "__w.put${arrayWordOf(t.name)}s($e);"
+    }
     if t.kind == J_VALUE or t.kind == J_ENUM or t.kind == J_CLASS {
         return "$e.write(__w);"
     }
     let m = t.method()
     return if m != "" then "__w.put$m($e);" else "$native.write${t.mangle()}(__w, $e);"
+}
+
+// The numbers a list of which Java also passes and takes as a primitive
+// array, with the word of the `In`/`Out` methods that copy it in one block.
+const ARRAY_PRIMS: List<(String, String)> = [("Int", "Long"), ("i64", "Long"), ("i32", "Int"), ("i16", "Short"), ("f64", "Double"), ("f32", "Float")]
+
+fun arrayWordOf(p: String): String {
+    for a in ARRAY_PRIMS {
+        if a.0 == p {
+            return a.1
+        }
+    }
+    return "Long"
+}
+
+// A list of numbers that crosses as an array too, or null.
+fun asArrayOf(t: JTy): JTy? {
+    if t.kind != J_LIST or t.args[0].kind != J_PRIM {
+        return null
+    }
+    for a in ARRAY_PRIMS {
+        if a.0 == t.args[0].name {
+            return JTy(J_ARRAY, a.0)
+        }
+    }
+    return null
+}
+
+// The method `javaMethodOf` writes, and its array form when a parameter or
+// the result is a list of numbers: the lists as primitive arrays, under the
+// same name, or `<name>Array` when the result is one (`java_methods`).
+fun javaMethodsOf(f: JFun, i: Int, cls: String, native: String, modifiers: String): String {
+    var s = javaMethodOf(f, i, f.java, f.ret, cls, native, modifiers)
+    let a = JFun(f.name, f.java)
+    a.kind = f.kind
+    a.owner = f.owner
+    a.result = f.result
+    var changed = false
+    for p in f.params {
+        let arr = asArrayOf(p.1)
+        if arr != null {
+            a.params.add((p.0, arr))
+            changed = true
+        } else {
+            a.params.add(p)
+        }
+    }
+    var name = f.java
+    var ret = f.ret
+    let r = asArrayOf(f.ret)
+    if r != null {
+        ret = r
+        name = "${f.java}Array"
+        changed = true
+    }
+    if changed {
+        s = s + javaMethodOf(a, i, name, ret, cls, native, modifiers)
+    }
+    return s
 }
 
 // A Java method named `name`, answering a `ret`, that calls wire function
@@ -763,7 +840,7 @@ fun javaSourcesOf(lib: String, group: String, artifact: String, version: String,
     var i = 0
     for f in funs {
         if f.kind == K_STATIC {
-            s.append(javaMethodOf(f, i, f.java, f.ret, cls, native, "public static"))
+            s.append(javaMethodsOf(f, i, cls, native, "public static"))
         }
         i += 1
     }
@@ -793,9 +870,9 @@ fun javaSourcesOf(lib: String, group: String, artifact: String, version: String,
                 c.append("\n    public $n(${params.join(", ")}) {\n        this(make(${args.join(", ")}), (Void) null);\n    }\n")
                 c.append(javaMethodOf(f, j, "make", JTy(J_PRIM, "Int"), cls, native, "private static"))
             } else if f.owner == n and f.kind == K_METHOD {
-                c.append(javaMethodOf(f, j, f.java, f.ret, cls, native, "public"))
+                c.append(javaMethodsOf(f, j, cls, native, "public"))
             } else if f.owner == n and f.kind == K_STATIC_OF {
-                c.append(javaMethodOf(f, j, f.java, f.ret, cls, native, "public static"))
+                c.append(javaMethodsOf(f, j, cls, native, "public static"))
             }
             j += 1
         }
@@ -1420,6 +1497,19 @@ final class %NATIVE% {
         String getString() {
             return new String(getBytes(), StandardCharsets.UTF_8);
         }
+
+        private ByteBuffer block(int bytes) {
+            ByteBuffer d = b.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+            d.position(at);
+            at += bytes;
+            return d;
+        }
+
+        long[] getLongs() { long[] v = new long[count()]; block(v.length * 8).asLongBuffer().get(v); return v; }
+        int[] getInts() { int[] v = new int[count()]; block(v.length * 4).asIntBuffer().get(v); return v; }
+        short[] getShorts() { short[] v = new short[count()]; block(v.length * 2).asShortBuffer().get(v); return v; }
+        double[] getDoubles() { double[] v = new double[count()]; block(v.length * 8).asDoubleBuffer().get(v); return v; }
+        float[] getFloats() { float[] v = new float[count()]; block(v.length * 4).asFloatBuffer().get(v); return v; }
     }
 
     /** The arguments of a call, written in order. */
@@ -1460,6 +1550,12 @@ final class %NATIVE% {
         void putString(String v) {
             putBytes(v.getBytes(StandardCharsets.UTF_8));
         }
+
+        void putLongs(long[] v) { count(v.length); room(v.length * 8).asLongBuffer().put(v); }
+        void putInts(int[] v) { count(v.length); room(v.length * 4).asIntBuffer().put(v); }
+        void putShorts(short[] v) { count(v.length); room(v.length * 2).asShortBuffer().put(v); }
+        void putDoubles(double[] v) { count(v.length); room(v.length * 8).asDoubleBuffer().put(v); }
+        void putFloats(float[] v) { count(v.length); room(v.length * 4).asFloatBuffer().put(v); }
     }
 
 %HELPERS%}

@@ -29,6 +29,9 @@ enum Ty {
     /// An exported `shared class`: a handle Java holds in an
     /// `AutoCloseable` object.
     Class(String),
+    /// A list of numbers as Java's primitive array, in the array form of
+    /// a function; the same wire as the `List`.
+    Array(&'static str),
     Unit,
 }
 
@@ -46,6 +49,7 @@ impl Ty {
             Ty::List(t) => format!("List<{}>", t.dovy()),
             Ty::Map(k, v) => format!("Map<{}, {}>", k.dovy(), v.dovy()),
             Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => n.clone(),
+            Ty::Array(p) => format!("List<{p}>"),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -62,6 +66,7 @@ impl Ty {
             Ty::Value(n) => format!("V{n}"),
             Ty::Enum(n) => format!("E{n}"),
             Ty::Class(n) => format!("C{n}"),
+            Ty::Array(p) => format!("A{p}"),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -110,6 +115,7 @@ impl Ty {
             Ty::List(t) => return format!("java.util.List<{}>", t.java(true)),
             Ty::Map(k, v) => return format!("java.util.Map<{}, {}>", k.java(true), v.java(true)),
             Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => return n.clone(),
+            Ty::Array(p) => return format!("{}[]", Ty::Prim(p).java(false)),
             Ty::Unit => return "void".into(),
         };
         if boxed { boxed_name.into() } else { prim.into() }
@@ -715,6 +721,7 @@ fn java_package(group: &str, artifact: &str) -> String {
 /// methods of the class `native`.
 fn java_read(t: &Ty, native: &str) -> String {
     match t {
+        Ty::Array(p) => format!("__r.get{}s()", array_word(p)),
         Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => format!("{n}.read(__r)"),
         _ => match t.method() {
             Some(m) => format!("__r.get{m}()"),
@@ -726,6 +733,7 @@ fn java_read(t: &Ty, native: &str) -> String {
 /// A Java statement that writes `e`, a `t`, with the writer `w`.
 fn java_write(t: &Ty, e: &str, native: &str) -> String {
     match t {
+        Ty::Array(p) => format!("__w.put{}s({e});", array_word(p)),
         Ty::Value(_) | Ty::Enum(_) | Ty::Class(_) => format!("{e}.write(__w);"),
         _ => match t.method() {
             Some(m) => format!("__w.put{m}({e});"),
@@ -760,7 +768,7 @@ fn java_sources(
         "{head}/** The functions of the Dovy library `{lib}`. */\npublic final class {class} {{\n    private {class}() {{}}\n"
     );
     for (i, f) in funs.iter().enumerate().filter(|(_, f)| f.kind == Kind::Static) {
-        s.push_str(&java_method(f, i, &class, &native, "public static"));
+        s.push_str(&java_methods(f, i, &class, &native, "public static"));
     }
     s.push_str("}\n");
     out.push((format!("{dir}/{class}.java"), s));
@@ -786,8 +794,8 @@ fn java_sources(
                     make.ret = Ty::Prim("Int");
                     s.push_str(&java_method(&make, i, &class, &native, "private static"));
                 }
-                Kind::Method(c) if c == n => s.push_str(&java_method(f, i, &class, &native, "public")),
-                Kind::StaticOf(c) if c == n => s.push_str(&java_method(f, i, &class, &native, "public static")),
+                Kind::Method(c) if c == n => s.push_str(&java_methods(f, i, &class, &native, "public")),
+                Kind::StaticOf(c) if c == n => s.push_str(&java_methods(f, i, &class, &native, "public static")),
                 _ => {}
             }
         }
@@ -918,6 +926,50 @@ fn java_sources(
         ),
     ));
     out
+}
+
+/// The numbers a list of which Java also passes and takes as a primitive
+/// array, with the word of the `In`/`Out` methods that copy it in one block.
+const ARRAY_PRIMS: [(&str, &str); 6] =
+    [("Int", "Long"), ("i64", "Long"), ("i32", "Int"), ("i16", "Short"), ("f64", "Double"), ("f32", "Float")];
+
+fn array_word(p: &str) -> &'static str {
+    ARRAY_PRIMS.iter().find(|(q, _)| *q == p).map(|(_, w)| *w).unwrap_or("Long")
+}
+
+/// A list of numbers that crosses as an array too.
+fn as_array(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::List(i) => match **i {
+            Ty::Prim(p) => ARRAY_PRIMS.iter().find(|(q, _)| *q == p).map(|(q, _)| Ty::Array(q)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The method `java_method` writes, and its array form when a parameter
+/// or the result is a list of numbers: the lists as primitive arrays, under
+/// the same name, or `<name>Array` when the result is one.
+fn java_methods(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) -> String {
+    let mut s = java_method(f, i, class, native, modifiers);
+    let mut a = f.clone();
+    let mut changed = false;
+    for (_, t) in a.params.iter_mut() {
+        if let Some(arr) = as_array(t) {
+            *t = arr;
+            changed = true;
+        }
+    }
+    if let Some(arr) = as_array(&a.ret) {
+        a.ret = arr;
+        a.java = format!("{}Array", a.java);
+        changed = true;
+    }
+    if changed {
+        s.push_str(&java_method(&a, i, class, native, modifiers));
+    }
+    s
 }
 
 /// A Java method calling wire function `i`; for a method of an exported
@@ -1274,6 +1326,19 @@ final class %NATIVE% {
         String getString() {
             return new String(getBytes(), StandardCharsets.UTF_8);
         }
+
+        private ByteBuffer block(int bytes) {
+            ByteBuffer d = b.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+            d.position(at);
+            at += bytes;
+            return d;
+        }
+
+        long[] getLongs() { long[] v = new long[count()]; block(v.length * 8).asLongBuffer().get(v); return v; }
+        int[] getInts() { int[] v = new int[count()]; block(v.length * 4).asIntBuffer().get(v); return v; }
+        short[] getShorts() { short[] v = new short[count()]; block(v.length * 2).asShortBuffer().get(v); return v; }
+        double[] getDoubles() { double[] v = new double[count()]; block(v.length * 8).asDoubleBuffer().get(v); return v; }
+        float[] getFloats() { float[] v = new float[count()]; block(v.length * 4).asFloatBuffer().get(v); return v; }
     }
 
     /** The arguments of a call, written in order. */
@@ -1314,6 +1379,12 @@ final class %NATIVE% {
         void putString(String v) {
             putBytes(v.getBytes(StandardCharsets.UTF_8));
         }
+
+        void putLongs(long[] v) { count(v.length); room(v.length * 8).asLongBuffer().put(v); }
+        void putInts(int[] v) { count(v.length); room(v.length * 4).asIntBuffer().put(v); }
+        void putShorts(short[] v) { count(v.length); room(v.length * 2).asShortBuffer().put(v); }
+        void putDoubles(double[] v) { count(v.length); room(v.length * 8).asDoubleBuffer().put(v); }
+        void putFloats(float[] v) { count(v.length); room(v.length * 4).asFloatBuffer().put(v); }
     }
 
 %HELPERS%}
