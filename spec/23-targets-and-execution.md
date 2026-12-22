@@ -349,4 +349,4 @@ A program can run as several cooperating nodes ([chapter 29](29-distributed-exec
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

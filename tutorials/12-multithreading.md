@@ -137,4 +137,4 @@ Previous: [Concurrency](11-concurrency.md) · Next: [Artificial intelligence](13
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

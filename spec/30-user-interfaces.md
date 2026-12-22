@@ -394,4 +394,4 @@ Direct access to every element (30.10), semantics that are always on (30.1) and 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

@@ -112,4 +112,4 @@ The release workflow builds `dovy` and the servers on Alpine on an x64 and an Ar
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

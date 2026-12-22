@@ -145,4 +145,4 @@ kafka-topics.sh --bootstrap-server 10.0.0.1:9092 --create --topic orders --parti
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.

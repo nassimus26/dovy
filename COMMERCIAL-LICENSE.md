@@ -1,6 +1,6 @@
 # Commercial licence for the Dovy documentation
 
-The Dovy specification and documentation (`SPEC.md`, `spec/`, and `docs/` when it exists) are free for non-commercial use under [CC BY-NC-SA 4.0](LICENSE-DOCS). This file says how to use them commercially.
+The Dovy specification and documentation (`SPEC.md`, `spec/`, and `docs/` when it exists) are free for non-commercial use under [CC BY-NC-ND 4.0](LICENSE-DOCS). This file says how to use them commercially.
 
 ## When you need it
 
