@@ -10,33 +10,35 @@
 
 import cpp "cpp_callbacks.hpp" as cb
 
-fun main() {
+fun main(): Result<Unit> {
     let k = 10
     unsafe {
-        print(cb.applyTwice({ x -> x * k }, 3))
-        print(cb.greetAll({ who, n -> "$n:${who.upper()}" }))
-        print(cb.sum({ x -> x * x }, 3))
-        print(cb.moods({ m -> m == cb.Mood.Angry }))
-        let t = cb.Ticker.create()
+        print(cb.applyTwice({ x -> x * k }, 3)?)
+        print(cb.greetAll({ who, n -> "$n:${who.upper()}" })?)
+        print(cb.sum({ x -> x * x }, 3)?)
+        print(cb.moods({ m -> m == cb.Mood.Angry })?)
+        let t = cb.Ticker.create()?
         if true {
             let label = "tick"
-            t.onTick({ i -> print("$label $i") })
+            t.onTick({ i -> print("$label $i") })?
         }
-        t.tick(2)
-        print(t.holding())
-        t.clear()
-        print(t.holding())
-        let blob = cb.Shape.implement(area = { 12.0 }, name = { "blob" })
-        print(blob.describe())
-        print(cb.report(blob))
-        let plain = cb.Shape.implement(area = { 2.5 }, mood = { cb.Mood.Angry })
-        print("${plain.describe()} ${cb.angry(plain)} ${plain.mood()}")
-        let sq = cb.makeSquare(3)
-        let back = cb.Square.fromShape(sq)
-        print(back?.side())
+        t.tick(2)?
+        print(t.holding()?)
+        t.clear()?
+        print(t.holding()?)
+        let blob = cb.Shape.implement(area = { 12.0 }, name = { "blob" })?
+        print(blob.describe()?)
+        print(cb.report(blob)?)
+        let plain = cb.Shape.implement(area = { 2.5 }, mood = { cb.Mood.Angry })?
+        print("${plain.describe()?} ${cb.angry(plain)?} ${plain.mood()?}")
+        let sq = cb.makeSquare(3)?
+        let back = cb.Square.fromShape(sq) ?? fail("a square")
+        print(back.side()?)
         print(cb.Square.fromShape(blob) == null)
-        let c = cb.Counter.implement(start = 10, step = { 5 }, reached = { n -> print("reached $n") })
-        print(c.advance())
-        print(cb.Counter.create(1).advance())
+        let c = cb.Counter.implement(start = 10, step = { 5 }, reached = { n -> print("reached $n") })?
+        print(c.advance()?)
+        let plainCounter = cb.Counter.create(1)?
+        print(plainCounter.advance()?)
     }
+    return Ok(Unit)
 }

@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import cpp` (chapter 15.6): a C++ function that may throw (it is not
+// `noexcept`) gives a `Result` whose `Err` is a `CppError` holding what it
+// threw and its type; a `noexcept` one gives its value. `std::optional<T>`
+// is `T?`, `std::string_view` is `String`, and a `std::vector` of a bound
+// class, or of `std::shared_ptr`s of one, is a list of it.
+
+import cpp "cpp_results.hpp" as res
+
+fun main(): Result<Unit> {
+    unsafe {
+        print(res.parse("41")? + 1)
+        match res.parse("forty") {
+            Ok(n)  -> print(n)
+            Err(e) -> print("${e.type}: ${e.message}")
+        }
+        print(res.checked(4)?)
+        for i in [-1, 12] {
+            match res.checked(i) {
+                Ok(n)  -> print(n)
+                Err(e) -> print(e.show())
+            }
+        }
+        print(res.checked(-3).ok() == null)
+        print(res.safe(1))
+
+        print(res.length("héllo"))
+        print(res.first("hello world"))
+
+        print(res.half(8))
+        print(res.half(7) == null)
+        print(res.orDefault(null))
+        print(res.orDefault("given"))
+        print(res.level(9))
+        print(res.level(null) == null)
+        print(res.ratio(1, 4))
+        print(res.ratio(1, 0) == null)
+
+        let items = res.stock()?
+        print(items.map { it.label() })
+        print(res.total(items))
+        print(res.find(items, "ink")?.label())
+        print(res.find(items, "cap") == null)
+        print(res.describe(res.find(items, "pen")))
+        print(res.describe(null))
+        var more = items
+        more.add(res.Item.create("cap", 5)?)
+        print(res.total(more))
+        let bumped = res.bump(more)
+        print(bumped.map { it.label() })
+        print(more[0].label())
+    }
+    return Ok(Unit)
+}

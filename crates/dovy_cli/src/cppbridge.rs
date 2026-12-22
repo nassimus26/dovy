@@ -51,6 +51,12 @@ enum Ty {
     Enum(String),
     /// A `std::function` parameter: a `shared` Dovy function.
     Func(Box<Sig>),
+    /// `std::optional<T>` of a number, a `Bool`, a string, an enum or a
+    /// bound class.
+    Opt(Box<Ty>),
+    /// `std::vector` of a bound class, or (`true`) of `std::shared_ptr`s of
+    /// one.
+    Objs(String, bool),
 }
 
 /// The type of a callback: its parameters' and its result's types, each
@@ -91,6 +97,8 @@ impl Ty {
             Ty::Strs => "List<String>".into(),
             Ty::Class(n, _) | Ty::Enum(n) => n.clone(),
             Ty::Func(s) => s.dovy(),
+            Ty::Opt(t) => format!("{}?", t.dovy()),
+            Ty::Objs(c, _) => format!("List<{c}>"),
         }
     }
 }
@@ -196,6 +204,19 @@ fn ty_of(q: &str, idx: &Index, param: bool) -> Result<Ty, String> {
         }
         return sig_of(inner, idx).map(|s| Ty::Func(Box::new(s))).map_err(|e| format!("`{q}`: {e}"));
     }
+    if let Some(inner) = base.strip_prefix("std::optional<").and_then(|r| r.strip_suffix('>')) {
+        if !read_only {
+            return Err(format!("`{q}`: a `std::optional` is bound by value or constant reference"));
+        }
+        return match ty_of(inner, idx, param) {
+            Ok(t @ (Ty::Int | Ty::Bool | Ty::Float | Ty::Str | Ty::Enum(_) | Ty::Class(_, Pass::Value))) => {
+                Ok(Ty::Opt(Box::new(t)))
+            }
+            _ => Err(format!(
+                "`{q}`: a `std::optional` of a number, a `bool`, a string, an enum or a bound class is bound"
+            )),
+        };
+    }
     if let Some(c) = idx.class(base) {
         if !param && pass != Pass::Value {
             return Err(format!("`{q}`: a reference or pointer result is not bound: who owns it is not known"));
@@ -241,7 +262,15 @@ fn ty_of(q: &str, idx: &Index, param: bool) -> Result<Ty, String> {
         if STRINGS.contains(&inner) {
             return Ok(Ty::Strs);
         }
-        return Err(format!("`{q}`: a `std::vector` of numbers or strings is bound, not of `{inner}`"));
+        if let Some(c) = idx.class(inner) {
+            return Ok(Ty::Objs(c, false));
+        }
+        if let Some(c) =
+            inner.strip_prefix("std::shared_ptr<").and_then(|r| r.strip_suffix('>')).and_then(|i| idx.class(i.trim()))
+        {
+            return Ok(Ty::Objs(c, true));
+        }
+        return Err(format!("`{q}`: a `std::vector` of numbers, strings or bound classes is bound, not of `{inner}`"));
     }
     Err(format!("`{q}` is not bound yet"))
 }
@@ -389,6 +418,22 @@ struct Func {
     cpp_types: Vec<String>,
     ret: Ty,
     kind: Kind,
+    /// Whether it may throw (it is not `noexcept`): its binding gives a
+    /// `Result`.
+    throws: bool,
+}
+
+/// Whether a function's qualType says it throws nothing.
+fn nothrow(q: &str) -> bool {
+    let t = q.trim_end();
+    t.ends_with("noexcept") || t.ends_with("noexcept(true)")
+}
+
+impl Func {
+    /// Its binding's result type.
+    fn ret_dovy(&self) -> String {
+        if self.throws { format!("Result<{}, cppbridge.CppError>", self.ret.dovy()) } else { self.ret.dovy() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -977,6 +1022,7 @@ fn free_function(found: &mut Found, names: &mut Names, idx: &Index, d: &serde_js
                 cpp_types,
                 ret,
                 kind: Kind::Free,
+                throws: !nothrow(qual(d)),
             });
         }
         Err(e) => found.skipped.push((short, e)),
@@ -1074,6 +1120,7 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
             cpp_types,
             ret,
             kind: k,
+            throws: !nothrow(qual(m)),
         });
     }
     // A class with no constructor of its own is made with the one C++
@@ -1099,6 +1146,7 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
             cpp_types: Vec::new(),
             ret: Ty::Class(class.clone(), Pass::Value),
             kind: Kind::Ctor,
+            throws: true,
         });
     }
 }
@@ -1118,7 +1166,27 @@ fn c_params(n: &str, t: &Ty, found: &Found, ident: &str) -> Vec<String> {
         Ty::Floats => vec![format!("const double *{n}_p"), format!("int64_t {n}_n")],
         Ty::Strs => vec![format!("const uint8_t *{n}_p")],
         Ty::Class(..) => vec![format!("void *{n}")],
+        Ty::Opt(t) => {
+            let mut v = vec![format!("int64_t {n}_has")];
+            v.extend(c_params(n, t, found, ident));
+            v
+        }
+        Ty::Objs(..) => vec![format!("void *const *{n}_p"), format!("int64_t {n}_n")],
         Ty::Unit => vec![],
+    }
+}
+
+/// The C++ type a `std::optional` holds, spelled for the shim.
+fn opt_inner(t: &Ty, cpp_type: &str, found: &Found) -> String {
+    match t {
+        Ty::Bool => "bool".into(),
+        Ty::Str => "std::string".into(),
+        Ty::Enum(e) => found.enum_full(e),
+        Ty::Class(c, _) => found.full(c),
+        _ => {
+            let w = cpp_type.trim().trim_start_matches("const ").trim_end_matches('&').trim();
+            w.strip_prefix("std::optional<").and_then(|r| r.strip_suffix('>')).unwrap_or(w).trim().to_string()
+        }
     }
 }
 
@@ -1163,6 +1231,16 @@ fn cpp_arg(n: &str, t: &Ty, cpp_type: &str, found: &Found, ident: &str) -> Strin
         Ty::Class(c, Pass::Ptr) => format!("{}->get()", handle(&found.full(c), n)),
         Ty::Class(c, Pass::Shared) => format!("*{}", handle(&found.full(c), n)),
         Ty::Class(c, _) => format!("**{}", handle(&found.full(c), n)),
+        Ty::Opt(t) => {
+            let inner = opt_inner(t, cpp_type, found);
+            let v = match &**t {
+                Ty::Int => n.to_string(),
+                _ => cpp_arg(n, t, &inner, found, ident),
+            };
+            format!("({n}_has ? std::optional<{inner}>({v}) : std::nullopt)")
+        }
+        Ty::Objs(c, false) => format!("dovy_cpp_objs<{}>({n}_p, {n}_n)", found.full(c)),
+        Ty::Objs(c, true) => format!("dovy_cpp_shareds<{}>({n}_p, {n}_n)", found.full(c)),
         Ty::Unit => String::new(),
     }
 }
@@ -1185,6 +1263,29 @@ fn c_result(t: &Ty, found: &Found) -> (&'static str, String) {
             let full = found.full(c);
             ("void *", format!("return dovy_cpp_hold(std::shared_ptr<{full}>(new {full}(%)), dovy_error);"))
         }
+        Ty::Opt(t) => match &**t {
+            Ty::Float => (
+                "uint8_t *",
+                "auto dovy_o = %; return dovy_o ? dovy_cpp_floats(std::vector<double>{(double)*dovy_o}) : nullptr;"
+                    .into(),
+            ),
+            Ty::Str => ("uint8_t *", "auto dovy_o = %; return dovy_o ? dovy_cpp_str(*dovy_o) : nullptr;".into()),
+            Ty::Class(c, _) => {
+                let full = found.full(c);
+                (
+                    "void *",
+                    format!(
+                        "auto dovy_o = %; return dovy_o ? new std::shared_ptr<{full}>(std::make_shared<{full}>(std::move(*dovy_o))) : nullptr;"
+                    ),
+                )
+            }
+            _ => (
+                "uint8_t *",
+                "auto dovy_o = %; return dovy_o ? dovy_cpp_ints(std::vector<int64_t>{(int64_t)*dovy_o}) : nullptr;"
+                    .into(),
+            ),
+        },
+        Ty::Objs(..) => ("uint8_t *", "return dovy_cpp_hold_all(%);".into()),
     }
 }
 
@@ -1193,8 +1294,14 @@ const SHIM_HEAD: &str = r#"#include <cstdint>
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <typeinfo>
 #include <vector>
+#if !defined(_MSC_VER)
+#include <cxxabi.h>
+#endif
 
 static uint8_t *dovy_cpp_bytes(const void *p, int64_t n) {
     uint8_t *b = static_cast<uint8_t *>(std::malloc(8 + (size_t)n));
@@ -1207,6 +1314,7 @@ static uint8_t *dovy_cpp_bytes(const void *p, int64_t n) {
 
 static uint8_t *dovy_cpp_str(const std::string &s) { return dovy_cpp_bytes(s.data(), (int64_t)s.size()); }
 static uint8_t *dovy_cpp_str(const char *s) { return dovy_cpp_bytes(s, s ? (int64_t)std::strlen(s) : 0); }
+static uint8_t *dovy_cpp_str(std::string_view s) { return dovy_cpp_bytes(s.data(), (int64_t)s.size()); }
 
 template <class T> static uint8_t *dovy_cpp_ints(const std::vector<T> &v) {
     int64_t n = (int64_t)v.size();
@@ -1268,6 +1376,82 @@ template <class T> static void *dovy_cpp_hold(std::shared_ptr<T> p, uint8_t **er
         return nullptr;
     }
     return new std::shared_ptr<T>(std::move(p));
+}
+
+/// What C++ threw: its type, NUL, its message.
+static void dovy_cpp_threw_typed(uint8_t **error, const std::string &type, const char *what) {
+    std::string m = type;
+    m.push_back('\0');
+    m += what ? what : "";
+    *error = dovy_cpp_str(m);
+}
+
+/// The name of the type of what C++ threw, `std::out_of_range`.
+static std::string dovy_cpp_type(const std::exception &e) {
+    const char *n = typeid(e).name();
+#if !defined(_MSC_VER)
+    int status = 0;
+    char *d = abi::__cxa_demangle(n, nullptr, nullptr, &status);
+    if (d) {
+        std::string s(d);
+        std::free(d);
+        return s;
+    }
+#endif
+    std::string s(n);
+    for (const char *p : {"class ", "struct "}) {
+        if (s.rfind(p, 0) == 0) {
+            s.erase(0, std::strlen(p));
+        }
+    }
+    return s;
+}
+
+/// A vector of copies of the objects behind `n` handles.
+template <class T> static std::vector<T> dovy_cpp_objs(void *const *p, int64_t n) {
+    std::vector<T> out;
+    out.reserve((size_t)n);
+    for (int64_t i = 0; i < n; i++) {
+        out.push_back(**static_cast<std::shared_ptr<T> *>(p[i]));
+    }
+    return out;
+}
+
+/// The objects behind `n` handles, shared.
+template <class T> static std::vector<std::shared_ptr<T>> dovy_cpp_shareds(void *const *p, int64_t n) {
+    std::vector<std::shared_ptr<T>> out;
+    out.reserve((size_t)n);
+    for (int64_t i = 0; i < n; i++) {
+        out.push_back(*static_cast<std::shared_ptr<T> *>(p[i]));
+    }
+    return out;
+}
+
+/// A handle for each object of `v`, after a count.
+static uint8_t *dovy_cpp_handles(const std::vector<void *> &hs) {
+    int64_t n = (int64_t)hs.size();
+    uint8_t *b = static_cast<uint8_t *>(std::malloc(8 + 8 * (size_t)n));
+    std::memcpy(b, &n, 8);
+    if (n > 0) {
+        std::memcpy(b + 8, hs.data(), 8 * (size_t)n);
+    }
+    return b;
+}
+
+template <class T> static uint8_t *dovy_cpp_hold_all(std::vector<T> v) {
+    std::vector<void *> hs;
+    for (T &x : v) {
+        hs.push_back(new std::shared_ptr<T>(std::make_shared<T>(std::move(x))));
+    }
+    return dovy_cpp_handles(hs);
+}
+
+template <class T> static uint8_t *dovy_cpp_hold_all(std::vector<std::shared_ptr<T>> v) {
+    std::vector<void *> hs;
+    for (auto &x : v) {
+        hs.push_back(new std::shared_ptr<T>(std::move(x)));
+    }
+    return dovy_cpp_handles(hs);
 }
 
 #include <functional>
@@ -1476,6 +1660,33 @@ fn cross(
                 cargs.push(format!("{n}.__handle()"));
             }
         }
+        Ty::Opt(inner) => {
+            fps.push(format!("{n}_has: Int"));
+            cargs.push(format!("if {n} == null then 0 else 1"));
+            if let Ty::Class(..) = &**inner {
+                fps.push(format!("{n}: Ptr<u8>?"));
+                cargs.push(format!("if {n} == null then null else {n}.__handle()"));
+                return;
+            }
+            let default = match &**inner {
+                Ty::Float => "0.0".to_string(),
+                Ty::Bool => "false".to_string(),
+                Ty::Str => "\"\"".to_string(),
+                Ty::Enum(e) => {
+                    let first = found.enums.iter().find(|x| x.name == *e).and_then(|x| x.variants.first());
+                    format!("{e}.{}", first.map_or("", |v| v.0.as_str()))
+                }
+                _ => "0".to_string(),
+            };
+            let _ = writeln!(prelude, "    let {n}V = {n} ?? {default}");
+            cross(&format!("{n}V"), inner, found, fps, cargs, prelude, post);
+        }
+        Ty::Objs(..) => {
+            fps.push(format!("{n}_p: Ptr<u8>?, {n}_n: Int"));
+            let _ = writeln!(prelude, "    let {n}P = cppbridge.__holdHandles({n}.map {{ it.__handle() }})");
+            let _ = writeln!(post, "    cppbridge.__freeHandles({n}P)");
+            cargs.push(format!("{n}P, {n}.count"));
+        }
         Ty::Func(sg) => {
             let k = found.sig(sg);
             fps.push(format!("{n}_id: Int, {n}_call: {}, {n}_drop: @Convention(C) (Int) -> Unit", sig_foreign(sg)));
@@ -1483,6 +1694,39 @@ fn cross(
         }
         Ty::Unit => {}
     }
+}
+
+/// The Dovy value of a shim's result `cppR` of type `t`, or none for `Unit`.
+fn taken(t: &Ty) -> Option<String> {
+    Some(match t {
+        Ty::Unit | Ty::Func(_) => return None,
+        Ty::Int | Ty::Float => "cppR".into(),
+        Ty::Bool => "cppR != 0".into(),
+        Ty::Str | Ty::CStr => "cppbridge.__takeString(cppR)".into(),
+        Ty::Ints => "cppbridge.__takeInts(cppR)".into(),
+        Ty::Floats => "cppbridge.__takeFloats(cppR)".into(),
+        Ty::Strs => "cppbridge.__takeStrings(cppR)".into(),
+        Ty::Class(c, _) => format!("{c}.__of(cppR)"),
+        Ty::Enum(e) => {
+            format!(
+                "{e}.fromRaw(i32(cppR)) ?? fail(\"the C++ code gave the {e} value ${{cppR}}, which none of its constants has\")"
+            )
+        }
+        Ty::Opt(inner) => {
+            let v = match &**inner {
+                Ty::Float => "cppbridge.__takeFloats(cppR)[0]".to_string(),
+                Ty::Str => "cppbridge.__takeString(cppR)".to_string(),
+                Ty::Class(c, _) => format!("{c}.__of(cppR)"),
+                Ty::Bool => "cppbridge.__takeInts(cppR)[0] != 0".to_string(),
+                Ty::Enum(e) => format!(
+                    "{e}.fromRaw(i32(cppbridge.__takeInts(cppR)[0])) ?? fail(\"the C++ code gave a {e} value none of its constants has\")"
+                ),
+                _ => "cppbridge.__takeInts(cppR)[0]".to_string(),
+            };
+            format!("if cppR == null then null else {v}")
+        }
+        Ty::Objs(c, _) => format!("cppbridge.__takeHandles(cppR).map {{ {c}.__of(it) }}"),
+    })
 }
 
 /// The C++ subclass `implement` makes of class number `i`: each virtual
@@ -1589,7 +1833,7 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
         };
         let _ = write!(
             cpp,
-            "    }} catch (const std::exception &e) {{\n        dovy_cpp_threw(dovy_error, e.what());\n    }} catch (...) {{\n        dovy_cpp_threw(dovy_error, \"an exception that is not a std::exception\");\n    }}\n    return{zero};\n}}\n\n"
+            "    }} catch (const std::exception &e) {{\n        dovy_cpp_threw_typed(dovy_error, dovy_cpp_type(e), e.what());\n    }} catch (...) {{\n        dovy_cpp_threw_typed(dovy_error, \"\", \"an exception that is not a std::exception\");\n    }}\n    return{zero};\n}}\n\n"
         );
         let fret = match &f.ret {
             Ty::Unit => None,
@@ -1605,20 +1849,18 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
         );
         // The Dovy function.
         let dps: Vec<String> = f.params.iter().map(|(n, t)| format!("{n}: {}", param_type(t, found))).collect();
-        let check = "    cppbridge.__check(cppE)\n";
-        let take = match &f.ret {
-            Ty::Unit => check.to_string(),
-            Ty::Int | Ty::Float => format!("{check}    cppR\n"),
-            Ty::Bool => format!("{check}    cppR != 0\n"),
-            Ty::Str | Ty::CStr => format!("{check}    cppbridge.__takeString(cppR)\n"),
-            Ty::Ints => format!("{check}    cppbridge.__takeInts(cppR)\n"),
-            Ty::Floats => format!("{check}    cppbridge.__takeFloats(cppR)\n"),
-            Ty::Strs => format!("{check}    cppbridge.__takeStrings(cppR)\n"),
-            Ty::Class(c, _) => format!("{check}    {c}.__of(cppR)\n"),
-            Ty::Func(_) => check.to_string(),
-            Ty::Enum(e) => format!(
-                "{check}    {e}.fromRaw(i32(cppR)) ?? fail(\"the C++ code gave the {e} value ${{cppR}}, which none of its constants has\")\n"
-            ),
+        let value = taken(&f.ret);
+        let take = if f.throws {
+            format!(
+                "    let cppX = cppbridge.__thrown(cppE)\n    if cppX != null {{\n        return Err(cppX)\n    }}\n    Ok({})\n",
+                value.as_deref().unwrap_or("Unit")
+            )
+        } else {
+            let check = "    cppbridge.__check(cppE)\n";
+            match value {
+                Some(v) => format!("{check}    {v}\n"),
+                None => check.to_string(),
+            }
         };
         let call_line = if f.ret == Ty::Unit {
             format!("    {sym}({})\n", cargs.join(", "))
@@ -1630,7 +1872,7 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
             Some(_) => format!("`{class_full}::{}`", f.cpp),
             None => format!("`{}`", f.cpp),
         };
-        let head = format!("{}({}): {} = unsafe {{\n", f.name, dps.join(", "), f.ret.dovy());
+        let head = format!("{}({}): {} = unsafe {{\n", f.name, dps.join(", "), f.ret_dovy());
         let text = match f.kind {
             Kind::Free => format!("/// {what} in C++.\npub unsafe fun {head}{body}}}\n\n"),
             Kind::Ctor | Kind::Static => {
@@ -1713,7 +1955,7 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
                     f.cpp,
                     f.name,
                     dps.join(", "),
-                    f.ret.dovy(),
+                    f.ret_dovy(),
                     f.name,
                     args.join(", ")
                 );
@@ -1790,18 +2032,18 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
                 let args: Vec<String> = ps.iter().zip(ts).map(|((n, t), ct)| cpp_arg(n, t, ct, found, ident)).collect();
                 let _ = write!(
                     cpp,
-                    "void *{sym}({}) {{\n    try {{\n        auto obj = std::make_shared<dovy_cpp_{ident}_sub{i}>({});\n{sets}        return dovy_cpp_hold(std::shared_ptr<{fullname}>(obj), dovy_error);\n    }} catch (const std::exception &e) {{\n        dovy_cpp_threw(dovy_error, e.what());\n    }} catch (...) {{\n        dovy_cpp_threw(dovy_error, \"an exception that is not a std::exception\");\n    }}\n    return nullptr;\n}}\n\n",
+                    "void *{sym}({}) {{\n    try {{\n        auto obj = std::make_shared<dovy_cpp_{ident}_sub{i}>({});\n{sets}        return dovy_cpp_hold(std::shared_ptr<{fullname}>(obj), dovy_error);\n    }} catch (const std::exception &e) {{\n        dovy_cpp_threw_typed(dovy_error, dovy_cpp_type(e), e.what());\n    }} catch (...) {{\n        dovy_cpp_threw_typed(dovy_error, \"\", \"an exception that is not a std::exception\");\n    }}\n    return nullptr;\n}}\n\n",
                     cps.join(", "),
                     args.join(", ")
                 );
                 let _ = writeln!(dovy, "@Foreign\nunsafe fun {sym}({}): Ptr<u8>?\n", fps.join(", "));
                 let body = format!(
-                    "    let cppE = cppbridge.__errors()\n{prelude}{ids}    let cppR = {sym}({})\n{post}    cppbridge.__check(cppE)\n    {name}.__of(cppR)\n",
+                    "    let cppE = cppbridge.__errors()\n{prelude}{ids}    let cppR = {sym}({})\n{post}    let cppX = cppbridge.__thrown(cppE)\n    if cppX != null {{\n        return Err(cppX)\n    }}\n    Ok({name}.__of(cppR))\n",
                     cargs.join(", ")
                 );
                 let _ = write!(
                     extra,
-                    "    /// A C++ `{fullname}` whose virtual functions call the Dovy functions given ({}); one left out keeps C++'s own.\n    pub unsafe static fun {}({}): {name} = unsafe {{\n{}    }}\n\n",
+                    "    /// A C++ `{fullname}` whose virtual functions call the Dovy functions given ({}); one left out keeps C++'s own.\n    pub unsafe static fun {}({}): Result<{name}, cppbridge.CppError> = unsafe {{\n{}    }}\n\n",
                     listed.join(", "),
                     c.implement_names[j],
                     dps.join(", "),

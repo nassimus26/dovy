@@ -33,6 +33,12 @@ const CT_ENUM: Int = 10
 // A `std::function` parameter: `params` and `ret` (one) are its callback
 // type's.
 const CT_FUNC: Int = 11
+// `std::optional` of `params[0]`: a number, a `Bool`, a string, an enum or
+// a bound class.
+const CT_OPT: Int = 12
+// `std::vector` of the bound class `cls`, or of `std::shared_ptr`s of it
+// (`pass` CP_SHARED).
+const CT_OBJS: Int = 13
 
 // How C++ takes or gives a bound class.
 const CP_VALUE: Int = 0
@@ -50,6 +56,12 @@ value CppTy(k: Int, cls: String = "", pass: Int = 0, params: List<CppTy> = [], r
                 ps.add(p.dovy())
             }
             return "shared (${ps.join(", ")}) -> ${ret[0].dovy()}"
+        }
+        if k == CT_OPT {
+            return "${params[0].dovy()}?"
+        }
+        if k == CT_OBJS {
+            return "List<$cls>"
         }
         if k == CT_UNIT {
             return "Unit"
@@ -202,6 +214,27 @@ fun cppTyOf(q: String, idx: CppIndex, param: Bool): Result<CppTy, String> {
             }
         }
     }
+    let opt = cppCutPrefix(base, "std::optional<")
+    if opt != null {
+        let opt1 = cppCutSuffix(opt, ">")
+        if opt1 != null {
+            if not readOnly {
+                return Err("`$q`: a `std::optional` is bound by value or constant reference")
+            }
+            let bad: Result<CppTy, String> = Err("`$q`: a `std::optional` of a number, a `bool`, a string, an enum or a bound class is bound")
+            return match cppTyOf(opt1, idx, param) {
+                Ok(t)  -> {
+                    let k = t.k
+                    if k == CT_INT or k == CT_BOOL or k == CT_FLOAT or k == CT_STR or k == CT_ENUM or (k == CT_CLASS and t.pass == CP_VALUE) {
+                        Ok(CppTy(CT_OPT, "", 0, [t]))
+                    } else {
+                        bad
+                    }
+                }
+                Err(_) -> bad
+            }
+        }
+    }
     let cls = idx.cls(base)
     if cls != null {
         if not param and pass != CP_VALUE {
@@ -249,7 +282,21 @@ fun cppTyOf(q: String, idx: CppIndex, param: Bool): Result<CppTy, String> {
             if CPP_STRINGS.contains(inner) {
                 return Ok(CppTy(CT_STRS))
             }
-            return Err("`$q`: a `std::vector` of numbers or strings is bound, not of `$inner`")
+            let c = idx.cls(inner)
+            if c != null {
+                return Ok(CppTy(CT_OBJS, c, CP_VALUE))
+            }
+            let sp = cppCutPrefix(inner, "std::shared_ptr<")
+            if sp != null {
+                let sp1 = cppCutSuffix(sp, ">")
+                if sp1 != null {
+                    let c2 = idx.cls(sp1.trim())
+                    if c2 != null {
+                        return Ok(CppTy(CT_OBJS, c2, CP_SHARED))
+                    }
+                }
+            }
+            return Err("`$q`: a `std::vector` of numbers, strings or bound classes is bound, not of `$inner`")
         }
     }
     return Err("`$q` is not bound yet")
@@ -414,7 +461,18 @@ const CK_STATIC: Int = 3
 // A function the bindings call: what it is in C++ and in Dovy. `cls` is
 // "" for a free function; `cpp` is how C++ names it: `geo::add`,
 // `geo::twice<int>`, or the member's name.
-value CppFunc(cls: String, cpp: String, name: String, params: List<(String, CppTy)>, cppTypes: List<String>, ret: CppTy, kind: Int)
+// `throws` says it may throw (it is not `noexcept`): its binding gives a
+// `Result`.
+value CppFunc(cls: String, cpp: String, name: String, params: List<(String, CppTy)>, cppTypes: List<String>, ret: CppTy, kind: Int, throws: Bool) {
+    // Its binding's result type.
+    pub fun retDovy(): String = if throws then "Result<${ret.dovy()}, cppbridge.CppError>" else ret.dovy()
+}
+
+// Whether a function's qualType says it throws nothing.
+fun cppNothrow(q: String): Bool {
+    let t = q.trimEnd()
+    return t.endsWith("noexcept") or t.endsWith("noexcept(true)")
+}
 
 // A virtual function of a class, as a Dovy function may override it:
 // its Dovy and C++ names, its parameters, each parameter's and its
@@ -1072,7 +1130,7 @@ fun cppFreeFunction(found: CppFound, names: CppNames, idx: CppIndex, d: JsonValu
         }
     }
     let name = names.unique(null, base)
-    found.funcs.add(CppFunc("", cpp, name, ps.0, ps.1, ret, CK_FREE))
+    found.funcs.add(CppFunc("", cpp, name, ps.0, ps.1, ret, CK_FREE, not cppNothrow(cppQual(d))))
 }
 
 // The public constructors, methods and static functions of the record
@@ -1176,7 +1234,7 @@ fun cppClassMembers(found: CppFound, names: CppNames, idx: CppIndex, cls: String
         if k == CK_CTOR {
             madeCtor = true
         }
-        found.funcs.add(CppFunc(cls, mname, n, ps.0, ps.1, ret, k))
+        found.funcs.add(CppFunc(cls, mname, n, ps.0, ps.1, ret, k, not cppNothrow(cppQual(m))))
     }
     // A class with no constructor of its own is made with the one C++
     // gives it.
@@ -1204,7 +1262,7 @@ fun cppClassMembers(found: CppFound, names: CppNames, idx: CppIndex, cls: String
     }
     if not madeCtor and not abstractClass and not userDeclared and implicit {
         let n = names.unique(cls, "create")
-        found.funcs.add(CppFunc(cls, cppName(d), n, [], [], CppTy(CT_CLASS, cls, CP_VALUE), CK_CTOR))
+        found.funcs.add(CppFunc(cls, cppName(d), n, [], [], CppTy(CT_CLASS, cls, CP_VALUE), CK_CTOR, true))
     }
 }
 
@@ -1235,7 +1293,41 @@ fun cppCParams(n: String, t: CppTy, found: CppFound, ident: String): List<String
     if k == CT_CLASS {
         return ["void *$n"]
     }
+    if k == CT_OPT {
+        var v: List<String> = ["int64_t ${n}_has"]
+        v.addAll(cppCParams(n, t.params[0], found, ident))
+        return v
+    }
+    if k == CT_OBJS {
+        return ["void *const *${n}_p", "int64_t ${n}_n"]
+    }
     return []
+}
+
+// The C++ type a `std::optional` holds, spelled for the shim.
+fun cppOptInner(t: CppTy, cppType: String, found: CppFound): String {
+    let k = t.k
+    if k == CT_BOOL {
+        return "bool"
+    }
+    if k == CT_STR {
+        return "std::string"
+    }
+    if k == CT_ENUM {
+        return found.enumFull(t.cls)
+    }
+    if k == CT_CLASS {
+        return found.full(t.cls)
+    }
+    let w = cppTrimEndAll(cppTrimStartAll(cppType.trim(), "const "), "&").trim()
+    let a = cppCutPrefix(w, "std::optional<")
+    if a != null {
+        let b = cppCutSuffix(a, ">")
+        if b != null {
+            return b.trim()
+        }
+    }
+    return w
 }
 
 // `s` without every `prefix` it starts with.
@@ -1312,6 +1404,16 @@ fun cppArg(n: String, t: CppTy, cppType: String, found: CppFound, ident: String)
         }
         return "**${cppHandle(found.full(t.cls), n)}"
     }
+    if k == CT_OPT {
+        let it = t.params[0]
+        let inner = cppOptInner(it, cppType, found)
+        let v = if it.k == CT_INT then n else cppArg(n, it, inner, found, ident)
+        return "(${n}_has ? std::optional<$inner>($v) : std::nullopt)"
+    }
+    if k == CT_OBJS {
+        let what = if t.pass == CP_SHARED then "shareds" else "objs"
+        return "dovy_cpp_$what<${found.full(t.cls)}>(${n}_p, ${n}_n)"
+    }
     return ""
 }
 
@@ -1342,6 +1444,23 @@ fun cppCResult(t: CppTy, found: CppFound): (String, String) {
     if k == CT_STRS {
         return ("uint8_t *", "return dovy_cpp_strings(%);")
     }
+    if k == CT_OPT {
+        let it = t.params[0]
+        if it.k == CT_FLOAT {
+            return ("uint8_t *", "auto dovy_o = %; return dovy_o ? dovy_cpp_floats(std::vector<double>{(double)*dovy_o}) : nullptr;")
+        }
+        if it.k == CT_STR {
+            return ("uint8_t *", "auto dovy_o = %; return dovy_o ? dovy_cpp_str(*dovy_o) : nullptr;")
+        }
+        if it.k == CT_CLASS {
+            let f = found.full(it.cls)
+            return ("void *", "auto dovy_o = %; return dovy_o ? new std::shared_ptr<$f>(std::make_shared<$f>(std::move(*dovy_o))) : nullptr;")
+        }
+        return ("uint8_t *", "auto dovy_o = %; return dovy_o ? dovy_cpp_ints(std::vector<int64_t>{(int64_t)*dovy_o}) : nullptr;")
+    }
+    if k == CT_OBJS {
+        return ("uint8_t *", "return dovy_cpp_hold_all(%);")
+    }
     let full = found.full(t.cls)
     if t.pass == CP_UNIQUE or t.pass == CP_SHARED {
         return ("void *", "return dovy_cpp_hold(std::shared_ptr<$full>(%), dovy_error);")
@@ -1353,8 +1472,14 @@ const CPP_SHIM_HEAD: String = r"""#include <cstdint>
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <typeinfo>
 #include <vector>
+#if !defined(_MSC_VER)
+#include <cxxabi.h>
+#endif
 
 static uint8_t *dovy_cpp_bytes(const void *p, int64_t n) {
     uint8_t *b = static_cast<uint8_t *>(std::malloc(8 + (size_t)n));
@@ -1367,6 +1492,7 @@ static uint8_t *dovy_cpp_bytes(const void *p, int64_t n) {
 
 static uint8_t *dovy_cpp_str(const std::string &s) { return dovy_cpp_bytes(s.data(), (int64_t)s.size()); }
 static uint8_t *dovy_cpp_str(const char *s) { return dovy_cpp_bytes(s, s ? (int64_t)std::strlen(s) : 0); }
+static uint8_t *dovy_cpp_str(std::string_view s) { return dovy_cpp_bytes(s.data(), (int64_t)s.size()); }
 
 template <class T> static uint8_t *dovy_cpp_ints(const std::vector<T> &v) {
     int64_t n = (int64_t)v.size();
@@ -1428,6 +1554,82 @@ template <class T> static void *dovy_cpp_hold(std::shared_ptr<T> p, uint8_t **er
         return nullptr;
     }
     return new std::shared_ptr<T>(std::move(p));
+}
+
+/// What C++ threw: its type, NUL, its message.
+static void dovy_cpp_threw_typed(uint8_t **error, const std::string &type, const char *what) {
+    std::string m = type;
+    m.push_back('\0');
+    m += what ? what : "";
+    *error = dovy_cpp_str(m);
+}
+
+/// The name of the type of what C++ threw, `std::out_of_range`.
+static std::string dovy_cpp_type(const std::exception &e) {
+    const char *n = typeid(e).name();
+#if !defined(_MSC_VER)
+    int status = 0;
+    char *d = abi::__cxa_demangle(n, nullptr, nullptr, &status);
+    if (d) {
+        std::string s(d);
+        std::free(d);
+        return s;
+    }
+#endif
+    std::string s(n);
+    for (const char *p : {"class ", "struct "}) {
+        if (s.rfind(p, 0) == 0) {
+            s.erase(0, std::strlen(p));
+        }
+    }
+    return s;
+}
+
+/// A vector of copies of the objects behind `n` handles.
+template <class T> static std::vector<T> dovy_cpp_objs(void *const *p, int64_t n) {
+    std::vector<T> out;
+    out.reserve((size_t)n);
+    for (int64_t i = 0; i < n; i++) {
+        out.push_back(**static_cast<std::shared_ptr<T> *>(p[i]));
+    }
+    return out;
+}
+
+/// The objects behind `n` handles, shared.
+template <class T> static std::vector<std::shared_ptr<T>> dovy_cpp_shareds(void *const *p, int64_t n) {
+    std::vector<std::shared_ptr<T>> out;
+    out.reserve((size_t)n);
+    for (int64_t i = 0; i < n; i++) {
+        out.push_back(*static_cast<std::shared_ptr<T> *>(p[i]));
+    }
+    return out;
+}
+
+/// A handle for each object of `v`, after a count.
+static uint8_t *dovy_cpp_handles(const std::vector<void *> &hs) {
+    int64_t n = (int64_t)hs.size();
+    uint8_t *b = static_cast<uint8_t *>(std::malloc(8 + 8 * (size_t)n));
+    std::memcpy(b, &n, 8);
+    if (n > 0) {
+        std::memcpy(b + 8, hs.data(), 8 * (size_t)n);
+    }
+    return b;
+}
+
+template <class T> static uint8_t *dovy_cpp_hold_all(std::vector<T> v) {
+    std::vector<void *> hs;
+    for (T &x : v) {
+        hs.push_back(new std::shared_ptr<T>(std::make_shared<T>(std::move(x))));
+    }
+    return dovy_cpp_handles(hs);
+}
+
+template <class T> static uint8_t *dovy_cpp_hold_all(std::vector<std::shared_ptr<T>> v) {
+    std::vector<void *> hs;
+    for (auto &x : v) {
+        hs.push_back(new std::shared_ptr<T>(std::move(x)));
+    }
+    return dovy_cpp_handles(hs);
 }
 
 #include <functional>
@@ -1601,11 +1803,88 @@ fun cppCross(n: String, t: CppTy, found: CppFound, fps: inout List<String>, carg
         } else {
             cargs.add("$n.__handle()")
         }
+    } else if k == CT_OPT {
+        let it = t.params[0]
+        fps.add("${n}_has: Int")
+        cargs.add("if $n == null then 0 else 1")
+        if it.k == CT_CLASS {
+            fps.add("$n: Ptr<u8>?")
+            cargs.add("if $n == null then null else $n.__handle()")
+            return
+        }
+        var dflt = "0"
+        if it.k == CT_FLOAT {
+            dflt = "0.0"
+        } else if it.k == CT_BOOL {
+            dflt = "false"
+        } else if it.k == CT_STR {
+            dflt = "\"\""
+        } else if it.k == CT_ENUM {
+            var first = ""
+            for e in found.enums {
+                if e.name == it.cls and e.variants.count > 0 {
+                    first = e.variants[0].0
+                    break
+                }
+            }
+            dflt = "${it.cls}.$first"
+        }
+        prelude.append("    let ${n}V = $n ?? $dflt\n")
+        cppCross("${n}V", it, found, &fps, &cargs, prelude, post)
+    } else if k == CT_OBJS {
+        fps.add("${n}_p: Ptr<u8>?, ${n}_n: Int")
+        prelude.append("    let ${n}P = cppbridge.__holdHandles($n.map { it.__handle() })\n")
+        post.append("    cppbridge.__freeHandles(${n}P)\n")
+        cargs.add("${n}P, $n.count")
     } else if k == CT_FUNC {
         let sk = found.sig(t)
         fps.add("${n}_id: Int, ${n}_call: ${cppSigForeign(t)}, ${n}_drop: @Convention(C) (Int) -> Unit")
         cargs.add("__callbacks$sk.add($n), __call$sk, __drop$sk")
     }
+}
+
+// The Dovy value of a shim's result `cppR` of type `t`, or null for
+// `Unit` (`taken`).
+fun cppTaken(t: CppTy): String? {
+    let k = t.k
+    if k == CT_UNIT or k == CT_FUNC {
+        return null
+    }
+    if k == CT_INT or k == CT_FLOAT {
+        return "cppR"
+    }
+    if k == CT_BOOL {
+        return "cppR != 0"
+    }
+    if k == CT_STR or k == CT_CSTR {
+        return "cppbridge.__takeString(cppR)"
+    }
+    if k == CT_INTS {
+        return "cppbridge.__takeInts(cppR)"
+    }
+    if k == CT_FLOATS {
+        return "cppbridge.__takeFloats(cppR)"
+    }
+    if k == CT_STRS {
+        return "cppbridge.__takeStrings(cppR)"
+    }
+    if k == CT_CLASS {
+        return "${t.cls}.__of(cppR)"
+    }
+    if k == CT_ENUM {
+        return "${t.cls}.fromRaw(i32(cppR)) ?? fail(\"the C++ code gave the ${t.cls} value \${cppR}, which none of its constants has\")"
+    }
+    if k == CT_OPT {
+        let it = t.params[0]
+        let v = if it.k == CT_FLOAT then "cppbridge.__takeFloats(cppR)[0]"
+            else if it.k == CT_STR then "cppbridge.__takeString(cppR)"
+            else if it.k == CT_CLASS then "${it.cls}.__of(cppR)"
+            else if it.k == CT_BOOL then "cppbridge.__takeInts(cppR)[0] != 0"
+            else if it.k == CT_ENUM then "${it.cls}.fromRaw(i32(cppbridge.__takeInts(cppR)[0])) ?? fail(\"the C++ code gave a ${it.cls} value none of its constants has\")"
+            else "cppbridge.__takeInts(cppR)[0]"
+        return "if cppR == null then null else $v"
+    }
+    return "cppbridge.__takeHandles(cppR).map { ${t.cls}.__of(it) }"
 }
 
 // The C++ subclass `implement` makes of class number `i`: each virtual
@@ -1711,7 +1990,7 @@ fun cppGenerate(header: String, package: String, found: CppFound): (String, Stri
             else cr.1.replace("%", "$classFull::${f.cpp}($args)")
         cpp.append("        $stmt\n")
         let zero = if cret == "void" then "" else if cret == "int64_t" then " 0" else if cret == "double" then " 0.0" else " nullptr"
-        cpp.append("    } catch (const std::exception &e) {\n        dovy_cpp_threw(dovy_error, e.what());\n    } catch (...) {\n        dovy_cpp_threw(dovy_error, \"an exception that is not a std::exception\");\n    }\n    return$zero;\n}\n\n")
+        cpp.append("    } catch (const std::exception &e) {\n        dovy_cpp_threw_typed(dovy_error, dovy_cpp_type(e), e.what());\n    } catch (...) {\n        dovy_cpp_threw_typed(dovy_error, \"\", \"an exception that is not a std::exception\");\n    }\n    return$zero;\n}\n\n")
         let rk = f.ret.k
         let fret = if rk == CT_UNIT then "" else if rk == CT_INT or rk == CT_BOOL or rk == CT_ENUM then ": Int" else if rk == CT_FLOAT then ": f64" else ": Ptr<u8>?"
         foreign.append("@Foreign\nunsafe fun $sym(${fps.join(", ")})$fret\n")
@@ -1720,21 +1999,18 @@ fun cppGenerate(header: String, package: String, found: CppFound): (String, Stri
         for p in f.params {
             dps.add("${p.0}: ${cppParamType(p.1, found)}")
         }
-        let check = "    cppbridge.__check(cppE)\n"
-        let take = if rk == CT_UNIT then check
-            else if rk == CT_INT or rk == CT_FLOAT then "$check    cppR\n"
-            else if rk == CT_BOOL then "$check    cppR != 0\n"
-            else if rk == CT_STR or rk == CT_CSTR then "$check    cppbridge.__takeString(cppR)\n"
-            else if rk == CT_INTS then "$check    cppbridge.__takeInts(cppR)\n"
-            else if rk == CT_FLOATS then "$check    cppbridge.__takeFloats(cppR)\n"
-            else if rk == CT_STRS then "$check    cppbridge.__takeStrings(cppR)\n"
-            else if rk == CT_FUNC then check
-            else if rk == CT_ENUM then "$check    ${f.ret.cls}.fromRaw(i32(cppR)) ?? fail(\"the C++ code gave the ${f.ret.cls} value \${cppR}, which none of its constants has\")\n"
-            else "$check    ${f.ret.cls}.__of(cppR)\n"
+        let value = cppTaken(f.ret)
+        var take = ""
+        if f.throws {
+            take = "    let cppX = cppbridge.__thrown(cppE)\n    if cppX != null {\n        return Err(cppX)\n    }\n    Ok(${value ?? "Unit"})\n"
+        } else {
+            let check = "    cppbridge.__check(cppE)\n"
+            take = if value == null then check else "$check    $value\n"
+        }
         let callLine = if rk == CT_UNIT then "    $sym(${cargs.join(", ")})\n" else "    let cppR = $sym(${cargs.join(", ")})\n"
         let body = "    let cppE = cppbridge.__errors()\n${prelude.build()}$callLine${post.build()}$take"
         let what = if f.cls != "" then "`$classFull::${f.cpp}`" else "`${f.cpp}`"
-        let head = "${f.name}(${dps.join(", ")}): ${f.ret.dovy()} = unsafe {\n"
+        let head = "${f.name}(${dps.join(", ")}): ${f.retDovy()} = unsafe {\n"
         let text = if f.kind == CK_FREE then "/// $what in C++.\npub unsafe fun $head$body}\n\n"
             else if f.kind == CK_METHOD then "    /// $what in C++.\n    pub unsafe fun $head${cppIndent(body)}    }\n\n"
             else "    /// $what in C++.\n    pub unsafe static fun $head${cppIndent(body)}    }\n\n"
@@ -1811,7 +2087,7 @@ fun cppGenerate(header: String, package: String, found: CppFound): (String, Stri
                     dps.add("${p.0}: ${cppParamType(p.1, found)}")
                     names.add(p.0)
                 }
-                extra.append("    /// `$afull::${f.cpp}` in C++, from the class it derives from.\n    pub unsafe fun ${f.name}(${dps.join(", ")}): ${f.ret.dovy()} = unsafe { as$a().${f.name}(${names.join(", ")}) }\n\n")
+                extra.append("    /// `$afull::${f.cpp}` in C++, from the class it derives from.\n    pub unsafe fun ${f.name}(${dps.join(", ")}): ${f.retDovy()} = unsafe { as$a().${f.name}(${names.join(", ")}) }\n\n")
             }
         }
         // `dynamic_cast` from each class it derives from that has virtual
@@ -1885,10 +2161,10 @@ fun cppGenerate(header: String, package: String, found: CppFound): (String, Stri
                     args.add(cppArg(ctor.0[q].0, ctor.0[q].1, ctor.1[q], found, ident))
                     q += 1
                 }
-                cpp.append("void *$sym(${cps.join(", ")}) {\n    try {\n        auto obj = std::make_shared<dovy_cpp_${ident}_sub$ci>(${args.join(", ")});\n${sets.build()}        return dovy_cpp_hold(std::shared_ptr<$fullname>(obj), dovy_error);\n    } catch (const std::exception &e) {\n        dovy_cpp_threw(dovy_error, e.what());\n    } catch (...) {\n        dovy_cpp_threw(dovy_error, \"an exception that is not a std::exception\");\n    }\n    return nullptr;\n}\n\n")
+                cpp.append("void *$sym(${cps.join(", ")}) {\n    try {\n        auto obj = std::make_shared<dovy_cpp_${ident}_sub$ci>(${args.join(", ")});\n${sets.build()}        return dovy_cpp_hold(std::shared_ptr<$fullname>(obj), dovy_error);\n    } catch (const std::exception &e) {\n        dovy_cpp_threw_typed(dovy_error, dovy_cpp_type(e), e.what());\n    } catch (...) {\n        dovy_cpp_threw_typed(dovy_error, \"\", \"an exception that is not a std::exception\");\n    }\n    return nullptr;\n}\n\n")
                 dovy.append("@Foreign\nunsafe fun $sym(${fps.join(", ")}): Ptr<u8>?\n\n")
-                let body = "    let cppE = cppbridge.__errors()\n${prelude.build()}${ids.build()}    let cppR = $sym(${cargs.join(", ")})\n${post.build()}    cppbridge.__check(cppE)\n    $name.__of(cppR)\n"
-                extra.append("    /// A C++ `$fullname` whose virtual functions call the Dovy functions given (${listed.join(", ")}); one left out keeps C++'s own.\n    pub unsafe static fun ${c.implementNames[j]}(${dps.join(", ")}): $name = unsafe {\n${cppIndent(body)}    }\n\n")
+                let body = "    let cppE = cppbridge.__errors()\n${prelude.build()}${ids.build()}    let cppR = $sym(${cargs.join(", ")})\n${post.build()}    let cppX = cppbridge.__thrown(cppE)\n    if cppX != null {\n        return Err(cppX)\n    }\n    Ok($name.__of(cppR))\n"
+                extra.append("    /// A C++ `$fullname` whose virtual functions call the Dovy functions given (${listed.join(", ")}); one left out keeps C++'s own.\n    pub unsafe static fun ${c.implementNames[j]}(${dps.join(", ")}): Result<$name, cppbridge.CppError> = unsafe {\n${cppIndent(body)}    }\n\n")
                 j += 1
             }
         }

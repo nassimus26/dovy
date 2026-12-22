@@ -6,11 +6,12 @@
 
 import cpp "cpp_types.hpp" as zoo
 
-fun main() {
+fun main(): Result<Unit> {
     unsafe {
         print(zoo.never(1))
         let a = zoo.Animal.create()
-        print(zoo.hear(zoo.BoxInt.create(1)))
-        let c: zoo.Cat = zoo.Lion.create()
+        print(zoo.hear(zoo.BoxInt.create(1)?))
+        let c: zoo.Cat = zoo.Lion.create()?
     }
+    return Ok(Unit)
 }

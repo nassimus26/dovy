@@ -15,5 +15,5 @@ true
 deleted 4
 this Rect is closed
 3
-the C++ code threw: negative -1
-the C++ code threw: an exception that is not a std::exception
+std::invalid_argument: negative -1
+[] an exception that is not a std::exception

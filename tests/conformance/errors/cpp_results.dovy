@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A C++ function that may throw gives a `Result`, which is not its value
+// and cannot be dropped without a word; a `std::optional` is a nullable
+// type (chapter 15.6).
+
+import cpp "cpp_results.hpp" as res
+
+fun main() {
+    unsafe {
+        print(res.parse("1") + 1)
+        res.checked(2)
+        let n: Int = res.half(4)
+    }
+}
