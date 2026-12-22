@@ -6,7 +6,9 @@
 # connected device: installs the APK apk.sh made, starts it with
 # DOVY_UI_TEST=1, sends it to the background and back when it asks, and
 # waits for "dovy-ui-test: passed" in the log. DOVY_UI_RENDERER=cpu checks
-# the CPU fallback instead of Vulkan.
+# the CPU fallback instead of Vulkan. DOVY_UI_INSTRUMENT=1 runs the same
+# check through the instrumentation the application carries
+# (cc.dovy.ui.DovyInstrumentation, `am instrument -w`) instead of the log.
 #
 #   ui/shell-android/emulator-check.sh [app.apk] [cc.dovy.hello]
 set -eu
@@ -19,6 +21,12 @@ envs="DOVY_UI_TEST=1"
 "$adb" wait-for-device
 "$adb" install -r "$apk" >/dev/null
 "$adb" shell am force-stop "$app"
+if [ -n "${DOVY_UI_INSTRUMENT:-}" ]; then
+    out=$("$adb" shell am instrument -w -e renderer "${DOVY_UI_RENDERER:-}" "$app/cc.dovy.ui.DovyInstrumentation")
+    echo "$out"
+    echo "$out" | grep -q "dovy-ui-test=passed"
+    exit $?
+fi
 "$adb" logcat -c
 "$adb" shell am start -n "$app/cc.dovy.ui.DovyActivity" --es dovy.env "'$envs'" >/dev/null
 sent=

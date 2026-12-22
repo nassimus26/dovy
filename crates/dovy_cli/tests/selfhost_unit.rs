@@ -688,6 +688,11 @@ pub fun fails(): Result<Unit, String> = Ok(())
         write(dir, "bind/cpp/dovy.toml", &manifest("cppbind", ""));
         write(dir, "bind/cpp/src/shapes.hpp", include_str!("../../../tests/conformance/run/cpp_import.hpp"));
         write(dir, "bind/cpp/src/main.dovy", "import cpp \"shapes.hpp\" as shapes\nfun main() {}\n");
+        // Enums, classes deriving from others, `std::shared_ptr` and
+        // explicit instances of templates.
+        write(dir, "bind/cpptypes/dovy.toml", &manifest("cpptypes", ""));
+        write(dir, "bind/cpptypes/src/zoo.hpp", include_str!("../../../tests/conformance/run/cpp_types.hpp"));
+        write(dir, "bind/cpptypes/src/main.dovy", "import cpp \"zoo.hpp\" as zoo\nfun main() {}\n");
     }
     let mut list: Vec<String> = [
         "scripts/tool.dovy",
@@ -728,6 +733,7 @@ pub fun fails(): Result<Unit, String> = Ok(())
     }
     if clangxx {
         list.push("bind/cpp".to_string());
+        list.push("bind/cpptypes".to_string());
     }
     list
 }
@@ -4730,5 +4736,43 @@ fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
     {
         let _ = status;
         None
+    }
+}
+
+/// `dovy bind cpp` writes the package `import cpp` makes and its shims,
+/// and `dovyc bind cpp` writes the same files (chapter 15.6).
+#[test]
+fn dovyc_binds_a_cpp_header_as_dovy_does() {
+    if !Command::new("clang++").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: no clang++");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let header = root().join("tests/conformance/run/cpp_types.hpp");
+    for (who, bin) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", exe)] {
+        let out = Command::new(&bin)
+            .args(["bind", "cpp"])
+            .arg(&header)
+            .args(["--as", "zoo", "-o"])
+            .arg(base.join(format!("by-{who}")))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{who} bind cpp: {}", String::from_utf8_lossy(&out.stderr));
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("(1 not bound, listed at the end of the package)"), "{who}: {said}");
+        let bad = Command::new(&bin).args(["bind", "cpp"]).arg(&header).args(["--as", "9x"]).output().unwrap();
+        assert!(!bad.status.success());
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("`9x` cannot name a package"), "{who}");
+    }
+    for file in ["zoo.dovy", "zoo.shims.cpp"] {
+        let rust = std::fs::read_to_string(base.join("by-dovy").join(file)).unwrap();
+        let dovy = std::fs::read_to_string(base.join("by-dovyc").join(file)).unwrap();
+        assert_eq!(rust, dovy, "{file} differs between the compilers");
+    }
+    let package = std::fs::read_to_string(base.join("by-dovy/zoo.dovy")).unwrap();
+    for wanted in ["pub enum Diet: c.Int {", "pub trait AnimalLike {", "pub(read) class Label(", "pub unsafe fun twiceDouble("] {
+        assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
     }
 }

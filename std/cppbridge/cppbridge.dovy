@@ -40,6 +40,10 @@ pub fun __check(e: Ptr<u8>?) {
         free(e)
     }
     if threw {
+        // What the shim reports itself, not a throw, starts with U+0001.
+        if thrown.startsWith("\u{1}") {
+            fail(thrown.drop(1))
+        }
         fail("the C++ code threw: $thrown")
     }
 }

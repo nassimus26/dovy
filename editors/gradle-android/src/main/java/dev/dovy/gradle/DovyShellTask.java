@@ -21,7 +21,8 @@ import org.gradle.api.tasks.TaskAction;
 public abstract class DovyShellTask extends DefaultTask {
     /** The files, under dev/dovy/gradle/shell in the jar. */
     static final List<String> JAVA = List.of(
-            "DovyAccessibility.java", "DovyActivity.java", "DovyInputConnection.java", "DovyNative.java", "DovyView.java");
+            "DovyAccessibility.java", "DovyActivity.java", "DovyInputConnection.java", "DovyInstrumentation.java", "DovyNative.java",
+            "DovyView.java");
 
     @OutputDirectory
     public abstract DirectoryProperty getJavaDir();

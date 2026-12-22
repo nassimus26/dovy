@@ -71,6 +71,25 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
     }
 
     // The `@Consumes` methods of `ty`, for the help (`consumers` of consume.rs).
+    // Whether `close` is one of the `@Consumes` methods of `ty`.
+    fun consumesByClose(ty: Type): Bool {
+        let program = ck.cx.program
+        let adt = program.types.adtOf(ty)
+        if adt < 0 {
+            return false
+        }
+        var f = 0
+        while f < program.funcs.count {
+            let d = program.funcs[f]
+            let dot = d.name.split(".")
+            if (d.kind == FuncKind.Method or d.kind == FuncKind.MutMethod) and d.owner == adt and dot[dot.count - 1] == "close" and ck.cx.funcHas(f, "Consumes") {
+                return true
+            }
+            f += 1
+        }
+        return false
+    }
+
     fun consumers(ty: Type): String {
         let program = ck.cx.program
         let adt = program.types.adtOf(ty)
@@ -317,7 +336,21 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
                 }
                 st = next
             } else if s.kind == S_USE {
-                st = expr(s.b, cur)
+                // Held as a `let` is: its `close` covers the failure paths,
+                // unless `close` is itself `@Consumes`.
+                var next = expr(s.b, cur)
+                if not consumesByClose(body.locals[s.a].ty) and must(body.locals[s.a].ty) != "" {
+                    scope.add(s.a)
+                    let n = next
+                    if n != null {
+                        var m = n
+                        m.add(s.a)
+                        next = m
+                        originLocal.add(s.a)
+                        originExpr.add(s.b)
+                    }
+                }
+                st = next
             } else if s.kind == S_EXPR {
                 st = expr(s.a, cur)
                 let ex = body.exprs[s.a]
