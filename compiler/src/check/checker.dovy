@@ -8055,6 +8055,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     ok = false
                     continue
                 }
+                // An element (`&xs[i]`, `&ps[i].x`), copied in and out by
+                // check.rs's `inout_copy`, is not ported yet.
+                var inner = e
+                while tree.kinds[inner] == Kind.PAREN_EXPR or tree.kinds[inner] == Kind.FIELD_EXPR {
+                    inner = tree.firstNode(inner)
+                    if inner < 0 {
+                        break
+                    }
+                }
+                if amp and inner >= 0 and tree.kinds[inner] == Kind.INDEX_EXPR {
+                    self.notPorted("an element passed `inout`")
+                }
                 let v = expr(e, INFER)
                 if not amp {
                     errorAt(a, "`$pname` is `inout`: the call shows that it changes the variable", "write `&${tree.textOf(e)}`")

@@ -350,6 +350,17 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         set(index, element)
     }
 
+    /// Exchanges the elements at `i` and `j` (3.4: what `swap(&xs[i],
+    /// &xs[j])` would do, were the same storage passed twice allowed).
+    /// Fails unless both exist.
+    pub mut fun swap(i: Int, j: Int) {
+        require(i >= 0 and i < count, "index $i is out of range for a list of $count")
+        require(j >= 0 and j < count, "index $j is out of range for a list of $count")
+        let held = get(i)
+        set(i, get(j))
+        set(j, held)
+    }
+
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
     pub override mut fun removeAt(index: Int): T {
         let removed = get(index)

@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `inout` arguments that are an element of a collection held in a `var`,
+// a field of a value element, or a `var` field of a class (3.4), and
+// `list.swap(i, j)`, which exchanges two elements where passing both
+// `inout` is refused. An index is computed once.
+
+class Account(pub owner: String) {
+    pub var balance = 100
+    pub var spot = Point(0, 0)
+}
+
+value Point(x: Int, y: Int)
+
+fun deposit(amount: inout Int, add: Int): Int {
+    amount += add
+    return amount
+}
+
+fun twice(a: inout Int, b: inout Int) {
+    a *= 2
+    b *= 2
+}
+
+fun pick(): Int {
+    print("index computed")
+    return 1
+}
+
+fun main() {
+    var totals = [1, 2, 3]
+    deposit(&totals[0], 10)
+    print(totals)
+    print(deposit(&totals[pick()], 100))
+    print(totals)
+    let account = Account("ann")
+    deposit(&account.balance, 5)
+    deposit(&account.spot.y, 7)
+    print("${account.balance} ${account.spot}")
+    var points = [Point(1, 2), Point(3, 4)]
+    deposit(&points[1].x, 30)
+    print(points)
+    var p = Point(5, 6)
+    twice(&p.y, &totals[2])
+    print("$p $totals")
+    var names = ["a", "b", "c"]
+    names.swap(0, 2)
+    print(names)
+    let tried = catchFailure { names.swap(0, 3) }
+    match tried {
+        Ok(_) -> print("swapped?")
+        Err(f) -> print(f.message)
+    }
+}

@@ -597,6 +597,11 @@ struct BodyCk<'a> {
     /// Index expressions computed once into temporaries, for an element
     /// read and then written: each read of the node is a read of its local.
     given_locals: Vec<(TextRange, LocalId)>,
+    /// For the call being checked, `inout` arguments that are an element
+    /// of a collection or a field of a class (3.4): the statements that
+    /// copy each into a `var` before the call, and those that store it
+    /// back after.
+    inout_copies: (Vec<Stmt>, Vec<Stmt>),
     /// Statements a statement adds after itself: the bindings of a
     /// destructuring `let` and the assignments of `(a, b) = ...`.
     pending: Vec<Stmt>,
@@ -738,6 +743,7 @@ impl<'a> BodyCk<'a> {
             update_subst: None,
             given: None,
             given_locals: Vec::new(),
+            inout_copies: (Vec::new(), Vec::new()),
             pending: Vec::new(),
             for_pat: None,
             for_name: None,
@@ -7620,6 +7626,35 @@ impl<'a> BodyCk<'a> {
         range: TextRange,
         expect: Expect,
     ) -> ExprId {
+        let outer = std::mem::take(&mut self.inout_copies);
+        let call = self.finish_call_args(func, receiver, args, range, expect);
+        let (mut stmts, post) = std::mem::replace(&mut self.inout_copies, outer);
+        if stmts.is_empty() && post.is_empty() {
+            return call;
+        }
+        // `f(&xs[i])`: the element is copied into a `var`, passed, and
+        // stored back once the call returns (3.4).
+        let ty = self.ty(call);
+        if ty == Ty::Unit || ty == Ty::Never || ty == Ty::Error {
+            stmts.push(Stmt::Expr(call));
+            stmts.extend(post);
+            return self.alloc(ExprKind::Block { stmts, tail: None }, ty, range);
+        }
+        let result = self.temp(ty);
+        stmts.push(Stmt::Let { local: result, init: Some(call) });
+        stmts.extend(post);
+        let tail = self.alloc(ExprKind::Local(result), ty, range);
+        self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
+    }
+
+    fn finish_call_args(
+        &mut self,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
         let explicit = self.explicit_targs.take();
         let receiver = receiver.map(|r| self.receiver_for(func, r));
         self.check_unsafe_call(func, range);
@@ -7829,6 +7864,120 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// An `inout` argument that is an element of a collection, `xs[i]` or
+    /// `ps[i].x` on a value element, or reaches a field of a class,
+    /// `obj.n`: copied into a `var` temporary that is passed instead and
+    /// stored back after the call (`inout_copies`). The index is computed
+    /// once. Exclusive access holds as for a local: the elements of one
+    /// collection are passed at most once (`list.swap(i, j)` exchanges
+    /// two). `None` for any other argument.
+    fn inout_copy(&mut self, expr: &SyntaxNode, elements: &mut Vec<String>) -> Option<ExprId> {
+        let mut node = expr.clone();
+        while node.kind() == PAREN_EXPR {
+            node = node.children().next()?;
+        }
+        let element = if node.kind() == INDEX_EXPR && token(&node, QUESTION_BRACK).is_none() {
+            Some(node.clone())
+        } else {
+            element_of(&node)
+        };
+        if let Some(el) = element {
+            let base = el.children().next()?.text().to_string();
+            if elements.contains(&base) {
+                self.error_help(
+                    expr.text_range(),
+                    format!("an element of `{base}` is already passed `inout` to this call"),
+                    "pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`",
+                );
+                return Some(self.error_expr(expr.text_range()));
+            }
+            elements.push(base);
+            let start = self.cx.diags.len();
+            let mark = self.given_locals.len();
+            let mut pre = self.index_temps(&el, false);
+            let target = self.expr(&node, Expect::Infer);
+            let (local, arg) = if node == el {
+                let ty = self.ty(target);
+                if ty == Ty::Error {
+                    self.given_locals.truncate(mark);
+                    return Some(target);
+                }
+                let local = self.temp(ty);
+                self.body.locals[local.0 as usize].mutable = true;
+                pre.push(Stmt::Let { local, init: Some(target) });
+                (local, self.alloc(ExprKind::Local(local), ty, self.range(target)))
+            } else {
+                let Some((_, local, taking)) = self.take_element(target, &el) else {
+                    self.given_locals.truncate(mark);
+                    return Some(target);
+                };
+                pre.push(taking);
+                (local, target)
+            };
+            let ty = self.body.locals[local.0 as usize].ty;
+            let changed = self.alloc(ExprKind::Local(local), ty, el.text_range());
+            let store = self.store_element(&el, changed, start);
+            self.given_locals.truncate(mark);
+            self.inout_copies.0.extend(pre);
+            self.inout_copies.1.push(Stmt::Expr(store));
+            return Some(arg);
+        }
+        if node.kind() != FIELD_EXPR {
+            return None;
+        }
+        let e = self.expr(&node, Expect::Infer);
+        // The outermost field read from a class, under the value fields.
+        let mut at = e;
+        let mut outer: Option<ExprId> = None;
+        let mut found = None;
+        while let ExprKind::Field { base, index } = *self.kind(at) {
+            let class = self
+                .cx
+                .hir
+                .adt_of(self.ty(base))
+                .is_some_and(|(a, _)| self.cx.hir.adts[a.0 as usize].kind == AdtKind::Class);
+            if class {
+                found = Some((at, base, index));
+                break;
+            }
+            outer = Some(at);
+            at = base;
+        }
+        let Some((field, obj, index)) = found else { return Some(e) };
+        if let Err((m, h)) = self.assignable(field) {
+            let range = self.range(field);
+            let m = m.replace(", so it cannot be assigned", "").replace(", so its fields cannot change", "");
+            match h {
+                Some(h) => self.error_help(range, format!("{m}, so it cannot be passed `inout`"), h),
+                None => self.error(range, format!("{m}, so it cannot be passed `inout`")),
+            }
+            return Some(self.error_expr(expr.text_range()));
+        }
+        let (oty, fty) = (self.ty(obj), self.ty(field));
+        let range = self.range(field);
+        let held = self.temp(oty);
+        let read_obj = self.alloc(ExprKind::Local(held), oty, range);
+        let read = self.alloc(ExprKind::Field { base: read_obj, index }, fty, range);
+        let local = self.temp(fty);
+        self.body.locals[local.0 as usize].mutable = true;
+        let pre = vec![Stmt::Let { local: held, init: Some(obj) }, Stmt::Let { local, init: Some(read) }];
+        let write_obj = self.alloc(ExprKind::Local(held), oty, range);
+        let target = self.alloc(ExprKind::Field { base: write_obj, index }, fty, range);
+        let value = self.alloc(ExprKind::Local(local), fty, range);
+        self.inout_copies.0.extend(pre);
+        self.inout_copies.1.push(Stmt::Assign { target, value });
+        let copy = self.alloc(ExprKind::Local(local), fty, range);
+        match outer {
+            None => Some(copy),
+            Some(o) => {
+                if let ExprKind::Field { base, .. } = &mut self.body.exprs[o.0 as usize].kind {
+                    *base = copy;
+                }
+                Some(e)
+            }
+        }
+    }
+
     /// The local a place expression (a local and fields) starts from.
     fn root_local(&self, mut e: ExprId) -> Option<LocalId> {
         loop {
@@ -8023,6 +8172,8 @@ impl<'a> BodyCk<'a> {
         let mut spread: Vec<(ExprId, bool)> = Vec::new();
         let mut spread_at = None;
         let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode, bool)> = Vec::new();
+        // The collections whose elements are passed `inout`, by text.
+        let mut elements: Vec<String> = Vec::new();
         for arg in args {
             let a = arg.syntax();
             let Some(expr) = arg.expr() else { continue };
@@ -8156,7 +8307,10 @@ impl<'a> BodyCk<'a> {
                     ok = false;
                     continue;
                 }
-                let e = self.expr(&expr, Expect::Infer);
+                let e = match self.inout_copy(&expr, &mut elements) {
+                    Some(e) => e,
+                    None => self.expr(&expr, Expect::Infer),
+                };
                 if !amp {
                     let text = expr.text().to_string();
                     self.error_help(
