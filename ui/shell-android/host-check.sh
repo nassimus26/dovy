@@ -12,6 +12,9 @@
 # the shell says so once and draws on the CPU into the stand-in window,
 # which is the fallback rule checked too.
 #
+# Then the example's own check (DOVY_UI_TEST=1) runs the same way, as
+# emulator-check.sh runs it on a device.
+#
 #   ui/shell-android/host-check.sh [dovy]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -42,6 +45,17 @@ if [ "${posted:-0}" -lt 2 ] || [ "${released:-0}" != 1 ] || [ "${refs:-0}" != 1 
     echo "FAIL the window: $posted frames posted, $released released, $refs held (2+, 1, 1 expected)"
     status=1
 fi
+if [ "$status" != 0 ]; then
+    echo "--- stderr"
+    cat "$work/stderr.txt"
+    exit "$status"
+fi
+echo "--- the application's own check"
+LD_LIBRARY_PATH="$work/lib" FAKE_ANDROID_REPORT="$work/window2.txt" \
+    java -cp "$work/classes" cc.dovy.ui.HostCheck "$work/self.txt" "$lib" "$work/home" "$work/lib/libdovyjni.so" selftest \
+    2>"$work/stderr.txt" || status=$?
+cat "$work/self.txt"
+grep -q "dovy-ui-test: passed" "$work/self.txt" || status=1
 if [ "$status" != 0 ]; then
     echo "--- stderr"
     cat "$work/stderr.txt"

@@ -11,11 +11,15 @@ import java.io.PrintStream;
  * The shell's JNI path in a real JVM on a Linux host (host-check.sh): the
  * same native methods the activity calls, in the same order, against a
  * Dovy library built for the host and a stand-in libandroid. Prints what it
- * found to the file named by its first argument, a line per check.
+ * found to the file named by its first argument, a line per check. With
+ * {@code selftest} last, it runs the application's own check instead
+ * (DOVY_UI_TEST=1, as emulator-check.sh does), sends it to the background
+ * and back when it asks, and ends with the code the check exits with.
  */
 public final class HostCheck {
     static PrintStream out;
     static int failures;
+    static volatile boolean background;
 
     static void check(String what, boolean ok) {
         out.println((ok ? "ok   " : "FAIL ") + what);
@@ -60,7 +64,8 @@ public final class HostCheck {
         out = new PrintStream(new FileOutputStream(args[0]), true, "UTF-8");
         System.load(args[1]);
         System.load(args[3]);
-        int n = DovyNative.put("main\n" + args[2] + "\n" + args[2] + "\nDOVY_UI_TEST=0");
+        boolean self = args.length > 4 && args[4].equals("selftest");
+        int n = DovyNative.put("main\n" + args[2] + "\n" + args[2] + "\nDOVY_UI_TEST=" + (self ? "1" : "0"));
         int fd = DovyNative.start(DovyNative.buffer, DovyNative.BUFFER_BYTES, n, "main", args[1]);
         check("start binds the application's library and gives the log pipe (" + fd + ")", fd >= 0);
         // The library's output, through the pipe, into the report.
@@ -69,6 +74,9 @@ public final class HostCheck {
                 byte[] b = new byte[4096];
                 int k;
                 while ((k = in.read(b)) > 0) {
+                    if (new String(b, 0, k, "UTF-8").contains("waiting for the background")) {
+                        background = true;
+                    }
                     synchronized (out) {
                         out.print("log  " + new String(b, 0, k, "UTF-8").replace("\n", "\nlog  ").replaceAll("log  $", ""));
                         out.flush();
@@ -89,6 +97,22 @@ public final class HostCheck {
         Object surface = new Object();
         DovyNative.surface(surface, 800, 1200);
         DovyNative.resume();
+        if (self) {
+            // The check exits the process when it is done.
+            for (int i = 0; i < 3000; i++) {
+                beats(1);
+                if (background) {
+                    background = false;
+                    DovyNative.pause();
+                    DovyNative.surfaceLost();
+                    Thread.sleep(200);
+                    DovyNative.resume();
+                    DovyNative.surface(surface, 800, 1200);
+                }
+            }
+            check("the application's check ended within 50 s", false);
+            System.exit(1);
+        }
         beats(30);
         String[] click = node("Click");
         check("the accessibility nodes name the button", click != null && click[1].equals("android.widget.Button"));

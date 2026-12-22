@@ -3,9 +3,8 @@
 
 // What the shell calls in Android itself: ANativeWindow (libandroid) for
 // the SurfaceView's surface and the frames drawn on the CPU, Android's
-// log (liblog), one JNI call (GetDirectBufferAddress, for the buffer the
-// Java side shares), and a pipe that carries standard output and error to
-// the log. The libraries are opened at run time, so the package builds
+// log (liblog), and a pipe that carries standard output and error to the
+// log (the JNI calls are the glue's, jni/dovyjni.c). The libraries are opened at run time, so the package builds
 // and its logic is tested on any host.
 
 @Foreign("dlopen")
@@ -38,9 +37,17 @@ internal unsafe fun setenv(name: c.Str, value: c.Str, overwrite: c.Int): c.Int
 @Foreign("exit")
 internal unsafe fun cexit(code: c.Int)
 
-/// Ends the application at once with `code` (tests).
+@Foreign
+internal unsafe fun usleep(micros: c.UInt): c.Int
+
+/// Ends the application with `code` (tests). Standard output and error are
+/// closed first and the Java side given a moment to copy what is left in
+/// the pipe into the log, so the last lines printed are not lost.
 pub fun exitNow(code: Int) {
     unsafe {
+        let _ = close(1)
+        let _ = close(2)
+        let _ = usleep(300000)
         cexit(i32(code))
     }
 }
