@@ -1354,3 +1354,46 @@ the parallel loop's scheduling, being worked on in `tensor.dovy`), the
 larger transformer (1.10) and sequence inference (1.06 to 1.22). The image
 model, stride-1 convolutions, is the furthest behind outside the areas
 other agents hold: next.
+
+## 22 December: stride-1 weight gradients in even bands
+
+Profiles of the slowest models of the quiet-machine table, for whatever
+lies outside the products, attention and the strided and transposed
+convolutions (other agents hold those):
+
+- `Simd.min`, `max`, `abs` and `Mask.select` on 16 lanes are no longer
+  slow: since `Simd` members are always inlined, a 16-lane `max` over a
+  list costs about what an add does (0.105 against 0.093 ns an element),
+  `abs` and `select` 1.5 and 1.8 times as much, all as vector code. The
+  note above saying they are 4 to 6 times slower is out of date.
+- Image model, layer by layer at four threads (best of 12, ms): the
+  strided convolution 2.7 forward and 5.4 backward, the transposed one
+  8.7 and 13.1, of 44 ms of layers; the three stride-1 convolutions 10,
+  GroupNorm and SiLU about 5 together. The direct path for strides is
+  what closes this model's gap.
+- The strided convolution's weight and bias gradients differ with the
+  number of carriers: its unfolded path splits the batch into parts that
+  depend on the worker count and adds their gradients part by part. The
+  image model's loss is 1.322285 on one carrier, 1.3222852 on two to
+  four. It goes away with the direct path for strides.
+- Sequence inference and the decoder's training: products and the
+  parallel loop's scheduling, then softmax (6 to 7.5%) and page faults on
+  fresh large buffers (about 7% in the kernel).
+
+The one fix here: the weight gradient of a stride-1 convolution cut each
+plane into bands of 1024 positions and a remainder, so a 32x32 plane
+(1088 positions in padded rows) took a band of 1024 and one of 64, which
+paid a call and 27 sums for four runs. Bands are now of equal length, at
+most 2048. Weight gradient alone, alternating, ms:
+
+| Convolution, batch 8 | Before | After |
+|---|---|---|
+| 64 to 64, 32x32, one thread | 7.22 | 5.98 |
+| 64 to 64, 32x32, four threads | 2.06 to 3.06 | 1.94 to 2.02 |
+| 32 to 3, 64x64, four threads | 0.49 to 0.50 | 0.35 to 0.40 |
+| 64 to 64, 128x128, four threads | 30.8 to 38.2 | 28.4 to 36.9 |
+| 128 to 128, 64x64, four threads | 26.9 to 27.3 | 24.8 to 25.5 |
+
+Results do not depend on the carrier count (the bands follow the shapes
+only); conformance `ml_`, `tensor`, `autodiff`, `cluster_mesh` pass with
+their expected outputs unchanged.
