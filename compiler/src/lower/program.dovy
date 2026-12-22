@@ -12,7 +12,7 @@ import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, Problem, collected, collectedProject, MEMBER_METHOD}
 import hir.Program as Hir
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST, SOURCE_TRAIT_INIT}
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
@@ -320,9 +320,9 @@ extend Lower {
         let def = hir.funcs[f]
         let path = packagePath(funcFile(f))
         var base = def.name
-        if cx.source(f).kind == SOURCE_PARENT_INIT {
-            // A parent-construction function shares its class's name in
-            // messages, not its symbol.
+        if cx.source(f).kind == SOURCE_PARENT_INIT or cx.source(f).kind == SOURCE_TRAIT_INIT {
+            // A parent-construction function, or a trait's computing its
+            // fields, shares its type's name in messages, not its symbol.
             base = "${def.name}\$parts"
         }
         var name = def.name

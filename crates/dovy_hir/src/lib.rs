@@ -319,6 +319,10 @@ pub struct Hir {
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
+    /// Per trait with fields: the function that computes them from its
+    /// header arguments for an implementing type's constructor, running
+    /// its `init` blocks, and the value type holding them (chapter 5.3).
+    pub trait_inits: std::collections::HashMap<TraitId, (FuncId, AdtId)>,
     /// Per class in a hierarchy: its method table, the superclass's
     /// entries first, so that an entry has one index in every subclass.
     pub method_tables: std::collections::HashMap<AdtId, Vec<TableEntry>>,
@@ -642,6 +646,9 @@ pub struct TraitDef {
     /// The traits it extends (`trait Collection<T> : Iterable<T>`), in
     /// terms of its own type parameters (chapter 5.2).
     pub supers: Vec<TraitRef>,
+    /// The fields in its header (chapter 5.3): each implementing type
+    /// holds them first, in this order.
+    pub fields: Vec<FieldDef>,
 }
 
 #[derive(Debug, Clone)]
