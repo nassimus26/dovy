@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A client of a schema registry's REST API (Confluent Schema Registry
+// and the servers that speak its API): the `SchemaStore` that
+// `avro.serialize` and `avro.deserialize` frame Kafka messages with.
+
+import avro.{Schema, AvroError, SchemaStore, parseSchema}
+import http.{Client, Headers}
+import json
+import json.{JsonValue}
+
+// `import avro.registry.{SchemaRegistry}`, then `avro.serialize(registry,
+// topic, x)` and `avro.deserialize<T>(registry, bytes)`.
+
+// A schema registry at `url`, such as `http://localhost:8081`. It keeps
+// the ids and schemas it has seen, so each is asked for once. Use one
+// per fiber, or share it behind a lock.
+pub class SchemaRegistry(pub url: String, pub client: Client = Client(), pub headers: Headers = Headers()) : SchemaStore {
+    var ids: Map<String, Int> = Map()
+    var schemas: Map<Int, Schema> = Map()
+
+    fun ask(method: String, path: String, body: String): Result<JsonValue, AvroError> {
+        let sent = headers.with("Content-Type", "application/vnd.schemaregistry.v1+json")
+        let response = match client.send(method, "$url$path", body.bytes(), sent) {
+            Ok(r) -> r
+            Err(e) -> return Err(AvroError("the schema registry at $url: ${e.message}"))
+        }
+        let text = response.body.decodeUtf8() ?? ""
+        if response.status < 200 or response.status >= 300 {
+            return Err(AvroError("the schema registry answered ${response.status} to $method $path: $text"))
+        }
+        match json.parse(text) {
+            Ok(tree) -> return Ok(tree)
+            Err(e) -> return Err(AvroError("the schema registry's answer is not JSON: ${e.message}"))
+        }
+    }
+
+    // Register `schema` under `subject` and give its id; the registry
+    // answers with the id it already has when the schema is known, and
+    // refuses one that breaks the subject's compatibility rule.
+    pub fun register(subject: String, schema: Schema): Result<Int, AvroError> {
+        let text = schema.json()
+        let key = "$subject $text"
+        let known = ids[key]
+        if known != null {
+            return Ok(known)
+        }
+        let answer = ask("POST", "/subjects/$subject/versions", "{\"schema\":${json.encode(text)}}")?
+        match answer.get("id") ?? JsonValue.Null {
+            JsonValue.Integer(id) -> {
+                ids.set(key, id)
+                schemas.set(id, schema)
+                return Ok(id)
+            }
+            else -> return Err(AvroError("the schema registry gave no id for `$subject`"))
+        }
+    }
+
+    // The schema registered under `id`.
+    pub fun schema(id: Int): Result<Schema, AvroError> {
+        let known = schemas[id]
+        if known != null {
+            return Ok(known)
+        }
+        let answer = ask("GET", "/schemas/ids/$id", "")?
+        let text = match answer.get("schema") ?? JsonValue.Null {
+            JsonValue.Str(t) -> t
+            else -> return Err(AvroError("the schema registry has no schema $id"))
+        }
+        let found = parseSchema(text)?
+        schemas.set(id, found)
+        return Ok(found)
+    }
+
+    // The newest schema of `subject`, with its id.
+    pub fun latest(subject: String): Result<(Int, Schema), AvroError> {
+        let answer = ask("GET", "/subjects/$subject/versions/latest", "")?
+        let id = match answer.get("id") ?? JsonValue.Null {
+            JsonValue.Integer(n) -> n
+            else -> return Err(AvroError("the schema registry gave no id for `$subject`"))
+        }
+        let text = match answer.get("schema") ?? JsonValue.Null {
+            JsonValue.Str(t) -> t
+            else -> return Err(AvroError("the schema registry gave no schema for `$subject`"))
+        }
+        let found = parseSchema(text)?
+        schemas.set(id, found)
+        return Ok((id, found))
+    }
+}

@@ -113,21 +113,40 @@ struct Signature {
 
 /// The `@Differentiable` functions of all files, and those a
 /// `@Derivative(of = f)` gives the derivative of, by name.
+///
+/// A function another package names the same (`softplus` in a program
+/// and in `ml`) never takes the place of the one a `@Derivative` is
+/// written beside, or of a `@Differentiable` one.
 fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
     let mut out = HashMap::new();
-    let supplied: Vec<String> = files.iter().flat_map(|p| custom(p).into_iter().map(|(of, _)| of)).collect();
-    for p in files {
+    let mut rank: HashMap<String, u8> = HashMap::new();
+    let supplied: Vec<(String, usize)> =
+        files.iter().enumerate().flat_map(|(i, p)| custom(p).into_iter().map(move |(of, _)| (of, i))).collect();
+    for (i, p) in files.iter().enumerate() {
         for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL) {
-            if !differentiable(&f) && !name_of(&f).is_some_and(|n| supplied.contains(&n)) {
+            let Some(name) = name_of(&f) else { continue };
+            let own = differentiable(&f) || supplied.iter().any(|(n, j)| *n == name && *j == i);
+            if !own && !supplied.iter().any(|(n, _)| *n == name) {
                 continue;
             }
-            let Some(name) = name_of(&f) else { continue };
+            let r = if own { 2 } else { 1 };
+            if rank.get(&name).is_some_and(|&old| old > r) {
+                continue;
+            }
             let params: Option<Vec<Ty>> = params_of(&f).iter().map(|(_, t)| Ty::parse(t)).collect();
             let (Some(params), Some(ret)) = (params, Ty::parse(&ret_of(&f))) else { continue };
+            rank.insert(name.clone(), r);
             out.insert(name, Signature { params, ret, checkpoint: checkpointed(&f) });
         }
     }
     out
+}
+
+/// Whether a file differentiates anything: its functions, by name, come
+/// before those of files that do not, where two share a name.
+fn differentiates(p: &dovy_syntax::Parse) -> bool {
+    let text = p.syntax().text().to_string();
+    text.contains("@Differentiable") || text.contains("@Derivative")
 }
 
 /// `@MemoryBudget(bytes = n)` or `@MemoryBudget(n)`: the expression `n`.
@@ -3478,6 +3497,8 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
     let sigs = signatures(files);
     let returns: HashMap<String, bool> = files
         .iter()
+        .filter(|p| !differentiates(p))
+        .chain(files.iter().filter(|p| differentiates(p)))
         .flat_map(|p| p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL).collect::<Vec<_>>())
         .filter_map(|f| Some((name_of(&f)?, ret_of(&f).contains("Tensor<"))))
         .collect();

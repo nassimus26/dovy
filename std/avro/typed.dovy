@@ -1,0 +1,529 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Avro for Dovy types, by compile-time reflection: the schema of a type,
+// its values written and read directly, and values read from what
+// another schema wrote.
+
+import json.{JsonValue}
+
+// The Avro schema of `T`.
+pub fun schemaOf<T>(): Schema = shape<T>(Seen())
+
+fun shape<T>(seen: Seen): Schema {
+    comptime if T.kind == Nullable {
+        return Schema.Union([Schema.Null, shape<T.inner>(seen)])
+    } else if T.kind == Primitive {
+        comptime if T.name == "Bool" {
+            return Schema.Boolean
+        } else if T.name == "String" or T.name == "Char" {
+            return Schema.Text
+        } else if T.name == "f64" {
+            return Schema.Float64
+        } else if T.name == "f32" {
+            return Schema.Float32
+        } else if T.name == "Int" or T.name == "i64" or T.name == "u32" {
+            return Schema.Int64
+        } else if T.name == "i32" or T.name == "i16" or T.name == "i8" or T.name == "u16" or T.name == "u8" {
+            return Schema.Int32
+        } else {
+            compileError("Avro has no type for a `${T.name}`")
+        }
+    } else if T.name == "Bytes" {
+        return Schema.Binary
+    } else if T.name == "List" or T.name == "Set" {
+        return Schema.Array(shape<T.inner>(seen))
+    } else if T.name == "Map" {
+        return Schema.MapOf(shape<T.inner>(seen))
+    } else if T.kind == Enum {
+        if seen.again(T.name) {
+            return Schema.Named(T.name)
+        }
+        var plain = true
+        var symbols: List<String> = []
+        var branches: List<Schema> = []
+        comptime for v in T.variants {
+            symbols.add(v.name)
+            var fields: List<Field> = []
+            comptime if v.hasFields {
+                plain = false
+                comptime for f in v.fields {
+                    fields.add(Field(f.name, shape<f.type>(seen)))
+                }
+            }
+            branches.add(Schema.Record("${T.name}.${v.name}", fields))
+        }
+        if plain {
+            return Schema.Enumeration(T.name, symbols, null)
+        }
+        return Schema.Record(T.name, [Field("value", Schema.Union(branches))])
+    } else if T.kind == Value or T.kind == Class {
+        if seen.again(T.name) {
+            return Schema.Named(T.name)
+        }
+        var fields: List<Field> = []
+        comptime for f in T.fields {
+            comptime if f.annotation<Skip>() == null {
+                comptime if f.type.kind == Nullable {
+                    fields.add(Field(f.annotation<Name>()?.name ?? f.name, shape<f.type>(seen), JsonValue.Null))
+                } else {
+                    fields.add(Field(f.annotation<Name>()?.name ?? f.name, shape<f.type>(seen)))
+                }
+            }
+        }
+        return Schema.Record(T.name, fields)
+    } else {
+        compileError("Avro has no type for a `${T.name}`")
+    }
+}
+
+// The bytes of `x` under `schemaOf<T>()`.
+pub fun encode<T>(x: T): Bytes {
+    let out = ByteBuffer()
+    put(x, out)
+    return out.toBytes()
+}
+
+// `x` written at the end of `out`, for callers that frame it themselves.
+pub fun encodeInto<T>(x: T, out: ByteBuffer) {
+    put(x, out)
+}
+
+fun put<T>(x: T, out: ByteBuffer) {
+    comptime if T.kind == Nullable {
+        if x == null {
+            out.add(u8(0))
+        } else {
+            out.add(u8(2))
+            let inner: T.inner = x
+            put(inner, out)
+        }
+    } else if T.kind == Primitive {
+        comptime if T.name == "String" {
+            putText(x.bytes(), out)
+        } else if T.name == "Bool" {
+            out.add(if x { u8(1) } else { u8(0) })
+        } else if T.name == "Char" {
+            putText("$x".bytes(), out)
+        } else if T.name == "f64" {
+            out.addI64(__f64Bits(x))
+        } else if T.name == "f32" {
+            out.addU32(__f32Bits(x))
+        } else {
+            putLong(Int(x), out)
+        }
+    } else if T.name == "Bytes" {
+        putText(x, out)
+    } else if T.name == "List" {
+        if x.count > 0 {
+            putLong(x.count, out)
+            for item in x {
+                put(item, out)
+            }
+        }
+        out.add(u8(0))
+    } else if T.name == "Set" {
+        if x.count > 0 {
+            putLong(x.count, out)
+            for item in x.elements {
+                put(item, out)
+            }
+        }
+        out.add(u8(0))
+    } else if T.name == "Map" {
+        if x.count > 0 {
+            putLong(x.count, out)
+            for (key, value) in x.entries {
+                putText("$key".bytes(), out)
+                put(value, out)
+            }
+        }
+        out.add(u8(0))
+    } else if T.kind == Enum {
+        // The index of the variant, as an enum's symbol or a union's
+        // branch, then the variant's fields.
+        var index = 0
+        comptime for v in T.variants {
+            if x.isVariant(v) {
+                putLong(index, out)
+                comptime for f in v.fields {
+                    put(x.get(f), out)
+                }
+            }
+            index += 1
+        }
+    } else if T.kind == Value or T.kind == Class {
+        comptime for f in T.fields {
+            comptime if f.annotation<Skip>() == null {
+                put(x.get(f), out)
+            }
+        }
+    } else {
+        compileError("Avro has no type for a `${T.name}`")
+    }
+}
+
+// The value of type `T` that `data` holds, written under `schemaOf<T>()`.
+pub fun decode<T>(data: Bytes): Result<T, AvroError> {
+    let r = Reader(data)
+    let out: T = take(r)?
+    if r.at != data.count {
+        return Err(AvroError("${data.count - r.at} bytes left after the value"))
+    }
+    return Ok(out)
+}
+
+fun take<T>(r: Reader): Result<T, AvroError> {
+    comptime if T.kind == Nullable {
+        let branch = r.long()?
+        if branch == 0 {
+            return Ok(null)
+        }
+        if branch != 1 {
+            return Err(AvroError("$branch is not a branch of the union"))
+        }
+        let inner: T.inner = take(r)?
+        return Ok(inner)
+    } else if T.kind == Primitive {
+        comptime if T.name == "String" {
+            return r.text()
+        } else if T.name == "Bool" {
+            return Ok(r.byte()? != 0)
+        } else if T.name == "Char" {
+            let cs = r.text()?.chars().toList()
+            if cs.count != 1 {
+                return Err(AvroError("expected one character"))
+            }
+            return Ok(cs[0])
+        } else if T.name == "f64" {
+            return r.double()
+        } else if T.name == "f32" {
+            return r.float()
+        } else if T.name == "Int" or T.name == "i64" {
+            return r.long()
+        } else if T.name == "i32" {
+            return Ok(i32(ranged(r.long()?, -2147483648, 2147483647)?))
+        } else if T.name == "i16" {
+            return Ok(i16(ranged(r.long()?, -32768, 32767)?))
+        } else if T.name == "i8" {
+            return Ok(i8(ranged(r.long()?, -128, 127)?))
+        } else if T.name == "u32" {
+            return Ok(u32(ranged(r.long()?, 0, 4294967295)?))
+        } else if T.name == "u16" {
+            return Ok(u16(ranged(r.long()?, 0, 65535)?))
+        } else if T.name == "u8" {
+            return Ok(u8(ranged(r.long()?, 0, 255)?))
+        } else {
+            compileError("Avro has no type for a `${T.name}`")
+        }
+    } else if T.name == "Bytes" {
+        return r.sized()
+    } else if T.name == "List" {
+        var out: T = []
+        while true {
+            let n = r.block()?
+            if n == 0 {
+                break
+            }
+            var k = 0
+            while k < n {
+                out.add(take(r)?)
+                k += 1
+            }
+        }
+        return Ok(out)
+    } else if T.name == "Set" {
+        var out: T = Set()
+        while true {
+            let n = r.block()?
+            if n == 0 {
+                break
+            }
+            var k = 0
+            while k < n {
+                out.add(take(r)?)
+                k += 1
+            }
+        }
+        return Ok(out)
+    } else if T.name == "Map" {
+        var out: T = Map()
+        while true {
+            let n = r.block()?
+            if n == 0 {
+                break
+            }
+            var k = 0
+            while k < n {
+                let key = r.text()?
+                out.set(key, take(r)?)
+                k += 1
+            }
+        }
+        return Ok(out)
+    } else if T.kind == Enum {
+        let index = r.long()?
+        var k = 0
+        comptime for v in T.variants {
+            if index == k {
+                comptime if v.hasFields {
+                    return Ok(v.construct { f -> take(r)? })
+                } else {
+                    return Ok(v.value)
+                }
+            }
+            k += 1
+        }
+        return Err(AvroError("$index is not a variant of `${T.name}`"))
+    } else if T.kind == Value or T.kind == Class {
+        return Ok(T.construct { f ->
+            comptime if f.annotation<Skip>() != null {
+                f.default
+            } else {
+                take(r)?
+            }
+        })
+    } else {
+        compileError("Avro has no type for a `${T.name}`")
+    }
+}
+
+fun ranged(n: Int, low: Int, high: Int): Result<Int, AvroError> {
+    if n < low or n > high {
+        return Err(AvroError("$n is out of range"))
+    }
+    return Ok(n)
+}
+
+// The value of type `T` that `data` holds, written under `writer`, a
+// schema that may differ from the type's own: an older or newer version
+// of it, or one written by another program. Fields are matched by name;
+// one the writer did not have takes the type's default, or null.
+pub fun decodeAs<T>(data: Bytes, writer: Schema): Result<T, AvroError> {
+    let tree = resolved(writer, data, schemaOf<T>(), true)?
+    let out: T = fromValue(tree)?
+    return Ok(out)
+}
+
+// A `T` from a datum of any shape.
+pub fun fromValue<T>(v: AvroValue): Result<T, AvroError> {
+    comptime if T.name == "AvroValue" {
+        return Ok(v)
+    } else if T.kind == Nullable {
+        match v {
+            AvroValue.Null -> return Ok(null)
+            else -> {}
+        }
+        let inner: T.inner = fromValue(v)?
+        return Ok(inner)
+    } else if T.kind == Primitive {
+        comptime if T.name == "String" {
+            match v {
+                AvroValue.Str(s) -> return Ok(s)
+                else -> return Err(wrong(v, "a string"))
+            }
+        } else if T.name == "Bool" {
+            match v {
+                AvroValue.Bool(b) -> return Ok(b)
+                else -> return Err(wrong(v, "a boolean"))
+            }
+        } else if T.name == "Char" {
+            match v {
+                AvroValue.Str(s) -> {
+                    let cs = s.chars().toList()
+                    if cs.count != 1 {
+                        return Err(AvroError("expected one character"))
+                    }
+                    return Ok(cs[0])
+                }
+                else -> return Err(wrong(v, "a string"))
+            }
+        } else if T.name == "f64" {
+            return floating(v)
+        } else if T.name == "f32" {
+            return Ok(f32(floating(v)?))
+        } else if T.name == "Int" or T.name == "i64" {
+            return whole(v, -9223372036854775807 - 1, 9223372036854775807)
+        } else if T.name == "i32" {
+            return Ok(i32(whole(v, -2147483648, 2147483647)?))
+        } else if T.name == "i16" {
+            return Ok(i16(whole(v, -32768, 32767)?))
+        } else if T.name == "i8" {
+            return Ok(i8(whole(v, -128, 127)?))
+        } else if T.name == "u32" {
+            return Ok(u32(whole(v, 0, 4294967295)?))
+        } else if T.name == "u16" {
+            return Ok(u16(whole(v, 0, 65535)?))
+        } else if T.name == "u8" {
+            return Ok(u8(whole(v, 0, 255)?))
+        } else {
+            compileError("Avro has no type for a `${T.name}`")
+        }
+    } else if T.name == "Bytes" {
+        match v {
+            AvroValue.Binary(b) -> return Ok(b)
+            else -> return Err(wrong(v, "bytes"))
+        }
+    } else if T.name == "List" {
+        var out: T = []
+        match v {
+            AvroValue.Array(items) -> {
+                for item in items {
+                    out.add(fromValue(item)?)
+                }
+            }
+            else -> return Err(wrong(v, "an array"))
+        }
+        return Ok(out)
+    } else if T.name == "Set" {
+        var out: T = Set()
+        match v {
+            AvroValue.Array(items) -> {
+                for item in items {
+                    out.add(fromValue(item)?)
+                }
+            }
+            else -> return Err(wrong(v, "an array"))
+        }
+        return Ok(out)
+    } else if T.name == "Map" {
+        var out: T = Map()
+        match v {
+            AvroValue.Dict(entries) -> {
+                for e in entries {
+                    out.set(e.name, fromValue(e.value)?)
+                }
+            }
+            else -> return Err(wrong(v, "a map"))
+        }
+        return Ok(out)
+    } else if T.kind == Enum {
+        // A symbol, or the record of one field that holds the variant's
+        // record.
+        let inner = v.get("value") ?? v
+        let name = match inner {
+            AvroValue.Symbol(s) -> s
+            AvroValue.Record(full, _) -> shortName(full)
+            else -> return Err(wrong(v, "a `${T.name}`"))
+        }
+        let fields: List<AvroField> = match inner {
+            AvroValue.Record(_, fs) -> fs
+            else -> []
+        }
+        comptime for variant in T.variants {
+            if name == variant.name {
+                comptime if variant.hasFields {
+                    return Ok(variant.construct { f ->
+                        let m = lookup(fields, f.name)
+                        if m == null {
+                            return Err(AvroError("`${T.name}.$name` has no `${f.name}`"))
+                        }
+                        fromValue<f.type>(m)?
+                    })
+                } else {
+                    return Ok(variant.value)
+                }
+            }
+        }
+        return Err(AvroError("`$name` is not a `${T.name}`"))
+    } else if T.kind == Value or T.kind == Class {
+        let fields: List<AvroField> = match v {
+            AvroValue.Record(_, fs) -> fs
+            else -> return Err(wrong(v, "a record"))
+        }
+        return Ok(T.construct { f ->
+            comptime if f.annotation<Skip>() != null {
+                f.default
+            } else {
+                let m = lookup(fields, f.annotation<Name>()?.name ?? f.name)
+                if m == null {
+                    comptime if f.hasDefault {
+                        f.default
+                    } else {
+                        comptime if f.type.kind == Nullable {
+                            null
+                        } else {
+                            return Err(AvroError("`${T.name}` has no `${f.name}`"))
+                        }
+                    }
+                } else {
+                    fromValue<f.type>(m)?
+                }
+            }
+        })
+    } else {
+        compileError("Avro has no type for a `${T.name}`")
+    }
+}
+
+fun wrong(v: AvroValue, wanted: String): AvroError = AvroError("expected $wanted, found ${describe(v)}")
+
+fun whole(v: AvroValue, low: Int, high: Int): Result<Int, AvroError> {
+    match v {
+        AvroValue.Integer(n) -> return ranged(n, low, high)
+        else -> return Err(wrong(v, "an integer"))
+    }
+}
+
+fun floating(v: AvroValue): Result<f64, AvroError> {
+    match v {
+        AvroValue.Double(x) -> return Ok(x)
+        AvroValue.Float(x) -> return Ok(f64(x))
+        AvroValue.Integer(n) -> return Ok(f64(n))
+        else -> return Err(wrong(v, "a number"))
+    }
+}
+
+// ------------------------------------------------------ framed messages
+
+// Where schemas are registered and found by id: a schema registry
+// (`avro.registry.SchemaRegistry`), or any other store of a program's
+// own.
+pub trait SchemaStore {
+    // The id of `schema` under `subject`, registering it if it is new.
+    fun register(subject: String, schema: Schema): Result<Int, AvroError>
+
+    // The schema of an id.
+    fun schema(id: Int): Result<Schema, AvroError>
+}
+
+// Avro bytes with the id of their schema before them, as the clients of
+// a schema registry frame Kafka messages: a zero byte, the id as four
+// bytes, big-endian, then the bytes.
+pub fun frame(id: Int, body: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(0))
+    out.addU32(id, bigEndian = true)
+    out.addBytes(body)
+    return out.toBytes()
+}
+
+// The schema id and the Avro bytes of a framed message.
+pub fun unframe(data: Bytes): Result<(Int, Bytes), AvroError> {
+    if data.count < 5 or data[0] != u8(0) {
+        return Err(AvroError("not a message framed with a schema id"))
+    }
+    return Ok((data.readU32(1, bigEndian = true), data.slice(5, data.count)))
+}
+
+// `x` as a framed message for `topic`: its type's schema registered
+// under the subject `TOPIC-value` (`TOPIC-key` with `key`), as Kafka's
+// Avro serializers name it, then its id and its bytes.
+pub fun serialize<T>(store: any SchemaStore, topic: String, x: T, key: Bool = false): Result<Bytes, AvroError> {
+    let subject = if key { "$topic-key" } else { "$topic-value" }
+    let id = store.register(subject, schemaOf<T>())?
+    let out = ByteBuffer()
+    out.add(u8(0))
+    out.addU32(id, bigEndian = true)
+    put(x, out)
+    return Ok(out.toBytes())
+}
+
+// The `T` of a framed message, read from what its writer's schema
+// wrote, whichever version of the type that was.
+pub fun deserialize<T>(store: any SchemaStore, data: Bytes): Result<T, AvroError> {
+    let (id, body) = unframe(data)?
+    let writer = store.schema(id)?
+    let out: T = decodeAs(body, writer)?
+    return Ok(out)
+}

@@ -556,6 +556,13 @@ internal unsafe fun vkCreateWaylandSurfaceKHR(instance: u64, info: Ptr<u8>?, all
     return unsafe { f(instance, info, alloc, out) }
 }
 
+internal type FnCreateAndroidSurfaceKHR = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreateAndroidSurfaceKHR: FnCreateAndroidSurfaceKHR? = unsafe { vulkanSymbol("vkCreateAndroidSurfaceKHR").cast<FnCreateAndroidSurfaceKHR?>().read() }
+internal unsafe fun vkCreateAndroidSurfaceKHR(instance: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreateAndroidSurfaceKHR ?? fail("no vkCreateAndroidSurfaceKHR in the Vulkan library")
+    return unsafe { f(instance, info, alloc, out) }
+}
+
 internal type FnDestroySurfaceKHR = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
 internal lazy let pDestroySurfaceKHR: FnDestroySurfaceKHR? = unsafe { vulkanSymbol("vkDestroySurfaceKHR").cast<FnDestroySurfaceKHR?>().read() }
 internal unsafe fun vkDestroySurfaceKHR(instance: u64, surface: u64, alloc: Ptr<u8>?) {
@@ -694,6 +701,7 @@ internal const ST_FENCE_CREATE_INFO: u32 = 8
 internal const ST_SEMAPHORE_CREATE_INFO: u32 = 9
 internal const ST_XLIB_SURFACE_CREATE_INFO: u32 = 1000004000
 internal const ST_WAYLAND_SURFACE_CREATE_INFO: u32 = 1000006000
+internal const ST_ANDROID_SURFACE_CREATE_INFO: u32 = 1000008000
 internal const ST_SWAPCHAIN_CREATE_INFO: u32 = 1000001000
 internal const ST_PRESENT_INFO: u32 = 1000001001
 internal const ST_PRESENT_REGIONS: u32 = 1000084000

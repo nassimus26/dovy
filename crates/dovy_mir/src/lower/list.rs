@@ -525,6 +525,20 @@ impl FnLower<'_, '_> {
                 self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rehash), args: vec![p, old] });
                 Val::None
             }
+            // `xs.__prefetch(i)`: the address of element `i`, unchecked,
+            // since a prefetch reads nothing, handed to the hint.
+            "__prefetch" => {
+                let p = current(self);
+                let index = Operand::Copy(param(self, 0));
+                if let Some(emty) = self.l.mty(elem) {
+                    let size = self.l.program.size_of(emty);
+                    let at = self.compute(MTy::Ptr, Rvalue::Offset(p, index, size));
+                    let elems = self.int(i64::from(LIST_ELEMS), MTy::Ptr);
+                    let addr = self.compute(MTy::Ptr, Rvalue::Offset(at, elems, 1));
+                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Prefetch), args: vec![addr] });
+                }
+                Val::None
+            }
             // `bytes.__crc32c(seed)` on a `List<u8>`: its CRC-32C
             // (Castagnoli), continuing from `seed`.
             "__crc32c" => {

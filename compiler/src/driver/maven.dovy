@@ -1,0 +1,287 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc publish --maven` (chapter 15.5), as crates/dovy_cli/src/maven.rs
+// does it: the release jar of a Java library, its pom, a jar of its Java
+// sources and one of their Javadoc, each with its `.md5` and `.sha1` (and
+// `.asc` when signed), deployed in Maven's layout to a directory (the local
+// repository, `~/.m2/repository`, by default) or to an HTTP repository with
+// PUT, and the artifact's `maven-metadata.xml` listing its versions.
+
+import crypto.legacy
+import fs
+import os
+import http.{Client, Headers, reason}
+import time.{Instant}
+
+// What was deployed, and where: the text for standard output.
+pub fun publishMaven(start: String, repository: String?, sign: Bool, build: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let text = match fs.readText(joinPath(root, "dovy.toml")) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let m = parseManifest(text, root)?
+    if m.javaRelease <= 0 {
+        return Err("`dovy publish --maven` publishes a Java library: [lib] type = \"java\" in dovy.toml (chapter 15.5)")
+    }
+    let version = m.version?.text() ?? "0.1.0"
+    if version.endsWith("-SNAPSHOT") {
+        return Err("$version: snapshot versions are not deployed by dovy; publish a release version")
+    }
+    let artifact = m.javaArtifact ?? m.name.replace("_", "-")
+    let group = m.javaGroup ?? artifact.replace("-", "")
+    let java = joinPath(joinPath(joinPath(root, "target"), "release"), "java")
+    let jar = joinPath(java, "$artifact-$version.jar")
+    if build {
+        let exe = os.executablePath() ?? return Err("cannot find dovyc itself")
+        let done = match os.run(exe, ["build", "--release"], dir = root, inherit = true) {
+            Ok(o) -> o
+            Err(e) -> return Err("cannot build the jar: ${e.message}")
+        }
+        if not done.success {
+            return Err("building the release jar failed")
+        }
+    }
+    if not fs.exists(jar) {
+        return Err("$jar is not built: run `dovy build --release`")
+    }
+    let files = mavenArtifacts(java, artifact, version, m.javaRelease)?
+    var all: List<String> = []
+    for f in files {
+        all.add(f)
+        if sign {
+            all.add(mavenSign(f)?)
+        }
+    }
+    let repo = repository ?? m.javaRepository ?? joinPath(joinPath(os.env("HOME") ?? os.env("USERPROFILE") ?? "", ".m2"), "repository")
+    let base = "${group.replace(".", "/")}/$artifact"
+    let dest = MavenDestination(repo)
+    for f in all {
+        let bytes = match fs.readBytes(f) {
+            Ok(b) -> b
+            Err(e) -> return Err("cannot read $f: ${e.message}")
+        }
+        dest.write("$base/$version/${fileName(f)}", bytes, true)?
+    }
+    let at = "$base/maven-metadata.xml"
+    let old = dest.read(at)?
+    let meta = mavenMetadata(group, artifact, version, if old != null then old.decodeUtf8() ?? "" else "")
+    dest.write(at, meta.bytes(), true)?
+    var out = StringBuilder()
+    out.append("Published $group:$artifact:$version to $repo\n")
+    for f in all {
+        out.append("  $base/$version/${fileName(f)}\n")
+    }
+    return Ok(out.build())
+}
+
+fun mavenRun(program: String, args: List<String>, what: String): Result<Unit, String> {
+    let done = match os.run(program, args) {
+        Ok(o) -> o
+        Err(e) -> return Err("$what: cannot run $program: ${e.message}")
+    }
+    if not done.success {
+        return Err("$what failed\n${done.stdout}${done.stderr}")
+    }
+    return Ok(Unit)
+}
+
+fun mavenJavaFiles(dir: String, out: inout List<String>) {
+    let names = match fs.list(dir) {
+        Ok(n) -> n
+        Err(_) -> return
+    }
+    for n in names {
+        let p = joinPath(dir, n)
+        if fs.isDirectory(p) {
+            mavenJavaFiles(p, &out)
+        } else if n.endsWith(".java") {
+            out.add(p)
+        }
+    }
+}
+
+// The jar, the pom, and the sources and Javadoc jars made beside them,
+// each followed by its checksums.
+fun mavenArtifacts(java: String, artifact: String, version: String, release: Int): Result<List<String>, String> {
+    let bin = jdkBin(release)?
+    let jarTool = jdkTool(bin, "jar")
+    let src = joinPath(java, "src")
+    let sources = joinPath(java, "$artifact-$version-sources.jar")
+    _ = fs.remove(sources)
+    mavenRun(jarTool, ["--create", "--file", sources, "-C", src, "."], "writing the sources jar")?
+    let docs = joinPath(java, "javadoc")
+    if fs.exists(docs) {
+        match fs.removeAll(docs) {
+            Ok(_) -> {}
+            Err(e) -> return Err("cannot clear $docs: ${e.message}")
+        }
+    }
+    var files: List<String> = []
+    mavenJavaFiles(src, &files)
+    var args = ["-quiet", "-Xdoclint:none", "-encoding", "UTF-8", "--release", "$release", "-d", docs]
+    args.addAll(files)
+    mavenRun(jdkTool(bin, "javadoc"), args, "writing the Javadoc")?
+    let javadoc = joinPath(java, "$artifact-$version-javadoc.jar")
+    _ = fs.remove(javadoc)
+    mavenRun(jarTool, ["--create", "--file", javadoc, "-C", docs, "."], "writing the Javadoc jar")?
+    var out: List<String> = []
+    for f in [joinPath(java, "$artifact-$version.jar"), joinPath(java, "$artifact-$version.pom"), sources, javadoc] {
+        let bytes = match fs.readBytes(f) {
+            Ok(b) -> b
+            Err(e) -> return Err("cannot read $f: ${e.message}")
+        }
+        writeAll("$f.md5", legacy.md5(bytes).hex())?
+        writeAll("$f.sha1", legacy.sha1(bytes).hex())?
+        out.addAll([f, "$f.md5", "$f.sha1"])
+    }
+    return Ok(out)
+}
+
+// `f.asc`, its detached ASCII signature by gpg (the key DOVY_MAVEN_GPG_KEY
+// names, else gpg's default).
+fun mavenSign(f: String): Result<String, String> {
+    let asc = "$f.asc"
+    var args = ["--batch", "--yes", "--armor", "--detach-sign"]
+    let key = os.env("DOVY_MAVEN_GPG_KEY")
+    if key != null {
+        args.addAll(["--local-user", key])
+    }
+    args.addAll(["--output", asc, f])
+    mavenRun(os.env("DOVY_GPG") ?? "gpg", args, "signing with gpg (install GnuPG, or publish without --sign)")?
+    return Ok(asc)
+}
+
+// The `maven-metadata.xml` of the artifact: the versions of `old` and
+// `version`, the newest `latest` and `release` (`metadata` of maven.rs).
+pub fun mavenMetadata(group: String, artifact: String, version: String, old: String): String {
+    var versions: List<String> = []
+    var rest = old
+    while true {
+        let i = rest.indexOf("<version>") ?? break
+        let after = rest.slice(i).__slice(9, rest.slice(i).byteCount)
+        let j = after.indexOf("</version>") ?? break
+        let v = after.slice(StrIndex(0), j).trim()
+        if not versions.contains(v) {
+            versions.add(v)
+        }
+        rest = after.slice(j)
+    }
+    if not versions.contains(version) {
+        versions.add(version)
+    }
+    var latest = version
+    var best: Version? = null
+    for v in versions {
+        let p = parseVersion(v) ?? continue
+        let b = best
+        if b == null or p.compare(b) > 0 {
+            best = p
+            latest = v
+        }
+    }
+    var list = StringBuilder()
+    for v in versions {
+        list.append("      <version>$v</version>\n")
+    }
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<metadata>\n  <groupId>$group</groupId>\n  <artifactId>$artifact</artifactId>\n  <versioning>\n    <latest>$latest</latest>\n    <release>$latest</release>\n    <versions>\n${list.build()}    </versions>\n    <lastUpdated>${mavenLastUpdated()}</lastUpdated>\n  </versioning>\n</metadata>\n"
+}
+
+fun pad2(n: Int): String = if n < 10 then "0$n" else "$n"
+
+// `yyyyMMddHHmmss` in UTC: SOURCE_DATE_EPOCH, else now.
+fun mavenLastUpdated(): String {
+    var secs = Instant.now().nanos / 1000000000
+    let given = os.env("SOURCE_DATE_EPOCH")
+    if given != null {
+        secs = given.trim().toInt() ?? secs
+    }
+    let days = secs / 86400
+    let rem = secs - days * 86400
+    // Days to a civil date (Howard Hinnant's algorithm), for dates after 1970.
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let mo = if mp < 10 then mp + 3 else mp - 9
+    let y = yoe + era * 400 + (if mo <= 2 then 1 else 0)
+    return "$y${pad2(mo)}${pad2(d)}${pad2(rem / 3600)}${pad2(rem % 3600 / 60)}${pad2(rem % 60)}"
+}
+
+// Where the files go: a directory, or an HTTP repository.
+class MavenDestination(repo: String) {
+    let http = repo.startsWith("http://") or repo.startsWith("https://")
+    let base = if http then trimSlash(repo) else (if repo.startsWith("file://") then repo.__slice(7, repo.byteCount) else repo)
+
+    fun auth(): Headers {
+        let token = os.env("DOVY_MAVEN_TOKEN")
+        if token != null {
+            return Headers().with("Authorization", "Bearer $token")
+        }
+        let user = os.env("DOVY_MAVEN_USERNAME")
+        let pass = os.env("DOVY_MAVEN_PASSWORD")
+        if user != null and pass != null {
+            return Headers().with("Authorization", "Basic ${"$user:$pass".bytes().base64()}")
+        }
+        return Headers()
+    }
+
+    pub fun read(at: String): Result<Bytes?, String> {
+        if not http {
+            return Ok(fs.readBytes(joinPath(base, at)).ok())
+        }
+        let url = "$base/$at"
+        let r = match Client().send("GET", url, headers = auth()) {
+            Ok(r) -> r
+            Err(e) -> return Err("cannot read $url: ${e.message}")
+        }
+        if r.status == 404 {
+            return Ok(null)
+        }
+        if r.status < 200 or r.status >= 300 {
+            return Err("reading $url answered ${r.status} ${reason(r.status)}")
+        }
+        return Ok(r.body)
+    }
+
+    // Writes `bytes` at `at`, and the checksums of the metadata beside it.
+    pub fun write(at: String, bytes: Bytes, sums: Bool): Result<Unit, String> {
+        if http {
+            let url = "$base/$at"
+            let r = match Client().send("PUT", url, bytes, auth()) {
+                Ok(r) -> r
+                Err(e) -> return Err("cannot write $url: ${e.message}")
+            }
+            if r.status < 200 or r.status >= 300 {
+                return Err("writing $url answered ${r.status} ${reason(r.status)}")
+            }
+        } else {
+            let p = joinPath(base, at)
+            match fs.createDir(parentOf(p) ?? ".", parents = true) {
+                Ok(_) -> {}
+                Err(e) -> return Err("cannot create $p: ${e.message}")
+            }
+            match fs.writeBytes(p, bytes) {
+                Ok(_) -> {}
+                Err(e) -> return Err("cannot write $p: ${e.message}")
+            }
+        }
+        if sums and at.endsWith("maven-metadata.xml") {
+            write("$at.md5", legacy.md5(bytes).hex().bytes(), false)?
+            write("$at.sha1", legacy.sha1(bytes).hex().bytes(), false)?
+        }
+        return Ok(Unit)
+    }
+}
+
+fun trimSlash(s: String): String {
+    var t = s
+    while t.endsWith("/") {
+        t = t.__slice(0, t.byteCount - 1)
+    }
+    return t
+}

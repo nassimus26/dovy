@@ -516,6 +516,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_append_words"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
     out["dovy_rt_crc32c"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
+    out["dovy_rt_prefetch"] = signature([MTy.Ptr], null)
     out["dovy_rt_order_strs"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_str_cuts"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_split_into"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)

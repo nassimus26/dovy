@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The GPU: the default Direct3D 12 adapter's device, one direct command
-// queue, one command list and its allocator, and a fence the queue
-// signals with each submission's number. The HLSL compiler and DXGI are
-// loaded with it.
+// queue, one command list recorded into one of two allocators in turn
+// (two frames in flight: the CPU records a frame while the GPU draws the
+// one before), and a fence the queue signals with each submission's
+// number. The HLSL compiler and DXGI are loaded with it.
+
+/// Frames the CPU records ahead of the GPU.
+pub const FRAMES_IN_FLIGHT: Int = 2
 
 /// A buffer in an upload or readback heap, mapped for the CPU.
 pub class GpuBuffer(internal let resource: Com, pub size: Int, internal let mapped: Ptr<u8>) {
@@ -28,7 +32,13 @@ internal type FnCreateFactory = @Convention(C) (u32, Ptr<u8>?, Ptr<u8>?) -> i32
 pub class Gpu {
     internal var device: Com? = null
     internal var queue: Com? = null
-    internal var allocator: Com? = null
+    // The allocators, one per frame in flight, and the fence value of the
+    // last submission recorded into each.
+    internal var allocators: List<Com> = []
+    internal var slotFence: List<u64> = [0, 0]
+    /// The slot of the frame being recorded (0 or 1): what the CPU writes
+    /// for it goes in buffers of its own.
+    pub var slot: Int = 0
     internal var list: Com? = null
     internal var fence: Com? = null
     internal var event: Ptr<Unit>? = null
@@ -75,12 +85,14 @@ pub class Gpu {
     } })?
         g.queue = out.readPtr(0)
         let ai = iidCommandAllocator()
-        check("CreateCommandAllocator", unsafe { unsafe {
+        for _ in 0..<FRAMES_IN_FLIGHT {
+            check("CreateCommandAllocator", unsafe { unsafe {
         let m = method(d, DEVICE_CREATE_COMMAND_ALLOCATOR).cast<FnHrUPP>().read()
         m(d, COMMAND_LIST_DIRECT, ai.at, out.at)
     } })?
-        let alloc = out.readPtr(0) ?? return Err(D3dError("no command allocator", -1))
-        g.allocator = alloc
+            g.allocators.add(out.readPtr(0) ?? return Err(D3dError("no command allocator", -1)))
+        }
+        let alloc = g.allocators[0]
         let li = iidGraphicsCommandList()
         check("CreateCommandList", unsafe { unsafe {
         let m = method(d, DEVICE_CREATE_COMMAND_LIST).cast<FnHrUUPPPP>().read()
@@ -111,28 +123,37 @@ pub class Gpu {
 
     // Waits until the GPU has done every submission so far.
     internal fun idle() {
+        self.waitFor(fenceValue)
+    }
+
+    // Waits until the GPU has done submission `value`.
+    internal fun waitFor(value: u64) {
         let f = fence ?? return
         if unsafe {
         let m = method(f, FENCE_GET_COMPLETED_VALUE).cast<FnU64>().read()
         m(f)
-    } >= fenceValue {
+    } >= value {
             return
         }
         waits += 1
         unsafe {
             unsafe {
         let m = method(f, FENCE_SET_EVENT_ON_COMPLETION).cast<FnHrU64P>().read()
-        m(f, fenceValue, event?.cast<u8>())
+        m(f, value, event?.cast<u8>())
     }
         }
         waitEvent(event)
     }
 
-    // Starts recording, once the GPU is done with what was recorded
-    // before (one submission in flight).
+    // Starts recording into the next slot, once the GPU is done with what
+    // was last recorded there (the frame before the one in flight).
     internal fun begin(): Result<Unit, D3dError> {
-        self.idle()
-        let a = allocator ?? return Err(D3dError("no command allocator", -1))
+        slot = (slot + 1) % FRAMES_IN_FLIGHT
+        self.waitFor(slotFence[slot])
+        if allocators.isEmpty {
+            return Err(D3dError("no command allocator", -1))
+        }
+        let a = allocators[slot]
         check("CommandAllocator.Reset", unsafe { unsafe {
         let m = method(a, ALLOCATOR_RESET).cast<FnHr>().read()
         m(a)
@@ -163,6 +184,7 @@ pub class Gpu {
         }
         lists.release()
         fenceValue += 1
+        slotFence[slot] = fenceValue
         submissions += 1
         return check("CommandQueue.Signal", unsafe { unsafe {
         let m = method(q, QUEUE_SIGNAL).cast<FnHrPU64>().read()
@@ -317,12 +339,15 @@ pub class Gpu {
     /// Lets go of the device, once the GPU is done.
     pub fun close() {
         self.idle()
-        for o in [list, allocator, fence, queue, device] {
+        for a in allocators {
+            release(a)
+        }
+        allocators = []
+        for o in [list, fence, queue, device] {
             release(o)
         }
         closeEvent(event)
         list = null
-        allocator = null
         fence = null
         queue = null
         device = null

@@ -1,0 +1,506 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Recurrent layers over sequences of different lengths, in both
+// directions (14.10): `RNNCell` and `RNN` with PyTorch's `tanh` and `relu`
+// nonlinearities, `bidirectional` for `RNN`, `GRU` and `LSTM`, and packed
+// sequences (`PackedSequence`, `packPadded`, `padPacked`, `packSequence`,
+// `padSequence`). One engine runs every layer and direction of the three:
+// a row whose sequence has ended keeps its state and gives zeros, so the
+// last states are those of each sequence's own last step, as PyTorch's
+// packed sequences give them.
+
+import tensor.{Tensor, zeros, tensor}
+
+// --- Sequences of different lengths ---
+
+// A batch of sequences of different lengths: `data` is `[batch, steps,
+// features]`, each row padded after its `lengths` steps. PyTorch keeps
+// the steps of a packed sequence time-major without the padding; this
+// keeps the padded batch and the lengths, which is what the layers need.
+pub value PackedSequence(data: Tensor<f32>, lengths: List<Int>)
+
+// `x` (`[batch, steps, features]`) with each row's length, as PyTorch's
+// `pack_padded_sequence(x, lengths, batch_first=True,
+// enforce_sorted=False)`: the lengths need no order.
+pub fun packPadded(x: Tensor<f32>, lengths: List<Int>): PackedSequence {
+    if x.rank != 3 or lengths.count != x.shape[0] {
+        fail("packPadded takes [batch, steps, features] and a length for each of the ${x.shape[0]} rows, not ${x.shape} and ${lengths.count}")
+    }
+    for n in lengths {
+        if n < 1 or n > x.shape[1] {
+            fail("packPadded: a length of $n for ${x.shape[1]} steps")
+        }
+    }
+    return PackedSequence(x, lengths)
+}
+
+// The padded batch and the lengths, as PyTorch's `pad_packed_sequence(p,
+// batch_first=True, padding_value, total_length)`: steps after a row's
+// length hold `paddingValue`, and the batch is cut to the longest
+// sequence, or padded to `totalLength` when it is above 0.
+pub fun padPacked(p: PackedSequence, paddingValue: f32 = f32(0), totalLength: Int = 0): (Tensor<f32>, List<Int>) {
+    var longest = 0
+    for n in p.lengths {
+        longest = max(longest, n)
+    }
+    let steps = if totalLength > 0 { totalLength } else { longest }
+    let s = p.data.shape
+    let data = p.data.contiguous().toList()
+    var out: List<f32> = []
+    out.reserve(s[0] * steps * s[2])
+    for b in 0..<s[0] {
+        for t in 0..<steps {
+            for f in 0..<s[2] {
+                out.add(if t < p.lengths[b] and t < s[1] { data[(b * s[1] + t) * s[2] + f] } else { paddingValue })
+            }
+        }
+    }
+    return (tensor(out, [s[0], steps, s[2]]), p.lengths)
+}
+
+// Sequences of `[steps, features]` with different step counts, padded
+// with `paddingValue` to `[batch, longest, features]` (PyTorch's
+// `pad_sequence(..., batch_first=True)`).
+pub fun padSequence(sequences: List<Tensor<f32>>, paddingValue: f32 = f32(0)): Tensor<f32> {
+    if sequences.isEmpty {
+        fail("padSequence takes at least one sequence")
+    }
+    let f = sequences[0].shape[1]
+    var longest = 0
+    for s in sequences {
+        if s.rank != 2 or s.shape[1] != f {
+            fail("padSequence takes [steps, ${f}] sequences, not ${s.shape}")
+        }
+        longest = max(longest, s.shape[0])
+    }
+    var out: List<f32> = []
+    out.reserve(sequences.count * longest * f)
+    for s in sequences {
+        out.addAll(s.contiguous().toList())
+        for _ in 0..<((longest - s.shape[0]) * f) {
+            out.add(paddingValue)
+        }
+    }
+    return tensor(out, [sequences.count, longest, f])
+}
+
+// Sequences of `[steps, features]` as one `PackedSequence` (PyTorch's
+// `pack_sequence(..., enforce_sorted=False)`).
+pub fun packSequence(sequences: List<Tensor<f32>>): PackedSequence {
+    var lengths: List<Int> = []
+    for s in sequences {
+        lengths.add(s.shape[0])
+    }
+    return packPadded(padSequence(sequences), lengths)
+}
+
+// --- The engine ---
+
+// One step of a cell: from the input and the state (its output first),
+// the next state and its pullback, which takes the next state's
+// gradients and gives the input's and the state's.
+internal trait Stepper {
+    fun stepWith(x: Tensor<f32>, state: List<Tensor<f32>>): (List<Tensor<f32>>, (List<Tensor<f32>>) -> (Tensor<f32>, List<Tensor<f32>>))
+}
+
+internal class GRUStepper(cell: GRUCell) : Stepper {
+    pub fun stepWith(x: Tensor<f32>, state: List<Tensor<f32>>): (List<Tensor<f32>>, (List<Tensor<f32>>) -> (Tensor<f32>, List<Tensor<f32>>)) {
+        let (next, back) = cell.stepApply(x, state[0])
+        return ([next], { d ->
+            let (dx, dh) = back(d[0])
+            (dx, [dh])
+        })
+    }
+}
+
+internal class LSTMStepper(cell: LSTMCell) : Stepper {
+    pub fun stepWith(x: Tensor<f32>, state: List<Tensor<f32>>): (List<Tensor<f32>>, (List<Tensor<f32>>) -> (Tensor<f32>, List<Tensor<f32>>)) {
+        let ((h, c), back) = cell.stepApply(x, state[0], state[1])
+        return ([h, c], { d ->
+            let (dx, dh, dc) = back(d[0], d[1])
+            (dx, [dh, dc])
+        })
+    }
+}
+
+internal class RNNStepper(cell: RNNCell) : Stepper {
+    pub fun stepWith(x: Tensor<f32>, state: List<Tensor<f32>>): (List<Tensor<f32>>, (List<Tensor<f32>>) -> (Tensor<f32>, List<Tensor<f32>>)) {
+        let (next, back) = cell.stepApply(x, state[0])
+        return ([next], { d ->
+            let (dx, dh) = back(d[0])
+            (dx, [dh])
+        })
+    }
+}
+
+// What one direction of one layer gives: each step's output (by step),
+// the last states, and the pullback from the outputs' and last states'
+// gradients to the inputs' (by step) and the starting states'.
+value DirectionRun(
+    outs: List<Tensor<f32>>,
+    finals: List<Tensor<f32>>,
+    back: (List<Tensor<f32>>, List<Tensor<f32>>) -> (List<Tensor<f32>>, List<Tensor<f32>>),
+)
+
+// For each step, `[batch, 1]` with 1 where the row's sequence is still
+// running.
+fun stepMasks(lengths: List<Int>, steps: Int): List<Tensor<f32>> {
+    var out: List<Tensor<f32>> = []
+    for t in 0..<steps {
+        var m: List<f32> = []
+        for n in lengths {
+            m.add(if t < n { f32(1) } else { f32(0) })
+        }
+        out.add(tensor(m, [lengths.count, 1]))
+    }
+    return out
+}
+
+fun runDirection(cell: any Stepper, inputs: List<Tensor<f32>>, start: List<Tensor<f32>>, masks: List<Tensor<f32>>?, reverse: Bool): DirectionRun {
+    let steps = inputs.count
+    var state = start
+    var outs: List<Tensor<f32>> = []
+    outs.reserve(steps)
+    for _ in 0..<steps {
+        outs.add(start[0])
+    }
+    var backs: List<(List<Tensor<f32>>) -> (Tensor<f32>, List<Tensor<f32>>)> = []
+    var order: List<Int> = []
+    for i in 0..<steps {
+        order.add(if reverse { steps - 1 - i } else { i })
+    }
+    for t in order {
+        let (next, back) = cell.stepWith(inputs[t], state)
+        backs.add(back)
+        if masks != null {
+            let m = masks[t]
+            var kept: List<Tensor<f32>> = []
+            for (i, s) in state.indexed() {
+                kept.add(s + m * (next[i] - s))
+            }
+            state = kept
+            outs[t] = next[0] * m
+        } else {
+            state = next
+            outs[t] = next[0]
+        }
+    }
+    let finals = state
+    return DirectionRun(outs, finals, { douts, dfinals ->
+        var dstate = dfinals
+        var dins: List<Tensor<f32>> = []
+        dins.reserve(steps)
+        for _ in 0..<steps {
+            dins.add(douts[0])
+        }
+        var k = steps - 1
+        while k >= 0 {
+            let t = order[k]
+            var dnext: List<Tensor<f32>> = []
+            if masks != null {
+                let m = masks[t]
+                for (i, d) in dstate.indexed() {
+                    dnext.add(if i == 0 { (d + douts[t]) * m } else { d * m })
+                }
+            } else {
+                for (i, d) in dstate.indexed() {
+                    dnext.add(if i == 0 { d + douts[t] } else { d })
+                }
+            }
+            let (dx, dprev) = backs[k](dnext)
+            dins[t] = dx
+            if masks != null {
+                let keep = f32(1) - masks[t]
+                var carried: List<Tensor<f32>> = []
+                for (i, d) in dstate.indexed() {
+                    carried.add(dprev[i] + d * keep)
+                }
+                dstate = carried
+            } else {
+                dstate = dprev
+            }
+            k -= 1
+        }
+        (dins, dstate)
+    })
+}
+
+fun stepsOf(x: Tensor<f32>): List<Tensor<f32>> {
+    var out: List<Tensor<f32>> = []
+    for t in 0..<x.shape[1] {
+        out.add(x.slice(1, t, t + 1).reshaped([x.shape[0], x.shape[2]]).contiguous())
+    }
+    return out
+}
+
+// Layer `k`, direction `dir` of `[layers * directions, batch, hidden]`.
+fun stateAt(all: Tensor<f32>?, index: Int, batch: Int, hidden: Int): Tensor<f32> {
+    if all != null {
+        return all.slice(0, index, index + 1).reshaped([batch, hidden]).contiguous()
+    }
+    return zeros([batch, hidden])
+}
+
+fun stackStates(parts: List<Tensor<f32>>): Tensor<f32> {
+    var values: List<f32> = []
+    for p in parts {
+        values.addAll(p.contiguous().toList())
+    }
+    return tensor(values, [parts.count, parts[0].shape[0], parts[0].shape[1]])
+}
+
+// What a recurrent layer gives: its output `[batch, steps, hidden *
+// directions]`, its last states (one `[layers * directions, batch,
+// hidden]` tensor for each kind: `h`, and `c` for an LSTM), and the
+// pullback from the gradients of both (null for none) to the input's and
+// the starting states'.
+internal value Recurrence(
+    output: Tensor<f32>,
+    finals: List<Tensor<f32>>,
+    back: (Tensor<f32>, List<Tensor<f32>?>) -> (Tensor<f32>, List<Tensor<f32>>),
+)
+
+// `x` through `forward` cells (one per layer) and, when it is not
+// empty, `backward` cells reading the sequence from its end; `starts`
+// holds a starting tensor (or null) for each kind of state; `lengths`,
+// when not null, each row's length.
+internal fun runRecurrence(
+    name: String,
+    forward: List<any Stepper>,
+    backward: List<any Stepper>,
+    x: Tensor<f32>,
+    hidden: Int,
+    starts: List<Tensor<f32>?>,
+    lengths: List<Int>?,
+): Recurrence {
+    let batch = x.shape[0]
+    let steps = x.shape[1]
+    let dirs = if backward.isEmpty { 1 } else { 2 }
+    let layers = forward.count
+    let kinds = starts.count
+    for s in starts {
+        if s != null and s.shape != [layers * dirs, batch, hidden] {
+            fail("$name: a starting state ${s.shape}, not [${layers * dirs}, $batch, $hidden]")
+        }
+    }
+    let masks: List<Tensor<f32>>? = if lengths != null { stepMasks(lengths, steps) } else { null }
+    var inputs = stepsOf(x)
+    var runs: List<List<DirectionRun>> = []
+    var finals: List<List<Tensor<f32>>> = List.generate(kinds) { _ -> [] }
+    for k in 0..<layers {
+        var layerRuns: List<DirectionRun> = []
+        for dir in 0..<dirs {
+            var start: List<Tensor<f32>> = []
+            for kind in 0..<kinds {
+                start.add(stateAt(starts[kind], k * dirs + dir, batch, hidden))
+            }
+            let cell = if dir == 0 { forward[k] } else { backward[k] }
+            let run = runDirection(cell, inputs, start, masks, dir == 1)
+            for kind in 0..<kinds {
+                finals[kind].add(run.finals[kind])
+            }
+            layerRuns.add(run)
+        }
+        runs.add(layerRuns)
+        if dirs == 1 {
+            inputs = layerRuns[0].outs
+        } else {
+            var joined: List<Tensor<f32>> = []
+            for t in 0..<steps {
+                joined.add(layerRuns[0].outs[t].concatenated(layerRuns[1].outs[t], along = 1))
+            }
+            inputs = joined
+        }
+    }
+    var lasts: List<Tensor<f32>> = []
+    for kind in 0..<kinds {
+        lasts.add(stackStates(finals[kind]))
+    }
+    let output = sequenceOf(inputs)
+    return Recurrence(output, lasts, { dout, dlasts ->
+        var douts = stepsOf(dout)
+        var dstarts: List<List<Tensor<f32>>> = List.generate(kinds) { _ -> List.generate(layers * dirs) { _ -> zeros([batch, hidden]) } }
+        var k = layers - 1
+        while k >= 0 {
+            var dins: List<Tensor<f32>> = []
+            for dir in 0..<dirs {
+                var parts: List<Tensor<f32>> = []
+                for t in 0..<steps {
+                    parts.add(if dirs == 1 { douts[t] } else { douts[t].slice(1, dir * hidden, (dir + 1) * hidden).contiguous() })
+                }
+                var dfinal: List<Tensor<f32>> = []
+                for kind in 0..<kinds {
+                    let d = dlasts[kind]
+                    dfinal.add(if d != null { stateAt(d, k * dirs + dir, batch, hidden) } else { zeros([batch, hidden]) })
+                }
+                let (dx, dstart) = runs[k][dir].back(parts, dfinal)
+                for kind in 0..<kinds {
+                    dstarts[kind][k * dirs + dir] = dstart[kind]
+                }
+                if dir == 0 {
+                    dins = dx
+                } else {
+                    var summed: List<Tensor<f32>> = []
+                    for t in 0..<steps {
+                        summed.add(dins[t] + dx[t])
+                    }
+                    dins = summed
+                }
+            }
+            douts = dins
+            k -= 1
+        }
+        var dstartTensors: List<Tensor<f32>> = []
+        for kind in 0..<kinds {
+            dstartTensors.add(stackStates(dstarts[kind]))
+        }
+        (sequenceOf(douts), dstartTensors)
+    })
+}
+
+// --- The Elman network ---
+
+// The nonlinearity of an `RNNCell` (PyTorch's `nonlinearity`).
+pub enum Nonlinearity {
+    Tanh
+    Relu
+}
+
+// An Elman network's step: `h' = tanh(W_ih x + b_ih + W_hh h + b_hh)`, or
+// `relu`, as PyTorch's `RNNCell`. As a `Layer`, `forward` takes one step
+// from a zero state.
+pub class RNNCell(inputs: Int, hidden: Int, nonlinearity: Nonlinearity = Nonlinearity.Tanh, seed: Int = 0) : Layer {
+    pub let weightIh: Parameter = gateWeights(1, hidden, inputs, hidden, seed * 4 + 1)
+    pub let weightHh: Parameter = gateWeights(1, hidden, hidden, hidden, seed * 4 + 2)
+    pub let biasIh: Parameter = gateWeights(1, hidden, 0, hidden, seed * 4 + 3)
+    pub let biasHh: Parameter = gateWeights(1, hidden, 0, hidden, seed * 4 + 4)
+    var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    pub fun step(x: Tensor<f32>, h: Tensor<f32>): Tensor<f32> = stepApply(x, h).0
+
+    // The next state and its pullback: from the next state's gradient,
+    // the gradients of `x` and of `h`; the weights' gradients grow.
+    pub fun stepApply(x: Tensor<f32>, h: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)) {
+        if x.rank != 2 or x.shape[1] != inputs or h.rank != 2 or h.shape[1] != hidden {
+            fail("RNNCell takes [batch, ${inputs}] and [batch, ${hidden}], not ${x.shape} and ${h.shape}")
+        }
+        let pre = affine(x, weightIh, biasIh) + affine(h, weightHh, biasHh)
+        let tanh = nonlinearity == Nonlinearity.Tanh
+        let next = if tanh { pre.tanh() } else { pre.relu() }
+        return (next, { dnext ->
+            let dpre = if tanh { dnext * (f32(1) - next * next) } else { dnext.reluBackward(pre) }
+            let dx = affineBack(dpre, x, weightIh, biasIh)
+            let dh = affineBack(dpre, h, weightHh, biasHh)
+            (dx, dh)
+        })
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = apply(x)
+        last = back
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = (last ?? fail("RNNCell.backward before forward"))(grad)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (y, back) = stepApply(x, zeros([x.shape[0], hidden]))
+        return (y, { g -> back(g).0 })
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight_ih", weightIh), ("weight_hh", weightHh), ("bias_ih", biasIh), ("bias_hh", biasHh)]
+}
+
+// An `RNNCell` run over a sequence, `layers` deep, in both directions
+// when `bidirectional` (each step's output is then the forward and the
+// backward states side by side), as PyTorch's `RNN(batch_first=True)`.
+// `run` takes and gives the states as `[layers * directions, batch,
+// hidden]`; `runPacked` runs a `PackedSequence`. Parameters are named
+// `weight_ih_l0`, `bias_hh_l1_reverse` and so on.
+pub class RNN(
+    inputs: Int,
+    hidden: Int,
+    layers: Int = 1,
+    nonlinearity: Nonlinearity = Nonlinearity.Tanh,
+    pub bidirectional: Bool = false,
+    seed: Int = 0,
+) : Layer {
+    pub let cells: List<RNNCell> = List.generate(layers) { RNNCell(if it == 0 { inputs } else { hidden * (if bidirectional { 2 } else { 1 }) }, hidden, nonlinearity, seed = seed * 16 + it) }
+    pub let reverseCells: List<RNNCell> = if bidirectional {
+        List.generate(layers) { RNNCell(if it == 0 { inputs } else { hidden * 2 }, hidden, nonlinearity, seed = seed * 16 + 8 + it) }
+    } else {
+        []
+    }
+    var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    // The output and the last states, from `start` (zero when null).
+    pub fun run(x: Tensor<f32>, start: Tensor<f32>? = null): (Tensor<f32>, Tensor<f32>) {
+        let (out, h, _) = runApply(x, start)
+        return (out, h)
+    }
+
+    // `run` over sequences of different lengths: the output's padding is
+    // zero, and the last states are each sequence's own.
+    pub fun runPacked(p: PackedSequence, start: Tensor<f32>? = null): (PackedSequence, Tensor<f32>) {
+        let (out, h, _) = runApply(p.data, start, p.lengths)
+        return (PackedSequence(out, p.lengths), h)
+    }
+
+    // `run` and its pullback: from the output's gradient and the last
+    // states' (null for none), those of `x` and of the starting state.
+    pub fun runApply(
+        x: Tensor<f32>,
+        start: Tensor<f32>? = null,
+        lengths: List<Int>? = null,
+    ): (Tensor<f32>, Tensor<f32>, (Tensor<f32>, Tensor<f32>?) -> (Tensor<f32>, Tensor<f32>)) {
+        if x.rank != 3 or x.shape[2] != inputs {
+            fail("RNN takes [batch, steps, ${inputs}], not ${x.shape}")
+        }
+        var f: List<any Stepper> = []
+        for c in cells {
+            f.add(RNNStepper(c))
+        }
+        var b: List<any Stepper> = []
+        for c in reverseCells {
+            b.add(RNNStepper(c))
+        }
+        let r = runRecurrence("RNN", f, b, x, hidden, [start], lengths)
+        return (r.output, r.finals[0], { dout, dlast ->
+            let (dx, dstarts) = r.back(dout, [dlast])
+            (dx, dstarts[0])
+        })
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = apply(x)
+        last = back
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = (last ?? fail("RNN.backward before forward"))(grad)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (out, _, back) = runApply(x)
+        return (out, { g -> back(g, null).0 })
+    }
+
+    pub fun named(): List<(String, Parameter)> = recurrentNames(cells, reverseCells)
+}
+
+// `weight_ih_l0`, ..., then the same with `_reverse` for the backward
+// cells, layer by layer as PyTorch orders them.
+internal fun recurrentNames<C: Layer>(cells: List<C>, reverseCells: List<C>): List<(String, Parameter)> {
+    var out: List<(String, Parameter)> = []
+    for (k, cell) in cells.indexed() {
+        for (name, p) in cell.named() {
+            out.add(("${name}_l${k}", p))
+        }
+        if k < reverseCells.count {
+            for (name, p) in reverseCells[k].named() {
+                out.add(("${name}_l${k}_reverse", p))
+            }
+        }
+    }
+    return out
+}

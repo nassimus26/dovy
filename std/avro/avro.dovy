@@ -1,0 +1,1220 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Apache Avro (specification 1.12): schemas, the binary encoding, and
+// schema resolution between a writer's and a reader's schema.
+//
+// Typed: `avro.encode(x)` and `avro.decode<T>(bytes)` write and read any
+// type by compile-time reflection (chapter 13.5), straight-line code made
+// for the type with no schema walked at run time; `avro.schemaOf<T>()` is
+// the schema they follow. `avro.decodeAs<T>(bytes, writer)` reads what
+// another schema wrote, resolved to the type's own (fields matched by
+// name, missing ones from their defaults, numbers promoted).
+//
+// Untyped: `avro.parseSchema(text)` reads a schema, and
+// `avro.encodeValue` / `avro.decodeValue` write and read an `AvroValue`
+// of any shape under it.
+//
+// What each type is in Avro:
+// - `Bool` is `boolean`; `Int`, `i64` and `u32` are `long`; the smaller
+//   integers are `int`; `f32` is `float`, `f64` is `double`; `String`
+//   and `Char` are `string`; `Bytes` is `bytes`.
+// - `T?` is the union `["null", T]`.
+// - `List<T>` and `Set<T>` are arrays, `Map<String, V>` is a map.
+// - A value or a class is a record of its fields, in order, under the
+//   names `@Name` gives them; a `@Skip` field is left out.
+// - An enum without fields is an enum. An enum with fields is a record
+//   of one field, `value`, a union of one record per variant named
+//   `Enum.Variant`.
+//
+// Logical types are read as the types under them. Object container
+// files are not written yet.
+
+import json
+import json.{JsonValue}
+
+pub value AvroError(pub reason: String) : Error {
+    pub get message: String = "avro: $reason"
+}
+
+// A field of a record: its schema, the default a reader gives it when
+// the writer did not have it, and the names it had before.
+pub value Field(pub name: String, pub schema: Schema, pub fallback: JsonValue? = null, pub aliases: List<String> = [])
+
+pub enum Schema {
+    Null
+    Boolean
+    Int32
+    Int64
+    Float32
+    Float64
+    Binary
+    Text
+    // `name` is the full name, with its namespace.
+    Record(name: String, fields: List<Field>)
+    Enumeration(name: String, symbols: List<String>, fallback: String?)
+    Array(items: Schema)
+    MapOf(values: Schema)
+    Union(branches: List<Schema>)
+    Fixed(name: String, size: Int)
+    // A named type defined elsewhere in the same schema.
+    Named(name: String)
+
+    // The schema as JSON, with the defaults of its fields: what a schema
+    // registry stores.
+    pub fun json(): String {
+        let out = StringBuilder()
+        writeSchema(self, out, Seen(), true)
+        return out.build()
+    }
+
+    // The Parsing Canonical Form: the same text for schemas that read
+    // the same data.
+    pub fun canonical(): String {
+        let out = StringBuilder()
+        writeSchema(self, out, Seen(), false)
+        return out.build()
+    }
+
+    // The 64-bit Rabin fingerprint (CRC-64-AVRO) of the canonical form.
+    pub fun fingerprint(): Int {
+        var fp = FP_EMPTY
+        let table = FP_TABLE
+        for b in canonical().bytes() {
+            fp = ((fp >> 8) & 0x00FFFFFFFFFFFFFF) ^ table[(fp ^ Int(b)) & 255]
+        }
+        return fp
+    }
+}
+
+// A datum of any shape.
+pub enum AvroValue {
+    Null
+    Bool(value: Bool)
+    // An `int` or a `long`.
+    Integer(value: Int)
+    Float(value: f32)
+    Double(value: f64)
+    // `bytes` or `fixed`.
+    Binary(value: Bytes)
+    Str(value: String)
+    // The fields in the schema's order; `name` is the record's full name.
+    Record(name: String, fields: List<AvroField>)
+    Symbol(name: String)
+    Array(items: List<AvroValue>)
+    Dict(entries: List<AvroField>)
+
+    // The field `name` of a record, or the entry of a map.
+    pub fun get(name: String): AvroValue? {
+        match self {
+            AvroValue.Record(_, fields) -> return lookup(fields, name)
+            AvroValue.Dict(entries) -> return lookup(entries, name)
+            else -> return null
+        }
+    }
+}
+
+pub value AvroField(pub name: String, pub value: AvroValue)
+
+const FP_EMPTY: Int = -4513414715797952619
+
+lazy let FP_TABLE: List<Int> = fingerprintTable()
+
+fun fingerprintTable(): List<Int> {
+    var table: List<Int> = []
+    for i in 0..<256 {
+        var fp = i
+        for j in 0..<8 {
+            fp = ((fp >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (FP_EMPTY & (0 - (fp & 1)))
+        }
+        table.add(fp)
+    }
+    return table
+}
+
+// ------------------------------------------------------------- schemas
+
+internal class Seen() {
+    internal var names: Map<String, Bool> = Map()
+
+    // Whether `name` was seen before; it is from now on.
+    internal fun again(name: String): Bool {
+        if names[name] != null {
+            return true
+        }
+        names.set(name, true)
+        return false
+    }
+}
+
+fun quoted(s: String): String = json.encode(s)
+
+fun writeSchema(s: Schema, out: StringBuilder, seen: Seen, full: Bool) {
+    match s {
+        Schema.Null -> out.append("\"null\"")
+        Schema.Boolean -> out.append("\"boolean\"")
+        Schema.Int32 -> out.append("\"int\"")
+        Schema.Int64 -> out.append("\"long\"")
+        Schema.Float32 -> out.append("\"float\"")
+        Schema.Float64 -> out.append("\"double\"")
+        Schema.Binary -> out.append("\"bytes\"")
+        Schema.Text -> out.append("\"string\"")
+        Schema.Named(name) -> out.append(quoted(name))
+        Schema.Record(name, fields) -> {
+            if seen.again(name) {
+                out.append(quoted(name))
+            } else {
+                out.append("{\"name\":")
+                out.append(quoted(name))
+                out.append(",\"type\":\"record\",\"fields\":[")
+                var k = 0
+                for f in fields {
+                    if k > 0 {
+                        out.append(",")
+                    }
+                    out.append("{\"name\":")
+                    out.append(quoted(f.name))
+                    out.append(",\"type\":")
+                    writeSchema(f.schema, out, seen, full)
+                    let d = f.fallback
+                    if full and d != null {
+                        out.append(",\"default\":")
+                        out.append(d.show())
+                    }
+                    if full and f.aliases.count > 0 {
+                        out.append(",\"aliases\":")
+                        out.append(json.encode(f.aliases))
+                    }
+                    out.append("}")
+                    k += 1
+                }
+                out.append("]}")
+            }
+        }
+        Schema.Enumeration(name, symbols, fallback) -> {
+            if seen.again(name) {
+                out.append(quoted(name))
+            } else {
+                out.append("{\"name\":")
+                out.append(quoted(name))
+                out.append(",\"type\":\"enum\",\"symbols\":")
+                out.append(json.encode(symbols))
+                if full and fallback != null {
+                    out.append(",\"default\":")
+                    out.append(quoted(fallback))
+                }
+                out.append("}")
+            }
+        }
+        Schema.Array(items) -> {
+            out.append("{\"type\":\"array\",\"items\":")
+            writeSchema(items, out, seen, full)
+            out.append("}")
+        }
+        Schema.MapOf(values) -> {
+            out.append("{\"type\":\"map\",\"values\":")
+            writeSchema(values, out, seen, full)
+            out.append("}")
+        }
+        Schema.Union(branches) -> {
+            out.append("[")
+            var k = 0
+            for b in branches {
+                if k > 0 {
+                    out.append(",")
+                }
+                writeSchema(b, out, seen, full)
+                k += 1
+            }
+            out.append("]")
+        }
+        Schema.Fixed(name, size) -> {
+            if seen.again(name) {
+                out.append(quoted(name))
+            } else {
+                out.append("{\"name\":")
+                out.append(quoted(name))
+                out.append(",\"type\":\"fixed\",\"size\":$size}")
+            }
+        }
+    }
+}
+
+// The named types of a schema while it is read: those finished, and
+// those whose definition is still open (a type that holds itself).
+internal class Names() {
+    internal var done: Map<String, Schema> = Map()
+    internal var open: Map<String, Bool> = Map()
+}
+
+// Read a schema written as JSON.
+pub fun parseSchema(text: String): Result<Schema, AvroError> {
+    let tree = match json.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err(AvroError("the schema is not JSON: ${e.message}"))
+    }
+    return build(tree, "", Names())
+}
+
+fun textOf(v: JsonValue?): String? {
+    if v == null {
+        return null
+    }
+    match v {
+        JsonValue.Str(s) -> return s
+        else -> return null
+    }
+}
+
+// The last part of a full name.
+internal fun shortName(full: String): String {
+    let parts = full.split(".")
+    return parts[parts.count - 1]
+}
+
+// The namespace of a full name, empty when it has none.
+fun namespaceOf(full: String): String {
+    let parts = full.split(".")
+    let out = StringBuilder()
+    for i in 0..<(parts.count - 1) {
+        if i > 0 {
+            out.append(".")
+        }
+        out.append(parts[i])
+    }
+    return out.build()
+}
+
+fun fullName(name: String, ns: String): String =
+    if name.contains(".") or ns == "" { name } else { "$ns.$name" }
+
+fun primitive(name: String): Schema? = match name {
+    "null" -> Schema.Null
+    "boolean" -> Schema.Boolean
+    "int" -> Schema.Int32
+    "long" -> Schema.Int64
+    "float" -> Schema.Float32
+    "double" -> Schema.Float64
+    "bytes" -> Schema.Binary
+    "string" -> Schema.Text
+    else -> null
+}
+
+fun named(name: String, ns: String, names: Names): Result<Schema, AvroError> {
+    let p = primitive(name)
+    if p != null {
+        return Ok(p)
+    }
+    let full = fullName(name, ns)
+    if names.open[full] == true {
+        return Ok(Schema.Named(full))
+    }
+    let known = names.done[full] ?? names.done[name]
+    if known != null {
+        return Ok(known)
+    }
+    return Err(AvroError("the schema names `$name`, which it does not define"))
+}
+
+fun build(v: JsonValue, ns: String, names: Names): Result<Schema, AvroError> {
+    match v {
+        JsonValue.Str(t) -> return named(t, ns, names)
+        JsonValue.Array(items) -> {
+            var branches: List<Schema> = []
+            for item in items {
+                let b = build(item, ns, names)?
+                if kindOf(b) == K_UNION {
+                    return Err(AvroError("a union cannot hold a union"))
+                }
+                branches.add(b)
+            }
+            return Ok(Schema.Union(branches))
+        }
+        JsonValue.Object(_) -> return buildObject(v, ns, names)
+        else -> return Err(AvroError("a schema is a name, an object or a list of schemas"))
+    }
+}
+
+fun buildObject(v: JsonValue, ns: String, names: Names): Result<Schema, AvroError> {
+    let type = v.get("type") ?? return Err(AvroError("a schema object has no `type`"))
+    let kind = textOf(type) ?? return build(type, ns, names)
+    if kind == "array" {
+        let items = v.get("items") ?? return Err(AvroError("an array schema has no `items`"))
+        return Ok(Schema.Array(build(items, ns, names)?))
+    }
+    if kind == "map" {
+        let values = v.get("values") ?? return Err(AvroError("a map schema has no `values`"))
+        return Ok(Schema.MapOf(build(values, ns, names)?))
+    }
+    if kind != "record" and kind != "error" and kind != "enum" and kind != "fixed" {
+        return named(kind, ns, names)
+    }
+    let name = textOf(v.get("name")) ?? return Err(AvroError("a $kind schema has no `name`"))
+    let full = fullName(name, textOf(v.get("namespace")) ?? ns)
+    if names.done[full] != null or names.open[full] == true {
+        return Err(AvroError("the schema defines `$full` twice"))
+    }
+    let s = if kind == "fixed" {
+        buildFixed(v, full)?
+    } else if kind == "enum" {
+        buildEnum(v, full)?
+    } else {
+        buildRecord(v, full, names)?
+    }
+    names.done.set(full, s)
+    return Ok(s)
+}
+
+fun buildFixed(v: JsonValue, full: String): Result<Schema, AvroError> {
+    match v.get("size") ?? JsonValue.Null {
+        JsonValue.Integer(n) -> return Ok(Schema.Fixed(full, n))
+        else -> return Err(AvroError("the fixed schema `$full` has no `size`"))
+    }
+}
+
+fun buildEnum(v: JsonValue, full: String): Result<Schema, AvroError> {
+    var symbols: List<String> = []
+    match v.get("symbols") ?? JsonValue.Null {
+        JsonValue.Array(items) -> {
+            for item in items {
+                symbols.add(textOf(item) ?? return Err(AvroError("a symbol of `$full` is not a string")))
+            }
+        }
+        else -> return Err(AvroError("the enum schema `$full` has no `symbols`"))
+    }
+    return Ok(Schema.Enumeration(full, symbols, textOf(v.get("default"))))
+}
+
+fun buildRecord(v: JsonValue, full: String, names: Names): Result<Schema, AvroError> {
+    let inner = namespaceOf(full)
+    names.open.set(full, true)
+    var fields: List<Field> = []
+    match v.get("fields") ?? JsonValue.Null {
+        JsonValue.Array(items) -> {
+            for item in items {
+                fields.add(buildField(item, full, inner, names)?)
+            }
+        }
+        else -> return Err(AvroError("the record schema `$full` has no `fields`"))
+    }
+    names.open.set(full, false)
+    return Ok(Schema.Record(full, fields))
+}
+
+fun buildField(item: JsonValue, full: String, ns: String, names: Names): Result<Field, AvroError> {
+    let name = textOf(item.get("name")) ?? return Err(AvroError("a field of `$full` has no `name`"))
+    let type = item.get("type") ?? return Err(AvroError("the field `$name` of `$full` has no `type`"))
+    var aliases: List<String> = []
+    match item.get("aliases") ?? JsonValue.Null {
+        JsonValue.Array(others) -> {
+            for a in others {
+                aliases.add(textOf(a) ?? "")
+            }
+        }
+        else -> {}
+    }
+    return Ok(Field(name, build(type, ns, names)?, item.get("default"), aliases))
+}
+
+const K_NULL: Int = 0
+const K_BOOL: Int = 1
+const K_INT: Int = 2
+const K_LONG: Int = 3
+const K_FLOAT: Int = 4
+const K_DOUBLE: Int = 5
+const K_BYTES: Int = 6
+const K_STRING: Int = 7
+const K_RECORD: Int = 8
+const K_ENUM: Int = 9
+const K_ARRAY: Int = 10
+const K_MAP: Int = 11
+const K_UNION: Int = 12
+const K_FIXED: Int = 13
+const K_NAMED: Int = 14
+
+fun kindOf(s: Schema): Int = match s {
+    Schema.Null -> K_NULL
+    Schema.Boolean -> K_BOOL
+    Schema.Int32 -> K_INT
+    Schema.Int64 -> K_LONG
+    Schema.Float32 -> K_FLOAT
+    Schema.Float64 -> K_DOUBLE
+    Schema.Binary -> K_BYTES
+    Schema.Text -> K_STRING
+    Schema.Record(_, _) -> K_RECORD
+    Schema.Enumeration(_, _, _) -> K_ENUM
+    Schema.Array(_) -> K_ARRAY
+    Schema.MapOf(_) -> K_MAP
+    Schema.Union(_) -> K_UNION
+    Schema.Fixed(_, _) -> K_FIXED
+    Schema.Named(_) -> K_NAMED
+}
+
+fun nameOf(s: Schema): String = match s {
+    Schema.Record(name, _) -> name
+    Schema.Enumeration(name, _, _) -> name
+    Schema.Fixed(name, _) -> name
+    Schema.Named(name) -> name
+    else -> ""
+}
+
+// The named types of a schema, by full name.
+internal class Env() {
+    internal var types: Map<String, Schema> = Map()
+
+    internal fun collect(s: Schema) {
+        match s {
+            Schema.Record(name, fields) -> {
+                if types[name] == null {
+                    types.set(name, s)
+                    for f in fields {
+                        collect(f.schema)
+                    }
+                }
+            }
+            Schema.Enumeration(name, _, _) -> types.set(name, s)
+            Schema.Fixed(name, _) -> types.set(name, s)
+            Schema.Array(items) -> collect(items)
+            Schema.MapOf(values) -> collect(values)
+            Schema.Union(branches) -> {
+                for b in branches {
+                    collect(b)
+                }
+            }
+            else -> {}
+        }
+    }
+
+    internal fun resolve(s: Schema): Result<Schema, AvroError> {
+        match s {
+            Schema.Named(name) -> {
+                let found = types[name] ?? return Err(AvroError("the schema names `$name`, which it does not define"))
+                return Ok(found)
+            }
+            else -> return Ok(s)
+        }
+    }
+}
+
+fun envOf(s: Schema): Env {
+    let env = Env()
+    env.collect(s)
+    return env
+}
+
+// ------------------------------------------------------------- writing
+
+internal fun putLong(n: Int, out: ByteBuffer) {
+    var v = (n << 1) ^ (n >> 63)
+    while v < 0 or v >= 128 {
+        out.add(u8((v & 127) | 128))
+        v = (v >> 7) & 0x01FFFFFFFFFFFFFF
+    }
+    out.add(u8(v))
+}
+
+internal fun putText(b: Bytes, out: ByteBuffer) {
+    putLong(b.count, out)
+    out.addBytes(b)
+}
+
+internal fun lookup(fields: List<AvroField>, name: String): AvroValue? {
+    for f in fields {
+        if f.name == name {
+            return f.value
+        }
+    }
+    return null
+}
+
+internal fun describe(v: AvroValue): String = match v {
+    AvroValue.Null -> "null"
+    AvroValue.Bool(_) -> "a boolean"
+    AvroValue.Integer(_) -> "an integer"
+    AvroValue.Float(_) -> "a float"
+    AvroValue.Double(_) -> "a double"
+    AvroValue.Binary(_) -> "bytes"
+    AvroValue.Str(_) -> "a string"
+    AvroValue.Record(_, _) -> "a record"
+    AvroValue.Symbol(_) -> "an enum symbol"
+    AvroValue.Array(_) -> "an array"
+    AvroValue.Dict(_) -> "a map"
+}
+
+fun showSchema(k: Int): String = match k {
+    0 -> "null"
+    1 -> "boolean"
+    2 -> "int"
+    3 -> "long"
+    4 -> "float"
+    5 -> "double"
+    6 -> "bytes"
+    7 -> "string"
+    8 -> "a record"
+    9 -> "an enum"
+    10 -> "an array"
+    11 -> "a map"
+    12 -> "a union"
+    13 -> "fixed"
+    else -> "a named type"
+}
+
+// Whether a datum can be written under a branch of a union.
+fun fits(s0: Schema, v: AvroValue, env: Env): Bool {
+    let s = env.resolve(s0).ok() ?? return false
+    let k = kindOf(s)
+    match v {
+        AvroValue.Null -> return k == K_NULL
+        AvroValue.Bool(_) -> return k == K_BOOL
+        AvroValue.Integer(_) -> return k == K_INT or k == K_LONG
+        AvroValue.Float(_) -> return k == K_FLOAT or k == K_DOUBLE
+        AvroValue.Double(_) -> return k == K_FLOAT or k == K_DOUBLE
+        AvroValue.Binary(_) -> return k == K_BYTES or k == K_FIXED
+        AvroValue.Str(_) -> return k == K_STRING
+        AvroValue.Record(name, _) -> return k == K_RECORD and (name == "" or shortName(name) == shortName(nameOf(s)))
+        AvroValue.Symbol(_) -> return k == K_ENUM
+        AvroValue.Array(_) -> return k == K_ARRAY
+        AvroValue.Dict(_) -> return k == K_MAP
+    }
+}
+
+// The bytes of a datum under a schema.
+pub fun encodeValue(schema: Schema, value: AvroValue): Result<Bytes, AvroError> {
+    let out = ByteBuffer()
+    writeValue(schema, value, out, envOf(schema))?
+    return Ok(out.toBytes())
+}
+
+fun unfit(k: Int, v: AvroValue): AvroError = AvroError("${describe(v)} cannot be written as ${showSchema(k)}")
+
+fun writeValue(s0: Schema, v: AvroValue, out: ByteBuffer, env: Env): Result<Unit, AvroError> {
+    let s = env.resolve(s0)?
+    match s {
+        Schema.Fixed(name, size) -> return writeFixed(name, size, v, out)
+        Schema.Enumeration(name, symbols, _) -> return writeSymbol(name, symbols, v, out)
+        Schema.Array(items) -> return writeArray(items, v, out, env)
+        Schema.MapOf(values) -> return writeMap(values, v, out, env)
+        Schema.Union(branches) -> {
+            var k = 0
+            for b in branches {
+                if fits(b, v, env) {
+                    putLong(k, out)
+                    return writeValue(b, v, out, env)
+                }
+                k += 1
+            }
+            return Err(AvroError("${describe(v)} fits no branch of the union"))
+        }
+        Schema.Record(name, fields) -> return writeRecord(name, fields, v, out, env)
+        Schema.Named(name) -> return Err(AvroError("the schema names `$name`, which it does not define"))
+        else -> return writeScalar(kindOf(s), v, out)
+    }
+}
+
+fun writeScalar(k: Int, v: AvroValue, out: ByteBuffer): Result<Unit, AvroError> {
+    match v {
+        AvroValue.Null -> {
+            if k == K_NULL {
+                return Ok(())
+            }
+        }
+        AvroValue.Bool(b) -> {
+            if k == K_BOOL {
+                out.add(if b { u8(1) } else { u8(0) })
+                return Ok(())
+            }
+        }
+        AvroValue.Integer(n) -> {
+            if k == K_INT and (n < -2147483648 or n > 2147483647) {
+                return Err(AvroError("$n does not fit an int"))
+            }
+            if k == K_INT or k == K_LONG {
+                putLong(n, out)
+                return Ok(())
+            }
+        }
+        AvroValue.Float(x) -> {
+            if k == K_FLOAT {
+                out.addU32(__f32Bits(x))
+                return Ok(())
+            }
+            if k == K_DOUBLE {
+                out.addI64(__f64Bits(f64(x)))
+                return Ok(())
+            }
+        }
+        AvroValue.Double(x) -> {
+            if k == K_DOUBLE {
+                out.addI64(__f64Bits(x))
+                return Ok(())
+            }
+            if k == K_FLOAT {
+                out.addU32(__f32Bits(f32(x)))
+                return Ok(())
+            }
+        }
+        AvroValue.Binary(b) -> {
+            if k == K_BYTES {
+                putText(b, out)
+                return Ok(())
+            }
+        }
+        AvroValue.Str(t) -> {
+            if k == K_STRING {
+                putText(t.bytes(), out)
+                return Ok(())
+            }
+        }
+        else -> {}
+    }
+    return Err(unfit(k, v))
+}
+
+fun writeFixed(name: String, size: Int, v: AvroValue, out: ByteBuffer): Result<Unit, AvroError> {
+    match v {
+        AvroValue.Binary(b) -> {
+            if b.count != size {
+                return Err(AvroError("`$name` holds $size bytes, not ${b.count}"))
+            }
+            out.addBytes(b)
+            return Ok(())
+        }
+        else -> return Err(unfit(K_FIXED, v))
+    }
+}
+
+fun writeSymbol(name: String, symbols: List<String>, v: AvroValue, out: ByteBuffer): Result<Unit, AvroError> {
+    match v {
+        AvroValue.Symbol(symbol) -> {
+            var k = 0
+            for candidate in symbols {
+                if candidate == symbol {
+                    putLong(k, out)
+                    return Ok(())
+                }
+                k += 1
+            }
+            return Err(AvroError("`$symbol` is not a symbol of `$name`"))
+        }
+        else -> return Err(unfit(K_ENUM, v))
+    }
+}
+
+fun writeArray(items: Schema, v: AvroValue, out: ByteBuffer, env: Env): Result<Unit, AvroError> {
+    match v {
+        AvroValue.Array(list) -> {
+            if list.count > 0 {
+                putLong(list.count, out)
+                for item in list {
+                    writeValue(items, item, out, env)?
+                }
+            }
+            putLong(0, out)
+            return Ok(())
+        }
+        else -> return Err(unfit(K_ARRAY, v))
+    }
+}
+
+fun writeMap(values: Schema, v: AvroValue, out: ByteBuffer, env: Env): Result<Unit, AvroError> {
+    match v {
+        AvroValue.Dict(entries) -> {
+            if entries.count > 0 {
+                putLong(entries.count, out)
+                for e in entries {
+                    putText(e.name.bytes(), out)
+                    writeValue(values, e.value, out, env)?
+                }
+            }
+            putLong(0, out)
+            return Ok(())
+        }
+        else -> return Err(unfit(K_MAP, v))
+    }
+}
+
+fun writeRecord(name: String, fields: List<Field>, v: AvroValue, out: ByteBuffer, env: Env): Result<Unit, AvroError> {
+    match v {
+        AvroValue.Record(_, given) -> {
+            for f in fields {
+                let x = lookup(given, f.name)
+                if x != null {
+                    writeValue(f.schema, x, out, env)?
+                } else {
+                    let d = f.fallback ?? return Err(AvroError("the record `$name` is given no `${f.name}`"))
+                    writeValue(f.schema, fromDefault(f.schema, d, env)?, out, env)?
+                }
+            }
+            return Ok(())
+        }
+        else -> return Err(unfit(K_RECORD, v))
+    }
+}
+
+// A field's default, written in the schema as JSON, as a datum.
+fun fromDefault(s0: Schema, d: JsonValue, env: Env): Result<AvroValue, AvroError> {
+    let s = env.resolve(s0)?
+    let bad = AvroError("a default does not fit its field, ${showSchema(kindOf(s))}")
+    match s {
+        Schema.Null -> return if d.isNull { Ok(AvroValue.Null) } else { Err(bad) }
+        Schema.Boolean -> {
+            match d {
+                JsonValue.Bool(b) -> return Ok(AvroValue.Bool(b))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Int32 -> {
+            match d {
+                JsonValue.Integer(n) -> return Ok(AvroValue.Integer(n))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Int64 -> {
+            match d {
+                JsonValue.Integer(n) -> return Ok(AvroValue.Integer(n))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Float32 -> {
+            match d {
+                JsonValue.Integer(n) -> return Ok(AvroValue.Float(f32(n)))
+                JsonValue.Number(x) -> return Ok(AvroValue.Float(f32(x)))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Float64 -> {
+            match d {
+                JsonValue.Integer(n) -> return Ok(AvroValue.Double(f64(n)))
+                JsonValue.Number(x) -> return Ok(AvroValue.Double(x))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Text -> {
+            match d {
+                JsonValue.Str(t) -> return Ok(AvroValue.Str(t))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Binary -> {
+            match d {
+                JsonValue.Str(t) -> return Ok(AvroValue.Binary(codePoints(t)))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Fixed(_, _) -> {
+            match d {
+                JsonValue.Str(t) -> return Ok(AvroValue.Binary(codePoints(t)))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Enumeration(_, _, _) -> {
+            match d {
+                JsonValue.Str(t) -> return Ok(AvroValue.Symbol(t))
+                else -> return Err(bad)
+            }
+        }
+        Schema.Array(items) -> {
+            match d {
+                JsonValue.Array(list) -> {
+                    var out: List<AvroValue> = []
+                    for item in list {
+                        out.add(fromDefault(items, item, env)?)
+                    }
+                    return Ok(AvroValue.Array(out))
+                }
+                else -> return Err(bad)
+            }
+        }
+        Schema.MapOf(values) -> {
+            match d {
+                JsonValue.Object(members) -> {
+                    var out: List<AvroField> = []
+                    for m in members {
+                        out.add(AvroField(m.key, fromDefault(values, m.value, env)?))
+                    }
+                    return Ok(AvroValue.Dict(out))
+                }
+                else -> return Err(bad)
+            }
+        }
+        // A union's default is of its first branch.
+        Schema.Union(branches) -> {
+            if branches.count == 0 {
+                return Err(bad)
+            }
+            return fromDefault(branches[0], d, env)
+        }
+        Schema.Record(name, fields) -> {
+            var out: List<AvroField> = []
+            for f in fields {
+                let given = d.get(f.name) ?? f.fallback ?? return Err(bad)
+                out.add(AvroField(f.name, fromDefault(f.schema, given, env)?))
+            }
+            return Ok(AvroValue.Record(name, out))
+        }
+        Schema.Named(_) -> return Err(bad)
+    }
+}
+
+// A JSON string's characters as bytes, as Avro writes the defaults of
+// `bytes` and `fixed`.
+fun codePoints(text: String): Bytes {
+    let out = ByteBuffer()
+    for c in text.chars() {
+        out.add(u8(Int(c) & 255))
+    }
+    return out.toBytes()
+}
+
+// ------------------------------------------------------------- reading
+
+// Reads the values of an encoding in turn.
+internal class Reader(data: Bytes) {
+    internal var at: Int = 0
+    // Leave a field the writer did not have, and that has no default,
+    // out of the record instead of refusing it: the typed reader gives
+    // it the type's own default.
+    internal var lenient: Bool = false
+
+    internal get left: Int = data.count - at
+
+    internal fun byte(): Result<Int, AvroError> {
+        if at >= data.count {
+            return Err(AvroError("the data ends inside a value"))
+        }
+        at += 1
+        return Ok(Int(data[at - 1]))
+    }
+
+    internal fun long(): Result<Int, AvroError> {
+        var v = 0
+        var shift = 0
+        while true {
+            let b = byte()?
+            if shift > 63 {
+                return Err(AvroError("a number is too long"))
+            }
+            v = v | ((b & 127) << shift)
+            if b < 128 {
+                break
+            }
+            shift += 7
+        }
+        return Ok(((v >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (v & 1)))
+    }
+
+    internal fun bytes(n: Int): Result<Bytes, AvroError> {
+        if n < 0 or n > data.count - at {
+            return Err(AvroError("a length of $n is more than the data left"))
+        }
+        at += n
+        return Ok(data.slice(at - n, at))
+    }
+
+    internal fun sized(): Result<Bytes, AvroError> = bytes(long()?)
+
+    internal fun text(): Result<String, AvroError> {
+        let b = sized()?
+        let s = b.decodeUtf8() ?? return Err(AvroError("a string is not UTF-8"))
+        return Ok(s)
+    }
+
+    internal fun float(): Result<f32, AvroError> {
+        let b = bytes(4)?
+        return Ok(__f32FromBits(b.readU32(0)))
+    }
+
+    internal fun double(): Result<f64, AvroError> {
+        let b = bytes(8)?
+        return Ok(__f64FromBits(b.readI64(0)))
+    }
+
+    // How many items the next block of an array or a map holds; 0 ends
+    // it. A block may give its size in bytes, which is passed over.
+    internal fun block(): Result<Int, AvroError> {
+        var n = long()?
+        if n < 0 {
+            n = 0 - n
+            long()?
+        }
+        if n > data.count - at and n > 1048576 {
+            return Err(AvroError("a block of $n items is more than the data left"))
+        }
+        return Ok(n)
+    }
+}
+
+// The datum that `data` holds, written under `writer`; with `reader`,
+// resolved to that schema as the Avro specification says: fields matched
+// by name or alias, the writer's other fields passed over, the reader's
+// other fields from their defaults, numbers promoted.
+pub fun decodeValue(writer: Schema, data: Bytes, reader: Schema? = null): Result<AvroValue, AvroError> =
+    resolved(writer, data, reader, false)
+
+internal fun resolved(writer: Schema, data: Bytes, reader: Schema?, lenient: Bool): Result<AvroValue, AvroError> {
+    let r = Reader(data)
+    r.lenient = lenient
+    let target = reader ?? writer
+    let out = readValue(writer, target, r, envOf(writer), envOf(target), 0)?
+    if r.at != data.count {
+        return Err(AvroError("${data.count - r.at} bytes left after the value"))
+    }
+    return Ok(out)
+}
+
+// Whether what `w` wrote can be read as `r`, looking only at the top.
+// With `strict`, named types must have the same name, which is how a
+// branch of the reader's union is chosen.
+fun readable(w: Schema, r: Schema, strict: Bool): Bool {
+    let a = kindOf(w)
+    let b = kindOf(r)
+    if a == K_RECORD or a == K_ENUM or a == K_FIXED {
+        return a == b and (not strict or shortName(nameOf(w)) == shortName(nameOf(r)))
+    }
+    if a == b {
+        return true
+    }
+    if a == K_INT {
+        return b == K_LONG or b == K_FLOAT or b == K_DOUBLE
+    }
+    if a == K_LONG {
+        return b == K_FLOAT or b == K_DOUBLE
+    }
+    if a == K_FLOAT {
+        return b == K_DOUBLE
+    }
+    if a == K_STRING {
+        return b == K_BYTES
+    }
+    if a == K_BYTES {
+        return b == K_STRING
+    }
+    return false
+}
+
+fun fieldNamed(fields: List<Field>, name: String): Field? {
+    for f in fields {
+        if f.name == name {
+            return f
+        }
+    }
+    for f in fields {
+        for a in f.aliases {
+            if a == name {
+                return f
+            }
+        }
+    }
+    return null
+}
+
+fun readValue(w0: Schema, r0: Schema, rd: Reader, wenv: Env, renv: Env, depth: Int): Result<AvroValue, AvroError> {
+    if depth > 512 {
+        return Err(AvroError("the data is nested more than 512 levels deep"))
+    }
+    let w = wenv.resolve(w0)?
+    let r = renv.resolve(r0)?
+    // The writer's union says which branch it wrote.
+    match w {
+        Schema.Union(branches) -> {
+            let index = rd.long()?
+            if index < 0 or index >= branches.count {
+                return Err(AvroError("$index is not a branch of the union"))
+            }
+            return readValue(branches[index], r, rd, wenv, renv, depth + 1)
+        }
+        else -> {}
+    }
+    // The reader's union takes the first branch that reads it: one of
+    // the same name first, for records, enums and fixed.
+    match r {
+        Schema.Union(branches) -> {
+            let branch = chosen(w, branches, renv)?
+            return readValue(w, branch, rd, wenv, renv, depth + 1)
+        }
+        else -> {}
+    }
+    if not readable(w, r, false) {
+        return Err(AvroError("${showSchema(kindOf(w))} cannot be read as ${showSchema(kindOf(r))}"))
+    }
+    match w {
+        Schema.Fixed(name, size) -> return readFixed(name, size, r, rd)
+        Schema.Enumeration(name, symbols, _) -> return readSymbol(name, symbols, r, rd)
+        Schema.Array(items) -> {
+            let target = match r {
+                Schema.Array(ritems) -> ritems
+                else -> items
+            }
+            var out: List<AvroValue> = []
+            while true {
+                let n = rd.block()?
+                if n == 0 {
+                    break
+                }
+                for i in 0..<n {
+                    out.add(readValue(items, target, rd, wenv, renv, depth + 1)?)
+                }
+            }
+            return Ok(AvroValue.Array(out))
+        }
+        Schema.MapOf(values) -> {
+            let target = match r {
+                Schema.MapOf(rvalues) -> rvalues
+                else -> values
+            }
+            var out: List<AvroField> = []
+            while true {
+                let n = rd.block()?
+                if n == 0 {
+                    break
+                }
+                for i in 0..<n {
+                    let key = rd.text()?
+                    out.add(AvroField(key, readValue(values, target, rd, wenv, renv, depth + 1)?))
+                }
+            }
+            return Ok(AvroValue.Dict(out))
+        }
+        Schema.Record(name, fields) -> {
+            match r {
+                Schema.Record(rname, rfields) -> return readRecord(name, fields, rname, rfields, rd, wenv, renv, depth)
+                else -> return Err(AvroError("the record `$name` is read as something else"))
+            }
+        }
+        else -> return readScalar(kindOf(w), kindOf(r), rd)
+    }
+}
+
+fun chosen(w: Schema, branches: List<Schema>, renv: Env): Result<Schema, AvroError> {
+    for b in branches {
+        let candidate = renv.resolve(b)?
+        if readable(w, candidate, true) {
+            return Ok(candidate)
+        }
+    }
+    for b in branches {
+        let candidate = renv.resolve(b)?
+        if readable(w, candidate, false) {
+            return Ok(candidate)
+        }
+    }
+    return Err(AvroError("no branch of the reader's union reads ${showSchema(kindOf(w))}"))
+}
+
+fun readScalar(from: Int, to: Int, rd: Reader): Result<AvroValue, AvroError> {
+    if from == K_NULL {
+        return Ok(AvroValue.Null)
+    }
+    if from == K_BOOL {
+        return Ok(AvroValue.Bool(rd.byte()? != 0))
+    }
+    if from == K_INT or from == K_LONG {
+        return Ok(number(rd.long()?, to))
+    }
+    if from == K_FLOAT {
+        let x = rd.float()?
+        return Ok(if to == K_DOUBLE { AvroValue.Double(f64(x)) } else { AvroValue.Float(x) })
+    }
+    if from == K_DOUBLE {
+        return Ok(AvroValue.Double(rd.double()?))
+    }
+    if from == K_BYTES or from == K_STRING {
+        if to == K_STRING {
+            return Ok(AvroValue.Str(rd.text()?))
+        }
+        return Ok(AvroValue.Binary(rd.sized()?))
+    }
+    return Err(AvroError("${showSchema(from)} cannot be read here"))
+}
+
+fun readFixed(name: String, size: Int, r: Schema, rd: Reader): Result<AvroValue, AvroError> {
+    match r {
+        Schema.Fixed(_, wanted) -> {
+            if wanted != size {
+                return Err(AvroError("`$name` was written with $size bytes and is read with $wanted"))
+            }
+        }
+        else -> {}
+    }
+    return Ok(AvroValue.Binary(rd.bytes(size)?))
+}
+
+fun readSymbol(name: String, symbols: List<String>, r: Schema, rd: Reader): Result<AvroValue, AvroError> {
+    let index = rd.long()?
+    if index < 0 or index >= symbols.count {
+        return Err(AvroError("$index is not a symbol of `$name`"))
+    }
+    let symbol = symbols[index]
+    match r {
+        Schema.Enumeration(_, known, fallback) -> {
+            for k in known {
+                if k == symbol {
+                    return Ok(AvroValue.Symbol(symbol))
+                }
+            }
+            let other = fallback ?? return Err(AvroError("the reader's `$name` has no symbol `$symbol` and no default"))
+            return Ok(AvroValue.Symbol(other))
+        }
+        else -> return Ok(AvroValue.Symbol(symbol))
+    }
+}
+
+fun readRecord(name: String, fields: List<Field>, rname: String, rfields: List<Field>, rd: Reader, wenv: Env, renv: Env, depth: Int): Result<AvroValue, AvroError> {
+    var got: List<AvroField> = []
+    for f in fields {
+        let target = fieldNamed(rfields, f.name)
+        if target != null {
+            got.add(AvroField(target.name, readValue(f.schema, target.schema, rd, wenv, renv, depth + 1)?))
+        } else {
+            // A field the reader does not have: read and dropped.
+            readValue(f.schema, f.schema, rd, wenv, wenv, depth + 1)?
+        }
+    }
+    // The reader's fields, in the reader's order.
+    var out: List<AvroField> = []
+    for f in rfields {
+        let x = lookup(got, f.name)
+        if x != null {
+            out.add(AvroField(f.name, x))
+        } else {
+            let d = f.fallback
+            if d != null {
+                out.add(AvroField(f.name, fromDefault(f.schema, d, renv)?))
+            } else if not rd.lenient {
+                return Err(AvroError("`$name` was written without `${f.name}`, which has no default"))
+            }
+        }
+    }
+    return Ok(AvroValue.Record(rname, out))
+}
+
+fun number(n: Int, to: Int): AvroValue =
+    if to == K_FLOAT {
+        AvroValue.Float(f32(n))
+    } else if to == K_DOUBLE {
+        AvroValue.Double(f64(n))
+    } else {
+        AvroValue.Integer(n)
+    }
+
+// ------------------------------------------------- single-object encoding
+
+// A datum's bytes with the fingerprint of its schema before them (the
+// single-object encoding), for readers that find schemas by fingerprint.
+pub fun single(schema: Schema, body: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(0xC3))
+    out.add(u8(0x01))
+    out.addI64(schema.fingerprint())
+    out.addBytes(body)
+    return out.toBytes()
+}
+
+// The schema fingerprint and the datum's bytes of a single-object
+// encoding.
+pub fun splitSingle(data: Bytes): Result<(Int, Bytes), AvroError> {
+    if data.count < 10 or data[0] != u8(0xC3) or data[1] != u8(0x01) {
+        return Err(AvroError("not a single-object encoding"))
+    }
+    return Ok((data.readI64(2), data.slice(10, data.count)))
+}

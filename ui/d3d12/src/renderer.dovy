@@ -35,10 +35,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     internal var atlasImage: GpuImage? = null
     internal var picturesImage: GpuImage? = null
     internal var linesImage: GpuImage? = null
-    internal var vertices: GpuBuffer? = null
-    internal var linesStaging: GpuBuffer? = null
-    internal var atlasStaging: GpuBuffer? = null
-    internal var picturesStaging: GpuBuffer? = null
+    // The buffers the CPU writes for a frame, one set per frame in
+    // flight: the set of the frame being recorded is `up`.
+    internal let uploads: List<Uploads> = [Uploads(), Uploads()]
     // The pictures the pictures' texture holds, where, and their digests.
     internal var held: List<HeldPicture> = []
     // The swapchain the frame being drawn goes to.
@@ -323,7 +322,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         m(l, 1, rtv.at, 0, null)
     }
         }
-        let vb = vertices
+        let vb = up.vertices
         if vb != null {
             let v = Raw(16).u64At(0, vb.address).u32At(8, u32(vb.size)).u32At(12, u32(INSTANCE_FLOATS * 4))
             unsafe {
@@ -367,8 +366,12 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         return gpuStep(c.present())
     }
 
+    // The upload buffers of the frame being recorded.
+    internal get up: Uploads = uploads[gpu.slot]
+
     // A buffer of at least `bytes` in `had`'s place: `had` when it is big
-    // enough, else a new one twice that (the GPU is idle when called).
+    // enough, else a new one twice that (`had` is the recording slot's,
+    // which the GPU is done with).
     internal fun grown(had: GpuBuffer?, bytes: Int): Result<GpuBuffer, D3dError> {
         if had != null and had.size >= bytes {
             return Ok(had)
@@ -381,8 +384,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     internal fun uploadBuffers(f: GpuFrame): Result<Unit, D3dError> {
         let verts = f.instances
         let lines = f.lines
-        let vb = self.grown(vertices, verts.count * 4)?
-        vertices = vb
+        let vb = self.grown(up.vertices, verts.count * 4)?
+        up.vertices = vb
         gpu.bytesUp += verts.count * 4 + lines.count * 4
         copyInto(vb.mapped, 0, verts, 4)
         let n = lines.count / 4
@@ -391,8 +394,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         }
         let rows = (n + LINES_ROW - 1) / LINES_ROW
         let li = self.linesFor(rows)?
-        let st = self.grown(linesStaging, rows * LINES_ROW * 16)?
-        linesStaging = st
+        let st = self.grown(up.linesStaging, rows * LINES_ROW * 16)?
+        up.linesStaging = st
         copyInto(st.mapped, 0, lines, 4)
         gpu.transition(li, STATE_COPY_DEST)
         gpu.copyToImage(st, 0, LINES_ROW * 16, li, 0, 0, LINES_ROW, rows)
@@ -406,8 +409,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let a = atlasImage ?? return Err(D3dError("no atlas", -1))
         if f.atlasChanged {
             f.atlasUploaded()
-            let st = self.grown(atlasStaging, ATLAS_SIDE * ATLAS_SIDE)?
-            atlasStaging = st
+            let st = self.grown(up.atlasStaging, ATLAS_SIDE * ATLAS_SIDE)?
+            up.atlasStaging = st
             let px = f.atlas.pixels
             gpu.bytesUp += px.count
             copyInto(st.mapped, 0, px, 1)
@@ -431,8 +434,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         if need == 0 {
             return Ok(())
         }
-        let st = self.grown(picturesStaging, need + PLACEMENT_ALIGNMENT)?
-        picturesStaging = st
+        let st = self.grown(up.picturesStaging, need + PLACEMENT_ALIGNMENT)?
+        up.picturesStaging = st
         gpu.transition(p, STATE_COPY_DEST)
         var offset = 0
         for k in 0..<f.pictures.count {
@@ -492,8 +495,14 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         for o in [scratch?.resource, atlasImage?.resource, picturesImage?.resource, linesImage?.resource] {
             release(o)
         }
-        for b in [vertices, linesStaging, atlasStaging, picturesStaging] {
-            release(b?.resource)
+        for u in uploads {
+            for b in [u.vertices, u.linesStaging, u.atlasStaging, u.picturesStaging] {
+                release(b?.resource)
+            }
+            u.vertices = null
+            u.linesStaging = null
+            u.atlasStaging = null
+            u.picturesStaging = null
         }
         release(heap)
         release(pipeline)
@@ -502,10 +511,6 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         atlasImage = null
         picturesImage = null
         linesImage = null
-        vertices = null
-        linesStaging = null
-        atlasStaging = null
-        picturesStaging = null
         heap = null
         pipeline = null
         root = null
@@ -534,4 +539,12 @@ internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: Int) {
         memcpy(to.offset(offset), from, u64(values.count * size))
         __bufferRelease(from)
     }
+}
+
+// The buffers the CPU writes for one frame in flight.
+internal class Uploads() {
+    internal var vertices: GpuBuffer? = null
+    internal var linesStaging: GpuBuffer? = null
+    internal var atlasStaging: GpuBuffer? = null
+    internal var picturesStaging: GpuBuffer? = null
 }

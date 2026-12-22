@@ -1,0 +1,15 @@
+EmbeddingBag, BagMode.Sum: true true true true true
+EmbeddingBag, BagMode.Mean: true true true true true
+EmbeddingBag, BagMode.Max: true true true true true
+EmbeddingBag, BagMode.Mean, padding = 4: true true true true true
+EmbeddingBag, BagMode.Max, padding = 3: true true true true true
+EmbeddingBag, BagMode.Sum, maxNorm = f32(1.2): true true true true true
+EmbeddingBag, BagMode.Mean, maxNorm = f32(2), normType = f32(1): true true true true true
+EmbeddingBag, BagMode.Sum, includeLastOffset = true: true true true true true
+EmbeddingBag, BagMode.Sum (weighted): true true true true true
+EmbeddingBag, rows as bags: true true
+Embedding, maxNorm: true true true
+Embedding, scaleGradByFreq: true true true
+Embedding, padding, scaleGradByFreq, maxNorm: true true true
+sparse gradient, SparseAdam: true true true
+oneHot: true true

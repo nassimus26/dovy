@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The shell's entry points, `dovy_shell_*`, called by its JNI glue
+// (jni/dovyjni.c) for the native methods of cc.dovy.ui.DovyNative
+// (java/cc/dovy/ui) on Android's main thread. A function C calls runs on a
+// fiber of Dovy's, on a thread of Dovy's, while the Java thread waits: the
+// JNIEnv belongs to the Java thread, so the glue makes every JNI call
+// itself and gives these plain numbers and pointers. Data too long for
+// arguments (the fingers of a touch, text) goes through one buffer, a
+// direct ByteBuffer in native order that the Java side made and the glue
+// gave to `start`; only the main thread uses it, so it needs no lock.
+
+import ui.{Insets}
+
+// The shared buffer, or null before `start`.
+internal fun shared(): Ptr<u8>? {
+    let at = mirror.read().buffer
+    return if at == 0 then null else bytePointer(at)
+}
+
+/// `start(ByteBuffer buffer, int size, int textLength)`: the buffer's
+/// address and size, and in it the library's name, the cache and the files
+/// directories and the variables to set, a line each. Points standard
+/// output and error at a pipe and gives its reading end for the Java side
+/// to copy into the log (-1 when it could not).
+@Export("dovy_shell_start")
+fun shellStart(buffer: Ptr<u8>?, size: i32, textLength: i32): i32 {
+    let b = buffer ?? return -1
+    mirror.setBuffer(u64(b.address), Int(size))
+    let p = shared() ?? return -1
+    let lines = readText(p, 0, Int(textLength)).split("\n")
+    if lines.count > 2 {
+        // Where the renderer keeps its pipeline cache, and the home and
+        // temporary directories a program expects.
+        setEnv("DOVY_UI_CACHE_DIR", lines[1])
+        setEnv("TMPDIR", lines[1])
+        setEnv("HOME", lines[2])
+    }
+    // The variables the intent gave (`dovy.env`), `NAME=value;...`.
+    if lines.count > 3 {
+        for pair in lines[3].split(";") {
+            let parts = pair.split("=")
+            if parts.count >= 2 and parts[0] != "" {
+                setEnv(parts[0], parts.slice(1).join("="))
+            }
+        }
+    }
+    return i32(pipeOutput())
+}
+
+/// `surface(Surface surface, int width, int height)`: the SurfaceView's
+/// surface was made or changed size; `window` is its ANativeWindow, with a
+/// reference the shell now holds.
+@Export("dovy_shell_surface")
+fun shellSurface(window: Ptr<Unit>?, width: i32, height: i32) {
+    let win = window ?? return
+    let _ = ask(Note.Surface(u64(win.address), Int(width), Int(height)))
+}
+
+/// `surfaceLost()`: the surface is going; it returns once the shell let go
+/// of it, as SurfaceHolder.Callback.surfaceDestroyed must.
+@Export("dovy_shell_surfaceLost")
+fun shellSurfaceLost() {
+    let _ = ask(Note.SurfaceLost, 3s)
+}
+
+/// `size(int width, int height, float density, float fontScale)`.
+@Export("dovy_shell_size")
+fun shellSize(width: i32, height: i32, density: f32, fontScale: f32) {
+    post(Note.Size(Int(width), Int(height), density, fontScale))
+}
+
+/// `insets(...)`: the system bars, the display cutout (top, right, bottom,
+/// left each) and the input method's bottom, in pixels.
+@Export("dovy_shell_insets")
+fun shellInsets(bt: i32, br: i32, bb: i32, bl: i32, ct: i32, cr: i32, cb: i32, cl: i32, ime: i32) {
+    post(Note.Inset(SystemInsets(
+        Insets(f32(bt), f32(br), f32(bb), f32(bl)),
+        Insets(f32(ct), f32(cr), f32(cb), f32(cl)),
+        f32(ime),
+    )))
+}
+
+/// `touch(int action, int pointerId, int count, long timeMs)`: a
+/// MotionEvent, its `count` fingers in the buffer as (id int, x float, y
+/// float) in pixels.
+@Export("dovy_shell_touch")
+fun shellTouch(action: i32, pointerId: i32, count: i32, time: i64) {
+    let p = shared() ?? return
+    var fingers: List<Finger> = []
+    for i in 0..<Int(count) {
+        fingers.add(Finger(readI32(p, i * 12), readF32(p, i * 12 + 4), readF32(p, i * 12 + 8)))
+    }
+    post(Note.Touch(Int(action), Int(pointerId), fingers, Int(time)))
+}
+
+/// `key(int code, int meta, int unicode, boolean down)`: true when the
+/// shell takes the key (Android handles the others: Back, volume).
+@Export("dovy_shell_key")
+fun shellKey(code: i32, meta: i32, unicode: i32, down: u8): u8 {
+    let takes = takesKey(Int(code), Int(unicode))
+    if takes and down != 0 {
+        post(Note.KeyPress(Int(code), Int(meta), Int(unicode)))
+    }
+    return if takes then 1 else 0
+}
+
+/// `beat(long frameTimeNanos)`: Choreographer's beat. Gives the flags the
+/// Java side watches (`Mirror.flags`).
+@Export("dovy_shell_beat")
+fun shellBeat(nanos: i64): i32 {
+    if mirror.takeBeat() {
+        post(Note.Beat(Int(nanos / 1000000)))
+    }
+    return i32(mirror.flags())
+}
+
+@Export("dovy_shell_pause")
+fun shellPause() {
+    post(Note.Pause)
+}
+
+@Export("dovy_shell_resume")
+fun shellResume() {
+    post(Note.Resume)
+}
+
+/// `trim(int level)`: ComponentCallbacks2.onTrimMemory.
+@Export("dovy_shell_trim")
+fun shellTrim(level: i32) {
+    post(Note.Trim(Int(level)))
+}
+
+/// `ime(int op, int a, int b, int textLength)`: an edit of the input
+/// method (0 commit, 1 compose with the caret at `a`, 2 finish, 3 delete
+/// `a` before and `b` after, 4 select, 5 composing region), its text in
+/// the buffer. Returns once the field shows it.
+@Export("dovy_shell_ime")
+fun shellIme(op: i32, a: i32, b: i32, textLength: i32): u8 {
+    let p = shared() ?? return 0
+    let text = readText(p, 0, Int(textLength))
+    let edit = imeEdit(Int(op), Int(a), Int(b), text) ?? return 0
+    return if ask(Note.Ime(edit)) then 1 else 0
+}
+
+/// The edit of `ime`'s arguments.
+pub fun imeEdit(op: Int, a: Int, b: Int, text: String): ImeEdit? = match op {
+    0    -> ImeEdit.Commit(text)
+    1    -> ImeEdit.Compose(text, a)
+    2    -> ImeEdit.Finish
+    3    -> ImeEdit.Delete(a, b)
+    4    -> ImeEdit.Select(a, b)
+    5    -> ImeEdit.Region(a, b)
+    else -> null
+}
+
+/// `textState()`: the field as the input method sees it, in the buffer:
+/// selection start and end, composing start and end (-1 without one),
+/// multiline (0 or 1), as ints, then the text in UTF-8 from byte 20.
+/// Gives the text's length in bytes.
+@Export("dovy_shell_textState")
+fun shellTextState(): i32 {
+    let p = shared() ?? return 0
+    let m = mirror.read()
+    writeI32(p, 0, m.selStart)
+    writeI32(p, 4, m.selEnd)
+    writeI32(p, 8, m.compStart)
+    writeI32(p, 12, m.compEnd)
+    writeI32(p, 16, if m.multiline then 1 else 0)
+    return i32(writeText(p, 20, m.bufferSize - 20, m.text))
+}
+
+/// `accessibility(boolean on)`: whether an accessibility service is on;
+/// the nodes are made only then.
+@Export("dovy_shell_accessibility")
+fun shellAccessibility(on: u8) {
+    post(Note.A11yOn(on != 0))
+}
+
+/// `a11yNodes()`: the nodes TalkBack reads, as text in the buffer; gives
+/// its length in bytes.
+@Export("dovy_shell_a11yNodes")
+fun shellA11yNodes(): i32 {
+    let p = shared() ?? return 0
+    let m = mirror.read()
+    return i32(writeText(p, 0, m.bufferSize, m.nodes))
+}
+
+/// `a11yAction(int id, int action, int textLength)`: an accessibility
+/// action on a node (its text, for ACTION_SET_TEXT, in the buffer).
+@Export("dovy_shell_a11yAction")
+fun shellA11yAction(id: i32, action: i32, textLength: i32): u8 {
+    let p = shared() ?? return 0
+    let text = readText(p, 0, Int(textLength))
+    return if ask(Note.A11y(Int(id), Int(action), text)) then 1 else 0
+}

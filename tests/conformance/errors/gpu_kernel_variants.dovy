@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernel variants and backend-only functions (27.7): what each must be.
+
+import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun scale(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    xs[thread.global.x] = k * xs[thread.global.x]
+}
+
+@BackendOnly(on = "Cuda")
+fun warpSum(x: f32): f32 = x
+
+@BackendOnly(on = "Cuda")
+fun twice(x: f32): f32 = warpSum(x) + warpSum(x)
+
+@Kernel(variantOf = "scale", on = "Cuda")
+fun scaleCuda(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    xs[thread.global.x] = twice(k) * xs[thread.global.x]
+}
+
+@Kernel(variantOf = "scale", on = "Metal")
+fun scaleMetal(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    xs[thread.global.x] = warpSum(k) * xs[thread.global.x]
+}
+
+@Kernel(variantOf = "nothing", on = "Cuda")
+fun orphan(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+
+@Kernel(variantOf = "scale", on = "Cuda")
+fun otherParams(thread: Thread, xs: GpuSlice<f32>) {}
+
+@Kernel(variantOf = "scale", on = "Tpu")
+fun noBackend(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+
+@Kernel(variantOf = "scale", on = "Metal", minCapability = "sm_90")
+fun capOnMetal(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+
+@Kernel(on = "Cuda")
+fun noBase(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+
+@BackendOnly(on = "Gpu")
+fun nowhere(): Int = 1
+
+fun main() {
+    print(warpSum(1.0))
+}

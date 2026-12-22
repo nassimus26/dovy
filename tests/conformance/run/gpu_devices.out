@@ -1,0 +1,18 @@
+CPU Cpu cuda true [UnifiedMemory]
+CUDA (planned) sm_70 [TensorCores UnifiedMemory]
+CUDA (planned) sm_80 [TensorCores Bf16 UnifiedMemory]
+CUDA (planned) sm_89 [TensorCores Fp8 Bf16 UnifiedMemory]
+CUDA (planned) sm_90 [TensorCores Fp8 Bf16 Tma UnifiedMemory]
+Metal cuda true [Bf16 UnifiedMemory SubgroupMatrix]
+Capability(major=9, minor=0) sm_86 null
+allocate on a planned device: true
+CPU -: Cpu
+CUDA (planned) sm_61: reference
+CUDA (planned) sm_75: Cuda sm_70
+CUDA (planned) sm_86: Cuda sm_80
+CUDA (planned) sm_90: hopper
+Metal -: reference
+[0.84852815, 1.1313709]
+verify on the CPU: []
+verify on sm_90: [hopper]
+[0.28284273, 0.28284273]

@@ -1,0 +1,829 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The losses of `torch.nn` (14.10) beyond `mse`, `huber`, `crossEntropy`
+// and `binaryCrossEntropy`, under PyTorch's names, arguments and defaults.
+// Each gives the loss and the gradient of its inputs: a `Loss` when one
+// input takes a gradient, a `MultiLoss` (one gradient per input, in
+// argument order) when several do. Sums are kept in `f64`.
+
+import tensor.{Tensor, tensor}
+
+// How the losses of the elements become one: their mean, their sum, or
+// their sum over the batch size (the first dimension; PyTorch's
+// `"batchmean"`).
+pub enum Reduction {
+    Mean
+    Sum
+    BatchMean
+}
+
+// A loss and the gradient of each of its inputs, in argument order.
+pub value MultiLoss(pub value: f32, pub grads: List<Tensor<f32>>)
+
+// --- Helpers ---
+
+// What the sum of `count` losses, over a batch of `batch`, is divided by.
+fun divisorOf(reduction: Reduction, count: Int, batch: Int): f64 = match reduction {
+    Mean      -> f64(max(count, 1))
+    Sum       -> 1.0
+    BatchMean -> f64(max(batch, 1))
+}
+
+fun batchOf(shape: List<Int>): Int = if shape.count == 0 { 1 } else { shape[0] }
+
+fun totalOf(values: List<f64>): f64 {
+    var total = 0.0
+    for v in values {
+        total += v
+    }
+    return total
+}
+
+fun gradOf(values: List<f64>, scale: f64, shape: List<Int>): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(values.count)
+    for v in values {
+        out.add(f32(v * scale))
+    }
+    return tensor(out, shape)
+}
+
+fun numbers(t: Tensor<f32>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(t.count)
+    for v in t.toList() {
+        out.add(f64(v))
+    }
+    return out
+}
+
+fun matching(name: String, a: Tensor<f32>, b: Tensor<f32>) {
+    if a.count != b.count {
+        fail("$name: ${a.count} inputs for ${b.count} targets")
+    }
+}
+
+// A per-element weight for `n` elements of `shape`: none (all 1), one per
+// element, or one per index of the last dimension, as PyTorch broadcasts
+// a `[C]` weight over `[..., C]`.
+fun spread(name: String, weight: Tensor<f32>?, n: Int, shape: List<Int>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(n)
+    if weight == null {
+        for _ in 0..<n {
+            out.add(1.0)
+        }
+        return out
+    }
+    let w = numbers(weight)
+    let last = if shape.count == 0 { 1 } else { shape[shape.count - 1] }
+    if w.count != n and w.count != last and w.count != 1 {
+        fail("$name: a weight of ${w.count} elements for a shape of $shape")
+    }
+    for i in 0..<n {
+        out.add(w[i % w.count])
+    }
+    return out
+}
+
+// The loss of elements whose losses are `losses` and whose derivatives
+// are `slopes`, reduced over `count` elements in a batch of `batch`.
+fun reduced(losses: List<f64>, slopes: List<f64>, shape: List<Int>, reduction: Reduction): Loss {
+    let d = divisorOf(reduction, losses.count, batchOf(shape))
+    return Loss(f32(totalOf(losses) / d), gradOf(slopes, 1.0 / d, shape))
+}
+
+// `log(1 + exp(z))` without overflow.
+fun softplus64(z: f64): f64 = max(z, 0.0) + (0.0 - z.abs()).exp().log1p()
+
+fun logistic64(z: f64): f64 = 0.5 + 0.5 * (z * 0.5).tanh()
+
+fun signOf(v: f64): f64 = if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 }
+
+// --- Element by element ---
+
+// The absolute differences (PyTorch's `L1Loss`). The gradient at a tie
+// is 0, as PyTorch's.
+pub fun l1(input: Tensor<f32>, target: Tensor<f32>, reduction: Reduction = Reduction.Mean): Loss {
+    matching("l1", input, target)
+    let x = numbers(input)
+    let y = numbers(target)
+    var losses: List<f64> = []
+    var slopes: List<f64> = []
+    for i in 0..<x.count {
+        let d = x[i] - y[i]
+        losses.add(d.abs())
+        slopes.add(signOf(d))
+    }
+    return reduced(losses, slopes, input.shape, reduction)
+}
+
+// `0.5 d^2 / beta` where `|d| < beta`, `|d| - beta / 2` beyond (PyTorch's
+// `SmoothL1Loss`); `beta = 0` is `l1`.
+pub fun smoothL1(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    reduction: Reduction = Reduction.Mean,
+    beta: f32 = f32(1),
+): Loss {
+    matching("smoothL1", input, target)
+    let x = numbers(input)
+    let y = numbers(target)
+    let b = f64(beta)
+    var losses: List<f64> = []
+    var slopes: List<f64> = []
+    for i in 0..<x.count {
+        let d = x[i] - y[i]
+        let a = d.abs()
+        if a < b {
+            losses.add(0.5 * d * d / b)
+            slopes.add(d / b)
+        } else {
+            losses.add(a - 0.5 * b)
+            slopes.add(signOf(d))
+        }
+    }
+    return reduced(losses, slopes, input.shape, reduction)
+}
+
+// The Kullback-Leibler divergence of `target` from `input`, given as log
+// probabilities (PyTorch's `KLDivLoss`): `target (log target - input)`,
+// 0 where the target is 0, or `exp(target) (target - input)` with
+// `logTarget`. PyTorch's default `Mean` divides by the element count;
+// `BatchMean` gives the divergence itself.
+pub fun kl(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    reduction: Reduction = Reduction.Mean,
+    logTarget: Bool = false,
+): Loss {
+    matching("kl", input, target)
+    let x = numbers(input)
+    let t = numbers(target)
+    var losses: List<f64> = []
+    var slopes: List<f64> = []
+    for i in 0..<x.count {
+        if logTarget {
+            let p = t[i].exp()
+            losses.add(p * (t[i] - x[i]))
+            slopes.add(0.0 - p)
+        } else if t[i] > 0.0 {
+            losses.add(t[i] * (t[i].log() - x[i]))
+            slopes.add(0.0 - t[i])
+        } else {
+            losses.add(0.0)
+            slopes.add(0.0 - t[i])
+        }
+    }
+    return reduced(losses, slopes, input.shape, reduction)
+}
+
+// Binary cross-entropy of `sigmoid(input)` against `target`, from the
+// logits (PyTorch's `BCEWithLogitsLoss`): `weight` scales each element,
+// `posWeight` (one per class, the last dimension) the positive term.
+pub fun binaryCrossEntropyWithLogits(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    weight: Tensor<f32>? = null,
+    reduction: Reduction = Reduction.Mean,
+    posWeight: Tensor<f32>? = null,
+): Loss {
+    matching("binaryCrossEntropyWithLogits", input, target)
+    let z = numbers(input)
+    let y = numbers(target)
+    let w = spread("binaryCrossEntropyWithLogits", weight, z.count, input.shape)
+    let pw = spread("binaryCrossEntropyWithLogits", posWeight, z.count, input.shape)
+    var losses: List<f64> = []
+    var slopes: List<f64> = []
+    for i in 0..<z.count {
+        // `-(pw y log s(z) + (1 - y) log(1 - s(z)))`, with `log s(z) =
+        // -softplus(-z)` and `log(1 - s(z)) = -softplus(z)`.
+        let p = logistic64(z[i])
+        losses.add(w[i] * (pw[i] * y[i] * softplus64(0.0 - z[i]) + (1.0 - y[i]) * softplus64(z[i])))
+        slopes.add(w[i] * (pw[i] * y[i] * (p - 1.0) + (1.0 - y[i]) * p))
+    }
+    return reduced(losses, slopes, input.shape, reduction)
+}
+
+// `x` where the target is 1, `max(0, margin - x)` where it is -1
+// (PyTorch's `HingeEmbeddingLoss`).
+pub fun hingeEmbedding(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    margin: f32 = f32(1),
+    reduction: Reduction = Reduction.Mean,
+): Loss {
+    matching("hingeEmbedding", input, target)
+    let x = numbers(input)
+    let t = numbers(target)
+    let m = f64(margin)
+    var losses: List<f64> = []
+    var slopes: List<f64> = []
+    for i in 0..<x.count {
+        var loss = 0.0
+        var slope = 0.0
+        if t[i] != 1.0 and m - x[i] > 0.0 {
+            loss += m - x[i]
+            slope -= 1.0
+        }
+        if t[i] != -1.0 {
+            loss += x[i]
+            slope += 1.0
+        }
+        losses.add(loss)
+        slopes.add(slope)
+    }
+    return reduced(losses, slopes, input.shape, reduction)
+}
+
+// The negative log likelihood of a Poisson distribution of rate `input`
+// (`exp(input)` with `logInput`) for `target` (PyTorch's `PoissonNLLLoss`);
+// `full` adds Stirling's approximation of `log(target!)` for targets
+// above 1.
+pub fun poissonNll(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    logInput: Bool = true,
+    full: Bool = false,
+    eps: f32 = f32(1e-8),
+    reduction: Reduction = Reduction.Mean,
+): Loss {
+    matching("poissonNll", input, target)
+    let x = numbers(input)
+    let t = numbers(target)
+    let e = f64(eps)
+    var losses: List<f64> = []
+    var slopes: List<f64> = []
+    for i in 0..<x.count {
+        var loss = 0.0
+        if logInput {
+            loss = x[i].exp() - t[i] * x[i]
+            slopes.add(x[i].exp() - t[i])
+        } else {
+            loss = x[i] - t[i] * (x[i] + e).log()
+            slopes.add(1.0 - t[i] / (x[i] + e))
+        }
+        if full and t[i] > 1.0 {
+            loss += t[i] * t[i].log() - t[i] + 0.5 * (2.0 * 3.141592653589793 * t[i]).log()
+        }
+        losses.add(loss)
+    }
+    return reduced(losses, slopes, input.shape, reduction)
+}
+
+// The negative log likelihood of a Gaussian of mean `input` and variance
+// `variance` for `target` (PyTorch's `GaussianNLLLoss`): `0.5 (log v + (x
+// - t)^2 / v)`, with `v` at least `eps`. `variance` has one element per
+// input, or one per row (the last dimension dropped). The gradients are
+// of `input` and `variance`.
+pub fun gaussianNll(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    variance: Tensor<f32>,
+    full: Bool = false,
+    eps: f32 = f32(1e-6),
+    reduction: Reduction = Reduction.Mean,
+): MultiLoss {
+    matching("gaussianNll", input, target)
+    let x = numbers(input)
+    let t = numbers(target)
+    let v = numbers(variance)
+    let n = x.count
+    if v.count == 0 or n % v.count != 0 or (
+        v.count != n and v.count * input.shape[input.shape.count - 1] != n
+    ) {
+        fail("gaussianNll: a variance of ${v.count} elements for ${n} inputs")
+    }
+    let per = n / v.count
+    let d = divisorOf(reduction, n, batchOf(input.shape))
+    var total = 0.0
+    var dx: List<f64> = []
+    var dv: List<f64> = []
+    for _ in 0..<v.count {
+        dv.add(0.0)
+    }
+    for i in 0..<n {
+        let k = i / per
+        let s = max(v[k], f64(eps))
+        let r = x[i] - t[i]
+        total += 0.5 * (s.log() + r * r / s)
+        if full {
+            total += 0.5 * (2.0 * 3.141592653589793).log()
+        }
+        dx.add(r / s)
+        dv[k] += 0.5 * (1.0 / s - r * r / (s * s))
+    }
+    return MultiLoss(
+        f32(total / d),
+        [gradOf(dx, 1.0 / d, input.shape), gradOf(dv, 1.0 / d, variance.shape)],
+    )
+}
+
+// The focal loss of RetinaNet (torchvision's `sigmoid_focal_loss`): the
+// binary cross-entropy from the logits, times `(1 - p_t)^gamma` and
+// `alpha` for positives (`1 - alpha` for negatives; no weighting when
+// `alpha` is negative).
+pub fun focal(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    alpha: f32 = f32(0.25),
+    gamma: f32 = f32(2),
+    reduction: Reduction = Reduction.Mean,
+): Loss {
+    matching("focal", input, target)
+    let z = numbers(input)
+    let y = numbers(target)
+    let a = f64(alpha)
+    let g = f64(gamma)
+    var losses: List<f64> = []
+    var slopes: List<f64> = []
+    for i in 0..<z.count {
+        let p = logistic64(z[i])
+        let ce = softplus64(z[i]) - y[i] * z[i]
+        let q = 1.0 - (p * y[i] + (1.0 - p) * (1.0 - y[i]))
+        let at = if a >= 0.0 { a * y[i] + (1.0 - a) * (1.0 - y[i]) } else { 1.0 }
+        let factor = q.pow(g)
+        // d/dz of `q^gamma` is `-gamma q^(gamma - 1) (2y - 1) p (1 - p)`.
+        let dfactor = if g == 0.0 or q == 0.0 {
+            0.0
+        } else {
+            0.0 - g * q.pow(g - 1.0) * (2.0 * y[i] - 1.0) * p * (1.0 - p)
+        }
+        losses.add(at * ce * factor)
+        slopes.add(at * ((p - y[i]) * factor + ce * dfactor))
+    }
+    return reduced(losses, slopes, input.shape, reduction)
+}
+
+// One minus the Dice coefficient of `input` (probabilities) and `target`
+// over all their elements: `1 - (2 sum(x t) + smooth) / (sum(x) + sum(t)
+// + smooth)`.
+pub fun dice(input: Tensor<f32>, target: Tensor<f32>, smooth: f32 = f32(1)): Loss {
+    matching("dice", input, target)
+    let x = numbers(input)
+    let t = numbers(target)
+    let s = f64(smooth)
+    var both = 0.0
+    var all = 0.0
+    for i in 0..<x.count {
+        both += x[i] * t[i]
+        all += x[i] + t[i]
+    }
+    let top = 2.0 * both + s
+    let bottom = all + s
+    var slopes: List<f64> = []
+    for i in 0..<x.count {
+        slopes.add(0.0 - (2.0 * t[i] * bottom - top) / (bottom * bottom))
+    }
+    return Loss(f32(1.0 - top / bottom), gradOf(slopes, 1.0, input.shape))
+}
+
+// --- Over rows ---
+
+// The rows of a `[N, C]` tensor (or one row of a `[C]` one).
+fun rowCountOf(t: Tensor<f32>): Int = if t.shape.count == 1 { 1 } else { t.shape[0] }
+
+// The negative log likelihood of `labels` under `input`, log probabilities
+// of shape `[N, C]` (PyTorch's `NLLLoss`). `weight` (one per class)
+// scales each row by its label's weight, and `Mean` divides by the sum of
+// those weights; rows labelled `ignoreIndex` count for nothing.
+pub fun nll(
+    input: Tensor<f32>,
+    labels: List<Int>,
+    weight: Tensor<f32>? = null,
+    ignoreIndex: Int = -100,
+    reduction: Reduction = Reduction.Mean,
+): Loss {
+    let rows = rowCountOf(input)
+    let classes = input.shape[input.shape.count - 1]
+    if labels.count != rows {
+        fail("nll: ${labels.count} labels for ${rows} rows")
+    }
+    let x = numbers(input)
+    let w = spread("nll", weight, classes, [classes])
+    var total = 0.0
+    var weights = 0.0
+    var slopes: List<f64> = []
+    for _ in 0..<x.count {
+        slopes.add(0.0)
+    }
+    for (i, label) in labels.indexed() {
+        if label == ignoreIndex {
+            continue
+        }
+        if label < 0 or label >= classes {
+            fail("nll: label $label out of $classes classes")
+        }
+        total -= w[label] * x[i * classes + label]
+        weights += w[label]
+        slopes[i * classes + label] = 0.0 - w[label]
+    }
+    let d = match reduction {
+        Mean      -> weights
+        Sum       -> 1.0
+        BatchMean -> f64(rows)
+    }
+    return Loss(f32(total / d), gradOf(slopes, 1.0 / d, input.shape))
+}
+
+// Cross-entropy with class weights, ignored rows and label smoothing, as
+// PyTorch's `CrossEntropyLoss`: `(1 - s) nll + s / C * sum_c w_c (-log
+// p_c)`, divided by the sum of the label weights of the rows kept.
+internal fun smoothedCrossEntropy(
+    logits: Tensor<f32>,
+    labels: List<Int>,
+    weight: Tensor<f32>?,
+    ignoreIndex: Int,
+    labelSmoothing: f32,
+): Loss {
+    let rows = rowCountOf(logits)
+    let classes = logits.shape[logits.shape.count - 1]
+    if labels.count != rows {
+        fail("crossEntropy: ${labels.count} labels for ${rows} rows")
+    }
+    let z = numbers(logits)
+    let w = spread("crossEntropy", weight, classes, [classes])
+    let s = f64(labelSmoothing)
+    let share = s / f64(classes)
+    let wsum = totalOf(w)
+    var total = 0.0
+    var weights = 0.0
+    var slopes: List<f64> = []
+    for _ in 0..<z.count {
+        slopes.add(0.0)
+    }
+    for (i, label) in labels.indexed() {
+        if label == ignoreIndex {
+            continue
+        }
+        if label < 0 or label >= classes {
+            fail("crossEntropy: label $label out of $classes classes")
+        }
+        let at = i * classes
+        var top = z[at]
+        for c in 1..<classes {
+            top = max(top, z[at + c])
+        }
+        var sum = 0.0
+        for c in 0..<classes {
+            sum += (z[at + c] - top).exp()
+        }
+        let lse = top + sum.log()
+        // The loss of the row, and `d/dz_j = (1 - s) w_y (p_j - [j = y]) +
+        // s / C (W p_j - w_j)`.
+        var smooth = 0.0
+        for c in 0..<classes {
+            smooth += w[c] * (lse - z[at + c])
+        }
+        total += (1.0 - s) * w[label] * (lse - z[at + label]) + share * smooth
+        weights += w[label]
+        for j in 0..<classes {
+            let p = (z[at + j] - lse).exp()
+            let hit = if j == label { 1.0 } else { 0.0 }
+            slopes[at + j] = (1.0 - s) * w[label] * (p - hit) + share * (wsum * p - w[j])
+        }
+    }
+    return Loss(f32(total / weights), gradOf(slopes, 1.0 / weights, logits.shape))
+}
+
+// Binary cross-entropy of each class, from the logits, averaged over the
+// classes and then over the rows (PyTorch's `MultiLabelSoftMarginLoss`);
+// `weight` has one element per class.
+pub fun multiLabelSoftMargin(
+    input: Tensor<f32>,
+    target: Tensor<f32>,
+    weight: Tensor<f32>? = null,
+    reduction: Reduction = Reduction.Mean,
+): Loss {
+    matching("multiLabelSoftMargin", input, target)
+    let z = numbers(input)
+    let y = numbers(target)
+    let classes = input.shape[input.shape.count - 1]
+    let w = spread("multiLabelSoftMargin", weight, z.count, input.shape)
+    let c = f64(classes)
+    let rows = rowCountOf(input)
+    let d = c * divisorOf(reduction, rows, rows)
+    var total = 0.0
+    var slopes: List<f64> = []
+    for i in 0..<z.count {
+        total += w[i] * (y[i] * softplus64(0.0 - z[i]) + (1.0 - y[i]) * softplus64(z[i]))
+        slopes.add(w[i] * (logistic64(z[i]) - y[i]))
+    }
+    return Loss(f32(total / d), gradOf(slopes, 1.0 / d, input.shape))
+}
+
+// `max(0, -target (input1 - input2) + margin)` (PyTorch's
+// `MarginRankingLoss`); the gradients are of `input1` and `input2`.
+pub fun marginRanking(
+    input1: Tensor<f32>,
+    input2: Tensor<f32>,
+    target: Tensor<f32>,
+    margin: f32 = f32(0),
+    reduction: Reduction = Reduction.Mean,
+): MultiLoss {
+    matching("marginRanking", input1, input2)
+    matching("marginRanking", input1, target)
+    let a = numbers(input1)
+    let b = numbers(input2)
+    let y = numbers(target)
+    let d = divisorOf(reduction, a.count, batchOf(input1.shape))
+    var total = 0.0
+    var da: List<f64> = []
+    var db: List<f64> = []
+    for i in 0..<a.count {
+        let v = 0.0 - y[i] * (a[i] - b[i]) + f64(margin)
+        if v > 0.0 {
+            total += v
+            da.add(0.0 - y[i])
+            db.add(y[i])
+        } else {
+            da.add(0.0)
+            db.add(0.0)
+        }
+    }
+    return MultiLoss(
+        f32(total / d),
+        [gradOf(da, 1.0 / d, input1.shape), gradOf(db, 1.0 / d, input2.shape)],
+    )
+}
+
+// `1 - cos(x1, x2)` for rows whose target is 1, `max(0, cos(x1, x2) -
+// margin)` for rows whose target is -1 (PyTorch's `CosineEmbeddingLoss`);
+// the gradients are of `input1` and `input2`.
+pub fun cosineEmbedding(
+    input1: Tensor<f32>,
+    input2: Tensor<f32>,
+    target: Tensor<f32>,
+    margin: f32 = f32(0),
+    reduction: Reduction = Reduction.Mean,
+): MultiLoss {
+    matching("cosineEmbedding", input1, input2)
+    let a = numbers(input1)
+    let b = numbers(input2)
+    let y = numbers(target)
+    let rows = rowCountOf(input1)
+    if y.count != rows {
+        fail("cosineEmbedding: ${y.count} targets for ${rows} rows")
+    }
+    let width = a.count / rows
+    let d = divisorOf(reduction, rows, rows)
+    var total = 0.0
+    var da: List<f64> = []
+    var db: List<f64> = []
+    for r in 0..<rows {
+        let at = r * width
+        var dot = 0.0
+        var ma = 1e-12
+        var mb = 1e-12
+        for k in 0..<width {
+            dot += a[at + k] * b[at + k]
+            ma += a[at + k] * a[at + k]
+            mb += b[at + k] * b[at + k]
+        }
+        let denom = (ma * mb).sqrt()
+        let cos = dot / denom
+        // d(cos)/d(a_k) = b_k / denom - cos a_k / ma, and the same for b.
+        var dcos = 0.0
+        if y[r] == 1.0 {
+            total += 1.0 - cos
+            dcos = -1.0
+        } else if y[r] == -1.0 and cos - f64(margin) > 0.0 {
+            total += cos - f64(margin)
+            dcos = 1.0
+        }
+        for k in 0..<width {
+            da.add(dcos * (b[at + k] / denom - cos * a[at + k] / ma))
+            db.add(dcos * (a[at + k] / denom - cos * b[at + k] / mb))
+        }
+    }
+    return MultiLoss(
+        f32(total / d),
+        [gradOf(da, 1.0 / d, input1.shape), gradOf(db, 1.0 / d, input2.shape)],
+    )
+}
+
+// The `p`-norm of each row of `x - y + eps` (PyTorch's
+// `pairwise_distance`), and the gradient of each with respect to `x`.
+fun distances(x: List<f64>, y: List<f64>, width: Int, p: f64, eps: f64): (List<f64>, List<f64>) {
+    let rows = x.count / width
+    var norms: List<f64> = []
+    var grads: List<f64> = []
+    for r in 0..<rows {
+        var sum = 0.0
+        for k in 0..<width {
+            let v = (x[r * width + k] - y[r * width + k] + eps).abs()
+            sum += if p == 2.0 { v * v } else { v.pow(p) }
+        }
+        let norm = if p == 2.0 { sum.sqrt() } else { sum.pow(1.0 / p) }
+        norms.add(norm)
+        for k in 0..<width {
+            let v = x[r * width + k] - y[r * width + k] + eps
+            if norm == 0.0 {
+                grads.add(0.0)
+            } else if p == 2.0 {
+                grads.add(v / norm)
+            } else {
+                grads.add(signOf(v) * v.abs().pow(p - 1.0) / norm.pow(p - 1.0))
+            }
+        }
+    }
+    return (norms, grads)
+}
+
+// `max(0, d(a, p) - d(a, n) + margin)` with `d` the `p`-norm distance of
+// rows (PyTorch's `TripletMarginLoss`); `swap` uses `d(p, n)` when it is
+// the smaller. The gradients are of `anchor`, `positive` and `negative`.
+pub fun tripletMargin(
+    anchor: Tensor<f32>,
+    positive: Tensor<f32>,
+    negative: Tensor<f32>,
+    margin: f32 = f32(1),
+    p: f32 = f32(2),
+    eps: f32 = f32(1e-6),
+    swap: Bool = false,
+    reduction: Reduction = Reduction.Mean,
+): MultiLoss {
+    matching("tripletMargin", anchor, positive)
+    matching("tripletMargin", anchor, negative)
+    let a = numbers(anchor)
+    let po = numbers(positive)
+    let ne = numbers(negative)
+    let rows = rowCountOf(anchor)
+    let width = a.count / rows
+    let (dp, gp) = distances(a, po, width, f64(p), f64(eps))
+    let (dn, gn) = distances(a, ne, width, f64(p), f64(eps))
+    let (ds, gs) = distances(po, ne, width, f64(p), f64(eps))
+    let d = divisorOf(reduction, rows, rows)
+    var total = 0.0
+    var da: List<f64> = []
+    var dpo: List<f64> = []
+    var dne: List<f64> = []
+    for r in 0..<rows {
+        let swapped = swap and ds[r] < dn[r]
+        let far = if swapped { ds[r] } else { dn[r] }
+        let v = f64(margin) + dp[r] - far
+        let on = if v > 0.0 { 1.0 } else { 0.0 }
+        total += v * on
+        for k in 0..<width {
+            let i = r * width + k
+            // d(a, p) pulls `a` and pushes `p`; the far distance does the
+            // opposite to its own pair.
+            var ga = on * gp[i]
+            var gpo = 0.0 - on * gp[i]
+            var gne = 0.0
+            if swapped {
+                gpo -= on * gs[i]
+                gne += on * gs[i]
+            } else {
+                ga -= on * gn[i]
+                gne += on * gn[i]
+            }
+            da.add(ga)
+            dpo.add(gpo)
+            dne.add(gne)
+        }
+    }
+    let s = 1.0 / d
+    return MultiLoss(
+        f32(total * s),
+        [
+            gradOf(da, s, anchor.shape),
+            gradOf(dpo, s, positive.shape),
+            gradOf(dne, s, negative.shape),
+        ],
+    )
+}
+
+// --- Connectionist temporal classification ---
+
+const NEVER: f64 = -1e300
+
+fun addLogs(a: f64, b: f64): f64 {
+    let top = max(a, b)
+    if top <= NEVER {
+        return NEVER
+    }
+    return top + ((a - top).exp() + (b - top).exp()).log()
+}
+
+// The CTC loss of `logProbs` (`[T, N, C]`, log probabilities over time,
+// batch and classes) for the label sequences `targets` (PyTorch's
+// `CTCLoss`): the negative log probability of every alignment that
+// collapses to each target, with `blank` the empty class and the first
+// `inputLengths[n]` steps of sample `n` read. `Mean` divides each loss by
+// its target's length, then averages over the batch; `zeroInfinity` makes
+// an impossible alignment cost 0. The gradient is PyTorch's: of the
+// logits behind a log softmax (`exp(logProbs) - posterior`), 0 past each
+// input's length.
+pub fun ctc(
+    logProbs: Tensor<f32>,
+    targets: List<List<Int>>,
+    inputLengths: List<Int>,
+    blank: Int = 0,
+    reduction: Reduction = Reduction.Mean,
+    zeroInfinity: Bool = false,
+): Loss {
+    if logProbs.shape.count != 3 {
+        fail("ctc: log probabilities of shape ${logProbs.shape}, not [T, N, C]")
+    }
+    let steps = logProbs.shape[0]
+    let batch = logProbs.shape[1]
+    let classes = logProbs.shape[2]
+    if targets.count != batch or inputLengths.count != batch {
+        fail(
+            "ctc: ${targets.count} targets and ${inputLengths.count} lengths for a batch of $batch",
+        )
+    }
+    let lp = numbers(logProbs)
+    var grad: List<f64> = []
+    for _ in 0..<lp.count {
+        grad.add(0.0)
+    }
+    var total = 0.0
+    for n in 0..<batch {
+        let target = targets[n]
+        let time = inputLengths[n]
+        if time < 1 or time > steps {
+            fail("ctc: an input length of $time for $steps steps")
+        }
+        let states = 2 * target.count + 1
+        let label = { s: Int -> if s % 2 == 0 { blank } else { target[s / 2] } }
+        let at = { t: Int, c: Int -> (t * batch + n) * classes + c }
+        // `alpha[t][s]` and `beta[t][s]`, flattened; both hold step `t`'s
+        // own probability.
+        var alpha: List<f64> = []
+        var beta: List<f64> = []
+        for _ in 0..<(time * states) {
+            alpha.add(NEVER)
+            beta.add(NEVER)
+        }
+        alpha[0] = lp[at(0, blank)]
+        if states > 1 {
+            alpha[1] = lp[at(0, label(1))]
+        }
+        for t in 1..<time {
+            for s in 0..<states {
+                var sum = alpha[(t - 1) * states + s]
+                if s >= 1 {
+                    sum = addLogs(sum, alpha[(t - 1) * states + s - 1])
+                }
+                if s >= 2 and label(s) != blank and label(s) != label(s - 2) {
+                    sum = addLogs(sum, alpha[(t - 1) * states + s - 2])
+                }
+                alpha[t * states + s] = if sum <= NEVER { NEVER } else { sum + lp[at(t, label(s))] }
+            }
+        }
+        let last = (time - 1) * states
+        beta[last + states - 1] = lp[at(time - 1, label(states - 1))]
+        if states > 1 {
+            beta[last + states - 2] = lp[at(time - 1, label(states - 2))]
+        }
+        var t = time - 2
+        while t >= 0 {
+            for s in 0..<states {
+                var sum = beta[(t + 1) * states + s]
+                if s + 1 < states {
+                    sum = addLogs(sum, beta[(t + 1) * states + s + 1])
+                }
+                if s + 2 < states and label(s) != blank and label(s + 2) != label(s) {
+                    sum = addLogs(sum, beta[(t + 1) * states + s + 2])
+                }
+                beta[t * states + s] = if sum <= NEVER { NEVER } else { sum + lp[at(t, label(s))] }
+            }
+            t -= 1
+        }
+        var end = alpha[last + states - 1]
+        if states > 1 {
+            end = addLogs(end, alpha[last + states - 2])
+        }
+        let possible = end > NEVER
+        let loss = if possible { 0.0 - end } else { 1e300 * 1e300 }
+        let scale = match reduction {
+            Mean      -> 1.0 / (f64(batch) * f64(max(target.count, 1)))
+            Sum       -> 1.0
+            BatchMean -> 1.0 / f64(batch)
+        }
+        if not possible and zeroInfinity {
+            continue
+        }
+        total += loss * scale
+        for t2 in 0..<time {
+            var post: List<f64> = []
+            for _ in 0..<classes {
+                post.add(NEVER)
+            }
+            for s in 0..<states {
+                let c = label(s)
+                post[c] = addLogs(post[c], alpha[t2 * states + s] + beta[t2 * states + s])
+            }
+            for c in 0..<classes {
+                let v = lp[at(t2, c)]
+                let share =
+                    if post[c] <= NEVER or not possible { 0.0 } else { (post[c] + loss - v).exp() }
+                grad[at(t2, c)] = (v.exp() - share) * scale
+            }
+        }
+    }
+    return Loss(f32(total), gradOf(grad, 1.0, logProbs.shape))
+}

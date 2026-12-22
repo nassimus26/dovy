@@ -1,0 +1,21 @@
+registered under payments-value
+000000000702000000000000234006455552
+7
+Payment(id=1, amount=9.5, currency=EUR)
+18
+Payment(id=2, amount=4, currency=EUR)
+true
+Err(AvroError(reason=not a message framed with a schema id))
+48
+payments-2026
+true
+false
+Err(CryptoError(kind=Invalid, detail=the ciphertext does not authenticate))
+true
+true
+payments-2027
+true
+Err(CryptoError(kind=Invalid, detail=no key `payments-2027` to open the record))
+null
+true
+true

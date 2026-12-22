@@ -1,0 +1,17 @@
+Bilinear(3, 2, 4): true true true true true
+Bilinear(2, 3, 2, useBias = false): true true true true true
+ModuleList names: true
+ModuleDict names: true
+AveragedModel, decay 0.9: true true true
+AveragedModel, decay 0: true true true
+SWALR Cos: true true
+SWALR Linear: true true
+l1Unstructured 0.3: true true
+l1Unstructured 0.5 then 3: true true
+lnStructured 0.5, 2, 0: true true
+lnStructured 2, 1, 1: true true
+globalUnstructured: true true
+freeze: true true true
+unfreeze: true
+hooks: [in [2, 2], out [2, 3], grad [2, 3]] true true
+randomUnstructured: true true
