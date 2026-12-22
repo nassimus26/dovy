@@ -1,0 +1,327 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Direct3D 12, DXGI and the HLSL compiler, called directly: the DLLs are
+// loaded at run time, objects are COM interfaces whose methods are read
+// from their tables (the slots and the structures' offsets are those of
+// the Windows SDK's headers, for 64-bit Windows), and structures are laid
+// out in `Raw` blocks. Off Windows nothing loads and the GPU does not open.
+
+@Foreign
+internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+@When(os = "windows")
+@Foreign("LoadLibraryA")
+internal unsafe fun LoadLibraryA(name: c.Str): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign("GetProcAddress")
+internal unsafe fun GetProcAddress(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign("CreateEventA")
+internal unsafe fun CreateEventA(attrs: Ptr<u8>?, manual: c.Int, initial: c.Int, name: Ptr<u8>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign("WaitForSingleObject")
+internal unsafe fun WaitForSingleObject(handle: Ptr<Unit>?, ms: u32): u32
+
+@When(os = "windows")
+@Foreign("CloseHandle")
+internal unsafe fun CloseHandle(handle: Ptr<Unit>?): c.Int
+
+// The function `name` of `dll` in a slot of its own, to be read as the
+// function's type; null when there is no such DLL or function.
+@When(os = "windows")
+internal fun d3dSymbol(dll: String, name: String): Ptr<u8>? {
+    let lib = unsafe { LoadLibraryA(dll.toC()) } ?? return null
+    let at = unsafe { GetProcAddress(lib, name.toC()) } ?? return null
+    let slot = unsafe { calloc(1, 8) ?? fail("out of memory") }
+    unsafe {
+        slot.cast<Ptr<Unit>?>().write(at)
+    }
+    return slot
+}
+
+@When(os != "windows")
+internal fun d3dSymbol(dll: String, name: String): Ptr<u8>? = null
+
+@When(os = "windows")
+internal fun newEvent(): Ptr<Unit>? = unsafe { CreateEventA(null, 0, 0, null) }
+
+@When(os != "windows")
+internal fun newEvent(): Ptr<Unit>? = null
+
+@When(os = "windows")
+internal fun waitEvent(e: Ptr<Unit>?) {
+    unsafe {
+        WaitForSingleObject(e, 0xFFFFFFFF)
+    }
+}
+
+@When(os != "windows")
+internal fun waitEvent(e: Ptr<Unit>?) {}
+
+@When(os = "windows")
+internal fun closeEvent(e: Ptr<Unit>?) {
+    unsafe {
+        CloseHandle(e)
+    }
+}
+
+@When(os != "windows")
+internal fun closeEvent(e: Ptr<Unit>?) {}
+
+// A COM object: a pointer to its table of methods.
+internal type Com = Ptr<u8>
+
+// The address of method `index` in the table of `obj`, for `.cast<F?>()`.
+internal fun method(obj: Com, index: Int): Ptr<u8> =
+    unsafe { obj.cast<Ptr<u8>>().read().offset(index * 8) }
+
+internal type FnRelease = @Convention(C) (Com) -> u32
+internal type FnObjOut = @Convention(C) (Com, Ptr<u8>?) -> Unit
+internal type FnU64 = @Convention(C) (Com) -> u64
+internal type FnPtrOf = @Convention(C) (Com) -> Ptr<u8>?
+
+// Lets go of a COM object.
+internal fun release(obj: Com?) {
+    let o = obj ?? return
+    let f = unsafe { method(o, 2).cast<FnRelease?>().read() } ?? return
+    unsafe {
+        f(o)
+    }
+}
+
+// A 16-byte GUID from its text form's parts.
+internal fun guid(a: u32, b: u32, c: u32, d: List<u8>): Raw {
+    let r = Raw(16).u32At(0, a).u32At(4, b & 0xFFFF | ((c & 0xFFFF) << 16))
+    for (i, x) in d.indexed() {
+        unsafe {
+            r.at.offset(8 + i).write(x)
+        }
+    }
+    return r
+}
+
+internal fun iidDevice(): Raw = guid(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7])
+internal fun iidCommandQueue(): Raw = guid(0x0ec870a6, 0x5d7e, 0x4c22, [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed])
+internal fun iidCommandAllocator(): Raw = guid(0x6102dee4, 0xaf59, 0x4b09, [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24])
+internal fun iidGraphicsCommandList(): Raw = guid(0x5b160d0f, 0xac1b, 0x4185, [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55])
+internal fun iidFence(): Raw = guid(0x0a753dcf, 0xc4d8, 0x4b91, [0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76])
+internal fun iidResource(): Raw = guid(0x696442be, 0xa72e, 0x4059, [0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad])
+internal fun iidDescriptorHeap(): Raw = guid(0x8efb471d, 0x616c, 0x4f49, [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51])
+internal fun iidRootSignature(): Raw = guid(0xc54a6b66, 0x72df, 0x4ee8, [0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14])
+internal fun iidPipelineState(): Raw = guid(0x765a30f3, 0xf624, 0x4c6f, [0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45])
+internal fun iidFactory4(): Raw = guid(0x1bc6ea02, 0xef36, 0x464f, [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a])
+internal fun iidSwapChain3(): Raw = guid(0x94d99bdb, 0xf1f8, 0x4ab0, [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1])
+
+// Method slots (d3d12.h, dxgi1_4.h, d3dcommon.h).
+internal const DEVICE_CREATE_COMMAND_QUEUE: Int = 8
+internal const DEVICE_CREATE_COMMAND_ALLOCATOR: Int = 9
+internal const DEVICE_CREATE_GRAPHICS_PIPELINE_STATE: Int = 10
+internal const DEVICE_CREATE_COMMAND_LIST: Int = 12
+internal const DEVICE_CREATE_DESCRIPTOR_HEAP: Int = 14
+internal const DEVICE_GET_DESCRIPTOR_HANDLE_INCREMENT_SIZE: Int = 15
+internal const DEVICE_CREATE_ROOT_SIGNATURE: Int = 16
+internal const DEVICE_CREATE_SHADER_RESOURCE_VIEW: Int = 18
+internal const DEVICE_CREATE_RENDER_TARGET_VIEW: Int = 20
+internal const DEVICE_CREATE_COMMITTED_RESOURCE: Int = 27
+internal const DEVICE_CREATE_FENCE: Int = 36
+internal const QUEUE_EXECUTE_COMMAND_LISTS: Int = 10
+internal const QUEUE_SIGNAL: Int = 14
+internal const ALLOCATOR_RESET: Int = 8
+internal const LIST_CLOSE: Int = 9
+internal const LIST_RESET: Int = 10
+internal const LIST_DRAW_INSTANCED: Int = 12
+internal const LIST_COPY_TEXTURE_REGION: Int = 16
+internal const LIST_COPY_RESOURCE: Int = 17
+internal const LIST_IA_SET_PRIMITIVE_TOPOLOGY: Int = 20
+internal const LIST_RS_SET_VIEWPORTS: Int = 21
+internal const LIST_RS_SET_SCISSOR_RECTS: Int = 22
+internal const LIST_SET_PIPELINE_STATE: Int = 25
+internal const LIST_RESOURCE_BARRIER: Int = 26
+internal const LIST_SET_DESCRIPTOR_HEAPS: Int = 28
+internal const LIST_SET_GRAPHICS_ROOT_SIGNATURE: Int = 30
+internal const LIST_SET_GRAPHICS_ROOT_DESCRIPTOR_TABLE: Int = 32
+internal const LIST_SET_GRAPHICS_ROOT_32BIT_CONSTANTS: Int = 36
+internal const LIST_IA_SET_VERTEX_BUFFERS: Int = 44
+internal const LIST_OM_SET_RENDER_TARGETS: Int = 46
+internal const LIST_CLEAR_RENDER_TARGET_VIEW: Int = 48
+internal const RESOURCE_MAP: Int = 8
+internal const RESOURCE_GET_GPU_VIRTUAL_ADDRESS: Int = 11
+internal const HEAP_GET_CPU_START: Int = 9
+internal const HEAP_GET_GPU_START: Int = 10
+internal const FENCE_GET_COMPLETED_VALUE: Int = 8
+internal const FENCE_SET_EVENT_ON_COMPLETION: Int = 9
+internal const BLOB_GET_BUFFER_POINTER: Int = 3
+internal const BLOB_GET_BUFFER_SIZE: Int = 4
+internal const FACTORY_MAKE_WINDOW_ASSOCIATION: Int = 8
+internal const FACTORY_ENUM_ADAPTERS1: Int = 12
+internal const FACTORY_CREATE_SWAP_CHAIN_FOR_HWND: Int = 15
+internal const ADAPTER_GET_DESC1: Int = 10
+internal const SWAP_PRESENT: Int = 8
+internal const SWAP_GET_BUFFER: Int = 9
+internal const SWAP_RESIZE_BUFFERS: Int = 13
+internal const SWAP_GET_CURRENT_BACK_BUFFER_INDEX: Int = 36
+
+// Formats, states and kinds.
+internal const FORMAT_R8G8B8A8_UNORM: u32 = 28
+internal const FORMAT_R8_UNORM: u32 = 61
+internal const FORMAT_R32G32B32A32_FLOAT: u32 = 2
+internal const STATE_COMMON: u32 = 0
+internal const STATE_RENDER_TARGET: u32 = 4
+internal const STATE_PIXEL_SHADER_RESOURCE: u32 = 128
+internal const STATE_COPY_DEST: u32 = 1024
+internal const STATE_COPY_SOURCE: u32 = 2048
+internal const STATE_GENERIC_READ: u32 = 2755
+internal const HEAP_DEFAULT: u32 = 1
+internal const HEAP_UPLOAD: u32 = 2
+internal const HEAP_READBACK: u32 = 3
+internal const DIMENSION_BUFFER: u32 = 1
+internal const DIMENSION_TEXTURE2D: u32 = 3
+internal const FLAG_ALLOW_RENDER_TARGET: u32 = 1
+internal const COMMAND_LIST_DIRECT: u32 = 0
+internal const HEAP_TYPE_CBV_SRV_UAV: u32 = 0
+internal const HEAP_TYPE_RTV: u32 = 2
+internal const HEAP_FLAG_SHADER_VISIBLE: u32 = 1
+internal const DEFAULT_SHADER_4_COMPONENT_MAPPING: u32 = 5768
+internal const TEXTURE_PITCH_ALIGNMENT: Int = 256
+
+// A block of memory laid out as a structure.
+internal class Raw(internal let size: Int) {
+    internal let at: Ptr<u8> = unsafe { calloc(u64(max(size, 8)), 1) ?? fail("out of memory") }
+
+    internal fun u32At(off: Int, v: u32): Raw {
+        unsafe {
+            at.offset(off).cast<u32>().write(v)
+        }
+        return self
+    }
+
+    internal fun i32At(off: Int, v: Int): Raw {
+        unsafe {
+            at.offset(off).cast<i32>().write(i32(v))
+        }
+        return self
+    }
+
+    internal fun u16At(off: Int, v: u16): Raw {
+        unsafe {
+            at.offset(off).cast<u16>().write(v)
+        }
+        return self
+    }
+
+    internal fun u64At(off: Int, v: u64): Raw {
+        unsafe {
+            at.offset(off).cast<u64>().write(v)
+        }
+        return self
+    }
+
+    internal fun f32At(off: Int, v: f32): Raw {
+        unsafe {
+            at.offset(off).cast<f32>().write(v)
+        }
+        return self
+    }
+
+    internal fun ptrAt(off: Int, p: Ptr<u8>?): Raw {
+        unsafe {
+            at.offset(off).cast<Ptr<u8>?>().write(p)
+        }
+        return self
+    }
+
+    internal fun readU32(off: Int): u32 = unsafe { at.offset(off).cast<u32>().read() }
+
+    internal fun readU64(off: Int): u64 = unsafe { at.offset(off).cast<u64>().read() }
+
+    internal fun readPtr(off: Int): Ptr<u8>? = unsafe { at.offset(off).cast<Ptr<u8>?>().read() }
+
+    internal fun release() {
+        unsafe {
+            free(at)
+        }
+    }
+}
+
+/// A Direct3D 12 call that failed, with its HRESULT (-1: no call).
+pub class D3dError(pub call: String, pub code: Int) {
+    pub fun show(): String = if code == -1 then call else "$call failed with HRESULT 0x${hex8(code)}"
+}
+
+internal fun hex8(v: Int): String {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    var out = ""
+    for i in 0..<8 {
+        out = out + digits[(v >> ((7 - i) * 4)) & 15]
+    }
+    return out
+}
+
+// Fails with the call's name unless it returned S_OK (or another success).
+internal fun check(call: String, hr: i32): Result<Unit, D3dError> =
+    if Int(hr) >= 0 then Ok(()) else Err(D3dError(call, Int(hr) & 0xFFFFFFFF))
+
+// A NUL-ended copy of the ASCII text `s`, kept until released.
+internal fun cText(s: String): Raw {
+    let r = Raw(s.byteCount + 1)
+    unsafe {
+        let c = s.toC()
+        memcpy(r.at, c.bytes(), u64(s.byteCount))
+    }
+    return r
+}
+
+// The function types of the methods called, the object first.
+internal type FnHr = @Convention(C) (Com) -> i32
+internal type FnHrP = @Convention(C) (Com, Ptr<u8>?) -> i32
+internal type FnHrPP = @Convention(C) (Com, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrPPP = @Convention(C) (Com, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrUPP = @Convention(C) (Com, u32, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrPU64 = @Convention(C) (Com, Ptr<u8>?, u64) -> i32
+internal type FnHrU64P = @Convention(C) (Com, u64, Ptr<u8>?) -> i32
+internal type FnHrU64UPP = @Convention(C) (Com, u64, u32, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrUU = @Convention(C) (Com, u32, u32) -> i32
+internal type FnHrUUUUU = @Convention(C) (Com, u32, u32, u32, u32, u32) -> i32
+internal type FnHrUUPPPP = @Convention(C) (Com, u32, u32, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrUPU64PP = @Convention(C) (Com, u32, Ptr<u8>?, u64, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrPUPUPPP = @Convention(C) (Com, Ptr<u8>?, u32, Ptr<u8>?, u32, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrPPPPPP = @Convention(C) (Com, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnHrUPPP = @Convention(C) (Com, u32, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> i32
+internal type FnU32 = @Convention(C) (Com) -> u32
+internal type FnU32U = @Convention(C) (Com, u32) -> u32
+internal type FnV = @Convention(C) (Com) -> Unit
+internal type FnVU = @Convention(C) (Com, u32) -> Unit
+internal type FnVP = @Convention(C) (Com, Ptr<u8>?) -> Unit
+internal type FnVPP = @Convention(C) (Com, Ptr<u8>?, Ptr<u8>?) -> Unit
+internal type FnVUP = @Convention(C) (Com, u32, Ptr<u8>?) -> Unit
+internal type FnVUU64 = @Convention(C) (Com, u32, u64) -> Unit
+internal type FnVUUP = @Convention(C) (Com, u32, u32, Ptr<u8>?) -> Unit
+internal type FnVUUPU = @Convention(C) (Com, u32, u32, Ptr<u8>?, u32) -> Unit
+internal type FnVUUUU = @Convention(C) (Com, u32, u32, u32, u32) -> Unit
+internal type FnVPPU64 = @Convention(C) (Com, Ptr<u8>?, Ptr<u8>?, u64) -> Unit
+internal type FnVPUUUPP = @Convention(C) (Com, Ptr<u8>?, u32, u32, u32, Ptr<u8>?, Ptr<u8>?) -> Unit
+internal type FnVUPIP = @Convention(C) (Com, u32, Ptr<u8>?, i32, Ptr<u8>?) -> Unit
+internal type FnVU64PUP = @Convention(C) (Com, u64, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+internal type FnPP = @Convention(C) (Com, Ptr<u8>?) -> Ptr<u8>?
+
+
+// The bytes of a blob, and how many.
+internal fun blobAt(b: Com): Ptr<u8>? = unsafe {
+    let m = method(b, BLOB_GET_BUFFER_POINTER).cast<FnPtrOf>().read()
+    m(b)
+}
+
+internal fun blobSize(b: Com): u64 = unsafe {
+    let m = method(b, BLOB_GET_BUFFER_SIZE).cast<FnU64>().read()
+    m(b)
+}
