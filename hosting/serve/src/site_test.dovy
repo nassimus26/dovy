@@ -522,3 +522,25 @@ test "--init-cgi writes a complete deny-list, and --check warns without one" {
     assert not kept.contains("RewriteRule ^ - [L]")
     _ = fs.removeAll(dir)
 }
+
+test "cookies are HttpOnly unless a page asks for one its JavaScript reads" {
+    let dir = tempSite("cookies")
+    _ = fs.writeText(fs.join(dir, "c.dovy"), "import page\npage.setCookie(\"a\", \"1\", 60)\npage.setScriptCookie(\"theme\", \"dark\", 60)")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let cookies = get(site, "/c").headers.filter { it.0 == "Set-Cookie" }.map { it.1 }
+    assert cookies == ["a=1; Max-Age=60; Path=/; HttpOnly; SameSite=Lax", "theme=dark; Max-Age=60; Path=/; SameSite=Lax"]
+    _ = fs.removeAll(dir)
+}
+
+test "a page that declares a class runs in the full engine, with the page API typed" {
+    let dir = tempSite("class")
+    _ = fs.writeText(fs.join(dir, "box.dhtml"), "{%\nclass Box(pub var n: Int) {\n    pub fun inc() { n += 1 }\n}\nlet b = Box(1)\nb.inc()\npage.setSession(\"box\", b.n)\nlet back: json.JsonValue? = page.session(\"box\")\n%}\n<p>{{ b.n }} {{ back }}</p>\n")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/box")) == "<p>2 2</p>\n"
+    _ = fs.removeAll(dir)
+}
+
+test "the last line of --from-php counts in the singular for one" {
+    assert convertedLine(1, 1) == "1 file converted, 1 place to check (marked TODO(php) in the files)"
+    assert convertedLine(2, 0) == "2 files converted, 0 places to check (marked TODO(php) in the files)"
+}

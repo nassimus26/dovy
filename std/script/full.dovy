@@ -198,6 +198,50 @@ internal fun typeOf(param: String): String {
     return param.__slice(colon.byte + 1, param.byteCount).trim()
 }
 
+// A stage 1 type in the whole language: `Any`, which it does not have,
+// becomes `json.JsonValue`, a value of any shape (`List<Map<String, Any>>`
+// is `List<Map<String, json.JsonValue>>`).
+internal fun wholeType(text: String): String {
+    let sb = StringBuilder()
+    var i = 0
+    let n = text.byteCount
+    while i < n {
+        let word = i + 3 <= n and text.__slice(i, i + 3) == "Any"
+        let before = if i == 0 { " " } else { text.__slice(i - 1, i) }
+        let after = if i + 3 >= n { " " } else { text.__slice(i + 3, i + 4) }
+        if word and not identChar(before) and not identChar(after) {
+            sb.append("json.JsonValue")
+            i += 3
+        } else {
+            sb.append(text.__slice(i, i + 1))
+            i += 1
+        }
+    }
+    return sb.build()
+}
+
+internal fun identChar(c: String): Bool = c == "_" or c == "." or (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9")
+
+// A host function's parameters in the whole language, with the type
+// parameters they need: one taking `Any` or `Any?` takes any value, as a
+// type parameter `T0`, `T1`... the call sends as JSON.
+internal fun wholeParams(params: List<String>): (String, String) {
+    var out: List<String> = []
+    var generics: List<String> = []
+    for p in params {
+        let t = typeOf(p)
+        if t == "Any" or t == "Any?" or t == "" {
+            let g = "T${generics.count}"
+            generics.add(g)
+            out.add("${nameOf(p)}: $g")
+        } else {
+            out.add("${nameOf(p)}: ${wholeType(t)}")
+        }
+    }
+    let typeParams = if generics.isEmpty { "" } else { "<${generics.join(", ")}>" }
+    return (typeParams, out.join(", "))
+}
+
 // The host's API as Dovy source, for the worker to check scripts against.
 internal fun apiSource(cfg: HostConfig): String {
     let sb = StringBuilder()
@@ -214,23 +258,25 @@ internal fun apiSource(cfg: HostConfig): String {
     }
     for (_, a) in cfg.apis {
         sb.append("class ${a.name} {\n")
-        for (_, f) in a.functions {
+        for (_, f0) in a.functions {
+            let (generics, paramText) = wholeParams(f0.params)
+            let f = f0.copy(result = wholeType(f0.result))
             let args = f.params.map { "json.encode(${nameOf(it)})" }.join(", ")
             let send = "__dovyHost(\"${a.name}\", \"${f.name}\", [$args])"
             if f.result == "Unit" or f.result == "" {
-                sb.append("    pub static fun ${f.name}(${f.params.join(", ")}) {\n        $send\n    }\n")
+                sb.append("    pub static fun ${f.name}$generics($paramText) {\n        $send\n    }\n")
             } else if parseTypeText(f.result).name == "Result" and not parseTypeText(f.result).nullable {
                 let r = parseTypeText(f.result)
                 let ok = r.args.first?.show() ?? "Unit"
                 let err = if r.args.count > 1 { r.args[1].show() } else { "String" }
                 let wrong = "fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")"
                 let okValue = if ok == "Unit" { "()" } else { "json.decode<$ok>(t.drop(6).dropLast(1)).ok() ?? $wrong" }
-                sb.append("    pub static fun ${f.name}(${f.params.join(", ")}): ${f.result} {\n")
+                sb.append("    pub static fun ${f.name}$generics($paramText): ${f.result} {\n")
                 sb.append("        let t = $send\n")
                 sb.append("        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($okValue)\n        }\n")
                 sb.append("        return Err(json.decode<$err>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }\n")
             } else {
-                sb.append("    pub static fun ${f.name}(${f.params.join(", ")}): ${f.result} =\n")
+                sb.append("    pub static fun ${f.name}$generics($paramText): ${f.result} =\n")
                 sb.append("        json.decode<${f.result}>($send).ok() ?? fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")\n")
             }
         }

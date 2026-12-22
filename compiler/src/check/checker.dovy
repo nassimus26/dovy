@@ -2347,6 +2347,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         error(tree.ends[node] - 1, "this block ends without a value of type `${show(w)}`", tree.ends[node], "the last expression of a block is its value")
     }
 
+    // A value computed and dropped, such as `- 5` on the line after
+    // `let x = 100 + 20`: a line that starts with an operator begins a new
+    // statement (1.7), so the warning says how to continue the line before.
+    fun unusedValue(node: Int, e: Int) {
+        let first = tree.textOf(node).trimStart().take(1)
+        if first == "-" or first == "+" {
+            ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this value is not used: a line that starts with `$first` begins a new statement, it does not continue the line before", "to continue the expression, end the line before with `$first` or put the expression in parentheses; to drop the value on purpose, write `_ = ...`")
+        } else {
+            ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this value is not used", "use it, or drop it on purpose with `_ = ...`")
+        }
+    }
+
     internal fun stmt(node: Int): Stmt? {
         let k = tree.kinds[node]
         if k == Kind.EXPR_STMT {
@@ -2367,6 +2379,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             // the turn (11.3): the tasks run one after another.
             if body.exprs[e].kind == E_ASYNC and loops.count > 0 {
                 ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another", "to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop")
+            }
+            // Written as an operator, a literal or a name, and still one
+            // after checking (not an `and`/`or` run for its effect, nor code
+            // a comptime `if` became).
+            let ek = body.exprs[e].kind
+            let wk = tree.kinds[n]
+            let written = tree.starts[n] == body.exprs[e].start and tree.ends[n] == body.exprs[e].end and (wk == Kind.BIN_EXPR or wk == Kind.PREFIX_EXPR or wk == Kind.LITERAL or wk == Kind.STRING_LIT or wk == Kind.PATH_EXPR)
+            if written and (ek == E_LIT or ek == E_LOCAL or ek == E_UNARY or ek == E_BINARY or ek == E_INTERP) {
+                unusedValue(n, e)
             }
             if isResult(ty(e)) {
                 error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed", body.exprs[e].end, "handle it with `match`, `?` or `.ok()?`, or ignore it on purpose with `_ = ...`")

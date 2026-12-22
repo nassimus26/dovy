@@ -3037,6 +3037,24 @@ impl<'a> BodyCk<'a> {
         );
     }
 
+    /// A value computed and dropped, such as `- 5` on the line after
+    /// `let x = 100 + 20`: a line that starts with an operator begins a new
+    /// statement (1.7), so the warning says how to continue the line before.
+    fn unused_value(&mut self, node: &SyntaxNode, e: ExprId) {
+        let text = node.text().to_string();
+        let first = text.trim_start().chars().next().unwrap_or(' ');
+        let (file, range) = (self.file, self.range(e));
+        let (message, help) = if first == '-' || first == '+' {
+            (
+                format!("this value is not used: a line that starts with `{first}` begins a new statement, it does not continue the line before"),
+                format!("to continue the expression, end the line before with `{first}` or put the expression in parentheses; to drop the value on purpose, write `_ = ...`"),
+            )
+        } else {
+            ("this value is not used".to_string(), "use it, or drop it on purpose with `_ = ...`".to_string())
+        };
+        self.cx.hir.warnings.push(crate::Diagnostic { file, range, message, help: Some(help) });
+    }
+
     fn stmt(&mut self, node: &SyntaxNode) -> Option<Stmt> {
         match node.kind() {
             EXPR_STMT => {
@@ -3060,6 +3078,18 @@ impl<'a> BodyCk<'a> {
                         message: "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another".into(),
                         help: Some("to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop".into()),
                     });
+                }
+                // Written as an operator, a literal or a name, and still one
+                // after checking (not an `and`/`or` run for its effect, nor
+                // code a comptime `if` became).
+                let written = node.children().next().map(|c| c.kind());
+                if matches!(written, Some(BIN_EXPR | PREFIX_EXPR | LITERAL | STRING_LIT | PATH_EXPR))
+                    && matches!(
+                        self.kind(e),
+                        ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Unary(..) | ExprKind::Binary(..) | ExprKind::Interp(_)
+                    )
+                {
+                    self.unused_value(node, e);
                 }
                 if self.cx.hir.result_of(self.ty(e)).is_some() {
                     self.error_help(
