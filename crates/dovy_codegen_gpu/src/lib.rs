@@ -29,8 +29,8 @@ pub mod ptx;
 use std::collections::HashMap;
 
 use dovy_mir::{
-    Base, Callee, Const, FuncId, Function, LayoutId, Loc, LocalId, MTy, Operand, Place, Program, Rvalue, Stmt,
-    Terminator,
+    Base, Callee, Const, FuncId, Function, LayoutId, Loc, LocalId, MTy, Operand, Place, Program, Rvalue, RuntimeFn,
+    Stmt, Terminator,
 };
 
 /// Why a kernel cannot run on a GPU, and where.
@@ -61,6 +61,26 @@ pub struct FBlock {
 pub enum FStmt {
     Assign(Place, Rvalue),
     Copy { dst: Place, src: Place },
+    /// A call of one of the C library's mathematical functions, by its C
+    /// name (`exp`, `powf`...), which each writer gives its GPU form.
+    Math { dest: Option<Place>, symbol: &'static str, args: Vec<Operand> },
+}
+
+/// The C library's mathematical functions a kernel may call (the
+/// methods of `f64` and `f32` such as `exp`, `tanh` and `pow`; not
+/// `gamma` and `lnGamma`, which stay on the CPU): on CUDA
+/// they are the functions of `math/math.c`, on Metal its `precise` ones.
+pub const MATH: &[&str] = &[
+    "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "sin", "cos", "tan", "asin", "acos", "atan", "sinh",
+    "cosh", "tanh", "asinh", "acosh", "atanh", "cbrt", "floor", "ceil", "round", "trunc", "fabs", "pow", "atan2", "hypot",
+    "erf", "erfc", "expf", "exp2f", "expm1f", "logf", "log2f", "log10f", "log1pf", "sinf", "cosf", "tanf", "asinf", "acosf",
+    "atanf", "sinhf", "coshf", "tanhf", "asinhf", "acoshf", "atanhf", "cbrtf", "floorf", "ceilf", "roundf",
+    "truncf", "fabsf", "powf", "atan2f", "erff", "erfcf",
+];
+
+/// Whether a math function's C name is the `float` one.
+pub fn math_is_f32(symbol: &str) -> bool {
+    symbol.ends_with('f') && symbol != "erf"
 }
 
 #[derive(Debug, Clone)]
@@ -296,7 +316,7 @@ impl<'p> Flattener<'p> {
         if self.stack.contains(&id) {
             return Err(self.refuse(f, f.loc, "is recursive, and a GPU has no stack to recurse on".into()));
         }
-        if f.abi != dovy_mir::Abi::Dovy {
+        if f.abi != dovy_mir::Abi::Dovy && !self.is_math_thunk(id) {
             return Err(self.refuse(f, f.loc, "is called by C".into()));
         }
         for t in &f.locals {
@@ -331,13 +351,46 @@ impl<'p> Flattener<'p> {
                         self.blocks[cur as usize].stmts.push(st);
                     }
                     Stmt::Call { dest, callee, args } => {
+                        if let Callee::Foreign(id) = callee
+                            && let Some(&symbol) =
+                                MATH.iter().find(|m| **m == self.program.foreigns[id.0 as usize].symbol)
+                        {
+                            let st = FStmt::Math {
+                                dest: dest.map(|d| self.place(&inst, d)),
+                                symbol,
+                                args: args.iter().map(|a| self.operand(&inst, a)).collect(),
+                            };
+                            self.blocks[cur as usize].stmts.push(st);
+                            continue;
+                        }
+                        // A C call goes through a thunk that reads its
+                        // arguments from a pack: for a mathematical function,
+                        // the thunk is inlined, and its call is the one above.
+                        if let Callee::Runtime(RuntimeFn::FfiCall) = callee
+                            && let [Operand::Const(Const::FuncAddr(t)), pack] = &args[..]
+                            && self.is_math_thunk(*t)
+                        {
+                            cur = self.call(&inst, cur, *t, None, std::slice::from_ref(pack), s.loc)?;
+                            continue;
+                        }
                         let Callee::Func(c) = callee else {
                             let why = match callee {
+                                Callee::Runtime(RuntimeFn::FfiCall) => match &args[..] {
+                                    [Operand::Const(Const::FuncAddr(t)), _] => format!(
+                                        "calls C (`{}`): of C, a kernel may call only the mathematical functions",
+                                        self.thunk_symbol(*t)
+                                    ),
+                                    _ => "calls C".to_string(),
+                                },
                                 Callee::Runtime(rt) => format!(
                                     "uses the runtime ({rt:?}): strings, lists, classes and counted references \
                                      cannot run on a GPU"
                                 ),
-                                Callee::Foreign(_) | Callee::ForeignPtr(..) => "calls C".to_string(),
+                                Callee::Foreign(id) => format!(
+                                    "calls C (`{}`): of C, a kernel may call only the mathematical functions",
+                                    self.program.foreigns[id.0 as usize].symbol
+                                ),
+                                Callee::ForeignPtr(..) => "calls C".to_string(),
                                 _ => "calls a function value".to_string(),
                             };
                             return Err(self.refuse(f, s.loc, why));
@@ -433,6 +486,29 @@ impl<'p> Flattener<'p> {
         }
         self.blocks[cur as usize].term = FTerm::Goto(sub.blocks);
         Ok(cont)
+    }
+
+    /// The C function the thunk `f` calls.
+    fn thunk_symbol(&self, f: FuncId) -> &str {
+        let g = &self.program.functions[f.0 as usize];
+        g.blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .find_map(|s| match &s.kind {
+                Stmt::Call { callee: Callee::Foreign(id), .. } => {
+                    Some(self.program.foreigns[id.0 as usize].symbol.as_str())
+                }
+                _ => None,
+            })
+            .unwrap_or(g.name.as_str())
+    }
+
+    /// Whether `f` is the thunk of a C call of a mathematical function.
+    fn is_math_thunk(&self, f: FuncId) -> bool {
+        self.program.functions[f.0 as usize].blocks.iter().flat_map(|b| &b.stmts).any(|s| {
+            matches!(&s.kind, Stmt::Call { callee: Callee::Foreign(id), .. }
+                if MATH.contains(&self.program.foreigns[id.0 as usize].symbol.as_str()))
+        })
     }
 
     fn check_rvalue(&self, f: &Function, loc: Loc, rv: &Rvalue) -> Result<(), Refusal> {

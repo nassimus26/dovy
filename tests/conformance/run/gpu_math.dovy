@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The mathematical functions of `f32` and `f64` inside `@Kernel`
+// functions (27.7): the build compiles them for CUDA (the functions of
+// the compiler's GPU math library) and for Metal (its `precise` ones),
+// and the launchers' CPU fallback calls the C library, as the same code
+// written as a loop does. crates/dovy_cli/tests/gpu.rs runs the GPU form
+// of these kernels and checks it against the numbers printed here,
+// within the tolerances of chapter 27.
+
+import gpu.{Device, GpuSlice, Thread}
+
+// Activations, in `f32`: four results for each input.
+value Activations(sigmoid: f32, gelu: f32, mixed: f32, power: f32)
+
+fun activationsOf(x: f32): Activations {
+    let sigmoid = 1.0 / (1.0 + (-x).exp())
+    let gelu = 0.5 * x * (1.0 + (x / f32(2.0).sqrt()).erf())
+    let softplus = x.exp().log1p()
+    let power = x.abs().pow(1.5)
+    return Activations(sigmoid, gelu, x.tanh() + softplus, power)
+}
+
+@Kernel
+fun activations(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    let i = thread.global.x
+    let a = activationsOf(xs[i])
+    out[4 * i] = a.sigmoid
+    out[4 * i + 1] = a.gelu
+    out[4 * i + 2] = a.mixed
+    out[4 * i + 3] = a.power
+}
+
+const SCIENCE = 12
+
+// The other functions, in `f64`: twelve results for each input.
+fun scienceOf(x: f64, k: Int): f64 = match k {
+    0 -> x.exp() + x.expm1()
+    1 -> (x.abs() + 1.0).log() + (x.abs() + 0.5).log2() + (x.abs() + 2.0).log10()
+    2 -> x.sin() * x.cos() + x.tan()
+    3 -> x.atan2(1.5) + (x / 8.0).asin() + (x / 8.0).acos() + x.atan()
+    4 -> x.sinh() - x.cosh() + x.tanh()
+    5 -> x.asinh() + (x.abs() + 1.0).acosh() + (x / 8.0).atanh()
+    6 -> x.abs().pow(2.5) + x.pow(3.0) + x.abs().pow(-0.75)
+    7 -> x.cbrt() + x.hypot(3.0)
+    8 -> x.erf() + x.erfc()
+    9 -> x.floor() + x.ceil() * 10.0 + x.round() * 100.0 + x.trunc() * 1000.0
+    10 -> (x * 2.0).exp2() + x.log1p().abs()
+    else -> x.abs().sqrt() + x.abs()
+}
+
+@Kernel
+fun science(thread: Thread, xs: GpuSlice<f64>, out: GpuSlice<f64>) {
+    let i = thread.global.x
+    for k in 0..<SCIENCE {
+        out[SCIENCE * i + k] = scienceOf(xs[i], k)
+    }
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let small: List<f32> = [-3.5, -1.25, -0.5, 0.0, 0.03125, 0.75, 2.0, 6.5]
+    let xs = dev.upload(small)?
+    let out = dev.allocate<f32>(4 * small.count)?
+    launchActivations(xs.slice, out.slice, on = dev, threads = small.count, block = 4)?
+    let got = out.download()?
+    var same = true
+    for (i, x) in small.indexed() {
+        let a = activationsOf(x)
+        same = same and got[4 * i] == a.sigmoid and got[4 * i + 1] == a.gelu and got[4 * i + 2] == a.mixed
+            and got[4 * i + 3] == a.power
+    }
+    print("activations as a loop: $same")
+    print(got)
+
+    let wide: List<f64> = [-7.25, -2.0, -0.875, -0.1, 0.0, 0.3, 0.5, 1.0, 2.5, 4.75, 7.5]
+    let ys = dev.upload(wide)?
+    let res = dev.allocate<f64>(SCIENCE * wide.count)?
+    launchScience(ys.slice, res.slice, on = dev, threads = wide.count, block = 8)?
+    let r = res.download()?
+    var alike = true
+    for (i, x) in wide.indexed() {
+        for k in 0..<SCIENCE {
+            alike = alike and (r[SCIENCE * i + k] == scienceOf(x, k) or r[SCIENCE * i + k].isNaN)
+        }
+    }
+    print("science as a loop: $alike")
+    print(r)
+    return Ok(())
+}

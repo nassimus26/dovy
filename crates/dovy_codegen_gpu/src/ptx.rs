@@ -363,6 +363,55 @@ impl Writer<'_, '_> {
 }
 
 /// The kernel as LLVM IR for `nvptx64-nvidia-cuda`.
+/// The LLVM IR of `math/math.c`, the mathematical functions a kernel may
+/// call, written by `math/generate.py`.
+const MATH_LL: &str = include_str!("../math/math.ll");
+
+/// The functions of [`MATH_LL`] named `called` and those they call, with
+/// the constants they read: `llc` keeps every function it is given.
+fn math_ir(called: &[String]) -> String {
+    // Each definition and constant of the library, by its name.
+    let mut parts: Vec<(String, &str)> = Vec::new();
+    let mut rest = MATH_LL;
+    while let Some(at) = rest.find('@') {
+        let line_start = rest[..at].rfind('\n').map_or(0, |n| n + 1);
+        let line = &rest[line_start..];
+        let (name_start, end) = if line.starts_with("define ") {
+            (at + 1, line_start + line.find("\n}\n").map_or(line.len(), |e| e + 3))
+        } else if line.starts_with('@') {
+            (line_start + 1, line_start + line.find('\n').map_or(line.len(), |e| e + 1))
+        } else {
+            rest = &rest[at + 1..];
+            continue;
+        };
+        let name: String =
+            rest[name_start..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
+        parts.push((name, &rest[line_start..end]));
+        rest = &rest[end..];
+    }
+    let mut wanted: Vec<String> = called.to_vec();
+    let mut kept = std::collections::HashSet::new();
+    while let Some(n) = wanted.pop() {
+        if !kept.insert(n.clone()) {
+            continue;
+        }
+        let Some((_, text)) = parts.iter().find(|(p, _)| *p == n) else { continue };
+        for (i, _) in text.match_indices('@') {
+            let name: String =
+                text[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
+            wanted.push(name);
+        }
+    }
+    let mut out = String::new();
+    for (name, text) in &parts {
+        if kept.contains(name) {
+            out.push_str(text);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn llvm_ir(k: &Kernel) -> String {
     let mut w = Writer { k, out: String::new(), next: 0 };
     let flat = &k.flat;
@@ -458,6 +507,15 @@ pub fn llvm_ir(k: &Kernel) -> String {
                     let v = w.coerce(v, from, ty(p.ty));
                     w.store(*p, &v);
                 }
+                FStmt::Math { dest, symbol, args } => {
+                    let t = if crate::math_is_f32(symbol) { "float" } else { "double" };
+                    let vs: Vec<String> = args.iter().map(|a| format!("{t} {}", w.operand(a, t))).collect();
+                    let v = w.ins(format!("call {t} @dovy_gpu_{symbol}({})", vs.join(", ")));
+                    if let Some(p) = dest {
+                        let v = w.coerce(v, t, ty(p.ty));
+                        w.store(*p, &v);
+                    }
+                }
                 FStmt::Copy { dst, src } => {
                     if dst.ty.is_agg() {
                         let n = w.size_of(dst.ty);
@@ -496,6 +554,30 @@ pub fn llvm_ir(k: &Kernel) -> String {
     out.push_str("target triple = \"nvptx64-nvidia-cuda\"\n\n");
     out.push_str(&body);
     out.push('\n');
+    // The mathematical functions, when the kernel calls one: LLVM keeps
+    // only those it calls.
+    let called: Vec<String> = flat
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .filter_map(|s| match s {
+            FStmt::Math { symbol, .. } => Some(format!("dovy_gpu_{symbol}")),
+            _ => None,
+        })
+        .collect();
+    if !called.is_empty() {
+        out.push_str(&math_ir(&called));
+        out.push('\n');
+        for d in [
+            "declare i32 @llvm.smax.i32(i32, i32)",
+            "declare i32 @llvm.smin.i32(i32, i32)",
+            "declare i1 @llvm.is.fpclass.f64(double, i32 immarg)",
+            "declare double @llvm.copysign.f64(double, double)",
+        ] {
+            out.push_str(d);
+            out.push('\n');
+        }
+    }
     for d in [
         "declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()",
         "declare i32 @llvm.nvvm.read.ptx.sreg.tid.y()",

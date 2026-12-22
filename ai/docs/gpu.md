@@ -28,7 +28,7 @@ fun main(): Result<Unit> {
 ## How it is built
 
 - **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
-- **No hidden slow path.** A kernel may use value types, `Simd`, `Array`, `math` functions, `GpuSlice` and shared memory; allocation, class references, fibers and I/O are compile errors inside it.
+- **No hidden slow path.** A kernel may use value types, `Simd`, `Array`, the mathematical functions of `f32` and `f64`, `GpuSlice` and shared memory; allocation, class references, fibers and I/O are compile errors inside it.
 - **Control.** Thread, block and grid indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.
 - **Launch graphs.** `dev.capture { step(batch) }` records a training step's kernels, copies and collectives once, and `graph.replay(...)` runs them again with one call, through CUDA graphs or Metal indirect command buffers.
 - **Vendor libraries where they are faster.** cuBLAS, cuDNN and Metal Performance Shaders are bound and used where they beat Dovy's own kernels; NCCL for collectives across GPUs.
@@ -65,6 +65,37 @@ reference hopper
 ```
 
 `Device.planned` makes a device that answers but runs nothing, to test the choice on a machine without it.
+
+## Mathematical functions in kernels
+
+A kernel calls the mathematical functions of `f32` and `f64` as any code does: `exp`, `log`, `tanh`, `pow`, `erf`, `atan2`, `floor` and the others the C library has, but `gamma` and `lnGamma`. On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for `f64` (16 for `pow`) and 2 ulp for `f32`; only those a kernel calls go into its code. On Metal they are its `precise` functions. The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.
+
+```kotlin dovy
+import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun gelu(thread: Thread, xs: GpuSlice<f32>, ys: GpuSlice<f32>) {
+    let i = thread.global.x
+    let x = xs[i]
+    ys[i] = 0.5 * x * (1.0 + (x / f32(2.0).sqrt()).erf())
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let input: List<f32> = [-1.0, 0.0, 1.0, 2.0]
+    let xs = dev.upload(input)?
+    let ys = dev.allocate<f32>(4)?
+    launchGelu(xs.slice, ys.slice, on = dev, threads = 4)?
+    print(ys.download()?)
+    Ok(Unit)
+}
+```
+
+```text
+[-0.15865526, 0, 0.8413447, 1.9544997]
+```
+
+A call of another C function inside a kernel is a compile error that names it.
 
 ## Variants and operations, declared
 

@@ -19,6 +19,12 @@ struct uint3 { uint x, y, z; };
 namespace metal {
 inline long mulhi(long a, long b) { return (long)(((__int128)a * b) >> 64); }
 inline ulong mulhi(ulong a, ulong b) { return (ulong)(((unsigned __int128)a * b) >> 64); }
-using std::fma; using std::sqrt; using std::trunc;
+using std::fma; using std::sqrt; using std::trunc; using std::floor; using std::ceil; using std::round;
+using std::fabs; using std::copysign; using std::isinf; using std::isnan;
+namespace precise {
+using std::exp; using std::exp2; using std::log; using std::log2; using std::log10; using std::sin; using std::cos;
+using std::tan; using std::asin; using std::acos; using std::atan; using std::sinh; using std::cosh; using std::tanh;
+using std::asinh; using std::acosh; using std::atanh; using std::pow; using std::atan2;
+}
 template <typename T, typename U> T as_type(U u) { T t; std::memcpy(&t, &u, sizeof t); return t; }
 }
