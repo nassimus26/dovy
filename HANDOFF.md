@@ -1807,6 +1807,12 @@ that compares their dumps.
      CARGO_TARGET_DIR=/tmp/tx cargo build --release -p dovy_cli. Every
      Windows test noted elsewhere as "built, never run (Wine aborts)"
      can be run now.
+     SHARED RENDERER CHANGES (22 Dec): an Android lane is starting
+     (ui/shell-android, the Gradle plugin, touch, safe areas) and owns the
+     mobile row's Android part. Changes to ui/core gpuframe.dovy,
+     GpuBackend or the instance layout (GPU_INSTANCE_FLOATS=16) are kept
+     small and announced here first; the D3D12 back end changed none of
+     them.
      WEB TARGET (asked 22 Dec, not started; D3D12 done first): blocked on
      Phase 7's WebAssembly step. dovyc has no wasm codegen (only target
      names in targets.rs), the runtime layouts are fixed 64-bit
