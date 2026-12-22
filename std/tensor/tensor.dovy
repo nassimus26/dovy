@@ -240,6 +240,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // both sides stay in cache; anything else is copied one run of the
     // last axis at a time, with the odometer moving once per run.
     fun gathered(): List<T> {
+        let begun = profileStart()
+        let r = copied()
+        profileNote(begun, PROFILE_COPY, 1, count, dims.count, lastSize())
+        return r
+    }
+
+    fun copied(): List<T> {
         let (d, s, _) = merged(dims, steps, steps)
         let n = count
         var out = unset(kind.zero, n)
@@ -681,6 +688,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // `f` applied to every element.
     pub fun map(f: (T) -> T): Tensor<T> {
+        let begun = profileStart()
+        let r = mapped(f)
+        profileNote(begun, PROFILE_MAP, 1, count, dims.count, lastSize())
+        return r
+    }
+
+    fun mapped(f: (T) -> T): Tensor<T> {
         var out: List<T> = []
         out.reserve(count)
         if isContiguous {
@@ -699,6 +713,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // `f` of the elements of `self` and `other` at the same place, after
     // broadcasting both to one shape.
     pub fun zip(other: Tensor<T>, f: (T, T) -> T): Tensor<T> {
+        let begun = profileStart()
+        let r = zipped(other, f)
+        profileNote(begun, PROFILE_ZIP, 1, r.count, r.dims.count, r.lastSize())
+        return r
+    }
+
+    fun zipped(other: Tensor<T>, f: (T, T) -> T): Tensor<T> {
         if dims == other.dims and isContiguous and other.isContiguous {
             // One index for both, no odometer.
             var out: List<T> = []
@@ -758,7 +779,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             return
         }
         let (at, n) = (start, count)
+        let begun = profileStart()
         scaledAddInto(&data, at, k, other.data, other.start, j, n)
+        profileNote(begun, PROFILE_UPDATE, 1, n, rank, lastSize())
     }
 
     // `self + other`, in place as `scaledAdd`: how the derivatives the
@@ -780,7 +803,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             return
         }
         let (at, n) = (start, count)
+        let begun = profileStart()
         addInto(&data, at, other.data, other.start, n)
+        profileNote(begun, PROFILE_ADD, 1, n, rank, lastSize())
     }
 
     // `self * k`, in place as `scaledAdd`.
@@ -817,7 +842,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             return
         }
         let (at, n) = (start, count)
+        let begun = profileStart()
         scaledAddSquaresInto(&data, at, k, other.data, other.start, j, n)
+        profileNote(begun, PROFILE_UPDATE, 1, n, rank, lastSize())
     }
 
     // The sum of the squares of the elements, with no tensor made for
@@ -841,7 +868,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             return
         }
         let (at, n) = (start, count)
+        let begun = profileStart()
         adamRun(&data, at, m.data, m.start, v.data, v.start, c1, c2, epsilon, rate, decay, n)
+        profileNote(begun, PROFILE_UPDATE, 1, n, rank, lastSize())
     }
 
     // `max(x, 0)` for every element.
@@ -974,8 +1003,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let c = input.contiguous()
         let x = __as<List<T>, List<f32>>(c.data)
         let n = count
+        let begun = profileStart()
         var out = unset(f32(0), n)
         elementsInto(fn + 8, &out, x, c.start, g, s, n, LANES_GROUP)
+        profileNote(begun, PROFILE_SLOPE, 1, n, rank, lastSize())
         return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
     }
 
@@ -985,7 +1016,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let c = contiguous()
         let x = __as<List<T>, List<f32>>(c.data)
         let n = count
+        let begun = profileStart()
         let out = lanesShared(fn, x, c.start, n)
+        profileNote(begun, PROFILE_FUNCTION, 1, n, rank, lastSize())
         return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
     }
 
@@ -1370,7 +1403,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if __sameType<T, f32>() and isContiguous and n > 0 {
             let x = __as<List<T>, List<f32>>(data)
             var out = unset(f32(0), count)
+            let begun = profileStart()
             rowsInto(ELEMENT_SOFTMAX_SCALED, &out, x, start, x, start, count / n, n, f32(kind.toFloat(scale)), causal)
+            profileNote(begun, PROFILE_SOFTMAX, 1, count, rank, n)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         if not causal {
@@ -1398,7 +1433,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let p = __as<List<T>, List<f32>>(data)
             let g = __as<List<T>, List<f32>>(grad.data)
             var out = unset(f32(0), count)
+            let begun = profileStart()
             rowsInto(ELEMENT_SOFTMAX_BACK, &out, p, start, g, grad.start, count / n, n, f32(kind.toFloat(scale)), false)
+            profileNote(begun, PROFILE_SOFTMAX_BACK, 1, count, rank, n)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         return self * (grad - (grad * self).sum(-1, keep = true)) * Tensor([scale], [], [], 0, kind)
@@ -1477,6 +1514,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let (m, k, n) = (dims[0], dims[1], other.dims[1])
             let dotted = (m < 2 * MR or n < 16) and k >= 32 and steps[1] == 1 and other.steps[0] == 1
             if not dotted and packs(m, k, n) {
+                let begun = profileStart()
                 let row = bias.contiguous()
                 var c = unset(kind.zero, m * n)
                 var post = unset(kind.zero, m * n)
@@ -1493,6 +1531,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
                     __bufferRelease(ph)
                     __bufferRelease(ch)
                 }
+                profileNote(begun, PROFILE_GELU + productCode(other), 1, m, k, n)
                 return (Tensor(c, [m, n], rowMajor([m, n]), 0, kind), Tensor(post, [m, n], rowMajor([m, n]), 0, kind))
             }
         }
@@ -1512,9 +1551,22 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if half() or not packs(m, k, n) {
             return matmul(other).transposed(1, 2).reshaped([b, m, h * n])
         }
+        let begun = profileStart()
         var c = unset(kind.zero, b * h * m * n)
         stacksShared(data, start, steps, other.data, other.start, other.steps, [b, h], b * h, &c, m, k, n, h, h * n, false, false, null, 0, kind.zero, bytesOf(kind.name))
+        profileNote(begun, productCode(other), b * h, m, k, n)
         return Tensor(c, [b, m, h * n], rowMajor([b, m, h * n]), 0, kind)
+    }
+
+    // The size of the last axis, 1 for a number.
+    fun lastSize(): Int = if dims.isEmpty { 1 } else { dims[dims.count - 1] }
+
+    // Which of the four products `self @ other` is to the profile: 1 when
+    // `other` is read across its rows (a transposed matrix), and 2 when
+    // this one is.
+    fun productCode(other: Tensor<T>): Int {
+        let across = { t: Tensor<T> -> t.dims.count > 1 and t.steps[t.dims.count - 1] != 1 and t.lastSize() > 1 }
+        return (if across(other) { 1 } else { 0 }) + (if across(self) { 2 } else { 0 })
     }
 
     fun productFrom(other: Tensor<T>, bias: Tensor<T>?): Tensor<T> {
@@ -1551,6 +1603,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if other.dims[other.rank - 2] != k {
             fail("@ needs the inner dimensions to match: ${dims} @ ${other.dims}")
         }
+        let begun = profileStart()
         let batch = broadcast(segment(dims, 0, rank - 2), segment(other.dims, 0, other.rank - 2))
         var left = batch
         left.add(m)
@@ -1587,6 +1640,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             // are shared out by whole products: each too small to share
             // out by rows.
             stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, 1, n, dotted, not fresh and not biased, if biased { row?.data } else { null }, row?.start ?? 0, kind.zero, bytesOf(kind.name))
+            profileNote(begun, productCode(other), stacks, m, k, n)
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
         let ac = a.contiguous()
@@ -1594,6 +1648,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         for s in 0..<stacks {
             gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero, bytesOf(kind.name))
         }
+        profileNote(begun, productCode(other), stacks, m, k, n)
         return Tensor(c, shape, rowMajor(shape), 0, kind)
     }
 
@@ -1708,6 +1763,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // the storage into `outer` blocks of `n` rows of `inner` elements, and
     // each row is folded into one output row while reading in order.
     fun foldContiguous(along: Int, keep: Bool, how: Int): Tensor<T> {
+        let begun = profileStart()
+        let r = folded(along, keep, how)
+        profileNote(begun, PROFILE_FOLD, 1, count, dims.count, lastSize())
+        return r
+    }
+
+    fun folded(along: Int, keep: Bool, how: Int): Tensor<T> {
         let a = axis(along)
         let n = dims[a]
         var outer = 1
@@ -1813,6 +1875,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // with the same operations in the same order as the general path:
     // the largest element subtracted, `exp`, the row's sum, the division.
     fun softmaxContiguous(a: Int): Tensor<T> {
+        let begun = profileStart()
+        let r = softmaxAlong(a)
+        profileNote(begun, PROFILE_SOFTMAX, 1, count, dims.count, lastSize())
+        return r
+    }
+
+    fun softmaxAlong(a: Int): Tensor<T> {
         if __sameType<T, f32>() and a == dims.count - 1 {
             let x = __as<List<T>, List<f32>>(data)
             let n = dims[a]
@@ -1864,6 +1933,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // `self op other` for the four arithmetic operators, on lanes when
     // both are contiguous with one shape.
     fun combine(other: Tensor<T>, op: Int): Tensor<T> {
+        let begun = profileStart()
+        let r = combined(other, op)
+        profileNote(begun, if dims == other.dims { PROFILE_COMBINE } else { PROFILE_SPREAD } + op, 1, r.count, r.dims.count, r.lastSize())
+        return r
+    }
+
+    fun combined(other: Tensor<T>, op: Int): Tensor<T> {
         if dims == other.dims and isContiguous and other.isContiguous {
             let x = segment(data, start, start + count)
             let y = segment(other.data, other.start, other.start + count)
@@ -1933,6 +2009,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     }
 
     fun withScalar(k: T, op: Int): Tensor<T> {
+        let begun = profileStart()
+        let r = scalarOf(k, op)
+        profileNote(begun, PROFILE_SCALAR + op, 1, count, dims.count, lastSize())
+        return r
+    }
+
+    fun scalarOf(k: T, op: Int): Tensor<T> {
         let n = count
         if __sameType<T, f32>() and n >= 2 * COMBINE_GROUP and isContiguous {
             var shared = unset(f32(0), n)
@@ -2639,6 +2722,52 @@ fun expAtMostZero<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
 
 @NoInline
 fun expCalled<N: Int>(x: Simd<f32, N>): Simd<f32, N> = expLanes<N>(x)
+
+// --- The profile of the operations ---
+//
+// With `DOVY_TENSOR_PROFILE` set, each operation that does its work
+// itself is timed on the thread that asks for it, and the runtime writes
+// what each took at the end (`profile.rs`, which has the names of these
+// codes). Otherwise each asks one `Bool`, read from the environment once.
+
+const PROFILE_GELU = 4
+const PROFILE_COMBINE = 8
+const PROFILE_SPREAD = 12
+const PROFILE_SCALAR = 16
+const PROFILE_SOFTMAX = 20
+const PROFILE_SOFTMAX_BACK = 21
+const PROFILE_FOLD = 22
+const PROFILE_FUNCTION = 23
+const PROFILE_SLOPE = 24
+const PROFILE_ADD = 25
+const PROFILE_COPY = 26
+const PROFILE_UPDATE = 27
+const PROFILE_MAP = 30
+const PROFILE_ZIP = 31
+
+lazy let PROFILED: Bool = unsafe { dovy_rt_profile_on() } != 0
+
+// An operation begins; 0 when it is not timed.
+@Inline
+fun profileStart(): Int = if PROFILED { Int(unsafe { dovy_rt_profile_start() }) } else { 0 }
+
+// The operation `begun` ends: `s` of them on the sizes `m`, `k` and `n`
+// of a product, or `m` elements in `k` axes, the last of `n`.
+@Inline
+fun profileNote(begun: Int, op: Int, s: Int, m: Int, k: Int, n: Int) {
+    if begun > 0 {
+        unsafe { dovy_rt_profile_note(begun, op, s, m, k, n) }
+    }
+}
+
+@Foreign
+unsafe fun dovy_rt_profile_on(): i64
+
+@Foreign
+unsafe fun dovy_rt_profile_start(): i64
+
+@Foreign
+unsafe fun dovy_rt_profile_note(begun: i64, op: i64, s: i64, m: i64, k: i64, n: i64)
 
 // --- Element-wise work on the parallel loop ---
 //

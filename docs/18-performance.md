@@ -92,6 +92,18 @@ Reading it:
 - **List growth, which may allocate** in a building loop is expected; it is amortized, each list doubling when full.
 - A floating-point sum (`sum += a[i] * b[i]` over `f64`) is **not** vectorized: floats must be added in the order written, or the result changes. Use `Simd<f64, N>` lanes ([AI and numbers](13-ai-and-numbers.md)) when you accept a different rounding.
 
+## Which tensor operations: `DOVY_TENSOR_PROFILE`
+
+A profiler shows the loop a model spends its time in, not which product or which layer's shape ran it. Set `DOVY_TENSOR_PROFILE=1` when running a compiled program that uses `tensor` or `ml`, and it writes to standard error, as it ends, what each operation took, by kind and shape; `DOVY_TENSOR_PROFILE=path` writes that to a file. No rebuild is needed, and without the variable an operation only looks at one flag.
+
+```text
+operation             shape                               calls   total ms    ms/call   share   parts  GMAC/s
+a.t @ b               312x3840 by 104                        20      50.29     2.5145   10.5%   11.0    49.5
+a * b                 2496 in rows of 104, rank 2         20800      42.96     0.0020    9.0%    1.0
+```
+
+A product reads `rows x inner by columns` (`96 of ...` for a batch), and `.t` marks an operand read across its rows. `parts` is how many pieces the parallel loop shared out for a call: `1.0` means it ran on one thread, which is worth a look when the operation is large. `GMAC/s` is billions of multiply-adds a second. The first line gives the time in these operations and the time from the first of them to the end of the program: the difference is spent elsewhere. An operation is timed on the thread that asks for it, so those of several tasks at once add up to more than the time that passed, and `parts` counts the loops of all of them.
+
 ## The other build options
 
 | Option | What it does |
