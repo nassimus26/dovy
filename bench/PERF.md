@@ -2211,3 +2211,37 @@ alone, where the operands are warm; to measure again with 2 MiB pages.
 A note on method: always running the same binary first after PyTorch made it
 look 10% to 20% slower. Earlier tables tonight ran in a fixed order, so
 differences of that size in them are not proof of anything.
+
+## 22 December: the check phase, parsing
+
+Where `dovy check bench/ai/seq/seq_train.dovy` parses, before (one core, slow
+host, mean of 5): the 43 files of the program and `std` 191 ms, the prelude
+74 ms, files parsed again for their generated text 33 ms, members written for
+types 11 ms. `tensor.dovy` is parsed once here, not two or three times: the
+reparse was a tenth of the parsing, the first parse nine tenths.
+
+- A token's text is borrowed from the source; each was a string of its own.
+- Files are parsed on as many threads as the machine runs, the prelude among
+  them (`parse_all`, `parse_files`); under 32 KiB in all, on one.
+- Text generated for a file (derivatives, kernels, clients, repositories)
+  no longer parses the file again: `Parse::edited` keeps the trees of the
+  declarations that did not change, parses the edited ones and the new text,
+  and joins them. A part that does not stand alone (an error, an import, blanks that
+  meet) makes it parse the whole, as before. A debug build asserts that the
+  tree is the one a full parse gives.
+
+Instructions (callgrind, all threads):
+
+| Program | Before | Borrowed text, threads | And `edited` |
+|---|---|---|---|
+| `seq/seq_train` | 4.807 G | 4.592 G | 4.494 G (-6.5%) |
+| `large/large` | 4.709 G | 4.484 G | 4.387 G (-6.8%) |
+
+Wall time on four cores, 20 shuffled rounds, median of the ratios within a
+round: 0.93 and 0.82 (medians 1158 to 1040 ms, 1299 to 1089 ms; a noisy
+host). In an earlier 20 rounds with the first two only: 0.87 and 0.89, and
+`json.dovy`, which imports little, 1.00.
+
+Checked: the debug assertion on the 71 programs of the repository that
+generate code; the same output as before, positions included, on those and
+the programs of `tests/conformance/errors`.

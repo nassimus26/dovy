@@ -424,7 +424,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     crate::check_and_lower(&program, None)?;
 
     // The test view, with the runner.
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
     let tests = tests_kept(&parses);
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
     // `--changed`: only the tests the uncommitted changes can affect.

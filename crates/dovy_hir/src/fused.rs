@@ -582,13 +582,7 @@ pub(crate) fn with_kernels(files: &[Parse]) -> Option<(Vec<Parse>, Vec<(usize, F
             out.push(p.clone());
             continue;
         }
-        let mut text = p.text().to_string();
-        for (range, with) in edits.iter().rev() {
-            text.replace_range(usize::from(range.start())..usize::from(range.end()), with);
-        }
-        text.push_str(&extra);
-        let full = dovy_syntax::parse(&text);
-        out.push(if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) });
+        out.push(p.edited(&edits, &extra));
     }
     Some((out, errors))
 }
