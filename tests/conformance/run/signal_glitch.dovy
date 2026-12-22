@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Derived signals have no glitches (chapter 28.8): a signal combined from
+// two signals derived from the same source is computed again from all of
+// them at once, so `changes()` never gives an old value of one beside a
+// new value of the other.
+
+fun main() {
+    let source = Signal<Int>(1)
+    let tens = source.map { it * 10 }
+    let hundreds = source.map { it * 100 }
+    let both = Signal.combine(tens, hundreds) { t, h -> "$t $h" }
+    let seen = both.changes()
+    print(seen.next())
+    source.set(2)
+    print(seen.next())
+    source.set(3)
+    source.set(4)
+    // A slow reader sees only the latest, whole.
+    print(seen.next())
+    // Combined with the source itself, in either order.
+    let mixed = Signal.combine(source, tens) { s, t -> "$s $t" }
+    let back = Signal.combine(tens, source) { t, s -> "$t $s" }
+    let m = mixed.changes()
+    let b = back.changes()
+    print("${m.next()} ${b.next()}")
+    source.set(5)
+    print("${m.next()} ${b.next()}")
+    source.close()
+    print("${seen.next()} ${m.next()}")
+}
