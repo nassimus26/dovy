@@ -3642,30 +3642,15 @@ that compares their dumps.
    first; ScenePicker with `posed`). Viewports: `onPick` on tap (moves
    under PICK_SLOP_DP); size comes from the last draw (cache.width/
    height), so tests draw a frame (`screen.image()`) before tapping.
-   REGISTRY (item 6): `dovy3d` 0.1.0 is ready and NOT published yet
-   (pushing a tag and writing to dovy-index are outside the standing
-   permission, which covers `main` only). `3d/dovy.toml` has version
-   0.1.0, `repository = "github.com/nassimus26/dovy"`, no dependency
-   but std. Rehearsed end to end in scratch (local clone tagged
-   `3d/v0.1.0`, an index from registry/index-template): `dovy publish`
-   wrote packages/do/dovy3d/0.1.0.toml, `tools/index.py check` passed,
-   and an empty project did `dovy add dovy3d` and built and ran a
-   sample (sphere, BVH cast, GLB scene round trip, render). Exact steps,
-   from a clone of this repo on `main` at the commit to release:
-     1. `git tag 3d/v0.1.0 && git push origin 3d/v0.1.0`
-     2. `git clone https://github.com/nassimus26/dovy-index ../dovy-index`
-        (or `git -C ../dovy-index pull`)
-     3. `cd 3d && dovy publish --index ../../dovy-index`
-        (prints `Wrote .../packages/do/dovy3d/0.1.0.toml`)
-     4. `cd ../../dovy-index && python3 tools/index.py check`
-        (expects `ok  dovy3d 0.1.0 ... 3d/v0.1.0`), then
-        `git add packages/do/dovy3d/0.1.0.toml && git commit -m "dovy3d 0.1.0" && git push`
-        (or open a pull request on dovy-index)
-     5. Check from an empty project: `dovy search mesh` lists dovy3d,
-        `dovy add dovy3d` then `dovy build`.
-     6. Then in this repo: drop "once version 0.1.0 is published there"
-        from 3d/docs/getting-started.md and the "Left: publishing" clause
-        of roadmap row 7.6 (spec/roadmap.md, regenerate the site).
+   REGISTRY (item 6): `dovy3d` 0.1.0 is PUBLISHED (22 Dec, done from the
+   owner's Mac with his approval): tag `3d/v0.1.0` at c76f0fb2,
+   dovy-index commit 22109cc, `tools/index.py check` ok; from empty
+   projects `dovy search mesh`, `dovy add dovy3d`, build and run work
+   (checked on the Mac and in a cloud container). For the next version:
+   bump `3d/dovy.toml`, merge, then from a clone on main `git tag
+   3d/vX.Y.Z && git push origin 3d/vX.Y.Z`, `cd 3d && dovy publish
+   --index <clone of dovy-index>`, `python3 tools/index.py check`, commit
+   and push the index (tag and index pushes need the owner's yes).
    `dovy3dui` cannot be published while it has `path` dependencies
    (dovy3d, ui), as ui/vulkan and the other ui sub-packages: once
    dovy3d and ui are on the registry, switch them to `version`

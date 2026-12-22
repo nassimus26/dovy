@@ -118,11 +118,12 @@
 <tr><td>Textures: MTL <code>map_Kd</code>, PLY <code>TextureFile</code>, glTF images read and written; sampled by the CPU rasterizer and by the GPU scene path</td><td>Done; checked against trimesh both ways</td><td><code>textures_test.dovy</code>, golden of a textured cube, <code>ui/vulkan/src/scene_test.dovy</code></td></tr>
 <tr><td><code>Viewport3D</code>: orbit, pan and zoom by mouse, touch and keys</td><td>Done</td><td><code>3d/ui/src/viewport_test.dovy</code></td></tr>
 <tr><td>The viewport on a GPU window: <code>Op.Scene</code>, drawn by Vulkan's scene pipeline with a depth buffer and per-pixel shading</td><td>Done; Vulkan checked on lavapipe; Metal and Direct3D 12 draw the reference rasterizer's image</td><td><code>3d/ui/src/gpu_test.dovy</code>, <code>ui/vulkan/src/scene_test.dovy</code>, <code>ui/core/src/scene_test.dovy</code></td></tr>
+<tr><td>On the package registry: <code>dovy3d</code> 0.1.0 (tag <code>3d/v0.1.0</code>)</td><td>Published; <code>dovy add dovy3d</code> checked from an empty project</td><td>—</td></tr>
 <tr><td>Model viewer</td><td>Runs on Linux (X11, Vulkan or CPU)</td><td><code>3d/examples/viewer</code></td></tr>
 </table></div>
 <p>Left:</p>
 <ul>
-<li>Publishing <code>dovy3d</code> 0.1.0 to the registry: ready and rehearsed; the steps are in HANDOFF.md. <code>dovy3dui</code> follows once its dependencies are published.</li>
+<li>Publishing <code>dovy3dui</code> to the registry, once its dependencies (<code>ui</code>) are published by version.</li>
 <li>A scene pipeline in ui/metal and ui/d3d12 (they draw the reference rasterizer's image of a scene for now).</li>
 <li>The viewport checked on a Mac's Metal renderer and on Windows.</li>
 </ul>
