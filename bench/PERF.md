@@ -1672,3 +1672,47 @@ have not: about half a part a loop.
 Tests: the whole dev conformance suite passed (942 s). A program of
 eight tasks allocating at once and the channel benchmark use no more
 processor time than before.
+
+## 22 December: Simd choices and shuffles as whole vectors
+
+The two compiler findings of the softmax entry, fixed in both compilers.
+
+- `Mask.select`, `min`, `max`, `abs` and the comparisons of `Simd` were
+  lowered as a branch per lane, which LLVM joined back into vector code in
+  some loops and not in others. The MIR has a new operation, `Select(num,
+  cond, a, b)`, on scalars and vectors, and comparisons of whole vectors
+  give a vector of 0 or 1 lanes; each member is now two or three whole-vector
+  operations. LLVM, Cranelift, the interpreter, the GPU backends and the
+  x64 and Arm64 generators of `dovyc` all have it.
+- `v.shuffle([1, 0, ...])` with its lanes written as numbers is lowered as
+  copies at fixed offsets instead of a call that reads them through computed
+  addresses: one instruction (`vshuff64x2` for the halves of 16 lanes)
+  instead of about 25 through memory. A computed order goes through the call
+  as before.
+
+`std/tensor` had stand-ins for these members on 16 lanes, written with bit
+operations; they are gone (90 lines) and the 16-lane softmax uses `shuffle`
+and `select`. Same values. One thread, best of many alternating runs while
+a test used another core, so read the ratio, not the times:
+
+| | Before | After |
+|---|---|---|
+| `exp`, 64 x 1024 (us) | 60.6 | 51.8 |
+| `tanh` | 122.9 | 103.9 |
+| exact GELU | 93.9 | 76.4 |
+| softmax, rows of 1024 | 61.9 | 43.4 |
+| softmax, rows of 160 (ns a row) | 186 | 149 |
+| causal softmax, rows of 64 (ns a row) | 83 | 61 |
+
+Tests: new `run/simd_choose` (NaN, both zeros, signed, unsigned and half
+lanes, 2 to 32 lanes, written and computed shuffles), its expected output
+taken from the compiler before the change; the whole dev conformance suite;
+`selfhost_lower` and `selfhost_llvm`; every `simd` and `tensor` program
+built by `dovyc` in dev and release.
+
+`selfhost_mir`, on main before this change too, fails in
+`the_dovy_compiler_moves_references_as_the_rust_compiler_does`: with
+`DOVY_MIR_RAW=1` the unoptimized `saxpy` of `gpu_kernels.dovy` calls the
+runtime (`Poll`) and is refused as a GPU kernel, and the test stops there, so
+no program after it is compared. The 31 `simd`, `tensor`, `ml_conv`,
+`ml_norm` and `parallel` programs after it were compared by hand: the same.
