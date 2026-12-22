@@ -12,7 +12,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.4 Keywords | none |
 | 1.5 Literals | run/collection_literals.dovy, errors/integer_literals_too_large.dovy |
 | 1.6 Operators and punctuation | none |
-| 1.7 Statement termination | none |
+| 1.7 Statement termination | run/interp_member.dovy |
 | 2.1 Overview | errors/call_mistakes.dovy |
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, errors/integer_literals_too_large.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
@@ -33,12 +33,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
-| 3.4 Parameters and arguments | run/inout_places.dovy, run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/inout_places.dovy, errors/params.dovy, errors/report_ranges.dovy |
+| 3.4 Parameters and arguments | run/default_earlier.dovy, run/inout_places.dovy, run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/inout_places.dovy, errors/params.dovy, errors/report_ranges.dovy |
 | 3.5 Overloading | none |
 | 3.6 Lambdas | run/function_values.dovy |
 | 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
 | 3.8 Extension functions | run/extensions.dovy, errors/extensions.dovy |
-| 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy, errors/main_result_unwritten.dovy |
+| 3.9 Program entry | run/main_args.dovy, run/main_result_string.dovy, run/main_status.dovy, errors/main.dovy, errors/main_result_unwritten.dovy |
 | 4.1 Fields | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/member_mistakes.dovy, errors/setters_lazy_fields.dovy |
 | 4.2 Construction | run/inheritance.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy |
 | 4.3 Methods | run/element_lists.dovy, errors/declaration_mistakes.dovy, errors/element_lists.dovy, errors/report_ranges.dovy |
@@ -50,7 +50,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
 | 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Traits with state | none |
+| 5.3 Traits with state | run/trait_lambda.dovy |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
@@ -344,10 +344,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.11 Shared hosting: `dovy serve` | none |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Message broker: Dovy-Stream: 100% | none |
+| 5.3 Message broker: Dovy-Stream: 100% | run/trait_lambda.dovy |
 | 5.4 Deep learning: Dovy-AI: 81% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 87% | run/delegation.dovy, errors/delegation.dovy |
 | 7.2 Database schema versioning (24.6): 82% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-155 of 343 sections named; 124 programs name no section.
+158 of 343 sections named; 125 programs name no section.

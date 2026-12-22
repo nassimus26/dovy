@@ -1896,6 +1896,33 @@ that compares their dumps.
      includes it; run/watch pass it to the program as DOVY_PROFILE
      (tests/cache.rs a_change_of_profile_builds_again). dovyc still builds
      its graph with no profile (hir/inject.dovy bindings(null)).
+     (2) Signal glitch: seq.dovy readers/roots, SignalHub, run/signal_glitch.
+     (3) `use` of @MustConsume checked like `let` unless the type's close
+     is @Consumes (consume.rs + check/consume.dovy). (4) List.swap; `&xs[i]`
+     and `&obj.field` inout via check.rs inout_copy (temps + store-back);
+     dovyc reports the same errors, then leaves the body unported. (5)
+     Result.map/mapErr/andThen/err/context, trait From + __errFrom for `?`,
+     lambda hint with the known part of a Result (Infer::known_part). (6)
+     groupBy/partition/distinct(By)/chunked/windowed/associate(By/With),
+     Map.mapValues in prelude. (7) help texts say `.ok()?`; orFail via
+     __orFailError/__orFailShown (message: error; causes). (8) warning for
+     "$user.name" when user has a field name (check.rs
+     member_after_interp, checker.dovy memberAfterInterp; test also in
+     tests/warnings). (9) defaults reading earlier params: the $default
+     fn takes the earlier params (collect.rs earlier_params), calls give
+     them via check.rs dependent_defaults (dovyc: unported). Lambda as
+     trait: derive.rs lambda_impl_decl / derive.dovy lambdaImplText make a
+     hidden `class __Lambda_T` per single-method trait outside the prelude
+     (both compilers, signatures must match); check.rs lambda_as_trait
+     wraps the lambda (dovyc: unported). TRAITS WITH FIELDS NOT DONE (big:
+     layout, header args, init, both compilers). (10) benches/ is test code
+     (project.rs, test.rs, doc.rs, fmt.rs + dovyc project/test/unit);
+     main(): Result<Unit, String> prints e not e.message (collect.rs
+     entry_of + hir/collect.dovy); memory SQL: aggregates inside
+     expressions (coalesce(sum(n), 0)) via hasAggregate/aggregatesComputed.
+     BENCH BYTES (22 Dec): selfhost_test compares bench bytes/run within 5%
+     (same_bytes): blocks past the pool's classes are counted at
+     malloc_usable_size (pool.rs realloc), which follows heap state.
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
@@ -3072,6 +3099,17 @@ that compares their dumps.
    itself name its types without `__gpu.`, `gpu_prefix`/`gpuPrefixOf`),
    `tests/gpu/own_harness.c` + `block_threads.h`. gpu row 50%, 5.4 81%,
    overall 97.1.
+   Attention (22 Dec): `gpu.attention` / `attentionBackward` in
+   `std/gpu/kernels.dovy` (online softmax over 16-key shared tiles, dq per
+   query row, dk/dv per key row; ~17 KB threadgroup each),
+   `tests/gpu/attention_harness.c`, `run/gpu_attention`. gpu row 58%.
+   Vector math in @Fused (22 Dec): f32 `exp`/`tanh` as templates (Dovy
+   loop + MLIR arith, constants by bits) in `fused.rs` and `fused.dovy`,
+   bits equal to tensor's `expLanes`/`tanhLanes`; 66 -> 23 ms on 4M
+   values. MLIR row 37%, 5.4 82%, overall 98.8. Incremental fuzz fix on
+   `setters_lazy_fields` landed (`reuse_body`, inferring + unstarted read).
+   Then f32 `log`/`log1p` templates too (MLIR row 40%), and the fuzz fix
+   for `run/wrap_call_site` (annotation fingerprint drops the cache).
    Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
    (attention next), vendor bindings;
    then the MLIR backend row.
@@ -3340,9 +3378,19 @@ that compares their dumps.
    cpu`: spirv-val --target-env vulkan1.1, then tests/gpu/vulkan/run.c
    (cc -lvulkan) on lavapipe. The container needs `apt-get install -y
    mesa-vulkan-drivers spirv-tools libvulkan-dev` (skips without).
-   Next: a Vulkan launch in std/gpu (dlopen libvulkan like ui/vulkan,
-   a 4th stub `__kernelSpirv_name` in both compilers), then dovyc's GPU
-   code generation.
+   (r) Vulkan launch (22 Dec; row 26% -> 34%, Phase 8 27% -> 29%,
+   overall 100.6 -> 100.8): 4th stub `__kernelSpirv_name` in both
+   compilers (base64 SPIR-V, or `!reason`), KernelCode.spirv;
+   std/gpu/vulkan.dovy (new std file, listed in crates/dovy_cli/src/
+   stdlib.rs and compiler/src/driver/stdlib.dovy): `Vulkan` dlsyms the
+   loader, one host-coherent mapped heap (first-fit free list, offsets
+   from 16), args and failed buffers bound once in one descriptor set,
+   pipelines cached by name/block. `Device.openVulkan()`; not in
+   `best()` (32-bit ints). Test `a_program_runs_its_kernels_on_vulkan`
+   (tests/gpu/vulkan/vulkan.dovy + .out, first line is the device).
+   dovyc builds embed placeholders: the launch says "built without
+   SPIR-V". Next: dovyc's GPU code generation (item 4), or WebGPU from a
+   page once the wasm target exists.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

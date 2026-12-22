@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A default value can name an earlier parameter (chapter 3.4).
+
+fun greet(name: String, greeting: String = "Hello, $name") = greeting
+
+fun window(items: List<Int>, from: Int = 0, to: Int = items.count) = items.slice(from, to)
+
+fun label<T>(value: T, text: String = "<$value>", times: Int = 1): String = text.repeat(times)
+
+class Box(size: Int) {
+    pub fun area(w: Int, h: Int = w): Int = w * h * size
+}
+
+class Counter {
+    pub var calls = 0
+
+    pub fun next(): Int {
+        calls += 1
+        return calls
+    }
+}
+
+fun pair(a: Int, b: Int = a + 1) = "$a $b"
+
+fun main() {
+    print(greet("bob"))
+    print(greet("ann", "Hi"))
+    print(greet(greeting = "Yo", name = "eve"))
+    print(window([1, 2, 3, 4]))
+    print(window([1, 2, 3, 4], 2))
+    print(window([1, 2, 3, 4], to = 1))
+    print(label(7))
+    print(label("x", times = 2))
+    let b = Box(3)
+    print(b.area(2))
+    print(b.area(2, h = 5))
+    // The earlier argument is computed once, before the default.
+    let c = Counter()
+    print(pair(c.next()))
+    print(c.calls)
+}

@@ -1875,9 +1875,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let shape = broadcast(dims, other.dims)
         let n = product(shape)
         let (d, a, b) = merged(shape, expandedSteps(dims, steps, shape), expandedSteps(other.dims, other.steps, shape))
-        var out = unset(kind.zero, n)
         let r = d.count
         if r == 0 {
+            var out = unset(kind.zero, n)
             if n == 1 {
                 out[0] = apply(op, data[start], other.data[other.start])
             }
@@ -1901,6 +1901,28 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             return Tensor(__as<List<f32>, List<T>>(shared), shape, rowMajor(shape), 0, kind)
         }
         let index = Odometer(segment(d, 0, r - 1), segment(a, 0, r - 1), segment(b, 0, r - 1))
+        // Large `f32` operands of any other layout (an axis of 1 in the
+        // middle, a view whose last axis is not its closest): where each
+        // run starts is written down first, then the runs go to the
+        // parallel loop.
+        if sharedRun<T>(n) and inner >= TABLE_INNER and n > 0 {
+            var shared = unset(f32(0), n)
+            let x = __as<List<T>, List<f32>>(data)
+            let y = __as<List<T>, List<f32>>(other.data)
+            let runs = n / inner
+            var xs = unset(0, runs)
+            var ys = unset(0, runs)
+            var at = 0
+            while index.more {
+                xs[at] = start + index.at
+                ys[at] = other.start + index.bt
+                at += 1
+                index.advance()
+            }
+            tableInto(op, &shared, x, xs, y, ys, inner, sa, sb)
+            return Tensor(__as<List<f32>, List<T>>(shared), shape, rowMajor(shape), 0, kind)
+        }
+        var out = unset(kind.zero, n)
         var o = 0
         while index.more {
             combineRun(&out, o, data, start + index.at, sa, other.data, other.start + index.bt, sb, inner, op)
@@ -2989,6 +3011,108 @@ fun spreadInto(
     }
 }
 
+// A run of the last axis this long at least, for runs whose starts are
+// written down first (`tableInto`): shorter, the table costs as much as
+// the runs.
+const TABLE_INNER = 8
+
+// `x op y` in `xs.count` runs of `inner` elements into `out` from 0: run
+// `r` reads `x` from `xs[r]` in steps of `sx` and `y` from `ys[r]` in
+// steps of `sy`. Groups of runs on the parallel loop.
+fun tableInto(op: Int, out: inout List<f32>, x: List<f32>, xs: List<Int>, y: List<f32>, ys: List<Int>, inner: Int, sx: Int, sy: Int) {
+    let runs = xs.count
+    if runs <= 0 or inner <= 0 {
+        return
+    }
+    require(runs * inner <= out.count and ys.count == runs, "a run is outside its lists")
+    // Every run inside its list, whichever way its steps go.
+    let (xReach, yReach) = ((inner - 1) * sx, (inner - 1) * sy)
+    for r in 0..<runs {
+        let (xa, ya) = (xs[r], ys[r])
+        let (xl, xh) = if xReach < 0 { (xa + xReach, xa) } else { (xa, xa + xReach) }
+        let (yl, yh) = if yReach < 0 { (ya + yReach, ya) } else { (ya, ya + yReach) }
+        require(xl >= 0 and xh < x.count and yl >= 0 and yh < y.count, "a run is outside its lists")
+    }
+    let per = if inner >= COMBINE_GROUP { 1 } else { COMBINE_GROUP / inner }
+    let parts = (runs + per - 1) / per
+    unsafe {
+        let xh = __bufferHold(x) ?? fail("an empty run")
+        let yh = __bufferHold(y) ?? fail("an empty run")
+        let oh = __bufferHold(out) ?? fail("an empty run")
+        let xt = __bufferHold(xs) ?? fail("an empty run")
+        let yt = __bufferHold(ys) ?? fail("an empty run")
+        let plan = malloc(u64(SPREAD_SLOTS * 8)) ?? fail("out of memory")
+        setSlot(plan, 0, op)
+        setPtr(plan, 1, oh)
+        setPtr(plan, 2, xh)
+        setPtr(plan, 3, yh)
+        setSlot(plan, 4, runs)
+        setSlot(plan, 5, per)
+        setSlot(plan, 6, inner)
+        setPtr(plan, 7, xt)
+        setPtr(plan, 8, yt)
+        setSlot(plan, 10, sx)
+        setSlot(plan, 11, sy)
+        if parts < 2 {
+            tablePart(plan.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(tablePart, plan.cast<Unit>(), parts)
+        }
+        free(plan)
+        __bufferRelease(yt)
+        __bufferRelease(xt)
+        __bufferRelease(oh)
+        __bufferRelease(yh)
+        __bufferRelease(xh)
+    }
+}
+
+// Index `i` of the loop of `tableInto` whose plan is at `arg`: slots as
+// `spreadInto`'s, but 7 and 8 are the tables of where runs start.
+fun tablePart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let op = slot(p, 0)
+        let out = slotPtr(p, 1).cast<f32>()
+        let x = slotPtr(p, 2).cast<f32>()
+        let y = slotPtr(p, 3).cast<f32>()
+        let runs = slot(p, 4)
+        let per = slot(p, 5)
+        let inner = slot(p, 6)
+        let (xs, ys) = (slotPtr(p, 7), slotPtr(p, 8))
+        let (sx, sy) = (slot(p, 10), slot(p, 11))
+        let lanes = (sx == 0 or sx == 1) and (sy == 0 or sy == 1) and sx + sy > 0
+        var r = i * per
+        let to = if runs - r < per { runs } else { r + per }
+        while r < to {
+            let (xr, yr, o) = (x.offset(slot(xs, r)), y.offset(slot(ys, r)), out.offset(r * inner))
+            if lanes {
+                spreadAt(op, o, xr, sx, yr, sy, inner)
+            } else if op == 0 {
+                for j in 0..<inner {
+                    o.offset(j).write(xr.offset(j * sx).read() + yr.offset(j * sy).read())
+                }
+            } else if op == 1 {
+                for j in 0..<inner {
+                    o.offset(j).write(xr.offset(j * sx).read() - yr.offset(j * sy).read())
+                }
+            } else if op == 2 {
+                for j in 0..<inner {
+                    o.offset(j).write(xr.offset(j * sx).read() * yr.offset(j * sy).read())
+                }
+            } else {
+                for j in 0..<inner {
+                    o.offset(j).write(apply(op, xr.offset(j * sx).read(), yr.offset(j * sy).read()))
+                }
+            }
+            r += 1
+        }
+    }
+}
+
 // A plan of `spreadInto`: 0 the operator, 1-3 the addresses of `out`,
 // `x` and `y`, 4 the rows, 5 rows per index, 6 a row's elements, 7 the
 // last row's, 8-9 the steps between rows, 10-11 the steps in a row.
@@ -3828,7 +3952,7 @@ fun gemmRows<T: Add + Sub + Mul + Div>(
 // Whether a product is large enough to pack: a panel narrower than `b`
 // would be mostly zeros, and every tile an edge (16 lanes need 32
 // columns, 8 lanes 16).
-fun packs(m: Int, k: Int, n: Int): Bool = m >= 2 * MR and k >= 8 and n >= 16 and m * n * k >= 65536
+fun packs(m: Int, k: Int, n: Int): Bool = n >= 16 and m * n * k >= 65536
 
 // `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
 // nearest cache while the columns of `b` go over it), and in groups of
@@ -3838,6 +3962,8 @@ const DOT_RUN = 512
 const DOT_GROUP = 4096
 // Rows of `c` per task at least when `k` has one group.
 const DOT_ROWS = 16
+// Columns of `c` per task at least when its rows are too few to share.
+const DOT_COLUMNS = 48
 
 // `c[co + i * n + j] += a[ao + i * aRow + p] * b[bo + j * bColumn + p]`
 // over `p` in `0..<k`: rows of `a` and columns of `b` that both run
@@ -3865,6 +3991,37 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
     let band = if even > DOT_ROWS { even } else { DOT_ROWS }
     let bands = if groups > 1 { 1 } else { (m + band - 1) / band }
     let rowsPer = if bands > 1 { band } else { m }
+    // A few rows by many columns (a small batch through a wide layer):
+    // the columns are shared out, in bands of whole blocks of 12 (the 3
+    // and the 4 columns `dotBlock` takes at a time), so that every column
+    // is summed the same way however many bands there are.
+    if workers >= 2 and groups * bands < 2 and m * n * k >= 2 * TASK_WORK and n >= 2 * DOT_COLUMNS {
+        let wanted = workers * PARTS_EACH
+        let evenly = ((n + wanted - 1) / wanted + 11) / 12 * 12
+        let per = if evenly > DOT_COLUMNS { evenly } else { DOT_COLUMNS }
+        var shares = List<Task<List<T>>>()
+        var j0 = 0
+        while j0 < n {
+            let width = if n - j0 < per { n - j0 } else { per }
+            let from = bo + j0 * bColumn
+            shares.add(async {
+                var part = repeated(zero, m * width)
+                dotBlock(a, ao, aRow, b, from, bColumn, &part, m, k, width, zero)
+                part
+            })
+            j0 += width
+        }
+        var j = 0
+        for share in shares {
+            let part = await share
+            let width = part.count / m
+            for i in 0..<m {
+                addRun(&c, co + i * n + j, part, i * width, width)
+            }
+            j += width
+        }
+        return
+    }
     if workers < 2 or groups * bands < 2 or m * n * k < 2 * TASK_WORK {
         for g in 0..<groups {
             let p0 = g * DOT_GROUP
@@ -4347,7 +4504,7 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
 // are runs, it stays in the caches, and its panels (`width` columns,
 // past its last one) are all in its list.
 fun directB(s: Strides, bo: Int, count: Int, bytes: Int, m: Int, k: Int, width: Int): Bool =
-    s.bColumn == 1 and s.bRow >= 0 and bo >= 0 and (bytes <= DIRECT_L1 or (bytes <= DIRECT_B and m <= DIRECT_ROWS)) and bo + (k - 1) * s.bRow + width <= count
+    s.bColumn == 1 and s.bRow >= 0 and bo >= 0 and (bytes <= DIRECT_L1 or (bytes <= DIRECT_B and m <= DIRECT_ROWS) or m <= 2 * MR) and bo + (k - 1) * s.bRow + width <= count
 
 // The fewest multiply-adds worth a part of their own on the parallel
 // loop, about 5 µs of one core's work: a part costs a few microseconds

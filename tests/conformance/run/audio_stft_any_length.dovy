@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `stft` and `istft` with a frame length that is not a power of two (a
+// direct transform over a table of sines and cosines) and enough frames
+// to be transformed in several tasks: the spectrum is the sum the
+// definition gives, and the inverse gives the signal back.
+
+import audio.{stft, istft, hannWindow}
+
+fun near(a: f64, b: f64): Bool = (a - b).abs() < 0.001
+
+fun main() {
+    let signal = List.generate(48000) { i -> f32((i * 7919 % 2001) - 1000) / f32(1000) }
+    for (n, hop) in [(400, 160), (30, 7), (512, 128)] {
+        let s = stft(signal, n, hop)
+        let (re, im) = (s.real.toList(), s.imag.toList())
+        let window = hannWindow(n)
+        // Some frames away from both ends, against the definition.
+        var wrong = 0
+        var seen = 0
+        for f in [3, s.frames / 2, s.frames - 4] {
+            for b in [0, 1, 7, s.bins - 1] {
+                var (sr, si) = (0.0, 0.0)
+                for k in 0..<n {
+                    let x = f64(signal[f * hop + k - n / 2]) * f64(window[k])
+                    let a = -2.0 * 3.141592653589793 * f64(b * k % n) / f64(n)
+                    sr += x * a.cos()
+                    si += x * a.sin()
+                }
+                seen += 1
+                if not near(sr, f64(re[b * s.frames + f])) or not near(si, f64(im[b * s.frames + f])) {
+                    wrong += 1
+                }
+            }
+        }
+        let back = istft(s, length = signal.count)
+        var worst = 0.0
+        for i in n..<signal.count - n {
+            let d = (f64(back[i]) - f64(signal[i])).abs()
+            if d > worst {
+                worst = d
+            }
+        }
+        print("nFft ${n} hop ${hop}: [${s.bins}, ${s.frames}], ${seen - wrong} of ${seen} as the definition, back within 1e-4: ${worst < 0.0001}")
+    }
+}

@@ -114,7 +114,7 @@ fn classes(unit: &project::Unit, root: &Path, marker: &str) -> Vec<(String, Stri
             continue;
         }
         let stem = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if stem.ends_with("_test") || f.path.starts_with(root.join("tests")) {
+        if stem.ends_with("_test") || f.path.starts_with(root.join("tests")) || f.path.starts_with(root.join("benches")) {
             continue;
         }
         let parse = f.parse();
@@ -210,7 +210,7 @@ fn data_map(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
         let mut p = Project { name: unit.name.clone(), files: Vec::new(), deps: Vec::new(), own_text: String::new() };
         for (i, f) in unit.files.iter().enumerate() {
             let stem = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if f.generated || stem.ends_with("_test") || f.path.starts_with(root.join("tests")) {
+            if f.generated || stem.ends_with("_test") || f.path.starts_with(root.join("tests")) || f.path.starts_with(root.join("benches")) {
                 continue;
             }
             if unit.file_scope.get(i).copied().unwrap_or(0) == 0 && f.path.starts_with(&root) {

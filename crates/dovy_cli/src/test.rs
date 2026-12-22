@@ -335,10 +335,13 @@ fn known_runners(host: &str, target: &str, is_dir: &dyn Fn(&str) -> bool) -> Opt
 }
 
 /// Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
-/// the project's `tests/` (chapter 19.2).
+/// the project's `tests/` or `benches/` (chapter 19.1).
 pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
     f.path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_test"))
-        || unit.root.as_ref().is_some_and(|root| f.path.starts_with(root.join("tests")))
+        || unit
+            .root
+            .as_ref()
+            .is_some_and(|root| f.path.starts_with(root.join("tests")) || f.path.starts_with(root.join("benches")))
 }
 
 /// `dovy test` in the project at `dir`, or the current directory.

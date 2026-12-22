@@ -279,6 +279,10 @@ pub(crate) struct Cx {
     /// Each `@Builder` type: the builder, the type it builds, and the
     /// position of the latter's name.
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
+    /// The hidden class of each trait a lambda can implement (5.3).
+    pub lambda_impls: HashMap<TraitId, AdtId>,
+    /// Every such class, kept when its trait's types do not resolve.
+    pub lambda_classes: Vec<AdtId>,
     /// The columns declared for each `@Soa` type, as `builders`.
     pub soas: Vec<(AdtId, AdtId, TextRange)>,
     /// The handle type each `@View` function `F` declares, also named `F`
@@ -1709,6 +1713,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
         builders: Vec::new(),
+        lambda_impls: HashMap::new(),
+        lambda_classes: Vec::new(),
         soas: Vec::new(),
         view_types: HashMap::new(),
         view_ats: HashMap::new(),
@@ -1829,6 +1835,32 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     // The types declared inside a trait (5.2), after every other type.
     for (id, file, decl) in &traits {
         declare_trait_nested(&mut cx, *file, decl, *id, &mut adts);
+    }
+    // A trait a lambda can implement (5.3): its hidden class, declared
+    // next to it. Not for the prelude's traits.
+    for (id, file, decl) in &traits {
+        if cx.pkgs.pkg_of(*file) == cx.pkgs.prelude {
+            continue;
+        }
+        let Some(text) = crate::derive::lambda_impl_decl(decl) else { continue };
+        let parse = dovy_syntax::parse(&text);
+        if !parse.errors().is_empty() {
+            continue;
+        }
+        let Some(node) = parse.tree().decls().find(|d| d.kind() == CLASS_DECL) else { continue };
+        let diags = cx.diags.len();
+        if let Some(b) = declare_adt(&mut cx, *file, &node, AdtKind::Class) {
+            let at = name_of(decl).map_or(decl.text_range(), |(_, r)| r);
+            // Its type parameters are the trait's, whose errors are
+            // reported there: it says nothing, and is not used.
+            if cx.diags.len() == diags {
+                cx.lambda_impls.insert(*id, b);
+            }
+            cx.diags.truncate(diags);
+            cx.lambda_classes.push(b);
+            cx.view_ats.insert(b, at);
+            adts.push(AdtSyntax { id: b, file: *file, node });
+        }
     }
     // The traits declared inside a type (4.6), and the types inside them.
     let mut i = 0;
@@ -2011,7 +2043,14 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::inherit::parents_first(&mut cx, &mut adts);
     for adt in &adts {
         let first = cx.hir.funcs.len();
+        let diags = cx.diags.len();
         adt_members(&mut cx, adt);
+        // A trait's hidden class (5.3) whose types do not resolve, such as
+        // a type nested in the trait, is not used, and says nothing.
+        if cx.lambda_classes.contains(&adt.id) && cx.diags.len() > diags {
+            cx.diags.truncate(diags);
+            cx.lambda_impls.retain(|_, b| *b != adt.id);
+        }
         // The members of a generated type take the place of what asked
         // for it.
         let asked = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id).map(|b| b.2);
@@ -3135,9 +3174,12 @@ fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
         format!("main({args})")
     } else if ret == Ty::Int(crate::IntTy::I64) {
         format!("__setExitStatus(main({args}))")
-    } else if cx.hir.result_of(ret).is_some_and(|(ok, _)| ok == Ty::Unit) {
+    } else if let Some((Ty::Unit, err)) = cx.hir.result_of(ret) {
+        // An error of a built-in type, such as a `String`, is shown as
+        // its text; any other is an `Error`, shown by its message.
+        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) { "e" } else { "e.message" };
         format!(
-            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{e.message}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
+            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{{shown}}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
         )
     } else {
         let shown = cx.hir.show(ret);
@@ -3648,7 +3690,16 @@ pub(crate) fn fun_signature(
             );
         }
         let default = (!inout && !lazy && !variadic)
-            .then(|| initializer(&p).map(|expr| add_default(cx, file, &name, &pname, ty, expr)))
+            .then(|| {
+                initializer(&p).map(|expr| {
+                    // A default that names an earlier parameter (3.4) is a
+                    // function of the earlier parameters, given their values.
+                    let earlier = earlier_params(&expr, &params);
+                    let id = add_default(cx, file, &name, &pname, ty, expr);
+                    cx.hir.funcs[id.0 as usize].params = earlier;
+                    id
+                })
+            })
             .flatten();
         params.push(Param { name: pname, ty, default, inout, lazy, variadic });
     }
@@ -3702,8 +3753,26 @@ pub(crate) fn method_signature(
     fun_signature(cx, file, decl, name, kind, Some(adt), false)
 }
 
+/// The parameters before a default value that it can read, when it names
+/// one of them: every earlier one that is neither `inout` nor `lazy`.
+/// Empty when it names none.
+fn earlier_params(expr: &SyntaxNode, params: &[Param]) -> Vec<Param> {
+    let readable: Vec<&Param> = params.iter().filter(|q| !q.inout && !q.lazy).collect();
+    let names = expr.descendants_with_tokens().any(|t| {
+        t.as_token().is_some_and(|t| t.kind() == IDENT && readable.iter().any(|q| q.name == t.text()))
+    });
+    if !names {
+        return Vec::new();
+    }
+    readable
+        .into_iter()
+        .map(|q| Param { name: q.name.clone(), ty: q.ty, default: None, inout: false, lazy: false, variadic: false })
+        .collect()
+}
+
 /// A default value becomes a function without parameters, called for each
-/// call that leaves the parameter out.
+/// call that leaves the parameter out; one that names earlier parameters
+/// takes them (`earlier_params`).
 pub(crate) fn add_default(cx: &mut Cx, file: usize, owner: &str, param: &str, ty: Ty, expr: SyntaxNode) -> FuncId {
     let def = FuncDef {
         name: format!("{owner}.{param}$default"),

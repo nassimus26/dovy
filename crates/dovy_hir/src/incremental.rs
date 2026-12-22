@@ -129,6 +129,8 @@ pub struct Session {
     /// signature-only change must declare the same ones.
     funcs: Vec<String>,
     cache: HashMap<FuncId, Cached>,
+    /// The tokens of every annotation declaration: see [`annotations_fingerprint`].
+    annotations: Option<u64>,
     effects: HashMap<FuncId, effects::Collected>,
     solved: Option<effects::Solved>,
     stats: Stats,
@@ -270,6 +272,18 @@ impl Session {
                 self.cache.clear();
             }
         }
+        // An annotation's functions decide what the declarations it marks
+        // become, which bodies elsewhere read without naming it (a `wrap`
+        // that reads `call.site` gives every call of the function it wraps
+        // a site argument): any change to one checks every body again.
+        let annotations = annotations_fingerprint(&all);
+        if self.annotations.is_some_and(|a| a != annotations) && !stats.items_changed {
+            stats.items_changed = true;
+            self.cache.clear();
+            self.effects.clear();
+            self.solved = None;
+        }
+        self.annotations = Some(annotations);
         self.items = Some(items);
         self.shape = Some(shape);
         self.rest = Some(hash(&(split.rest, items_scope(self, files.len()))));
@@ -703,6 +717,24 @@ fn items_fingerprint(files: &[Parse]) -> u64 {
                 NodeOrToken::Node(n) => n.kind().hash(&mut h),
                 NodeOrToken::Token(t) if t.kind().is_trivia() => {}
                 NodeOrToken::Token(t) => {
+                    t.kind().hash(&mut h);
+                    t.text().hash(&mut h);
+                }
+            }
+        }
+        0xFFu8.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Every token of every annotation declaration, comments and spacing
+/// left out: their bodies included, which [`items_fingerprint`] skips.
+fn annotations_fingerprint(files: &[Parse]) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    for p in files {
+        for decl in p.syntax().descendants().filter(|n| n.kind() == ANNOTATION_DECL) {
+            for t in decl.descendants_with_tokens().filter_map(|e| e.into_token()) {
+                if !t.kind().is_trivia() {
                     t.kind().hash(&mut h);
                     t.text().hash(&mut h);
                 }

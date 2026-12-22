@@ -1135,6 +1135,46 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
+    // The hidden class of the trait `id` declared at `decl`, when a lambda
+    // can implement it (5.3, `lambdaImplText`).
+    fun declareLambdaImpl(file: Int, tree: Tree, decl: Int, id: Int) {
+        if pkgs.pkgOf(file) == pkgs.prelude {
+            return
+        }
+        let text = lambdaImplText(tree, decl)
+        if text == "" {
+            return
+        }
+        let written = parse(text)
+        if written.errors.count > 0 {
+            return
+        }
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.CLASS_DECL {
+                let before = program.problems.count
+                let b = declareAdt(file, written, node, AdtKind.Class)
+                // Its type parameters are the trait's, whose errors are
+                // reported there: it says nothing, and is not used.
+                let quiet = program.problems.count == before
+                while program.problems.count > before {
+                    _ = program.problems.removeLast()
+                }
+                if b >= 0 {
+                    let at = tree.child(decl, Kind.NAME)
+                    if quiet {
+                        program.lambdaImpls[id] = b
+                    }
+                    program.lambdaClasses.add(b)
+                    viewAts[b] = tree.starts[at]
+                    viewEnds[b] = tree.ends[at]
+                }
+                // Not in `program.generated`, whose members are matched
+                // by name: the class's syntax holds its tree.
+                return
+            }
+        }
+    }
+
     // `@Builder` on the type `id` declared at `decl`: its builder, a value
     // type declared next to it.
     fun declareBuilder(file: Int, tree: Tree, decl: Int, id: Int) {
@@ -1509,8 +1549,30 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
             var fallback = -1
             if not isInout and not isLazy and not variadic and initializer(tree, p) >= 0 {
-                fallback = addFunc(FuncDef("$name.$pname\$default", FuncKind.Free, [], ty, scope))
-                argExprs[fallback] = Spot(file, tree, initializer(tree, p))
+                // A default that names an earlier parameter (3.4) takes the
+                // earlier ones (collect.rs's `earlier_params`).
+                let init = initializer(tree, p)
+                var readable: List<Param> = []
+                for q in params {
+                    if not q.isInout and not q.isLazy {
+                        readable.add(Param(q.name, q.ty, -1, false, false, false))
+                    }
+                }
+                var names = false
+                var k = init
+                while k < tree.afters[init] {
+                    if tree.isToken(k) and tree.kinds[k] == Kind.IDENT {
+                        let word = tree.textOf(k)
+                        for q in readable {
+                            if q.name == word {
+                                names = true
+                            }
+                        }
+                    }
+                    k += 1
+                }
+                fallback = addFunc(FuncDef("$name.$pname\$default", FuncKind.Free, if names then readable else [], ty, scope))
+                argExprs[fallback] = Spot(file, tree, init)
             }
             params.add(Param(pname, ty, fallback, isInout, isLazy, variadic))
         }
@@ -2056,7 +2118,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         } else if ret == INT {
             body = "__setExitStatus(main($args))"
         } else if program.types.adtOf(ret) == program.result and program.types.argsOf(ret).count == 2 and program.types.argsOf(ret)[0].kind == TypeKind.Unit {
-            body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${e.message}\${__errorTrace()}\")\n            __setExitStatus(1)\n        }\n    }"
+            // An error of a built-in type, such as a `String`, is shown as
+            // its text; any other is an `Error`, shown by its message.
+            let err = program.types.argsOf(ret)[1]
+            let builtIn = err == STR or err.kind == TypeKind.Int or err.kind == TypeKind.Float or err.kind == TypeKind.Bool or err.kind == TypeKind.Char
+            let shown = if builtIn then "e" else "e.message"
+            body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${$shown}\${__errorTrace()}\")\n            __setExitStatus(1)\n        }\n    }"
         } else {
             reportMain(id, "`main` returns `Unit`, `Int` or `Result<Unit>`, and this one returns `${program.types.show(ret, program.names())}`", "an `Int` is the exit status; an `Err` prints the error and exits with status 1")
             return id
@@ -3794,6 +3861,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         for t in traitSyntax {
             self.declareTraitNested(t.file, t.tree, t.node, t.id)
         }
+        // A trait a lambda can implement (5.3): its hidden class, declared
+        // next to it. Not for the prelude's traits.
+        for t in traitSyntax {
+            self.declareLambdaImpl(t.file, t.tree, t.node, t.id)
+        }
         self.declareNestedTraits()
         declareAliases()
         topLevel()
@@ -3802,7 +3874,24 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         parentsFirst()
         for adt in syntax {
+            let before = program.problems.count
             adtMembers(adt)
+            // A trait's hidden class (5.3) whose types do not resolve, such
+            // as a type nested in the trait, is not used, and says nothing.
+            if program.lambdaClasses.contains(adt.id) and program.problems.count > before {
+                while program.problems.count > before {
+                    _ = program.problems.removeLast()
+                }
+                var key = -1
+                for (t, b) in program.lambdaImpls {
+                    if b == adt.id {
+                        key = t
+                    }
+                }
+                if key >= 0 {
+                    _ = program.lambdaImpls.remove(key)
+                }
+            }
         }
         for e in traitExtends {
             extendWithTraits(e)

@@ -7,8 +7,8 @@
 #include <pthread.h>
 #include <stdio.h>
 
-static _Thread_local int g[4][3]; /* tid, ctaid, ntid, nctaid, by axis */
-#define REG(name, i, axis, a) int dovy_sreg_##name##_##axis(void) { return g[i][a]; }
+static _Thread_local int dovy_regs[4][3]; /* tid, ctaid, ntid, nctaid, by axis */
+#define REG(name, i, axis, a) int dovy_sreg_##name##_##axis(void) { return dovy_regs[i][a]; }
 REG(tid, 0, x, 0) REG(tid, 0, y, 1) REG(tid, 0, z, 2)
 REG(ctaid, 1, x, 0) REG(ctaid, 1, y, 1) REG(ctaid, 1, z, 2)
 REG(ntid, 2, x, 0) REG(ntid, 2, y, 1) REG(ntid, 2, z, 2)
@@ -21,8 +21,8 @@ typedef void (*Call)(void);
 struct Run { int t, b, bl, nb; Call call; };
 static void *one(void *p) {
     struct Run *r = p;
-    for (int a = 0; a < 3; a++) { g[0][a] = 0; g[1][a] = 0; g[2][a] = 1; g[3][a] = 1; }
-    g[0][0] = r->t; g[1][0] = r->b; g[2][0] = r->bl; g[3][0] = r->nb;
+    for (int a = 0; a < 3; a++) { dovy_regs[0][a] = 0; dovy_regs[1][a] = 0; dovy_regs[2][a] = 1; dovy_regs[3][a] = 1; }
+    dovy_regs[0][0] = r->t; dovy_regs[1][0] = r->b; dovy_regs[2][0] = r->bl; dovy_regs[3][0] = r->nb;
     r->call();
     return NULL;
 }

@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The kernels of tests/conformance/run/gpu_kernels.dovy launched on the
+// first Vulkan device (lavapipe where there is no GPU), through the SPIR-V
+// the build embeds: crates/dovy_cli/tests/gpu.rs compares what it prints,
+// past the device's name, with vulkan.out. What Vulkan cannot run says
+// why: `f64`, and an `Int` past 32 bits, which fails the thread.
+
+import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun saxpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < x.count {
+        y[i] = a * x[i] + y[i]
+    }
+}
+
+// Integers, loops and division: the steps of each start to reach 1.
+@Kernel
+fun collatz(thread: Thread, starts: GpuSlice<Int>, steps: GpuSlice<Int>) {
+    let i = thread.global.x
+    var n = starts[i]
+    var count = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        count += 1
+    }
+    steps[i] = count
+}
+
+// Each thread sums one row of a matrix stored by rows.
+@Kernel
+fun rowSums(thread: Thread, m: GpuSlice<f64>, cols: Int, out: GpuSlice<f64>) {
+    let r = thread.global.x
+    var s = 0.0
+    for c in 0..<cols {
+        s += m[r * cols + c]
+    }
+    out[r] = s.sqrt()
+}
+
+// Where each thread sits in its block.
+@Kernel
+fun places(thread: Thread, out: GpuSlice<Int>) {
+    let i = thread.global.x
+    out[i] = thread.block.x * 1000 + thread.local.x * 10 + thread.gridSize.x
+}
+
+@Kernel
+fun outOfRange(thread: Thread, xs: GpuSlice<i32>) {
+    xs[thread.global.x + 2] = 1
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.openVulkan()?
+    print(dev.name)
+
+    let xs: List<f32> = [1.0, 2.0, 3.0, 4.0, 5.0]
+    let ys: List<f32> = [10.0, 20.0, 30.0, 40.0, 50.0]
+    let x = dev.upload(xs)?
+    let y = dev.upload(ys)?
+    launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = 5, block = 2)?
+    var expected: List<f32> = []
+    for i in 0..<5 {
+        expected.add(2.0 * xs[i] + ys[i])
+    }
+    print(y.download()?)
+    print(y.download()? == expected)
+
+    let starts: List<Int> = [1, 6, 7, 27, 97]
+    let s = dev.upload(starts)?
+    let steps = dev.allocate<Int>(5)?
+    launchCollatz(s.slice, steps.slice, on = dev, threads = 5)?
+    print(steps.download()?)
+
+    var m: List<f64> = []
+    for i in 0..<12 {
+        m.add(Float(i))
+    }
+    let mb = dev.upload(m)?
+    let sums = dev.allocate<f64>(3)?
+    match launchRowSums(mb.slice, 4, sums.slice, on = dev, threads = 3) {
+        Ok(_) -> print("ran in f64")
+        Err(e) -> print(e.message)
+    }
+
+    let p = dev.allocate<Int>(7)?
+    launchPlaces(p.slice, on = dev, threads = 7, block = 3)?
+    print(p.download()?)
+
+    let small = dev.allocate<i32>(4)?
+    match launchOutOfRange(small.slice, on = dev, threads = 4) {
+        Ok(_) -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+    print(small.download()?)
+
+    // 837799 climbs past 2^31 on its way to 1.
+    let far = dev.upload<Int>([837799])?
+    let farSteps = dev.allocate<Int>(1)?
+    match launchCollatz(far.slice, farSteps.slice, on = dev, threads = 1) {
+        Ok(_) -> print(farSteps.download()?)
+        Err(e) -> print(e.message)
+    }
+
+    // Buffers given back are used again.
+    x.close()
+    y.close()
+    let again = dev.upload(ys)?
+    print(again.download()?)
+    let big = dev.allocate<i32>(1000000)?
+    print(big.count)
+    Ok(Unit)
+}

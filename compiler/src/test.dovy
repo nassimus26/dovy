@@ -309,7 +309,7 @@ fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
         i += 1
     }
     let stem = f.path.__slice(from, if dot > 0 then dot else f.path.byteCount)
-    return stem.endsWith("_test") or (unit.root != "" and isUnder(f.path, fs.join(unit.root, "tests")))
+    return stem.endsWith("_test") or (unit.root != "" and (isUnder(f.path, fs.join(unit.root, "tests")) or isUnder(f.path, fs.join(unit.root, "benches"))))
 }
 
 // `dovyc test` in the project around the current directory, or in the
