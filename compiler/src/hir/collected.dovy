@@ -1111,7 +1111,40 @@ pub class Collected(c: Collector) {
 
     // Whether code in `file` is test code, which sees every declaration
     // of its project whatever its visibility (chapter 19.2).
-    pub fun testAccess(file: Int): Bool = inTestBody or (c.layout.tests and file >= 0 and file < c.layout.testFiles.count and c.layout.testFiles[file])
+    pub fun testAccess(file: Int): Bool = not self.publicOnly(file) and (inTestBody or (c.layout.tests and file >= 0 and file < c.layout.testFiles.count and c.layout.testFiles[file]))
+
+    internal var publicOnlyKnown: Map<Int, Bool> = [:]
+
+    // Whether `file` starts with `@PublicApiOnly` (19.2): its first
+    // declaration carries it, and even its tests see only what any other
+    // package sees (as collect.rs's `public_api_only`).
+    pub fun publicOnly(file: Int): Bool {
+        if file < 0 or file >= c.files.count {
+            return false
+        }
+        let known = publicOnlyKnown[file]
+        if known != null {
+            return known
+        }
+        let t = c.files[file]
+        var out = false
+        for d in t.nodes(0) {
+            for n in t.nodes(d) {
+                if t.kinds[n] == Kind.ANNOTATION {
+                    var text = t.textOf(n)
+                    if text.startsWith("@") {
+                        text = text.drop(1)
+                    }
+                    if text.trimStart().startsWith("PublicApiOnly") {
+                        out = true
+                    }
+                }
+            }
+            break
+        }
+        publicOnlyKnown[file] = out
+        return out
+    }
 
     // Whether test code in `file` sees every member of `adt`.
     pub fun testsSee(file: Int, adt: Int): Bool = self.testAccess(file) and c.pkgs.sameProject(file, self.adtPkg(adt))
