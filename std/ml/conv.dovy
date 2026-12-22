@@ -19,15 +19,19 @@ pub class Conv2d(
     pub kernel: Int,
     pub stride: Int = 1,
     pub padding: Int = 0,
+    dilation: Int = 1,
+    groups: Int = 1,
+    useBias: Bool = true,
+    paddingMode: PaddingMode = PaddingMode.Zeros,
     seed: Int = 0,
 ) : Layer {
     pub let weight: Parameter = Parameter(
-        scaledNormal(
-            [filters, channels, kernel, kernel],
-            (2.0 / f64(channels * kernel * kernel)).sqrt(),
-            seed,
-        ),
+        scaledNormal([filters, channels / groups, kernel, kernel], (2.0 / f64(channels / groups * kernel * kernel)).sqrt(), seed),
     )
+    // PyTorch's options; with any of them set, the passes go through the
+    // general convolution (`convnd.dovy`).
+    let options: ConvOptions = ConvOptions(kernel, stride, padding, dilation, groups, paddingMode, 0)
+    let general: Bool = dilation != 1 or groups != 1 or padding == SAME or not plainPadding(paddingMode)
     pub let bias: Parameter = Parameter(zeros([filters]))
     // The input, kept for the backward pass, which unfolds it again: an
     // unfolded input is `kernel * kernel` times the input's size.
@@ -39,12 +43,19 @@ pub class Conv2d(
     // several cores, within this (one image at a time at least).
     pub var unfoldLimit: Int = UNFOLDED_VALUES
 
+    init {
+        checkConvOptions("Conv2d", channels, filters, options)
+    }
+
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         if x.rank != 4 or x.shape[1] != channels {
             fail("Conv2d takes [batch, ${channels}, height, width], not ${x.shape}")
         }
         shape = x.shape
         input = x
+        if general {
+            return convNdForward(x, weight.value, if useBias { bias.value } else { null }, options, "Conv2d")
+        }
         let n = shape[0]
         let geometry =
             ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
@@ -89,7 +100,7 @@ pub class Conv2d(
     // `forward` then a ReLU, in one pass when the convolution runs
     // directly: `Sequential` fuses the pair.
     internal fun forwardRelu(x: Tensor<f32>): Tensor<f32> {
-        if x.rank == 4 and x.shape[1] == channels and directFits(kernel, stride, padding, precision) {
+        if not general and x.rank == 4 and x.shape[1] == channels and directFits(kernel, stride, padding, precision) {
             shape = x.shape
             input = x
             _ = outputSize(shape[2]) + outputSize(shape[3])
@@ -102,7 +113,7 @@ pub class Conv2d(
     // gradient of a ReLU after this layer whose output was `output`: the
     // gradient is read through it, without a pass of its own.
     internal fun backwardRelu(grad: Tensor<f32>, output: Tensor<f32>, withInput: Bool): Tensor<f32> {
-        if directFits(kernel, stride, padding, precision) and grad.shape == output.shape {
+        if not general and directFits(kernel, stride, padding, precision) and grad.shape == output.shape {
             let (dw, db, dx) = directBackward(grad, input, weight.value, padding, withInput, output)
             weight.accumulate(dw)
             bias.accumulate(db)
@@ -121,12 +132,15 @@ pub class Conv2d(
     // when `withInput` (an empty tensor otherwise), the input unfolded
     // again part by part. The parts' gradients are added in order, so
     // they do not depend on how many run at once.
-    fun backThrough(
-        grad: Tensor<f32>,
-        x: Tensor<f32>,
-        shape: List<Int>,
-        withInput: Bool,
-    ): Tensor<f32> {
+    fun backThrough(grad: Tensor<f32>, x: Tensor<f32>, shape: List<Int>, withInput: Bool): Tensor<f32> {
+        if general {
+            let (gx, gw, gb) = convNdBackward(grad, x, weight.value, options, withInput, "Conv2d")
+            weight.accumulate(gw)
+            if useBias {
+                bias.accumulate(gb)
+            }
+            return gx
+        }
         let n = shape[0]
         let geometry =
             ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
@@ -189,7 +203,7 @@ pub class Conv2d(
         _ = backThrough(grad, input, shape, false)
     }
 
-    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+    pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
 
     pub override fun autocast(precision: Precision) {
         self.precision = precision
@@ -297,11 +311,22 @@ pub class Conv1d(
     kernel: Int,
     stride: Int = 1,
     padding: Int = 0,
+    dilation: Int = 1,
+    groups: Int = 1,
+    useBias: Bool = true,
+    paddingMode: PaddingMode = PaddingMode.Zeros,
     seed: Int = 0,
 ) : Layer {
     pub let weight: Parameter = Parameter(
-        scaledNormal([filters, channels, kernel], (2.0 / f64(channels * kernel)).sqrt(), seed),
+        scaledNormal([filters, channels / groups, kernel], (2.0 / f64(channels / groups * kernel)).sqrt(), seed),
     )
+    let options: ConvOptions = ConvOptions(kernel, stride, padding, dilation, groups, paddingMode, 0)
+    let general: Bool = dilation != 1 or groups != 1 or padding == SAME or not plainPadding(paddingMode)
+    var input: Tensor<f32> = zeros([0])
+
+    init {
+        checkConvOptions("Conv1d", channels, filters, options)
+    }
     pub let bias: Parameter = Parameter(zeros([filters]))
     var columns: Tensor<f32> = zeros([0])
     var shape: List<Int> = []
@@ -311,18 +336,34 @@ pub class Conv1d(
             fail("Conv1d takes [batch, ${channels}, length], not ${x.shape}")
         }
         shape = x.shape
+        if general {
+            input = x
+            return convNdForward(x, weight.value, if useBias { bias.value } else { null }, options, "Conv1d")
+        }
         let out = outputSize(shape[2])
         columns = unfoldLine(x, kernel, stride, padding, out)
         let y = weight.value.reshaped([filters, -1]) @ columns
         return toImages(y, bias.value.toList(), shape[0], out, [shape[0], filters, out])
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, columns, shape)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = if general { generalBack(grad, input) } else { backThrough(grad, columns, shape) }
 
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
         let y = forward(x)
+        if general {
+            return (y, { g -> generalBack(g, x) })
+        }
         let (cols, was) = (columns, shape)
         return (y, { g -> backThrough(g, cols, was) })
+    }
+
+    fun generalBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let (gx, gw, gb) = convNdBackward(grad, x, weight.value, options, true, "Conv1d")
+        weight.accumulate(gw)
+        if useBias {
+            bias.accumulate(gb)
+        }
+        return gx
     }
 
     fun backThrough(grad: Tensor<f32>, columns: Tensor<f32>, shape: List<Int>): Tensor<f32> {
@@ -333,7 +374,7 @@ pub class Conv1d(
         return foldLine(dcolumns, shape, kernel, stride, padding, outputSize(shape[2]))
     }
 
-    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+    pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
 
     fun outputSize(length: Int): Int {
         let out = (length + 2 * padding - kernel) / stride + 1
@@ -415,15 +456,21 @@ pub class ConvTranspose2d(
     kernel: Int,
     stride: Int = 1,
     padding: Int = 0,
+    outputPadding: Int = 0,
+    groups: Int = 1,
+    useBias: Bool = true,
+    dilation: Int = 1,
     seed: Int = 0,
 ) : Layer {
     pub let weight: Parameter = Parameter(
-        scaledNormal(
-            [channels, filters, kernel, kernel],
-            (2.0 / f64(channels * kernel * kernel)).sqrt(),
-            seed,
-        ),
+        scaledNormal([channels, filters / groups, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
     )
+    let options: ConvOptions = ConvOptions(kernel, stride, padding, dilation, groups, PaddingMode.Zeros, outputPadding)
+    let general: Bool = outputPadding != 0 or groups != 1 or dilation != 1
+
+    init {
+        checkConvOptions("ConvTranspose2d", channels, filters, options)
+    }
     pub let bias: Parameter = Parameter(zeros([filters]))
     var input: Tensor<f32> = zeros([0])
 
@@ -432,6 +479,9 @@ pub class ConvTranspose2d(
             fail("ConvTranspose2d takes [batch, ${channels}, height, width], not ${x.shape}")
         }
         input = x
+        if general {
+            return convTNdForward(x, weight.value, if useBias { bias.value } else { null }, options, "ConvTranspose2d")
+        }
         let n = x.shape[0]
         let rows = outputSize(x.shape[2])
         let cols = outputSize(x.shape[3])
@@ -460,6 +510,14 @@ pub class ConvTranspose2d(
     }
 
     fun backThrough(grad: Tensor<f32>, input: Tensor<f32>): Tensor<f32> {
+        if general {
+            let (gx, gw, gb) = convTNdBackward(grad, input, weight.value, options, "ConvTranspose2d")
+            weight.accumulate(gw)
+            if useBias {
+                bias.accumulate(gb)
+            }
+            return gx
+        }
         let s = input.shape
         if padding <= kernel - 1 {
             let gc = grad.contiguous()
@@ -479,7 +537,7 @@ pub class ConvTranspose2d(
         return toImages(flat @ columns, none, s[0], s[2] * s[3], s)
     }
 
-    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+    pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
 
     fun outputSize(size: Int): Int {
         let out = (size - 1) * stride - 2 * padding + kernel
@@ -493,11 +551,27 @@ pub class ConvTranspose2d(
 }
 
 // The largest element of each `kernel x kernel` window, moved by
-// `stride` (by default the kernel, so windows do not overlap).
-pub class MaxPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
+// `stride` (by default the kernel, so windows do not overlap), as
+// PyTorch's `MaxPool2d`: `padding`, `dilation` and `ceilMode` go to the
+// general engine of `MaxPool1d`. `indices` holds, after `forward`, where
+// each output came from within its channel, for `MaxUnpool2d`.
+pub class MaxPool2d(pub kernel: Int, pub stride: Int = 0, pub padding: Int = 0, pub dilation: Int = 1, pub ceilMode: Bool = false) : Layer {
     var input: Tensor<f32> = zeros([0])
+    let core: MaxPooling = MaxPooling("MaxPool2d", 2, kernel, stride, padding, dilation, ceilMode)
+    var general: Bool = false
+
+    pub get indices: List<Int> {
+        if general {
+            return core.indices
+        }
+        return poolIndices(input, kernel, if stride > 0 { stride } else { kernel })
+    }
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        general = padding > 0 or dilation > 1 or ceilMode
+        if general {
+            return core.forward(x)
+        }
         if x.rank != 4 {
             fail("MaxPool2d takes [batch, channels, height, width], not ${x.shape}")
         }
@@ -507,9 +581,20 @@ pub class MaxPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
 
     // Each gradient goes to the element that was the largest (the first
     // of equal ones), found again in the input.
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = poolBackward(grad, input, kernel, if stride > 0 { stride } else { kernel })
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        if general {
+            return core.back(grad, core.shape, core.indices)
+        }
+        return poolBackward(grad, input, kernel, if stride > 0 { stride } else { kernel })
+    }
 
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        general = padding > 0 or dilation > 1 or ceilMode
+        if general {
+            let y = core.forward(x)
+            let (was, at) = (core.shape, core.indices)
+            return (y, { g -> core.back(g, was, at) })
+        }
         let kept = x.contiguous()
         let step = if stride > 0 { stride } else { kernel }
         let k = kernel
@@ -517,6 +602,39 @@ pub class MaxPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+}
+
+// Where each output of `MaxPool2d` over the contiguous `x` came from
+// within its channel: the first of equal maxima, as `poolBackward` finds
+// them.
+fun poolIndices(x: Tensor<f32>, kernel: Int, step: Int): List<Int> {
+    let s = x.shape
+    let h = s[2]
+    let w = s[3]
+    let rows = (h - kernel) / step + 1
+    let cols = (w - kernel) / step + 1
+    let data = x.contiguous().toList()
+    var out: List<Int> = []
+    out.reserve(s[0] * s[1] * rows * cols)
+    for p in 0..<(s[0] * s[1]) {
+        for r in 0..<rows {
+            for c in 0..<cols {
+                var best = r * step * w + c * step
+                var value = data[p * h * w + best]
+                for ky in 0..<kernel {
+                    for kx in 0..<kernel {
+                        let at = (r * step + ky) * w + c * step + kx
+                        if data[p * h * w + at] > value {
+                            value = data[p * h * w + at]
+                            best = at
+                        }
+                    }
+                }
+                out.add(best)
+            }
+        }
+    }
+    return out
 }
 
 // The fewest input elements worth pooling on several cores.
@@ -713,11 +831,26 @@ pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), pub epsilon: f32 
 }
 
 // The mean of each `kernel x kernel` window, moved by `stride` (by
-// default the kernel).
-pub class AvgPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
+// default the kernel), as PyTorch's `AvgPool2d`: `padding`, `ceilMode`
+// and `divisorOverride` (above 0) go to the general engine of
+// `AvgPool1d`; `countIncludePad` counts the padding in the divisor.
+pub class AvgPool2d(
+    pub kernel: Int,
+    pub stride: Int = 0,
+    pub padding: Int = 0,
+    pub ceilMode: Bool = false,
+    pub countIncludePad: Bool = true,
+    pub divisorOverride: Int = 0,
+) : Layer {
     var shape: List<Int> = []
+    let core: AvgPooling = AvgPooling("AvgPool2d", 2, kernel, stride, padding, ceilMode, countIncludePad, divisorOverride)
+    var general: Bool = false
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        general = padding > 0 or ceilMode or divisorOverride > 0
+        if general {
+            return core.forward(x)
+        }
         if x.rank != 4 {
             fail("AvgPool2d takes [batch, channels, height, width], not ${x.shape}")
         }
@@ -750,6 +883,9 @@ pub class AvgPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
 
     // Each window's gradient is shared equally by its elements.
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        if general {
+            return core.back(grad, core.shape)
+        }
         let step = if stride > 0 { stride } else { kernel }
         let planes = shape[0] * shape[1]
         let h = shape[2]
@@ -1150,7 +1286,7 @@ fun padLayout(channels: Int, h: Int, w: Int, pad: Int, lanes: Int, k: Int): PadL
 
 // Image `i` of `x` (`[n, channels, h, w]` from `xo`) into `buf`, laid
 // out as `p`; `buf` holds zeros wherever the image does not go.
-fun padImage<N: Int>(buf: inout List<f32>, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>, gate: Gate) {
+fun padImage<N: Int>(buf: inout List<f32>, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>, gate: PadGate) {
     padImageAt<N>(&buf, 0, p, x, xo, i, h, w, index, gate)
 }
 
@@ -1191,7 +1327,7 @@ fun copyRowsGated<N: Int>(dst: inout List<f32>, to: Int, width: Int, src: List<f
 }
 
 // `padImage` into `buf` from its element `at`.
-fun padImageAt<N: Int>(buf: inout List<f32>, at: Int, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>, gate: Gate) {
+fun padImageAt<N: Int>(buf: inout List<f32>, at: Int, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>, gate: PadGate) {
     for c in 0..<p.channels {
         let from = xo + (i * p.channels + c) * h * w
         let to = at + c * p.plane + p.pad * p.width + p.pad
@@ -1204,9 +1340,9 @@ fun padImageAt<N: Int>(buf: inout List<f32>, at: Int, p: PadLayout, x: List<f32>
 // index plus `shift`) is positive, the others becoming zeros. A
 // convolution followed by a ReLU reads its output gradient through the
 // ReLU's output so.
-value Gate(on: Bool, values: List<f32>, shift: Int)
+value PadGate(on: Bool, values: List<f32>, shift: Int)
 
-fun openGate(): Gate = Gate(false, [], 0)
+fun openGate(): PadGate = PadGate(false, [], 0)
 
 // `0, 1, 2, ...`: the lanes' indices, for `copyRows`.
 fun laneIndex(n: Int): List<i32> = List.generate(n) { i -> i32(i) }
@@ -1216,7 +1352,7 @@ fun laneIndex(n: Int): List<i32> = List.generate(n) { i -> i32(i) }
 // The last vector of a row writes zeros past its end, up to `N - 1` of
 // them: into padding, or into the next row, which is written after it.
 // `index` is `laneIndex(N)`.
-fun copyRows<N: Int>(dst: inout List<f32>, to: Int, width: Int, src: List<f32>, from: Int, step: Int, len: Int, rows: Int, index: List<i32>, gate: Gate) {
+fun copyRows<N: Int>(dst: inout List<f32>, to: Int, width: Int, src: List<f32>, from: Int, step: Int, len: Int, rows: Int, index: List<i32>, gate: PadGate) {
     if gate.on {
         copyRowsGated<N>(&dst, to, width, src, from, step, len, rows, index, gate.values, gate.shift)
         return
@@ -1286,7 +1422,7 @@ fun directConv(
     k: Int,
     pad: Int,
     bias: List<f32>,
-    gate: Gate,
+    gate: PadGate,
     relu: Bool,
 ): List<f32> {
     if WIDE_LANES {
@@ -1307,7 +1443,7 @@ fun directConvLanes<N: Int>(
     k: Int,
     pad: Int,
     bias: List<f32>,
-    gate: Gate,
+    gate: PadGate,
     relu: Bool,
 ): List<f32> {
     let rows = h + 2 * pad - k + 1
@@ -1387,7 +1523,7 @@ fun convUnits<N: Int>(
     k: Int,
     pad: Int,
     bias: List<f32>,
-    gate: Gate,
+    gate: PadGate,
     relu: Bool,
     groups: Int,
     u0: Int,
@@ -2484,7 +2620,7 @@ fun putRun<N: Int>(out: inout List<f32>, at: Int, room: Int, v: Simd<f32, N>) {
 // (from `go`). The filters are shared over the cores in threes; each
 // task reads every image, so every sum runs in the same order whatever
 // the number of workers.
-fun directGrads(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, pad: Int, gate: Gate): (List<f32>, List<f32>) {
+fun directGrads(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, pad: Int, gate: PadGate): (List<f32>, List<f32>) {
     if WIDE_LANES {
         return directGradsLanes<16>(x, xo, g, go, n, channels, h, w, filters, k, pad, gate)
     }
@@ -2503,7 +2639,7 @@ fun directGradsLanes<N: Int>(
     filters: Int,
     k: Int,
     pad: Int,
-    gate: Gate,
+    gate: PadGate,
 ): (List<f32>, List<f32>) {
     let rows = h + 2 * pad - k + 1
     let cols = w + 2 * pad - k + 1
@@ -2594,7 +2730,7 @@ fun gradFilters<N: Int>(
     filters: Int,
     k: Int,
     pad: Int,
-    gate: Gate,
+    gate: PadGate,
     f0: Int,
     f1: Int,
     i0: Int,
@@ -2975,7 +3111,7 @@ fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, paddi
     var gate = openGate()
     if mask != null {
         let m = mask.contiguous()
-        gate = Gate(true, m.storage, m.storageStart - gc.storageStart)
+        gate = PadGate(true, m.storage, m.storageStart - gc.storageStart)
     }
     let gt = gate
     // The input's gradient on tasks of its own while the filters' are

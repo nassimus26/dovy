@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Op` (27.7): an operation declared once, its reference the function
+// itself, with implementations per backend and capability (`@OpImpl`)
+// and its derivative (`@OpGrad`). `nameOn(..., on)` runs the most
+// specific implementation the device has, and the reference elsewhere;
+// `nameOp()` is the operation as a `gpu.Op`, which says what it chose
+// and runs the derivative.
+
+import gpu.{Device, Backend, Capability}
+
+// The reference: the sum of squares, scaled.
+@Op
+fun sumSq(xs: List<f64>, k: f64): f64 {
+    var s = 0.0
+    for x in xs {
+        s += x * x
+    }
+    return k * s
+}
+
+@OpImpl(of = "sumSq", on = "Cuda")
+fun sumSqCuda(xs: List<f64>, k: f64): f64 = k * xs.map { it * it }.fold(0.0) { a, b -> a + b }
+
+@OpImpl(of = "sumSq", on = "Cuda", minCapability = "sm_90")
+fun sumSqHopper(xs: List<f64>, k: f64): f64 = sumSqCuda(xs, k)
+
+@OpImpl(of = "sumSq", on = "Metal")
+fun sumSqMetal(xs: List<f64>, k: f64): f64 = sumSqCuda(xs, k) + 1.0
+
+@OpGrad(of = "sumSq")
+fun sumSqGrad(xs: List<f64>, k: f64, dy: f64): (List<f64>, f64) {
+    var s = 0.0
+    for x in xs {
+        s += x * x
+    }
+    return (xs.map { 2.0 * k * it * dy }, s * dy)
+}
+
+// One parameter: the operation's argument is the parameter itself.
+@Op
+fun twice(x: Int): Int = 2 * x
+
+@OpImpl(of = "twice", on = "Cpu")
+fun twiceCpu(x: Int): Int = x + x
+
+fun main() {
+    let xs = [1.0, 2.0, 3.0]
+    let devices = [Device.cpu(), Device.planned(Backend.Cuda, Capability(9, 0)), Device.planned(Backend.Cuda, Capability(8, 0)), Device.planned(Backend.Metal), Device.planned(Backend.Rocm)]
+    let op = sumSqOp()
+    for dev in devices {
+        print("${dev.name}: ${sumSqOn(xs, 2.0, on = dev)} by ${op.chosen(on = dev)}")
+    }
+    print(op.backward((xs, 2.0), 1.0))
+    print(twiceOn(21, on = Device.cpu()))
+    print(twiceOp().chosen(on = Device.cpu()))
+}

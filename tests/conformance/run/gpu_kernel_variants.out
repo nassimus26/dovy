@@ -1,0 +1,5 @@
+[3, 5, 7]
+CUDA (planned) sm_90: a planned device runs nothing: kernel `scaleHopper`
+CUDA (planned) sm_86: a planned device runs nothing: kernel `scaleCuda`
+Metal -: Metal launches are not bound yet: kernel `scaleMetal`, whose Metal source is `code.msl`
+ROCm -: ROCm launches are not bound yet: kernel `scale`
