@@ -226,6 +226,10 @@ impl Writer {
                 let (a, b, c) = (self.operand(a), self.operand(b), self.operand(c));
                 format!("fma({a}, {b}, {c})")
             }
+            Rvalue::Select(_, c, a, b) => {
+                let (c, a, b) = (self.operand(c), self.operand(a), self.operand(b));
+                format!("({c} != 0 ? {a} : {b})")
+            }
             Rvalue::Un(op, num, a, _) => match (op, num) {
                 (UnOp::Neg, Num::Float { .. }) => format!("(-{})", self.operand(a)),
                 (UnOp::Neg, Num::Int { bits, signed }) => {
@@ -426,7 +430,7 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
                         ops.push(a);
                         ops.push(c);
                     }
-                    Rvalue::Fma(_, a, c, d) => ops.extend([a, c, d]),
+                    Rvalue::Fma(_, a, c, d) | Rvalue::Select(_, a, c, d) => ops.extend([a, c, d]),
                     Rvalue::Splat(_) => {}
                 }
                 for o in ops {

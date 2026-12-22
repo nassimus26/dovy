@@ -258,7 +258,7 @@ fn reads_or_writes(s: &Stmt, l: LocalId) -> bool {
                         op_uses(o, l)
                     }
                     Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => op_uses(a, l) || op_uses(b, l),
-                    Rvalue::Fma(_, a, b, c) => op_uses(a, l) || op_uses(b, l) || op_uses(c, l),
+                    Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => op_uses(a, l) || op_uses(b, l) || op_uses(c, l),
                 }
         }
         Stmt::Copy { dst, src } => uses(dst, l) || uses(src, l),
@@ -292,7 +292,7 @@ fn addressed_locals(func: &Function) -> Vec<LocalId> {
                     note(a);
                     note(c);
                 }
-                Stmt::Assign(_, Rvalue::Fma(_, a, b, c)) => {
+                Stmt::Assign(_, Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c)) => {
                     note(a);
                     note(b);
                     note(c);

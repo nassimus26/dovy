@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, localPlace, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, localPlace, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -62,6 +62,11 @@ fun nonNegative(func: Function): List<Bool> {
                             addrTaint(c, &ok)
                         }
                         Rvalue.Fma(_, a, c, d)    -> {
+                            addrTaint(a, &ok)
+                            addrTaint(c, &ok)
+                            addrTaint(d, &ok)
+                        }
+                        Rvalue.Select(_, a, c, d) -> {
                             addrTaint(a, &ok)
                             addrTaint(c, &ok)
                             addrTaint(d, &ok)
@@ -1369,6 +1374,14 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 let c = coerce(v, ty(numTy(from)))
                 return cast(from, to, c.text, site)
             }
+            Rvalue.Select(num, c, a, b)        -> {
+                let t = ty(numTy(num))
+                let k = coerce(operand(c), "i8").text
+                let x = coerce(operand(a), t).text
+                let y = coerce(operand(b), t).text
+                let yes = ins("icmp ne i8 $k, 0")
+                return V(ins("select i1 $yes, $t $x, $t $y"), t)
+            }
             Rvalue.Fma(num, a, b, c)           -> {
                 let t = ty(numTy(num))
                 let f = if isF32(numTy(num)) then "f32" else "f64"
@@ -1408,9 +1421,21 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 let one = ins("insertelement $vt poison, $lt ${s.text}, i64 0")
                 return V(ins("shufflevector $vt $one, $vt poison, <$n x i32> zeroinitializer"), vt)
             }
+            Rvalue.Select(_, c, a, b)    -> {
+                let k = operand(c).text
+                let x = operand(a).text
+                let y = operand(b).text
+                let yes = ins("icmp ne <$n x i8> $k, zeroinitializer")
+                return V(ins("select <$n x i1> $yes, $vt $x, $vt $y"), vt)
+            }
             Rvalue.Bin(op, num, a, b, _) -> {
                 let va = operand(a)
                 let vb = operand(b)
+                if isComparison(op) {
+                    let lanes = "<$n x ${ty(numTy(num))}>"
+                    let c = ins("${comparisonOf(op, num)} $lanes ${va.text}, ${vb.text}")
+                    return V(ins("zext <$n x i1> $c to $vt"), vt)
+                }
                 let float = match num {
                     Num.Float(_) -> true
                     else         -> false

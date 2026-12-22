@@ -119,6 +119,27 @@ fn ty(t: MTy) -> &'static str {
     }
 }
 
+/// The LLVM comparison `op` makes on `num`, scalar or vector: the first
+/// words of its instruction.
+fn comparison(op: BinOp, num: Num) -> &'static str {
+    let which = match op {
+        BinOp::Eq => 0,
+        BinOp::Ne => 1,
+        BinOp::Lt => 2,
+        BinOp::Le => 3,
+        BinOp::Gt => 4,
+        BinOp::Ge => 5,
+        other => panic!("{other:?} is not a comparison"),
+    };
+    let names = match num {
+        Num::Float { .. } => ["fcmp oeq", "fcmp une", "fcmp olt", "fcmp ole", "fcmp ogt", "fcmp oge"],
+        Num::Int { signed: true, .. } => ["icmp eq", "icmp ne", "icmp slt", "icmp sle", "icmp sgt", "icmp sge"],
+        Num::Int { .. } => ["icmp eq", "icmp ne", "icmp ult", "icmp ule", "icmp ugt", "icmp uge"],
+        Num::Half { .. } => unreachable!("halves are written out in lowering"),
+    };
+    names[which]
+}
+
 /// `<n x lane>`, made once per kind of vector.
 fn vec_ty(lane: dovy_mir::Lane, n: u8) -> &'static str {
     use std::sync::Mutex;
@@ -1060,7 +1081,7 @@ fn non_negative(func: &Function) -> Vec<bool> {
                             addr(a, &mut ok);
                             addr(b, &mut ok);
                         }
-                        Rvalue::Fma(_, a, b, c) => {
+                        Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                             addr(a, &mut ok);
                             addr(b, &mut ok);
                             addr(c, &mut ok);
@@ -2171,6 +2192,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let v = self.coerce(v, ty(from.mty()));
                 self.cast(*from, *to, &v.text, *site)
             }
+            Rvalue::Select(num, c, a, b) => {
+                let t = ty(num.mty());
+                let c = self.operand(c);
+                let c = self.coerce(c, "i8").text;
+                let [a, b] = [a, b].map(|o| {
+                    let v = self.operand(o);
+                    self.coerce(v, t).text
+                });
+                let c = self.ins(format!("icmp ne i8 {c}, 0"));
+                V::new(self.ins(format!("select i1 {c}, {t} {a}, {t} {b}")), t)
+            }
             Rvalue::Fma(num, a, b, c) => {
                 let t = ty(num.mty());
                 let f = if num.mty() == MTy::F32 { "f32" } else { "f64" };
@@ -2198,6 +2230,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let s = self.coerce(s, lt);
                 let one = self.ins(format!("insertelement {vt} poison, {lt} {}, i64 0", s.text));
                 V::new(self.ins(format!("shufflevector {vt} {one}, {vt} poison, <{n} x i32> zeroinitializer")), vt)
+            }
+            Rvalue::Bin(op, num, a, b, _) if op.is_comparison() => {
+                let lanes = format!("<{n} x {}>", ty(num.mty()));
+                let (a, b) = (self.operand(a), self.operand(b));
+                let c = self.ins(format!("{} {lanes} {}, {}", comparison(*op, *num), a.text, b.text));
+                V::new(self.ins(format!("zext <{n} x i1> {c} to {vt}")), vt)
+            }
+            Rvalue::Select(_, c, a, b) => {
+                let [c, a, b] = [c, a, b].map(|o| self.operand(o).text);
+                let c = self.ins(format!("icmp ne <{n} x i8> {c}, zeroinitializer"));
+                V::new(self.ins(format!("select <{n} x i1> {c}, {vt} {a}, {vt} {b}")), vt)
             }
             Rvalue::Bin(op, num, a, b, _) => {
                 let (a, b) = (self.operand(a), self.operand(b));

@@ -479,6 +479,11 @@ fun countedSteps(f: Function): Set<String> {
                         noteAddr(c, &taken)
                         noteAddr(d, &taken)
                     }
+                    Rvalue.Select(_, a, c, d) -> {
+                        noteAddr(a, &taken)
+                        noteAddr(c, &taken)
+                        noteAddr(d, &taken)
+                    }
                 }
                 Stmt.Call(_, _, args) -> {
                     for a in args {
