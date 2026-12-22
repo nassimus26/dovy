@@ -113,7 +113,15 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
 
     // `[channels]` with each value repeated `positions` times, in order.
-    fun overPositions(v: Tensor<f32>, positions: Int): Tensor<f32> = v.reshaped([channels, 1]) * ones([channels, positions])
+    fun overPositions(v: Tensor<f32>, positions: Int): Tensor<f32> {
+        let values = v.toList()
+        var out: List<f32> = []
+        out.reserve(channels * positions)
+        for c in 0..<channels {
+            out.__addCopies(values[c], positions)
+        }
+        return tensor(out, [channels, positions])
+    }
 }
 
 // `[batch, channels * r * r, height, width]` to `[batch, channels,
