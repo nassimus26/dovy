@@ -1535,7 +1535,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if __sameType<T, f32>() and rank == 2 and other.rank == 2 and bias.rank == 1 and bias.count == other.dims[1] and other.dims[0] == dims[1] {
             let (m, k, n) = (dims[0], dims[1], other.dims[1])
             let dotted = (m < 2 * MR or n < 16) and k >= 32 and steps[1] == 1 and other.steps[0] == 1
-            if not dotted and packs(m, k, n) {
+            if not dotted and packs(m, k, n) and not splitsK<T>(m, k, n) {
                 let begun = profileStart()
                 let row = bias.contiguous()
                 var c = unset(kind.zero, m * n)
@@ -5865,6 +5865,86 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     PACKS.give(buffer)
 }
 
+// Whether a product is summed as `SPLIT_PARTS` runs of `k`, each from
+// zero, added up in order at the end: a long `k` and a small result (the
+// gradient of a layer's weight, `k` the rows of a batch), where threads
+// that shared out rows or columns would each go through all of an
+// operand. It depends on the shape alone, so the result is the same on any number
+// of threads, one included.
+fun splitsK<T>(m: Int, k: Int, n: Int): Bool =
+    (__sameType<T, f32>() or __sameType<T, f64>()) and k >= SPLIT_K and m >= 12 and n >= 16 and m * n <= SPLIT_RESULT
+
+const SPLIT_PARTS = 8
+const SPLIT_K = 1024
+const SPLIT_RESULT = 65536
+
+// `gemmAt` for the shapes of `splitsK`.
+unsafe fun splitProduct<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    b: List<T>,
+    bo: Int,
+    s: Strides,
+    c: Ptr<u8>,
+    ldc: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    load: Bool,
+    row: Ptr<u8>?,
+    zero: T,
+    size: Int,
+) {
+    let each = k / SPLIT_PARTS
+    let bytes = m * n * size
+    let need = SPLIT_PARTS * bytes + 64
+    let buffer = PACKS.take(need) ?? unset(u8(0), need)
+    unsafe {
+        let held = __bufferHold(buffer) ?? fail("an empty product")
+        let sums = held.offset((64 - held.address % 64) % 64)
+        let aStarts = List.generate(SPLIT_PARTS) { p -> ao + p * each * s.aColumn }
+        let bStarts = List.generate(SPLIT_PARTS) { p -> bo + p * each * s.bRow }
+        stacksAt(a, aStarts, b, bStarts, s, sums, m, each, n, 1, n, false, null, zero, size, 1)
+        for r in 0..<m {
+            let to = c.offset(r * ldc * size)
+            var first = 0
+            if not load {
+                _ = memcpy(to, row ?? sums.offset(r * n * size), u64(n * size))
+                first = if row != null { 0 } else { 1 }
+            }
+            for p in first..<SPLIT_PARTS {
+                addLanesAt<T>(to, sums.offset(p * bytes + r * n * size), n, size)
+            }
+        }
+        __bufferRelease(held)
+        // The steps past the last whole run.
+        let done = SPLIT_PARTS * each
+        if done < k {
+            stacksAt(a, [ao + done * s.aColumn], b, [bo + done * s.bRow], s, c, m, k - done, n, 1, ldc, true, null, zero, size, 1)
+        }
+    }
+    PACKS.give(buffer)
+}
+
+// `n` elements at `x` added to those at `to`.
+unsafe fun addLanesAt<T: Add + Sub + Mul + Div>(to: Ptr<u8>, x: Ptr<u8>, n: Int, size: Int) {
+    var i = 0
+    unsafe {
+        while i + 8 <= n {
+            let u: Simd<T, 8> = Simd.loadPtr(to.offset(i * size).cast<T>())
+            let v: Simd<T, 8> = Simd.loadPtr(x.offset(i * size).cast<T>())
+            (u + v).storePtr(to.offset(i * size).cast<T>())
+            i += 8
+        }
+        while i < n {
+            let u: Simd<T, 1> = Simd.loadPtr(to.offset(i * size).cast<T>())
+            let v: Simd<T, 1> = Simd.loadPtr(x.offset(i * size).cast<T>())
+            (u + v).storePtr(to.offset(i * size).cast<T>())
+            i += 1
+        }
+    }
+}
+
 // `stackBlocks` with the tiles `gemmAt` takes for `n` and the size of a
 // `T`.
 unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
@@ -6005,6 +6085,20 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
         for j in full..<j1 {
             let to0 = pk * w + (j - jb) * kn * nr
             let cols = if n - j * nr < nr { n - j * nr } else { nr }
+            if bcs == 1 {
+                // The last panel of a `b` whose rows are runs: zeros, then
+                // what is left of each row over them.
+                let none: Simd<T, N> = Simd.splat(zero)
+                for p in 0..<kn {
+                    unsafe {
+                        let from = b.offset((bo + (pk + p) * brs + j * nr) * size)
+                        let to = dst.offset((to0 + p * nr) * size)
+                        none.storePtr(to.cast<T>())
+                        copyRow<T>(from, to, cols, size)
+                    }
+                }
+                continue
+            }
             // Four columns at a time, each read along its run (checked by
             // the caller) and written down the panel: the
             // values for a row of the panel go to one cache line.
@@ -6301,16 +6395,53 @@ unsafe fun packTogether<T, R: Int>(a: Ptr<u8>, ai: Int, acs: Int, left: Int, kn:
         }
         let rest = left - whole * R
         if whole < PACK_TOGETHER and rest > 0 {
-            // The last tile, short of rows: its last one repeated.
+            // The last tile, short of rows: its last one in every lane,
+            // then those there are over them.
             for p in 0..<kn {
                 let x = a.offset((ai + p * acs + whole * R) * size)
                 let q = to.offset(whole * tile + p * R * size)
-                for r in 0..<R {
-                    copyLanes<T, 1>(x.offset((if r < rest { r } else { rest - 1 }) * size), q.offset(r * size))
+                let last: Simd<T, 1> = Simd.loadPtr(x.offset((rest - 1) * size).cast<T>())
+                if R == 24 {
+                    fillLanes<T, 16>(last.get(0), q)
+                    fillLanes<T, 8>(last.get(0), q.offset(16 * size))
+                } else if R == 12 {
+                    fillLanes<T, 8>(last.get(0), q)
+                    fillLanes<T, 4>(last.get(0), q.offset(8 * size))
+                } else {
+                    fillLanes<T, 4>(last.get(0), q)
+                    fillLanes<T, 2>(last.get(0), q.offset(4 * size))
                 }
+                copyRow<T>(x, q, rest, size)
             }
         }
     }
+}
+
+// `n` elements, a few dozen at most, from one address to another.
+@Inline
+unsafe fun copyRow<T>(from: Ptr<u8>, to: Ptr<u8>, n: Int, size: Int) {
+    var i = 0
+    unsafe {
+        while i + 8 <= n {
+            copyLanes<T, 8>(from.offset(i * size), to.offset(i * size))
+            i += 8
+        }
+        if i + 4 <= n {
+            copyLanes<T, 4>(from.offset(i * size), to.offset(i * size))
+            i += 4
+        }
+        while i < n {
+            copyLanes<T, 1>(from.offset(i * size), to.offset(i * size))
+            i += 1
+        }
+    }
+}
+
+// `value` in the `L` elements at `to`.
+@Inline
+unsafe fun fillLanes<T, L: Int>(value: T, to: Ptr<u8>) {
+    let v: Simd<T, L> = Simd.splat(value)
+    unsafe { v.storePtr(to.cast<T>()) }
 }
 
 // `L` elements from one address to another.
@@ -6508,6 +6639,18 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     }
     let held: Ptr<u8>? = if row != null { unsafe { __bufferHold(row) } ?? fail("an empty bias") } else { null }
     let start = unsafe { held?.offset(rowFrom * size) }
+    if stacks == 1 and splitsK<T>(m, k, n) {
+        let r = batch.count
+        let (ao, bo) = stackStarts(0, batch, aStart, aSteps, bStart, bSteps)
+        unsafe {
+            splitProduct(a, ao, b, bo, Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1]), base, ldc, m, k, n, load, start, zero, size)
+            if held != null {
+                __bufferRelease(held)
+            }
+            __bufferRelease(base)
+        }
+        return
+    }
     // Whole products as the parts of one parallel loop, unless there are
     // too few of them to go round and each is large enough to be shared
     // out by rows itself.
