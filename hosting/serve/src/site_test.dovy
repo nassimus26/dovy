@@ -539,3 +539,8 @@ test "a page that declares a class runs in the full engine, with the page API ty
     assert bodyOf(get(site, "/box")) == "<p>2 2</p>\n"
     _ = fs.removeAll(dir)
 }
+
+test "the last line of --from-php counts in the singular for one" {
+    assert convertedLine(1, 1) == "1 file converted, 1 place to check (marked TODO(php) in the files)"
+    assert convertedLine(2, 0) == "2 files converted, 0 places to check (marked TODO(php) in the files)"
+}
