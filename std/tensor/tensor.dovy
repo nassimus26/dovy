@@ -2810,9 +2810,38 @@ fun runPart(arg: Ptr<Unit>?, i: Int) {
             let out = c.offset(o * inner + at)
             let x = b.offset(o * rows * inner + at)
             _ = memcpy(out.cast<u8>(), x.cast<u8>(), u64(w * 4))
-            for r in 1..<rows {
-                combineAt(0, out, out, x.offset(r * inner), w)
+            var r = 1
+            while r + 4 <= rows {
+                addFourAt(out, x.offset(r * inner), inner, w)
+                r += 4
             }
+            while r < rows {
+                combineAt(0, out, out, x.offset(r * inner), w)
+                r += 1
+            }
+        }
+    }
+}
+
+// Four rows of `n` elements, `step` apart from `x`, added to `out` one
+// after the other, as four calls of `combineAt` would, with one load and
+// one store of `out`.
+unsafe fun addFourAt(out: Ptr<f32>, x: Ptr<f32>, step: Int, n: Int) {
+    var i = 0
+    unsafe {
+        let (x1, x2, x3) = (x.offset(step), x.offset(2 * step), x.offset(3 * step))
+        while i + 16 <= n {
+            let s: Simd<f32, 16> = Simd.loadPtr(out.offset(i))
+            let a: Simd<f32, 16> = Simd.loadPtr(x.offset(i))
+            let b: Simd<f32, 16> = Simd.loadPtr(x1.offset(i))
+            let c: Simd<f32, 16> = Simd.loadPtr(x2.offset(i))
+            let d: Simd<f32, 16> = Simd.loadPtr(x3.offset(i))
+            (s + a + b + c + d).storePtr(out.offset(i))
+            i += 16
+        }
+        while i < n {
+            out.offset(i).write(out.offset(i).read() + x.offset(i).read() + x1.offset(i).read() + x2.offset(i).read() + x3.offset(i).read())
+            i += 1
         }
     }
 }
