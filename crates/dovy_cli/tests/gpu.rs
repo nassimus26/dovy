@@ -498,3 +498,71 @@ fn kernels_compile_to_wgsl_and_run_on_webgpu_as_on_the_cpu() {
     assert_eq!(&lines[1..], &want.iter().map(String::as_str).collect::<Vec<_>>()[..], "WebGPU:\n{gpu}");
     assert!(kernels[7].starts_with(&want[4]), "{}", kernels[7]);
 }
+
+/// The kernels as SPIR-V for Vulkan (their WGSL translated by naga), which
+/// `spirv-val` accepts, run on the first Vulkan device by
+/// tests/gpu/vulkan/run.c (lavapipe where there is no GPU), give what the
+/// CPU fallback gives, as on WebGPU. Skipped without a C compiler and the
+/// Vulkan loader's headers, or without a Vulkan device.
+#[test]
+fn kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let mut cpu = Vec::new();
+    for program in ["gpu_kernels", "gpu_shared"] {
+        let source = root().join(format!("tests/conformance/run/{program}.dovy"));
+        let exe = dir.path().join(program);
+        let out = dovy(dir.path(), &["build", source.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+        assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+        cpu.push(text(&Command::new(&exe).output().expect("the program runs").stdout));
+    }
+    let kernels = ["saxpy", "collatz", "affine", "places", "outOfRange", "ownSlots"];
+    for k in kernels {
+        let spv = emit.join(format!("{k}.spv"));
+        let words = std::fs::read(&spv).unwrap_or_else(|_| panic!("no SPIR-V for `{k}`"));
+        assert_eq!(&words[..4], &[0x03, 0x02, 0x23, 0x07], "{k}: not SPIR-V");
+        if have("spirv-val", "--version") {
+            let o = Command::new("spirv-val").args(["--target-env", "vulkan1.1"]).arg(&spv).output().unwrap();
+            assert!(o.status.success(), "spirv-val refuses `{k}`:\n{}", text(&o.stderr));
+        }
+    }
+    if cfg!(windows) || !have("cc", "--version") {
+        eprintln!("skipped: no C compiler");
+        return;
+    }
+    let runner = dir.path().join("vulkan_run");
+    let o = Command::new("cc")
+        .arg("-O1")
+        .arg(root().join("tests/gpu/vulkan/run.c"))
+        .arg("-o")
+        .arg(&runner)
+        .args(["-lvulkan", "-lm"])
+        .output()
+        .unwrap();
+    if !o.status.success() {
+        eprintln!("skipped: the Vulkan runner does not build (no Vulkan headers?):\n{}", text(&o.stderr));
+        return;
+    }
+    let run = Command::new(&runner).arg(&emit).output().unwrap();
+    let got = text(&run.stdout);
+    assert!(run.status.success(), "{got}{}", text(&run.stderr));
+    let lines: Vec<&str> = got.lines().collect();
+    if lines.first().is_some_and(|l| l.starts_with("error: no Vulkan")) {
+        eprintln!("skipped: {}", lines[0]);
+        return;
+    }
+    let out: Vec<&str> = cpu[0].lines().collect();
+    let shared: Vec<&str> = cpu[1].lines().collect();
+    let want = [
+        format!("saxpy: {}", out[1]),
+        format!("collatz: {}", out[3]),
+        format!("affine: {}", out[4]),
+        format!("places: {}", out[6]),
+        "kernel `outOfRange` failed in thread 2".to_string(),
+        format!("outOfRange: {}", out[8]),
+        "kernel `collatz` failed in thread 0".to_string(),
+        "collatz: [0]".to_string(),
+        format!("ownSlots: {}", shared[3]),
+    ];
+    assert_eq!(&lines[1..], &want.iter().map(String::as_str).collect::<Vec<_>>()[..], "Vulkan:\n{got}");
+}

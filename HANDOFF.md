@@ -3329,9 +3329,20 @@ that compares their dumps.
    (WGSL uniformity). Test `kernels_compile_to_wgsl_and_run_on_webgpu_as_
    on_the_cpu` runs tests/gpu/webgpu/run.js (node + playwright, NODE_PATH
    from `npm root -g`, chromium --enable-unsafe-webgpu on an
-   http://localhost page). Next: Vulkan (SPIR-V: LLVM 18 here has no
-   SPIR-V target; no Vulkan driver installed; mesa-vulkan-drivers gives
-   lavapipe), or dovyc GPU codegen.
+   http://localhost page).
+   (q) Vulkan (22 Dec; row 18% -> 26%, Phase 8 25% -> 27%, overall
+   100.4 -> 100.6): crates/dovy_codegen_gpu/src/spirv.rs translates the
+   WGSL with naga 31 (dependency, features wgsl-in + spv-out; LLVM's
+   SPIR-V is OpenCL-flavoured, which Vulkan drivers refuse), block size
+   fixed at 64 and patched over OpExecutionMode LocalSize at launch
+   (`set_block_size`). Written to DOVY_EMIT_KERNELS as `name.spv`, not
+   embedded. Test `kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_
+   cpu`: spirv-val --target-env vulkan1.1, then tests/gpu/vulkan/run.c
+   (cc -lvulkan) on lavapipe. The container needs `apt-get install -y
+   mesa-vulkan-drivers spirv-tools libvulkan-dev` (skips without).
+   Next: a Vulkan launch in std/gpu (dlopen libvulkan like ui/vulkan,
+   a 4th stub `__kernelSpirv_name` in both compilers), then dovyc's GPU
+   code generation.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
