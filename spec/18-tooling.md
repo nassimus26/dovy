@@ -155,7 +155,7 @@ The Gradle plugin, `dev.dovy.android`, makes a Dovy package one module of an And
   - It downloads a matching toolchain when none is found, checked against `SHA256SUMS`.
   - Code > Show Original Source for migrated code (16.8).
   - `editors/release-intellij.sh` publishes it to the JetBrains Marketplace.
-  - The Gradle plugin and Android builds come with the mobile targets of Phase 7.
+  - The Gradle plugin `dev.dovy.android` (`editors/gradle-android`): `dovy build --target android-arm64` and `android-x64` for the ABIs the module lists, the Dovy-UI shell's JNI glue built with the NDK's clang, and the libraries and the shell's Java classes added to the module's main source set, so `assembleDebug` packages them; tested with Gradle TestKit. Not yet: the generated Kotlin interface of 23.1 and stepping from Kotlin into Dovy.
 - Configuration files (24.3): the server checks the files of a project's `config/` directory (TOML, YAML, JSON, properties) against the program's `@Derive(Config)` types as they are typed, completes their keys and values with each setting's documentation, type and default, shows a key's setting on hover and goes from a key to its field; both plugins send these files to it.
 - Status of the VS Code extension (`editors/vscode`, a `.vsix`):
   - The grammar and language configuration, with `dovy` blocks in Markdown coloured too.
