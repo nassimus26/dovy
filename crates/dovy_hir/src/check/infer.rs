@@ -119,6 +119,15 @@ impl Infer {
         self.unify(hir, pattern, actual);
     }
 
+    /// `ty` with the parameters still unsolved replaced by `Error`: a hint
+    /// that says what is known of a type, and nothing of the rest.
+    pub fn known_part(&self, hir: &mut Hir, ty: Ty) -> Ty {
+        let holes: Vec<(ParamId, Ty)> =
+            self.vars.iter().zip(&self.sols).filter(|(_, s)| s.is_none()).map(|(v, _)| (*v, Ty::Error)).collect();
+        let known = self.apply(hir, ty);
+        hir.subst(known, &holes)
+    }
+
     /// The first parameter left unsolved.
     pub fn unsolved(&self) -> Option<ParamId> {
         self.vars.iter().zip(&self.sols).find(|(_, s)| s.is_none()).map(|(v, _)| *v)

@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The methods of `Result` (9.3): `map`, `mapErr`, `andThen`, `err` and
+// `context`, which wraps the error with a message and keeps it as the
+// cause; and `?` converting an error through `From` (9.4).
+
+value Missing(pub name: String) : Error {
+    pub get message: String = "no $name"
+}
+
+enum AppError : Error, From<Missing> {
+    NotFound(name: String)
+    Invalid(text: String)
+
+    pub get message: String = match self {
+        NotFound(n) -> "not found: $n"
+        Invalid(t) -> "invalid: $t"
+    }
+
+    pub static fun from(value: Missing): AppError = NotFound(value.name)
+}
+
+fun find(name: String): Result<Int, Missing> = if name == "port" { Ok(8080) } else { Err(Missing(name)) }
+
+// `?` turns a `Missing` into an `AppError` through `From`.
+fun setting(name: String): Result<Int, AppError> {
+    let v = find(name)?
+    if v < 1024 {
+        return Err(Invalid("$v"))
+    }
+    return Ok(v)
+}
+
+fun described(name: String): Result<Int> {
+    let v = find(name).context("reading $name")?
+    return Ok(v)
+}
+
+fun main() {
+    let ok: Result<Int, String> = Ok(2)
+    let bad: Result<Int, String> = Err("broken")
+    print("${ok.map { it * 10 }} ${bad.map { it * 10 }}")
+    print("${ok.mapErr { it.byteCount }} ${bad.mapErr { it.byteCount }}")
+    print(ok.andThen { if it > 1 then Ok("big") else Err("small") })
+    print(ok.andThen { x -> if x > 5 { Ok(x) } else { Err("too small") } })
+    print(bad.andThen { Ok(it + 1) })
+    print("${ok.err()} ${bad.err()}")
+    print(setting("port"))
+    print(setting("host"))
+    match described("host") {
+        Ok(_) -> print("found?")
+        Err(e) -> print("${e.message}; caused by: ${e.cause?.message}")
+    }
+    print(described("port"))
+}
