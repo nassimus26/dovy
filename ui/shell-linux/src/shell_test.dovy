@@ -10,7 +10,7 @@
 // `WLR_BACKENDS=headless WLR_RENDERER=pixman sway`). Without a display they
 // say so and pass.
 
-import ui.{InputEvent, Theme, Tabs, Checkbox, Scroll, Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
+import ui.{InputEvent, byId, Theme, Tabs, Checkbox, Scroll, Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
 import fs
 import json
@@ -1413,4 +1413,83 @@ test "on Wayland without borders from the compositor, the window draws its own t
     let _ = until(app) { not app.open }
     assert(not app.open)
     app.close()
+}
+
+@Serial
+test "a window opened inside another program's X window shows there and takes its clicks" {
+    let other = unsafe { XOpenDisplay(null) }
+    if other == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let host = unsafe { XCreateSimpleWindow(other, XRootWindow(other, XDefaultScreen(other)), 0, 0, 600, 400, 0, 0, 0x202020) }
+    unsafe {
+        XMapWindow(other, host)
+        XSync(other, 0)
+    }
+    let shown = Clicks()
+    let app = openWindow("embedded", 400, 300, scale = 1, backend = Backend.X11, parent = Int(host)) { Counter(shown) }.ok() ?? fail("no window")
+    assert(parentOf(app.display, app.xid) == host)
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    app.close()
+    unsafe {
+        XDestroyWindow(other, host)
+        XCloseDisplay(other)
+    }
+}
+
+@View
+fun WithMap(on: State<Bool>) {
+    Column {
+        Text("Map below")
+        if on.value {
+            Box(modifier = Modifier.size(Dp(120), Dp(80)) + Modifier.id("map")) {}
+        }
+    }
+}
+
+@Serial
+test "another program's X window embedded in the tree stays over its element and hides with it" {
+    let other = unsafe { XOpenDisplay(null) }
+    if other == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    // A red window of another client, as a map or a video would be.
+    let map = unsafe { XCreateSimpleWindow(other, XRootWindow(other, XDefaultScreen(other)), 0, 0, 50, 50, 0, 0, 0xff0000) }
+    unsafe { XSync(other, 0) }
+    var on: State<Bool>? = null
+    let app = openWindow("native view", 400, 300, scale = 1, backend = Backend.X11) {
+        let s = state(true)
+        on = s
+        WithMap(s)
+    }.ok() ?? fail("no window")
+    assert(app.embedNative(Int(map), "map"))
+    assert(until(app) { parentOf(app.display, map) == app.xid })
+    let box = Screen(app.window).find(byId("map")).first()?.bounds ?? fail("no box")
+    let red = { ->
+        let px = app.screenshot()
+        let w = Int((app.window.width * app.scale).ceil())
+        let x = Int((box.x + box.w / 2).floor())
+        let y = Int((box.y + box.h / 2).floor())
+        let i = (y * w + x) * 4
+        px.count > i + 2 and px[i] > u8(240) and px[i + 1] < u8(16) and px[i + 2] < u8(16)
+    }
+    assert(until(app) { red() })
+    // The element gone: the window hidden, the frame shown there again.
+    let s = on ?? fail("no state")
+    s.value = false
+    assert(until(app) { not red() })
+    app.releaseNative(Int(map))
+    assert(parentOf(app.display, map) != app.xid)
+    app.close()
+    unsafe {
+        XDestroyWindow(other, map)
+        XCloseDisplay(other)
+    }
 }
