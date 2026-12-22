@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `import cpp` leaves unbound says why (chapter 15.6).
+
+import cpp "cpp_import.hpp" as geo
+
+fun main() {
+    geo.fill(1)
+    print(geo.twice(2))
+    let r = geo.Rect(null)
+}
