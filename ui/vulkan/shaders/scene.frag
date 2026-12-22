@@ -186,6 +186,11 @@ vec3 shade(int s, int m, vec3 base, vec3 n, vec3 v, vec3 p) {
 void main() {
     int s = pc.scene;
     int m = pc.mesh;
+    if (d[m + 48] > 0.5) {
+        vec3 e = clamp(envSpecular(s, rotated(s, normalize(vPos)), 0.0), 0.0, 1.0);
+        outColor = vec4(toSrgb(e.r), toSrgb(e.g), toSrgb(e.b), 1.0);
+        return;
+    }
     bool lines = d[m + 39] > 0.5;
     if (d[s + 87] > 0.5 && !gl_FrontFacing && !lines) {
         discard;
