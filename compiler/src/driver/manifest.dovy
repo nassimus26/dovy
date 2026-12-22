@@ -54,6 +54,8 @@ internal class Manifest(pub name: String) {
     // when the project is no Java library.
     pub var javaGroup: String? = null
     pub var javaArtifact: String? = null
+    // `[lib.java] repository`: where `publish --maven` deploys.
+    pub var javaRepository: String? = null
     pub var javaRelease: Int = 0
     // `[package] dovy = "0.1"`: the toolchain versions the project builds with.
     pub var dovy: Req? = null
@@ -819,7 +821,15 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         }
         if java != null {
             let j = tableOf(java) ?? return Err("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")
-            onlyKeys(j, ["group", "artifact", "release"], "[lib.java]", "`group`, `artifact` and `release`")?
+            onlyKeys(j, ["group", "artifact", "release", "repository"], "[lib.java]", "`group`, `artifact`, `release` and `repository`")?
+            let repository = memberOf(j, "repository")
+            if repository != null {
+                let r = stringOf(repository) ?? ""
+                if r.isEmpty {
+                    return Err("[lib.java] repository is a Maven repository, a URL or a directory")
+                }
+                m.javaRepository = r
+            }
             let group = memberOf(j, "group")
             if group != null {
                 let g = stringOf(group) ?? ""

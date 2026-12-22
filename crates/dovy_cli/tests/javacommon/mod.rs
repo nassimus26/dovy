@@ -368,3 +368,100 @@ pub fn project_for(dir: &Path, release: Option<u32>) -> PathBuf {
     write(&project.join("src/lib.dovy"), LIBRARY);
     project
 }
+
+/// What a request to [`maven_server`] was: method, path, body length and
+/// `Authorization`.
+pub type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, usize, String)>>>;
+
+/// A Maven repository on a local port that answers 404 to reads and
+/// accepts every write, noting each request.
+#[allow(dead_code)]
+pub fn maven_server() -> (u16, Seen) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, usize, String)>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 65536];
+            let (head, body_len) = loop {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break (String::new(), 0);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..i]).into_owned();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    while buf.len() < i + 4 + len {
+                        let n = s.read(&mut chunk).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    break (head, len);
+                }
+            };
+            let mut words = head.split_whitespace();
+            let method = words.next().unwrap_or("").to_string();
+            let path = words.next().unwrap_or("").to_string();
+            let auth = head.lines().find_map(|l| l.strip_prefix("authorization: ").or_else(|| l.strip_prefix("Authorization: "))).unwrap_or("").to_string();
+            log.lock().unwrap().push((method.clone(), path, body_len, auth));
+            let answer: &[u8] = if method == "GET" {
+                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            } else {
+                b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            };
+            let _ = s.write_all(answer);
+        }
+    });
+    (port, seen)
+}
+
+/// The requests of `publish --maven --repository http://.../releases/` for
+/// the test project, with `ci:secret` as Basic authentication.
+#[allow(dead_code)]
+pub fn check_deployed(seen: &[(String, String, usize, String)], project: &Path) {
+    let puts: Vec<&str> = seen.iter().filter(|s| s.0 == "PUT").map(|s| s.1.as_str()).collect();
+    for want in [
+        "/releases/com/acme/textkit/1.2.0/textkit-1.2.0.jar",
+        "/releases/com/acme/textkit/1.2.0/textkit-1.2.0.jar.sha1",
+        "/releases/com/acme/textkit/1.2.0/textkit-1.2.0.pom",
+        "/releases/com/acme/textkit/1.2.0/textkit-1.2.0-sources.jar",
+        "/releases/com/acme/textkit/1.2.0/textkit-1.2.0-javadoc.jar.md5",
+        "/releases/com/acme/textkit/maven-metadata.xml",
+        "/releases/com/acme/textkit/maven-metadata.xml.sha1",
+    ] {
+        assert!(puts.contains(&want), "{want} was not written: {puts:?}");
+    }
+    assert!(seen.iter().any(|s| s.0 == "GET" && s.1 == "/releases/com/acme/textkit/maven-metadata.xml"), "{seen:?}");
+    assert!(seen.iter().filter(|s| s.0 == "PUT").all(|s| s.3 == "Basic Y2k6c2VjcmV0"), "{seen:?}");
+    let jar = seen.iter().find(|s| s.1.ends_with("textkit-1.2.0.jar")).unwrap();
+    assert_eq!(jar.2 as u64, std::fs::metadata(project.join("target/release/java/textkit-1.2.0.jar")).unwrap().len());
+}
+
+/// `publish --maven` to the repository on `port`, as `ci:secret`.
+#[allow(dead_code)]
+pub fn publish_over_http(program: &Path, project: &Path, home: &Path, port: u16) -> Output {
+    Command::new(program)
+        .args(["publish", "--maven", "--no-build", "--repository"])
+        .arg(format!("http://127.0.0.1:{port}/releases/"))
+        .current_dir(project)
+        .env("JAVA_HOME", home)
+        .env("DOVY_MAVEN_USERNAME", "ci")
+        .env("DOVY_MAVEN_PASSWORD", "secret")
+        .env_remove("DOVY_MAVEN_TOKEN")
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .output()
+        .unwrap()
+}

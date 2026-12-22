@@ -1083,7 +1083,7 @@ fun jniLibraryOf(unit: BuildUnit, native: String, bin: String, dir: String): Res
 // The JDK's `bin` directory: `DOVY_JAVA_HOME`, else `JAVA_HOME`, else the
 // one of `javac` on the PATH (empty); it must compile for `release`: 22 or
 // newer for the Foreign Function and Memory API, 17 or newer through JNI.
-fun jdkBin(release: Int): Result<String, String> {
+internal fun jdkBin(release: Int): Result<String, String> {
     let home = os.env("DOVY_JAVA_HOME") ?? os.env("JAVA_HOME")
     let javac = if home != null then joinPath(joinPath(home, "bin"), if WINDOWS then "javac.exe" else "javac") else "javac"
     let ran = match os.run(javac, ["-version"]) {
@@ -1109,7 +1109,7 @@ fun jdkBin(release: Int): Result<String, String> {
     return Ok(if home != null then joinPath(home, "bin") else "")
 }
 
-fun jdkTool(bin: String, name: String): String {
+internal fun jdkTool(bin: String, name: String): String {
     if bin == "" {
         return name
     }
@@ -1120,7 +1120,7 @@ fun jdkTool(bin: String, name: String): String {
 fun pomOf(unit: BuildUnit): String =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>${unit.javaGroup}</groupId>\n  <artifactId>${unit.javaArtifact}</artifactId>\n  <version>${unit.javaVersion}</version>\n  <packaging>jar</packaging>\n  <name>${unit.name}</name>\n  <description>The Dovy library ${unit.name}, called through ${if unit.javaJni != "" then "JNI" else "the Foreign Function and Memory API"}.</description>\n  <properties>\n    <maven.compiler.release>${unit.javaRelease}</maven.compiler.release>\n  </properties>\n</project>\n"
 
-fun writeAll(path: String, text: String): Result<Unit, String> {
+internal fun writeAll(path: String, text: String): Result<Unit, String> {
     let dir = parentOf(path) ?? "."
     match fs.createDir(dir, parents = true) {
         Ok(_) -> {}
