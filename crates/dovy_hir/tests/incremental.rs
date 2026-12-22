@@ -445,3 +445,20 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     assert_eq!(format!("{diags:?}"), format!("{scratch:?}"));
     assert!(!s.stats().lock_order_solved);
 }
+
+#[test]
+fn a_lazy_field_without_a_type_infers_the_same_after_an_edit_of_its_class() {
+    // The getter of `cached` infers its result type, and its body read the
+    // constructor, which reads that type: reusing the getter must not
+    // check the constructor while the type is being inferred.
+    let before = "class Counter(pub var n: Int) {\n    lazy let cached = n\n    pub lazy let total: Int = n * 2\n}\n\nfun main() {\n    print(Counter(2).total)\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let after = before.replace("n * 2\n", "n * 2\n\n");
+    let (hir, diags) = s.check(&[&after]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let incremental = summary(&hir, &diags);
+    let (hir, diags) = s.check_from_scratch(&[&after]);
+    assert_eq!(incremental, summary(&hir, &diags));
+}

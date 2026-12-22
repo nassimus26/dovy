@@ -357,6 +357,16 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
             }
         }
     }
+    // A function whose result type is being inferred would make the
+    // bodies it read check now, before their turn, and one of them may
+    // need that result type (a constructor and the getter of a `lazy`
+    // field without a type): checked afresh, it reads them only as a check
+    // from scratch would.
+    if cx.ret_state[i] == RetState::Inferring
+        && c.reads.iter().any(|(g, _)| !generic_only(cx, *g) && cx.checked[g.0 as usize] == Progress::NotStarted)
+    {
+        return false;
+    }
     for (g, want) in &c.reads {
         // A generic function with a written result type is read for
         // whether it is reflective, which is known before any body.
