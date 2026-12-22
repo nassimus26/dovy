@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `?` on an error the function's error type does not take: the help
+// names `From` when that type is declared (9.4).
+
+value ConfigError(why: String) : Error {
+    get message: String = why
+}
+
+fun parse(text: String): Result<Int, String> {
+    let n = text.toInt() ?? return Err("`$text` is not a number")
+    return Ok(n)
+}
+
+fun load(text: String): Result<Int, ConfigError> {
+    let n = parse(text)?
+    return Ok(n)
+}
+
+fun main() {
+    print(load("1").ok())
+}

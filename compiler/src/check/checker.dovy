@@ -5319,7 +5319,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 } else {
                     let es = show(e)
                     let fs = show(f)
-                    let help = if f.kind == TypeKind.Dyn then "`$es` does not implement `${if fs.startsWith("any ") then fs.drop(4) else fs}`; list it after `:` where `$es` is declared" else "handle the error with `match`, or make the error types the same"
+                    let help = if f.kind == TypeKind.Dyn then "`$es` does not implement `${if fs.startsWith("any ") then fs.drop(4) else fs}`; list it after `:` where `$es` is declared" else if types.adtOf(f) >= 0 and f != STR then "implement `From<$es>` for `$fs` to convert it, handle the error with `match`, or make the error types the same" else "handle the error with `match`, or make the error types the same"
                     errorAt(node, "`?` returns the error, ${articled(es)}, and this function's errors are `$fs`", help)
                     return errorAtNode(node)
                 }
@@ -6252,6 +6252,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 odd = true
             }
         }
+        // `r.orElse { e -> ... }`: the value computed from the error.
+        var withFn = false
+        if name == "orElse" and exprs.count == 1 and tree.kinds[exprs[0]] == Kind.LAMBDA {
+            let ps = tree.child(exprs[0], Kind.LAMBDA_PARAMS)
+            withFn = ps >= 0 and tree.child(ps, Kind.LAMBDA_PARAM) >= 0
+        }
+        if name == "orElse" and extraArg >= 0 {
+            exprs.add(extraArg)
+            extraArg = -1
+            withFn = true
+        }
         let wanted = if name == "ok" or name == "isOk" or name == "isErr" then 0 else 1
         if exprs.count != wanted or odd {
             error(start, "`$name` takes $wanted argument${if wanted == 1 then "" else "s"}", end)
@@ -6292,6 +6303,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             n.lit = NULL_LIT
             dflt = body.exprs.count - 1
             coerce(dflt, t)
+        } else if name == "orElse" and withFn {
+            let err = if targs.count > 1 then targs[1] else ERROR
+            let f = expr(exprs[0], want(types.function([err], ok, false)))
+            let func = self.preludeFunc("__orElseWith")
+            if func < 0 {
+                return errorExpr(start, end)
+            }
+            let c = alloc(E_CALL, ok, start, end)
+            c.a = func
+            c.b = -1
+            c.items = [recv, f]
+            c.places = [0, 1]
+            c.tys = [ok, err]
+            return body.exprs.count - 1
         } else if name == "orElse" {
             dflt = expr(exprs[0], want(ok))
         } else {

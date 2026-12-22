@@ -3200,8 +3200,9 @@ fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
         format!("__setExitStatus(main({args}))")
     } else if let Some((Ty::Unit, err)) = cx.hir.result_of(ret) {
         // An error of a built-in type, such as a `String`, is shown as
-        // its text; any other is an `Error`, shown by its message.
-        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) { "e" } else { "e.message" };
+        // its text; any other is an `Error`, shown by its message and its
+        // causes, as `orFail` shows them.
+        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) { "e" } else { "__errorChain(e)" };
         format!(
             "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{{shown}}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
         )
