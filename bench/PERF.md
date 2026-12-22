@@ -2609,6 +2609,33 @@ shared out from 1,048,576 multiply-adds (entry above):
 On one thread the first shape is bound by memory: 3.8 MB of weights in
 0.3 ms.
 
+## 22 December: weights that come from far
+
+The port's profile (`DOVY_TENSOR_PROFILE=1`, its speech task at a batch
+of 2) has `[2, 512] @ w.t` with `w` of `[512, 512]` at 0.24 ms a call,
+2.1 GMAC/s, where the same product alone takes 0.03 ms: a model's
+weights are not in the caches when their layer's turn comes. A loop
+over 96 weights of 1 MiB shows it here (microseconds a product):
+
+| | before | pair of rows (entry above) | shared out | OpenBLAS |
+|---|---|---|---|---|
+| `x @ w.t`, 4 threads | 237 | 130 to 145 | 65 to 74 | 121 |
+| `x @ w`, 4 threads | 127 | 78 to 113 | 63 to 81 | 117 |
+
+One megabyte comes from the third cache in 0.1 ms on one core,
+whatever the kernel; four cores each bring their share. So a `b` of 1
+MiB or more (`DOT_FAR`, `FEW_FAR`) has its columns shared out even when
+the sums are few. The cost is on a `b` of exactly that size that is in
+the cache: `[2, 512] @ [512, 512]` alone goes from 11 to 18
+microseconds (two tasks); the transposed one stays at 30. Sums are the
+same bits at 1, 2, 3 and 4 threads (50 shapes compared with the build
+before).
+
+Left: the transposed product in the cache, 17 GMAC/s: a multiply and
+an add of 8 lanes for each row (no fused multiply-add, so that the
+sums are those of every processor); two rows side by side in a
+register of 16 would halve it.
+
 ## 22 December: column sums (a bias's gradient) on every thread
 
 The first find of the tensor profile. A sum along the rows split its
