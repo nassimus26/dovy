@@ -26,7 +26,7 @@ Dovy is a statically typed, compiled language for code that has to be quick to w
 
 > Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-eleven-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
 >
-> **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-SA 4.0 ([details](#licence)).
+> **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-ND 4.0 ([details](#licence)).
 
 ## Why another new language?
 
@@ -329,7 +329,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 81% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 86% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Usable 0.x | 2 to 4 weeks | 🔄 40% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
+| 7. Usable 0.x | 2 to 4 weeks | 🔄 41% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 11% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
 | **Total to 1.0, code complete** | **about 6 to 7 months** | **about 78%** | Outside users and an outside security review set the final date |
 
@@ -378,7 +378,7 @@ Copyright (c) 2026 Nassim MOUALEK.
 | What | Licence | In short |
 |---|---|---|
 | Compiler, runtime, standard library, tools (`crates/`, `tests/`) | MIT or Apache 2.0, at your option | Use it for anything, commercial products included |
-| Specification and documentation (`SPEC.md`, `spec/`, `docs/`) | CC BY-NC-SA 4.0 | Read, share, translate and adapt freely for non-commercial use; a paid book, course or training built on them needs a commercial licence |
+| Specification and documentation (`SPEC.md`, `spec/`, `docs/`) | CC BY-NC-ND 4.0 | Read and share unchanged for non-commercial use; language models may learn from them; no book, article or course may be based on them without written permission |
 | Programs you write in Dovy | Yours | Your source code is yours, under any licence you choose. A compiled program contains Dovy's runtime and standard library, so distributing it means including Dovy's licence notice; `dovy build` writes that file for you |
 
 **A - The Dovy compiler, runtime, standard library and tools are licensed under:**
@@ -390,7 +390,7 @@ at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file
 
 **Distributing a program built with Dovy.** Every compiled Dovy program contains parts of the runtime and standard library. Whoever distributes the program, as a binary, a container image, an installer or embedded in a device, must include Dovy's copyright notice and licence text with it, as the MIT and Apache licences require. There is no runtime exception. `dovy build` writes a `THIRD-PARTY-NOTICES.txt` next to the program with Dovy's notice and those of every dependency built into it, and `dovy licences` prints it, so complying means shipping that file. A program that only runs on your own servers is not distributed, and needs nothing.
 
-**B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (12% royalty). Writing your own original material about Dovy needs no licence.
+**B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-ND 4.0](LICENSE-DOCS): free to read and to share unchanged for non-commercial use, and open to language models, which may learn from them, and from the code, to answer questions about Dovy and write Dovy code. They are the author's creative work: no book, article, course or other publication may be based on them, written by a person or generated by a model, without written permission. Commercial use needs a [commercial licence](COMMERCIAL-LICENSE.md) (12% royalty).
 
 Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
 

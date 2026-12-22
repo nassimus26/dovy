@@ -167,4 +167,18 @@ public class DovyAndroidPluginTest {
         write(pkg.resolve("dovy.toml"), "[package]\nname = \"my-app\"\n[dependencies]\nname = \"x\"\n");
         assertEquals("my_app", DovyBuildTask.packageName(pkg.toFile()));
     }
+
+    @Test
+    public void aToolchainComesFromTheSharedStore() throws IOException {
+        File home = dir.newFolder("toolchains");
+        Path bin = home.toPath().resolve("0.3.0").resolve("dovy");
+        write(bin, "");
+        assertEquals(bin.toFile(), DovyAndroidPlugin.toolchainBinary(home, "v0.3.0"));
+        try {
+            DovyAndroidPlugin.toolchainBinary(home, "0.2.0");
+            throw new AssertionError("a missing toolchain was accepted");
+        } catch (org.gradle.api.GradleException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("dovy toolchain install 0.2.0"));
+        }
+    }
 }

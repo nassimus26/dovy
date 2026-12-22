@@ -33,7 +33,7 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
     override fun isSupportedFile(file: VirtualFile): Boolean = file.isDovy() || file.isDovyConfig()
 
     override fun createCommandLine(): GeneralCommandLine =
-        GeneralCommandLine(DovySettings.dovyExecutable(), "lsp")
+        GeneralCommandLine(DovySettings.dovyExecutable(project), "lsp")
             .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
             .withCharset(Charsets.UTF_8)
             .apply { project.basePath?.let { withWorkingDirectory(java.nio.file.Path.of(it)) } }

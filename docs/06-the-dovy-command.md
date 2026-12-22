@@ -14,6 +14,9 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools; `--group`, `-p` for the members of a workspace, several at once: `--jobs N`) |
 | `dovy fix [file]` | Applies the fixes that keep what the program does, and lists the others |
 | `dovy targets` | Lists the targets and whether this `dovy` can build for each |
+| `dovy toolchain list` | Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit `[package] dovy`; `--all` adds pre-releases and nightly builds |
+| `dovy toolchain install [VERSION]` | Downloads a release into `~/.dovy/toolchains/VERSION`, checked against its SHA-256: a version, `latest` or a requirement such as `0.3`; none means the newest that fits `dovy.toml` |
+| `dovy toolchain use [VERSION]` | Makes a version the `dovy` in `~/.dovy/bin`, downloading it if needed; `remove` and `which` delete one or print its path ([Toolchains](24-tools-and-plugins.md#toolchains-download-a-version-of-dovy)) |
 
 Useful build options:
 
@@ -244,4 +247,4 @@ The full rules are in [chapter 12 of the specification](../spec/12-modules-and-p
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

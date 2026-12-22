@@ -7,7 +7,7 @@
 <meta name="description" content="Everything in this chapter is Locked.">
 <link rel="canonical" href="https://dovy.cc/spec/24-conveniences.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/24-conveniences.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 24. Built-in conveniences">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/24-conveniences.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -1199,7 +1199,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p>Status: <code>@Transactional</code> is implemented on methods of a class with a <code>sql.Database</code> field: the method's body moves to a private <code>__tx_&lt;name&gt;</code> and the method runs it through <code>Database.run</code>, so calls from inside the class go through the transaction too. <code>Required</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors. <code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it (<code>run/transactional_after.dovy</code>). Not yet: <code>RequiresNew</code> (it needs a second connection, a compile error for now), <code>isolation</code> and <code>timeout</code> (accepted, not applied). <code>@Retry</code> on a <code>@Transactional</code> method retries the whole transaction, a new one each time, when the error <code>isTransient</code> (<code>sql.DbError</code> is for a conflict, 40001 and 40P01), and joins an outer transaction without retrying (<code>run/transactional_retry.dovy</code>); its <code>maxDelay</code> is not applied yet.</p>
 </details>
 <h3 id="replicating-between-databases">Replicating between databases</h3>
-<p>With one database per service, a table owned by one service is often needed, whole or in part, in the databases of others. Dovy-DB keeps such copies itself: a replication keeps a table of another database equal to the result of a query over this one, whatever that query does (a whole table, some columns, computed columns, a filter, joins of several tables, groups with aggregates), from a backfill at one commit and then after every commit, exactly once and in commit order (<a href="../dovy-db/cross-database-replication.html">Replicating between databases</a>, under CC BY-NC-SA 4.0 like this chapter).</p>
+<p>With one database per service, a table owned by one service is often needed, whole or in part, in the databases of others. Dovy-DB keeps such copies itself: a replication keeps a table of another database equal to the result of a query over this one, whatever that query does (a whole table, some columns, computed columns, a filter, joins of several tables, groups with aggregates), from a backfill at one commit and then after every commit, exactly once and in commit order (<a href="../dovy-db/cross-database-replication.html">Replicating between databases</a>, under CC BY-NC-ND 4.0 like this chapter).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create replication customers_for_billing
   to 'postgresql://sync@billing-db:5432/billing'
   into customers (key id)
@@ -1443,7 +1443,7 @@ idle = "30min"</code></pre></div>
 <p><strong>Status:</strong> designed on 21 December 2026 (roadmap 7.5). What exists: <code>crypto</code> with bcrypt and the signatures JWT needs, <code>@Auth</code> on controllers as a middleware row of 24.5, and context values. Not yet: the <code>security</code> package itself.</p>
 </details>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="23-targets-and-execution.html"><small>Previous</small>23. Targets and execution model</a><a class="next" href="25-semantics.html"><small>Next</small>25. Semantic rules and conformance</a></nav>
 </main>
@@ -1470,7 +1470,7 @@ idle = "30min"</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

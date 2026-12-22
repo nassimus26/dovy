@@ -118,4 +118,4 @@ Encryption is decided in [decisions.md](../../spec/decisions.md) ("Dovy-DB encry
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.

@@ -61,7 +61,7 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "Path to the `dovy` binary. Empty means `dovy` on the `PATH`."
+          "markdownDescription": "Path to the `dovy` binary. Empty means `dovy` on the `PATH`. **Dovy: Select Toolchain** lists the releases of Dovy, downloads one into `~/.dovy/toolchains` (shared with the IntelliJ plugin and `dovy toolchain`) and sets this."
         },
         "dovy.server.enable": {
           "type": "boolean",
@@ -83,6 +83,11 @@
       }
     },
     "commands": [
+      {
+        "command": "dovy.selectToolchain",
+        "title": "Select Toolchain",
+        "category": "Dovy"
+      },
       {
         "command": "dovy.restartServer",
         "title": "Restart Language Server",
@@ -287,7 +292,7 @@
     "sync": "node scripts/sync-grammar.mjs",
     "compile": "npm run sync && tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --minify",
     "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --watch",
-    "test": "npm run compile && node scripts/test-grammar.mjs && node scripts/test-teamcity.mjs && node scripts/test-inspector.mjs && node ../test/lsp-roundtrip.mjs",
+    "test": "npm run compile && node scripts/test-grammar.mjs && node scripts/test-teamcity.mjs && node scripts/test-inspector.mjs && node scripts/test-toolchain.mjs && node ../test/lsp-roundtrip.mjs",
     "test:vscode": "npm run compile && node test/run-in-vscode.mjs",
     "package": "npm run compile && vsce package --no-dependencies -o dovy.vsix",
     "vscode:prepublish": "npm run compile"

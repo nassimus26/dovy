@@ -17,6 +17,7 @@ import { DovyInspector } from "./inspector";
 import { InspectNode } from "./inspecttree";
 import { DovyPreviews, PreviewImage } from "./previews";
 import { DovyTests, TestSummary } from "./testing";
+import { DovyToolchains, ToolchainState } from "./toolchainui";
 
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
@@ -34,6 +35,8 @@ export interface DovyApi {
   /** The inspector's tree of the window last running, and its file. */
   inspectorNodes(): InspectNode[];
   inspectorFile(): string;
+  /** The dovy in use, its version and the project's `[package] dovy`. */
+  toolchain(): Promise<ToolchainState>;
 }
 
 let inspector: DovyInspector | undefined;
@@ -87,6 +90,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
   );
   void tests.discover();
 
+  const toolchains = new DovyToolchains(dovyPath);
+  context.subscriptions.push(toolchains);
+  void toolchains.check();
+
   await startServer(context);
   return {
     serverRunning: () => client?.isRunning() ?? false,
@@ -95,6 +102,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     showPreviews: (uri?: vscode.Uri) => previews.show(uri),
     inspectorNodes: () => tree.nodes(),
     inspectorFile: () => tree.file,
+    toolchain: () => toolchains.refresh(),
   };
 }
 
@@ -156,11 +164,14 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     // Not awaited: activation must not wait for someone to answer.
     void vscode.window
       .showErrorMessage(
-        `Could not start the Dovy language server with \`${command} lsp\`: ${e}. Set \`dovy.path\` to the dovy binary.`,
+        `Could not start the Dovy language server with \`${command} lsp\`: ${e}. Choose or download a Dovy toolchain.`,
+        "Select Toolchain…",
         "Open Settings",
       )
       .then((choice) => {
-        if (choice === "Open Settings") {
+        if (choice === "Select Toolchain…") {
+          void vscode.commands.executeCommand("dovy.selectToolchain");
+        } else if (choice === "Open Settings") {
           void vscode.commands.executeCommand("workbench.action.openSettings", "dovy.path");
         }
       });

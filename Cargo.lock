@@ -671,6 +671,7 @@ dependencies = [
  "libc",
  "object",
  "serde_json",
+ "tar",
  "tempfile",
  "toml",
  "toml_edit",

@@ -4,7 +4,7 @@ This file is for the next Claude account or session that picks the project
 up. Read it together with [CLAUDE.md](CLAUDE.md). It sums up what earlier sessions
 knew from outside the repository: the owner's standing rules, the lanes that
 were running, what each one has left, and how the site and releases go out.
-State as of 2026-12-14.
+State as of 2026-12-14 (toolchain downloads: 2026-12-22).
 
 ## The owner's standing rules
 
@@ -3550,9 +3550,14 @@ that compares their dumps.
 
 ## Deploying dovy.cc
 
-- Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
-  `docs/`, `tutorials/`, `spec/` and the skill by FTP. Secrets
-  `OVH_FTP_USER`, `OVH_FTP_PASSWORD`. Never print or commit them.
+- **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
+  upload from GitHub, with lftp deleting each page before sending it again,
+  left dovy.cc showing a bare directory listing for over 15 minutes after a
+  merge. `./deploy.sh` on the owner's Mac is the only way the site is
+  published. Never re-enable the workflow. Pages now go up through a
+  temporary file renamed over the old one (`xfer:use-temp-file`); release
+  archives are sent directly. Secrets `OVH_FTP_USER`, `OVH_FTP_PASSWORD`
+  stay; never print or commit them.
 - The job often waits for hours behind CI on free runners. The fast path is
   `./deploy.sh` on the owner's Mac: a fresh clone of main into a temporary
   folder, `.deploy.env` copied from the Mac checkout, and the password in the
@@ -3708,6 +3713,66 @@ together and re-bless the site pages.
      deploys GitHub Pages, then installs from the live repos on Ubuntu
      22.04/24.04 (x64 and Arm, one via `apt.sh`), Debian 12 and Fedora.
    - Re-run either by hand from its Actions tab with a tag (and `force`).
+
+### Toolchain downloads in the editors and `dovy toolchain` (22 Dec)
+
+Owner's request: a dialog listing the Dovy releases with their versions, as
+IntelliJ and Android Studio download a JDK. Done and merged:
+
+- IntelliJ (`editors/intellij/.../toolchain/`): `DovyDownloadDialog.kt` (every
+  release, newest first: version, date, size, source, downloaded, fits
+  `[package] dovy`; pre-releases and nightlies behind a checkbox; download with
+  progress, SHA-256 checked, used for the IDE or the project), opened from
+  Settings > Dovy "+", Tools > Download Dovy Toolchain… and the toolchain
+  notification. Settings > Dovy is now a project configurable: the toolchain
+  list (downloaded, PATH, `target/{release,debug}/dovy` in or above the
+  project, Add Local…; "−" deletes a downloaded one), one choice for the IDE
+  and one per project (`DovyProjectSettings`, workspace file).
+  `ToolchainModel.kt` holds the logic with no IntelliJ classes.
+- VS Code (`src/toolchain.ts`, `src/toolchainui.ts`): Dovy: Select Toolchain,
+  status bar item with the version, the notification; sets `dovy.path`.
+- CLI (`crates/dovy_cli/src/toolchains.rs`): `dovy toolchain list [--all]
+  [--local] | install [VERSION|latest|REQ] | use [VERSION] | remove | which`;
+  `use` links `~/.dovy/bin/dovy`. Rust compiler only: **port to dovyc left**
+  (selfhost has no comparison for it yet).
+- Android Gradle plugin: `dovy { toolchain = "0.4.0" }`.
+- One store for all: `~/.dovy/toolchains/<version>` (`$DOVY_HOME/toolchains`),
+  beside the CLI's `llvm/` and sysroots (only folder names that parse as
+  versions count as toolchains).
+- Sources: GitHub releases API, and the dovy.cc mirror
+  `releases/index.json`, written by `tools/site/release_index.py` from
+  `deploy.sh` (and so by the deploy-site workflow, which now also runs after
+  each Release workflow). The newest stable release's archives (and newest
+  nightly) are copied to dovy.cc (`DOVY_MIRROR_RELEASES`, default 1); lftp
+  uploads them only when changed. **The mirror is live only after the next
+  deploy.** No nightly builds exist yet; the clients show a `channel:
+  "nightly"` entry of the index when one appears. `DOVY_RELEASES_MIRROR`
+  names another index.
+- Tests: fixtures in `editors/test/fixtures` (GitHub answer recorded 22 Dec,
+  mirror index), shared by `ToolchainCatalogTest.kt`, `DovyToolchainSettingsTest.kt`,
+  `scripts/test-toolchain.mjs`, `toolchains.rs` tests and
+  `tools/test_release_index.py`.
+- Testing the IntelliJ plugin in a cloud container (environment "dovy" now
+  allows the JetBrains hosts): download `ideaIU-2026.1.tar.gz` from
+  download.jetbrains.com, copy `editors/intellij` (with `grammar`, `icons`,
+  `test`) to a scratch folder, add stand-ins for Android Studio's
+  `com.intellij.platform.lsp.api` classes (`LspClient`,
+  `LspIntegrationProvider`, `ProjectWideLspClientDescriptor`,
+  `LspClientManager`, `lsWidget.LspClientWidgetItem`), which IDEA lacks, and
+  run `./gradlew test -PplatformLocalPath=<ide>`. 30 tests passed so on 22 Dec.
+
+Publishing (owner, 22 Dec: "publish the plugins when they are ready"): the
+plugin is **not on the JetBrains Marketplace** (checked 22 Dec: `dev.dovy` is
+404, a search finds nothing), and v0.3.0 has no dovy-intellij.zip. The owner
+stored the Marketplace token in the Mac Keychain item `dovy-jetbrains` on
+22 Dec. Left, on the Mac (cloud sessions cannot create releases):
+`gh release create v0.4.0` (version already bumped), which publishes the
+VS Code extension through release.yml; then `editors/release-intellij.sh
+v0.4.0` from a worktree of the tag. The Marketplace may require the plugin's
+first version to be uploaded by hand on plugins.jetbrains.com before a token
+can publish; if the script's publish step is refused, upload
+`dovy-intellij.zip` there once. Then check
+`https://plugins.jetbrains.com/api/plugins/intellij/dev.dovy`.
 
 ### Package signing key
 

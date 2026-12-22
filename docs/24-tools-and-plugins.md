@@ -146,7 +146,7 @@ Download `dovy.vsix`, then in VS Code open the Extensions view, choose the `...`
 code --install-extension dovy.vsix
 ```
 
-The extension runs the `dovy` on the `PATH`; the `dovy.path` setting names another one, such as `~/.dovy/bin/dovy`. It colours Dovy code, runs `dovy lsp` for errors, completion, navigation and formatting, debugs with F5 through `dovy dap` (no `launch.json` needed for a single file), and adds tasks to build, run, test and check each project with a `dovy.toml`. Its other settings are `dovy.server.enable`, `dovy.server.extraEnv` and `dovy.trace.server`.
+The extension runs the `dovy` on the `PATH`; the `dovy.path` setting names another one, such as `~/.dovy/bin/dovy`. **Dovy: Select Toolchain** (also a click on the Dovy version in the status bar) lists the toolchains as described in [Toolchains](#toolchains-download-a-version-of-dovy) and sets `dovy.path` to the one chosen: for the workspace when it sets `dovy.path` already, else for the user. It colours Dovy code, runs `dovy lsp` for errors, completion, navigation and formatting, debugs with F5 through `dovy dap` (no `launch.json` needed for a single file), and adds tasks to build, run, test and check each project with a `dovy.toml`. Its other settings are `dovy.server.enable`, `dovy.server.extraEnv` and `dovy.trace.server`.
 
 To update it, install the newer `dovy.vsix` the same way.
 
@@ -154,9 +154,31 @@ To update it, install the newer `dovy.vsix` the same way.
 
 Download `dovy-intellij.zip` and leave it zipped. In the IDE open **Settings** (**Preferences** on older macOS versions), then **Plugins**, choose the gear icon, then **Install Plugin from Disk...**, pick the zip and restart the IDE when asked. The plugin needs that restart: the Plugins page shows **Restart IDE** instead of enabling it on the spot, because the colouring and the language server of files already open only start with the IDE.
 
-Then **Settings > Languages & Frameworks > Dovy** sets the paths to `dovy` and `lldb-dap`; left empty, the plugin looks on the `PATH`, then in `~/.dovy/bin` and `~/.cargo/bin`. When no `dovy` runs, or the project's `dovy.toml` asks for another version (`[package] dovy = "0.1"`), a notification offers to download one: the newest release that fits, checked against the release's `SHA256SUMS` and kept in `~/.dovy/toolchains/VERSION`. **Tools > Download Dovy Toolchain** does the same at any time. The plugin colours Dovy code from the same grammar as VS Code, runs `dovy lsp` through the IDE's language server client, adds run configurations for `dovy run`, `build`, `test` and `check` from the gutter icons on `main` and on each `test`, links errors to their lines, and debugs a `run` configuration through `dovy dap`.
+Then **Settings > Languages & Frameworks > Dovy** lists the toolchains: the downloaded ones, the `dovy` on the `PATH` (and `~/.dovy/bin`, `~/.cargo/bin`), local builds of the compiler (`target/release/dovy` in or above the project) and those added with **Add Local…**. **+** opens the **Download Dovy** dialog described in [Toolchains](#toolchains-download-a-version-of-dovy), **−** deletes a downloaded one, and two choices below say which toolchain the IDE uses ("Automatic" is the `dovy` on the `PATH`) and which one this project uses ("Same as the IDE" by default; kept on this machine only). **Tools > Download Dovy Toolchain…** and the notification shown when no `dovy` runs, or when it does not fit the project's `dovy.toml`, open the same dialog. The path to `lldb-dap` is set on the same page. The plugin colours Dovy code from the same grammar as VS Code, runs `dovy lsp` through the IDE's language server client, adds run configurations for `dovy run`, `build`, `test` and `check` from the gutter icons on `main` and on each `test`, links errors to their lines, and debugs a `run` configuration through `dovy dap`.
 
 To update it, install the newer zip the same way; the IDE replaces the old version.
+
+## Toolchains: download a version of Dovy
+
+As IntelliJ IDEA and Android Studio download a JDK, the plugins and the `dovy` command list the releases of Dovy and download the one you choose:
+
+| Where | How |
+|---|---|
+| Android Studio, IntelliJ IDEA | **Settings > Languages & Frameworks > Dovy**, **+**; **Tools > Download Dovy Toolchain…**; the toolchain notification |
+| VS Code | **Dovy: Select Toolchain**, or the Dovy version in the status bar; the toolchain notification |
+| The command line | `dovy toolchain list`, `dovy toolchain install [VERSION]`, `dovy toolchain use [VERSION]` |
+| Android builds | `dovy { toolchain = "0.4.0" }` in the module's `build.gradle.kts` uses that downloaded version |
+
+The list shows every release, newest first, with its version, date and size, where it is listed, whether it is downloaded already, and whether it fits the project's `[package] dovy` requirement (`dovy = "0.3"` in `dovy.toml`); pre-releases and nightly builds show when you ask for them (the eye button in VS Code, `--all` on the command line). The line that fits the project is chosen first. The chosen release downloads with its progress shown, is checked against its SHA-256 (the digest the source lists, or the release's `SHA256SUMS`), and is unpacked into `~/.dovy/toolchains/VERSION` (`$DOVY_HOME/toolchains`); a download that does not match is thrown away. The IDE, or only the project, then uses it.
+
+All of them share that folder: a version downloaded by Android Studio is in VS Code's list and in `dovy toolchain list`, and deleting it in one deletes it for all. `dovy toolchain use VERSION` makes it the `dovy` in `~/.dovy/bin`, where the install scripts put it, so a plugin left on "Automatic" follows. `dovy toolchain remove VERSION` deletes one, and `dovy toolchain which VERSION` prints its path.
+
+The releases come from two sources, read at once, so either one is enough:
+
+- **GitHub**: the [releases](https://github.com/nassimus26/dovy/releases) of `nassimus26/dovy`.
+- **dovy.cc**: [dovy.cc/releases/index.json](https://dovy.cc/releases/index.json), for networks that block GitHub. It lists every release with its archives, sizes and SHA-256, and dovy.cc serves the newest release's archives itself. It is written each time the site is published after a release (`tools/site/release_index.py`). `DOVY_RELEASES_MIRROR` names another index with the same layout, such as a copy inside a company network.
+
+A release listed by both is one line, with the source shown as "GitHub + dovy.cc"; its download tries GitHub first, then dovy.cc.
 
 ### Code that `dovy migrate` wrote
 

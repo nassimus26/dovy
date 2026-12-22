@@ -118,7 +118,7 @@ class DovyPreviewService(private val project: Project) : Disposable {
         panel?.note("Drawing…")
         object : Task.Backgroundable(project, "Drawing Dovy previews", false) {
             override fun run(indicator: ProgressIndicator) {
-                val line = GeneralCommandLine(Previews.command(DovySettings.dovyExecutable(), out))
+                val line = GeneralCommandLine(Previews.command(DovySettings.dovyExecutable(project), out))
                     .withWorkDirectory(dir.toFile())
                     .withCharset(Charsets.UTF_8)
                 val result = CapturingProcessHandler(line).runProcess(10 * 60 * 1000)

@@ -1162,7 +1162,7 @@ Status: `@Transactional` is implemented on methods of a class with a `sql.Databa
 
 ### Replicating between databases
 
-With one database per service, a table owned by one service is often needed, whole or in part, in the databases of others. Dovy-DB keeps such copies itself: a replication keeps a table of another database equal to the result of a query over this one, whatever that query does (a whole table, some columns, computed columns, a filter, joins of several tables, groups with aggregates), from a backfill at one commit and then after every commit, exactly once and in commit order ([Replicating between databases](../db/docs/cross-database-replication.md), under CC BY-NC-SA 4.0 like this chapter).
+With one database per service, a table owned by one service is often needed, whole or in part, in the databases of others. Dovy-DB keeps such copies itself: a replication keeps a table of another database equal to the result of a query over this one, whatever that query does (a whole table, some columns, computed columns, a filter, joins of several tables, groups with aggregates), from a backfill at one commit and then after every commit, exactly once and in commit order ([Replicating between databases](../db/docs/cross-database-replication.md), under CC BY-NC-ND 4.0 like this chapter).
 
 ```sql
 create replication customers_for_billing
@@ -1427,4 +1427,4 @@ The `security` package is in the standard library: sessions, bearer tokens, OAut
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

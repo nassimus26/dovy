@@ -26,10 +26,13 @@
       <li>Test results as a tree, from <code>dovy test --format teamcity</code>, with each test linked to its source.</li>
       <li>Dovy in File &gt; New &gt; Project, through <code>dovy new</code>.</li>
       <li>The dependencies in <code>dovy.lock</code> under External Libraries, so their sources open and navigate.</li>
-      <li>Settings &gt; Languages &amp; Frameworks &gt; Dovy for the path to <code>dovy</code>.</li>
-      <li>The toolchain: when no <code>dovy</code> runs, or the project's <code>dovy.toml</code> asks for another
-          version (<code>[package] dovy = "0.1"</code>), the plugin downloads a release that fits, checked against
-          its <code>SHA256SUMS</code>.</li>
+      <li>Toolchains, as the JDK download works: Download Dovy… lists every release of Dovy (from GitHub and the
+          dovy.cc mirror) with its version, date and size, whether it is downloaded and whether it fits the
+          project's <code>dovy.toml</code> (<code>[package] dovy = "0.1"</code>); the chosen one downloads with
+          progress, is checked against its SHA-256 and becomes the toolchain in use. Settings &gt; Languages &amp;
+          Frameworks &gt; Dovy lists the downloaded toolchains, the <code>dovy</code> on the PATH and local builds,
+          with one for the IDE and one for each project; Tools &gt; Download Dovy Toolchain and a notification when
+          no <code>dovy</code> runs or the version does not fit open the same list.</li>
       <li>Code &gt; Show Original Source, and a gutter icon on each source map, for code that
           <code>dovy migrate</code> wrote: the Python (or Java, PHP, Rust) it came from.</li>
       <li>Tools &gt; Show UI Previews: the project's Dovy-UI <code>@Preview</code> functions drawn side by side in
@@ -59,8 +62,9 @@
         <platform.lsp.integrationProvider implementation="dev.dovy.intellij.DovyLspServerSupportProvider"/>
 
         <applicationService serviceImplementation="dev.dovy.intellij.DovySettings"/>
-        <applicationConfigurable parentId="language" instance="dev.dovy.intellij.DovySettingsConfigurable"
-                                 id="dev.dovy.settings" displayName="Dovy"/>
+        <projectService serviceImplementation="dev.dovy.intellij.DovyProjectSettings"/>
+        <projectConfigurable parentId="language" instance="dev.dovy.intellij.DovySettingsConfigurable"
+                             id="dev.dovy.settings" displayName="Dovy" nonDefaultProject="false"/>
 
         <newProjectWizard.languageGenerator implementation="dev.dovy.intellij.project.DovyNewProjectWizard"/>
         <additionalLibraryRootsProvider implementation="dev.dovy.intellij.project.DovyLibraries"/>
@@ -94,7 +98,7 @@
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
         </action>
         <action id="Dovy.DownloadToolchain" class="dev.dovy.intellij.toolchain.DownloadToolchainAction"
-                text="Download Dovy Toolchain" description="Download the dovy release the project asks for, or the latest">
+                text="Download Dovy Toolchain…" description="Choose a release of Dovy to download and use">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
     </actions>
