@@ -87,6 +87,9 @@ pub class AppWindow(internal var ui: Window) {
             }
         }
         a11y?.pump()
+        // Live reload (30.8): a patch from `dovy run --watch`, loaded
+        // between two frames.
+        let _ = ui.takePatches()
         let way = wl
         if way != null {
             way.pump()
@@ -129,7 +132,8 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         var fds: List<Int> = []
-        var most = d
+        // A watched window looks for patches while it waits.
+        var most = if ui.hotWatched and d > 200ms then 200ms else d
         let way = wl
         unsafe {
             if way != null {

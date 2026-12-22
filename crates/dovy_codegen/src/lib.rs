@@ -67,6 +67,38 @@ pub struct Options {
     /// named level such as `x86-64-v3` or `armv9`, or a processor's name.
     /// The target's own baseline when `None`. Only the LLVM backend uses it.
     pub cpu: Option<String>,
+    /// Live reload of changed functions into the running program
+    /// (chapter 30.8); `Hot::Off` for every other build.
+    pub hot: Hot,
+}
+
+/// How a dev build takes part in live reload (30.8). The running program
+/// is built with `Exports`; each change it can take is built as a
+/// `Patch`, a shared library holding only the functions that changed or
+/// are new, which the program loads and jumps to from the old functions'
+/// entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Hot {
+    #[default]
+    Off,
+    /// Every function and every shared item (globals, method tables, type
+    /// descriptors) is exported under its name, for patches to bind to;
+    /// the list of trace tables has `HOT_TABLE_SLOTS` empty slots, which
+    /// loaded patches fill with theirs.
+    Exports,
+    /// Patch `n`: the functions `part` holds, each defined as
+    /// `hot_symbol(symbol, n)`; the rest imported under the name
+    /// `imports` gives for their symbol (an earlier patch's), or under
+    /// their symbol.
+    Patch { n: u32, imports: std::collections::HashMap<String, String> },
+}
+
+/// The empty slots of a hot program's list of trace tables.
+pub const HOT_TABLE_SLOTS: usize = 256;
+
+/// The name patch `n` defines function `symbol` under.
+pub fn hot_symbol(symbol: &str, n: u32) -> String {
+    format!("{symbol}$hot{n}")
 }
 
 /// What a release build does with execution profiles.
@@ -92,6 +124,7 @@ impl Options {
             profile: Profile::None,
             cache: None,
             cpu: None,
+            hot: Hot::Off,
         }
     }
 
@@ -108,6 +141,9 @@ impl Options {
 
     /// The symbol of this object's trace table.
     pub fn table_symbol(&self) -> String {
+        if let Hot::Patch { n, .. } = &self.hot {
+            return format!("{TRACE_TABLE_SYMBOL}$hot{n}");
+        }
         match &self.part {
             Some(p) => table_symbol(p.index),
             None => table_symbol(0),

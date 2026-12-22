@@ -1828,6 +1828,16 @@ that compares their dumps.
      glyph instead of 1 MB).
      SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
      .filledTo getters (read-only, nothing else uses them yet).
+     LIVE RELOAD OF FUNCTIONS (22 Dec): crates/dovy_cli/src/hot.rs +
+     watchrun.rs; dovy_codegen::Hot {Off, Exports, Patch{n, imports}}
+     (Cranelift only; mixed @Optimize builds are off while hot); the
+     program side is ui/core/src/hotpatch.dovy (Window.takePatches,
+     hotWatched; shell-linux pump calls it, waits at most 200 ms). Only
+     for units with package `ui` (dovyc's watch has no hot mode, and the
+     selfhost_unit watch comparison needs plain programs unchanged).
+     Linux x86-64 only: 14-byte `jmp [rip]` fits as functions are
+     16-aligned. Next: aarch64 (16-byte ldr x16/br x16, check alignment),
+     macOS/Windows shells calling takePatches. DOVY_HOT=0 turns it off.
      PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
      (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
      13/15 met. Linux shell: first frame on the CPU, GPU opens at the next

@@ -62,6 +62,7 @@ pub fn define_table(
     compiled: &[Option<Compiled>],
     symbol: &str,
     tables: Option<&[String]>,
+    spare: usize,
 ) -> Result<(), Error> {
     let mut names: Vec<u8> = Vec::new();
     let mut name = |s: &str| {
@@ -136,7 +137,9 @@ pub fn define_table(
     // The list: each table's address, then null.
     let word = program.ptr_bytes as usize;
     let mut list = DataDescription::new();
-    list.define(vec![0u8; word * (tables.len() + 1)].into_boxed_slice());
+    // A hot program (30.8) leaves `spare` empty slots after its own
+    // tables, which patches fill with theirs as they are loaded.
+    list.define(vec![0u8; word * (tables.len() + 1 + spare)].into_boxed_slice());
     list.set_align(8);
     for (i, t) in tables.iter().enumerate() {
         let tid = if t == symbol {
@@ -150,7 +153,7 @@ pub fn define_table(
         list.write_data_addr((i * word) as u32, gv, 0);
     }
     let lid = module
-        .declare_data(dovy_codegen::TRACE_TABLES_SYMBOL, Linkage::Export, false, false)
+        .declare_data(dovy_codegen::TRACE_TABLES_SYMBOL, Linkage::Export, spare > 0, false)
         .map_err(|e| Error(format!("declaring the trace tables: {e}")))?;
     module.define_data(lid, &list).map_err(|e| Error(format!("defining the trace tables: {e}")))
 }

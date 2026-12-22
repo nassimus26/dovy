@@ -25,6 +25,7 @@ mod fingerprint;
 mod fix;
 mod fmt;
 mod fused;
+mod hot;
 mod gobridge;
 mod java;
 mod jupyter;
@@ -1958,7 +1959,11 @@ fn emit(
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    let libs = link_libs(unit)?;
+    let mut libs = link_libs(unit)?;
+    // A hot program (30.8) gives the patches it loads its symbols.
+    if !release && hot::applies(unit) {
+        libs.push("-rdynamic".into());
+    }
     timings::time("link", || link::link(&obj_path, &[], &runtime, exe, targets::current(), &libs, recording))
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
     // `[build] embed-sbom`: the bill is made from the program as linked,
@@ -2010,7 +2015,13 @@ fn emit_object(
     if std::env::var_os("DOVY_CACHE").is_none_or(|v| v != "0") {
         options.cache = Some(cache_dir(unit).join("cache"));
     }
-    let optimized = if release { Vec::new() } else { optimized_functions(unit, program) };
+    // A watch's dev build is hot (30.8): whole, by Cranelift, with every
+    // function exported for the patches built after it.
+    let hot = !release && hot::applies(unit);
+    if hot {
+        options.hot = dovy_codegen::Hot::Exports;
+    }
+    let optimized = if release || hot { Vec::new() } else { optimized_functions(unit, program) };
     if !optimized.is_empty() && !windows && dovy_codegen_llvm::find_clang().is_ok() {
         let mut fast = vec![false; program.functions.len()];
         for f in &optimized {
@@ -2086,6 +2097,9 @@ fn emit_object(
         };
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
         write(&obj_path, &object)?;
+        if hot {
+            hot::after_build(unit, program)?;
+        }
     }
     // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.

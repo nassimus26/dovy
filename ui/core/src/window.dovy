@@ -10,7 +10,8 @@
 // identity and moved, or made; whatever is left after the cursor when a
 // parent closes is gone and is freed with its state.
 
-import time.{Date}
+import time.{Date, Instant}
+import os
 
 /// A window and its content.
 internal const RETAINED_BUDGET: Int = 100000
@@ -32,6 +33,13 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // identity, waiting for its slots; the file it goes to.
     internal var reloaded: Map<String, (String, String, String)> = [:]
     internal var reloadChecked: Bool = false
+    // Live reload of changed functions (hotpatch.dovy): the file
+    // `DOVY_UI_HOT` names, when it was last read, the last patch loaded.
+    internal var hotLooked: Bool = false
+    internal var hotPath: String? = null
+    internal var hotLookedAt: Instant = Instant.now()
+    internal var hotLoaded: Int = 0
+    internal var hotPatched: Int = 0
     // The file `DOVY_UI_INSPECT` names, for the IDE's inspector tree, the
     // tree last written there and when the window last looked.
     internal var inspectChecked: Bool = false
@@ -953,6 +961,19 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         self.keepForReload()
         self.keepForInspector()
     }
+
+    /// Loads the patch `dovy run --watch` names, when there is a new one,
+    /// and runs every component again: true when it did (live reload of
+    /// changed functions, 30.8, hotpatch.dovy). A shell calls it as it
+    /// waits, at most 200 ms apart while a watch runs it (`hotWatched`).
+    pub fun takePatches(): Bool = self.loadNewPatch()
+
+    /// Whether a watch may hand this window patches: a shell waiting for
+    /// input then looks at least every 200 ms.
+    pub get hotWatched: Bool = (os.env("DOVY_UI_HOT") ?? "") != ""
+
+    /// How many functions the patches loaded so far replaced.
+    pub get hotReplaced: Int = hotPatched
 
     internal fun rebuild() {
         while not dirty.isEmpty {
