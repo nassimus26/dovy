@@ -103,14 +103,14 @@ Dovy is designed to remove those trade-offs together:
 
 | You usually choose between | Dovy gives you | Today |
 |---|---|---|
-| Readable code or fast code | Concise syntax, compiled ahead of time to machine code, with no virtual machine and no JIT warm-up | ✅ native code through Cranelift; 🎯 optimized release builds through LLVM |
-| An easy language for AI or a fast one | Portable SIMD, tensors, GPU kernels for every vendor and automatic differentiation, all native and readable, with vendor GPU libraries called at full speed | 🎯 |
+| Readable code or fast code | Concise syntax, compiled ahead of time to machine code, with no virtual machine and no JIT warm-up | ✅ Cranelift for dev builds, LLVM for release builds |
+| An easy language for AI or a fast one | Portable SIMD, tensors, GPU kernels for every vendor and automatic differentiation, all native and readable, with vendor GPU libraries called at full speed | ✅ SIMD, tensors, compiled autodiff, `@Kernel` on CUDA and Metal; 🔄 MLIR fusion; 🎯 ROCm, Vulkan and WebGPU kernels |
 | Automatic memory or predictable memory | Reference counting optimized at compile time: no tracing collector, no collector pauses, no borrow checker | ✅ |
-| Safety or an escape hatch | No null dereferences, no data races, no use after free, checked arithmetic, with `unsafe` blocks for the lowest layers | ✅ safe code; 🎯 `unsafe` |
+| Safety or an escape hatch | No null dereferences, no data races, no use after free, checked arithmetic, with `unsafe` blocks for the lowest layers | ✅ |
 | Simple concurrency or scalable concurrency | Millions of lightweight fibers, blocking-style code and structured concurrency. `async { }` starts a task where you want concurrency, but no function is ever marked `async`, so libraries never split into blocking and non-blocking versions | ✅ |
-| Native binaries or portability | Native builds for macOS, Linux and Windows on x64 and arm64, plus WebAssembly for browsers and the edge, all cross-compiled from any machine | ✅ six native targets; 🎯 cross-compilation and WebAssembly |
-| A small language or a productive one | Validation, serialization, configuration, dependency injection, HTTP controllers, checked SQL, caching and retries built in and resolved at compile time | 🎯 |
-| A new language or your existing code | `dovy migrate` translates existing projects automatically and checks the result against the project's own tests | 🎯 |
+| Native binaries or portability | Native builds for macOS, Linux and Windows on x64 and arm64, plus WebAssembly for browsers and the edge, all cross-compiled from any machine | ✅ six native targets and iOS; 🔄 WebAssembly and Android |
+| A small language or a productive one | Validation, serialization, configuration, dependency injection, HTTP controllers, checked SQL, caching and retries built in and resolved at compile time | ✅ |
+| A new language or your existing code | `dovy migrate` translates existing projects automatically and checks the result against the project's own tests | 🔄 Python's porting kit; 🎯 Java, PHP and Rust |
 
 The bet is that **automatic, verified migration** is what lets a new language reach real systems, and that **native performance with an easy language** is what makes the move worth it.
 
@@ -193,14 +193,28 @@ The result is one executable that starts in milliseconds, or, with one line in `
 
 ## Architecture
 
-- **Compiler** ✅, in Rust, under [`crates/`](crates/): a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), and native code through Cranelift (`dovy_codegen_cranelift`). 🎯 LLVM for release builds and WebAssembly from Phase 3, and MLIR for tensors and GPU kernels from Phase 5, all three behind one backend interface ([21.8](spec/21-implementation.md#218-three-backends-one-behaviour)).
-- **Runtime** ✅, a small library linked into each binary, not a virtual machine (`dovy_runtime`): the allocator, reference counts, a per-fiber cycle collector, fibers on a multi-threaded scheduler, channels, timers and blocking I/O on I/O threads. 🎯 Work stealing, time slices and `io_uring`, `kqueue` and IOCP networking ([11.1](spec/11-concurrency.md#111-fibers)).
+- **Compiler** ✅, written twice: in Dovy itself under [`compiler/`](compiler/), which compiles itself to a fixed point and passes the whole conformance suite, and in Rust under [`crates/`](crates/), where it started: a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), Cranelift for quick dev builds and LLVM for optimized release builds ✅, and MLIR for tensors and GPU kernels 🔄, all behind one backend interface ([21.8](spec/21-implementation.md#218-three-backends-one-behaviour)).
+- **Runtime** ✅, a small library linked into each binary, not a virtual machine (`dovy_runtime`): the allocator, reference counts, a per-fiber cycle collector, fibers on a multi-threaded scheduler, channels, timers and blocking I/O on I/O threads. Work stealing and guaranteed preemption ✅; `io_uring`, `kqueue` and IOCP networking ([11.1](spec/11-concurrency.md#111-fibers)).
 - **Memory model** ✅: values are copied (copy-on-write for collections), objects are reference counted, and the compiler removes most count updates through borrowing, moves and reuse. Cycles are collected per fiber with no global pause, and shared objects must be acyclic or use `weak`. Why this is memory safe without a borrow checker, case by case: [10.11](spec/10-memory.md#1011-why-safe-code-is-memory-safe-without-a-borrow-checker); compared with ownership and borrowing: [Memory without a garbage collector](docs/02-memory-model.md).
 - **Tests**: a [conformance suite](tests/conformance/) of programs with their exact expected output, and every example in the specification is parsed on every change.
 
+## The ecosystem: five products written in Dovy
+
+Each product is a project of its own in this repository, built only when asked for, and each proves the language on the workload it is meant for.
+
+| Product | Replaces | Status | What works today |
+|---|---|---|---|
+| [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
+| [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
+| [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
+| [Dovy-AI](ai/) | PyTorch | 🔄 75% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
+| [Dovy-UI](ui/) | Flutter | 🔄 74% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows, Android and the web next |
+
+More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
+
 ## The ambition: the best language for AI, the web and mathematics
 
-> 🎯 Everything in this section is specified and planned, not built yet. [Implementation status](#implementation-status) says when each part lands.
+> Much of this section works today: `Simd`, `Tensor`, compiled gradients, the `ml` package and `@Kernel` on CUDA and Metal are on `main`, and a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU with 40% less memory ([bench/ai/large](bench/ai/large/README.md)). ROCm, Vulkan and WebGPU kernels and the layer library at PyTorch's breadth are still being built; [Implementation status](#implementation-status) says when each part lands.
 
 Dovy is not meant to be a decent alternative. It is meant to be the best choice for its three lead domains, in speed and in readability at the same time. If it is not faster than the established languages of AI, mathematics and the web, it has failed. That is written into the specification as a rule: the targets are normative, a benchmark suite runs on every change, and a release that misses a target or slows down by more than 2% does not ship ([chapter 27](spec/27-performance.md)).
 
@@ -222,7 +236,7 @@ let (l, dw) = valueAndGrad(loss)(w, batch.x, batch.y)
 ```
 
 - `Tensor` on the CPU and the GPU, with element-wise chains fused into one kernel.
-- `@Kernel` compiles the same Dovy code for CUDA, ROCm, Metal, Vulkan and WebGPU.
+- `@Kernel` compiles the same Dovy code for CUDA and Metal today, and for ROCm, Vulkan and WebGPU next.
 - cuBLAS, cuDNN, NCCL, Metal Performance Shaders and other vendor libraries are called directly, at their own speed, with no copies.
 - `@Differentiable` generates gradients at compile time; the `ml` package adds layers, optimizers and distributed training.
 - Existing models and frameworks stay usable through interop, sharing memory with no copies.
@@ -262,7 +276,7 @@ Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, Ja
 
 ## Performance targets
 
-> 🎯 These are the gates every release must pass from Phase 3, when the benchmark suite runs on every change and its results are published with the losses ([chapter 27](spec/27-performance.md)).
+> These are the gates every release must pass: the benchmark suite runs on every change and its results are published with the losses ([chapter 27](spec/27-performance.md)).
 
 | Metric | Target |
 |---|---|
@@ -279,20 +293,20 @@ Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, Ja
 
 - ✅ **Values and classes.** `value` types are stored inline and copied; `class` types have identity. Value types give flat, cache-friendly memory with no object headers.
 - ✅ **Null safety and errors as values.** `T?`, `?.`, `??` and narrowing; `Result` with postfix `?`. No exceptions.
-- 🔄 **Traits** that cover interfaces and abstract classes in one construct, with optional state and built-in delegation. Static and dynamic dispatch work; delegation is coming.
+- ✅ **Traits** that cover interfaces and abstract classes in one construct, with optional state, built-in delegation, and static and dynamic dispatch.
 - ✅ **Enums with data and exhaustive `match`.**
 - ✅ **Lambdas, closures and fibers**, with `async`/`await`, channels, `select`, timeouts and `shared class`.
-- 🎯 **Data classes without boilerplate.** No getters and setters; `@Data`, `@Builder`, `@Key`, `@Hidden` and generated equality, hashing, printing and copying.
-- 🎯 **Operator overloading** through a fixed set of traits, `@` for matrix products and multi-dimensional slicing, for mathematics and AI.
-- 🎯 **Native AI and numerics.** Portable `Simd<T, N>` vectors from the first release; `Tensor` on CPU and GPU with fusion; `@Kernel` functions compiled for CUDA, ROCm, Metal, Vulkan and WebGPU; `@Differentiable` for gradients; direct bindings to cuBLAS, cuDNN, Metal Performance Shaders and the other vendor libraries.
-- 🎯 **Compile-time code** instead of runtime reflection or macros: annotations, compile-time reflection and `@Derive`.
-- 🎯 **Interoperability** with C, C++, Rust, Go, Python and Java libraries, with the C ABI as the hub.
-- 🎯 **Migration** from Java first, then Python, then PHP and Rust.
+- ✅ **Data classes without boilerplate.** No getters and setters; `@Data`, `@Builder`, `@Key`, `@Hidden` and generated equality, hashing, printing and copying.
+- ✅ **Operator overloading** through a fixed set of traits, `@` for matrix products and multi-dimensional slicing, for mathematics and AI.
+- 🔄 **Native AI and numerics.** Portable `Simd<T, N>` vectors, `Tensor`, `@Differentiable` gradients and the `ml` package work today, with `@Kernel` functions on CUDA and Metal; fusion through MLIR, kernels for ROCm, Vulkan and WebGPU, and the full set of vendor library bindings are coming.
+- ✅ **Compile-time code** instead of runtime reflection or macros: annotations, compile-time reflection and `@Derive`.
+- 🔄 **Interoperability** with C, Python and Go libraries today (Go both ways), and C++, Rust and Java next, with the C ABI as the hub.
+- 🔄 **Migration**: Python's porting kit is done; Java next, then PHP and Rust.
 - 🔄 **Single or modular builds.** One static executable by default (✅); any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
 - 🔄 **Collections and streams.** `List`, `Map` and `Set` work today; persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure are coming ([chapter 28](spec/28-collections-and-streams.md)).
-- 🎯 **Dependencies from GitHub**, by URL and version tag, locked by commit and checksum, with vendoring and offline builds; C, C++, Python, Java, Rust and npm libraries fetched from their own ecosystems through the same `dovy.toml` ([chapter 12](spec/12-modules-and-packages.md#124-dependencies-versions-and-resolution)).
-- 🎯 **One program, many machines.** Fibers, channels, supervision and structured concurrency extend across a cluster: remote tasks and objects, channels with backpressure over the network, only checked data crossing machines, failure in the types, rolling upgrades proved compatible before deployment, and whole clusters simulated deterministically in tests ([chapter 29](spec/29-distributed-execution.md)).
-- 🔄 **One tool**, `dovy`: build, run, check and debug work today; test, format, lint, document, profile, manage packages and migrate are coming.
+- ✅ **Dependencies from GitHub**, by URL and version tag, locked by commit and checksum, with vendoring and offline builds; C, C++, Python, Java, Rust and npm libraries fetched from their own ecosystems through the same `dovy.toml` ([chapter 12](spec/12-modules-and-packages.md#124-dependencies-versions-and-resolution)).
+- ✅ **One program, many machines.** Fibers, channels, supervision and structured concurrency extend across a cluster: remote tasks and objects, channels with backpressure over the network, only checked data crossing machines, failure in the types, rolling upgrades proved compatible before deployment, and whole clusters simulated deterministically in tests ([chapter 29](spec/29-distributed-execution.md)).
+- 🔄 **One tool**, `dovy`: build, run, check, debug, test, format, document, manage packages and serve pages work today; profile, monitor and migrate from Java are coming.
 
 ## Implementation status
 
@@ -317,7 +331,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 8% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
 | **Total to 1.0, code complete** | **about 6 to 7 months** | **about 75%** | Outside users and an outside security review set the final date |
 
-Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
+Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
 ## The specification
 

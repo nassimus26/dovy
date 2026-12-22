@@ -741,9 +741,13 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     return Err("[lib.java] describes a Java library; it goes with type = \"java\"".into());
                 }
                 Some(v) => {
-                    let j = v.as_table().ok_or("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")?;
+                    let j = v
+                        .as_table()
+                        .ok_or("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")?;
                     if let Some(k) = j.keys().find(|k| !["group", "artifact", "release"].contains(&k.as_str())) {
-                        return Err(format!("[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact` and `release`"));
+                        return Err(format!(
+                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact` and `release`"
+                        ));
                     }
                     let text = |key: &str, what: &str| -> Result<Option<String>, String> {
                         match j.get(key) {

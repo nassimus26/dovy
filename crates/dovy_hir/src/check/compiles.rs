@@ -57,9 +57,11 @@ impl BodyCk<'_> {
                 Some(_) => (false, format!("expected the code to compile, but:\n{}", shown(&errors))),
             },
             _ => {
-                let (list, what) = if name == "assertCompileError" { (&errors, "error") } else { (&warnings, "warning") };
+                let (list, what) =
+                    if name == "assertCompileError" { (&errors, "error") } else { (&warnings, "warning") };
                 let hit = list.iter().any(|(m, text)| {
-                    m.contains(&contains) && at.as_ref().is_none_or(|a| text.trim() == a.trim() || text.contains(a.as_str()))
+                    m.contains(&contains)
+                        && at.as_ref().is_none_or(|a| text.trim() == a.trim() || text.contains(a.as_str()))
                 });
                 let wanted = match &at {
                     Some(a) => format!("a compile {what} containing `{contains}` at `{a}`"),
@@ -84,11 +86,8 @@ impl BodyCk<'_> {
     /// points at.
     fn compile_snippet(&mut self, source: &str) -> (Vec<(String, String)>, Vec<(String, String)>) {
         let snippet = dovy_syntax::parse(source);
-        let declared: std::collections::HashSet<String> = snippet
-            .tree()
-            .decls()
-            .filter_map(|d| crate::collect::name_of(&d).map(|(n, _)| n))
-            .collect();
+        let declared: std::collections::HashSet<String> =
+            snippet.tree().decls().filter_map(|d| crate::collect::name_of(&d).map(|(n, _)| n)).collect();
         // One root per file of the package, found through what was
         // collected from it.
         let pkg = self.cx.pkgs.pkg_of(self.file);

@@ -261,7 +261,9 @@ impl Rewriter<'_> {
         if args.len() != kinds.len() || args.iter().any(|a| a.children().any(|c| c.kind() == SyntaxKind::NAME)) {
             return Err((
                 n.text_range(),
-                format!("`{callee}` takes a value type: in a @Differentiable function, pass each of its arguments by position"),
+                format!(
+                    "`{callee}` takes a value type: in a @Differentiable function, pass each of its arguments by position"
+                ),
             ));
         }
         let mut parts = Vec::new();
@@ -336,7 +338,13 @@ fn path_of(n: &SyntaxNode) -> Option<Vec<String>> {
 
 /// The derivatives of `f`, through those of its twin, for `picked`
 /// parameters (None: all that have one).
-pub(super) fn wrappers(name: &str, w: &Wrapped, picked: Option<&[usize]>, values_text: &ValuesText, jvp: bool) -> String {
+pub(super) fn wrappers(
+    name: &str,
+    w: &Wrapped,
+    picked: Option<&[usize]>,
+    values_text: &ValuesText,
+    jvp: bool,
+) -> String {
     let all: Vec<usize> = (0..w.params.len()).filter(|&i| !w.params[i].leaves.iter().all(|l| l.1.constant())).collect();
     let chosen: Vec<usize> = picked.map_or(all, <[usize]>::to_vec);
     let flat = w.flat_wrt(&chosen);
@@ -367,7 +375,15 @@ pub(super) fn wrappers(name: &str, w: &Wrapped, picked: Option<&[usize]>, values
         let p = &w.params[i];
         match &p.value {
             Some(v) => {
-                let parts: Vec<String> = p.leaves.iter().map(|_| { let e = element(k); k += 1; e }).collect();
+                let parts: Vec<String> = p
+                    .leaves
+                    .iter()
+                    .map(|_| {
+                        let e = element(k);
+                        k += 1;
+                        e
+                    })
+                    .collect();
                 grads.push(pack(v, &values_text.0, &mut parts.iter()));
                 tys.push(v.clone());
             }
@@ -405,7 +421,9 @@ pub(super) fn wrappers(name: &str, w: &Wrapped, picked: Option<&[usize]>, values
             let d = format!("__d{}", p.name.trim_start_matches("__"));
             sig_t.push(format!("{d}: {}", p.ty));
             match &p.value {
-                Some(_) => args_t.extend(p.leaves.iter().map(|(l, _)| format!("{d}{}", l[p.name.len()..].replace("__", ".")))),
+                Some(_) => {
+                    args_t.extend(p.leaves.iter().map(|(l, _)| format!("{d}{}", l[p.name.len()..].replace("__", "."))))
+                }
                 None => args_t.push(d),
             }
         }
@@ -428,7 +446,9 @@ pub(super) fn wrappers(name: &str, w: &Wrapped, picked: Option<&[usize]>, values
             (0..leaves).map(element).collect()
         };
         let jac = pack(v, &values_text.0, &mut jac.iter());
-        out.push_str(&format!("\n{vis} fun {name}__jacobian({sig}): {v} {{\n    let (__y, __pb) = {name}__flat__vjp({args})\n"));
+        out.push_str(&format!(
+            "\n{vis} fun {name}__jacobian({sig}): {v} {{\n    let (__y, __pb) = {name}__flat__vjp({args})\n"
+        ));
         if w.ret.tensor {
             for (k, (_, t)) in w.params[i].leaves.iter().enumerate() {
                 out.push_str(&format!("    var __r{k}: List<{}> = []\n", t.text()));
@@ -456,7 +476,9 @@ pub(super) fn stepper(name: &str, w: &Wrapped, suffix: &str, wanted: &[usize]) -
     let mut args = Vec::new();
     for p in &w.params {
         match &p.value {
-            Some(_) => args.extend(p.leaves.iter().map(|(l, _)| format!("{}{}", p.name, l[p.name.len()..].replace("__", ".")))),
+            Some(_) => {
+                args.extend(p.leaves.iter().map(|(l, _)| format!("{}{}", p.name, l[p.name.len()..].replace("__", "."))))
+            }
             None => args.push(p.name.clone()),
         }
     }
@@ -529,7 +551,8 @@ pub(super) fn flatten(files: &[dovy_syntax::Parse]) -> (Flattened, ValuesText) {
                         params.push(Param { name: pn.clone(), ty: t.clone(), value: Some(t), leaves: ls });
                     } else {
                         // Not differentiable: the twin's own check tells it.
-                        let leaf = Ty::parse(&t).unwrap_or(Ty { elem: t.clone(), tensor: false, mesh: None, list: false });
+                        let leaf =
+                            Ty::parse(&t).unwrap_or(Ty { elem: t.clone(), tensor: false, mesh: None, list: false });
                         params.push(Param { name: pn.clone(), ty: t, value: None, leaves: vec![(pn.clone(), leaf)] });
                     }
                 }
@@ -540,7 +563,13 @@ pub(super) fn flatten(files: &[dovy_syntax::Parse]) -> (Flattened, ValuesText) {
             }
         }
     }
-    let mut out = Flattened { files: files.to_vec(), wrapped, order: Vec::new(), spans: vec![Vec::new(); files.len()], errors: Vec::new() };
+    let mut out = Flattened {
+        files: files.to_vec(),
+        wrapped,
+        order: Vec::new(),
+        spans: vec![Vec::new(); files.len()],
+        errors: Vec::new(),
+    };
     if found.is_empty() {
         return (out, ValuesText(values));
     }
@@ -570,7 +599,8 @@ pub(super) fn flatten(files: &[dovy_syntax::Parse]) -> (Flattened, ValuesText) {
                 params: w.params.iter().filter_map(|p| Some((p.name.clone(), p.value.clone()?))).collect(),
                 wrapped: &kinds,
             };
-            let name_range = f.children().find(|c| c.kind() == SyntaxKind::NAME).map_or(f.text_range(), |n| n.text_range());
+            let name_range =
+                f.children().find(|c| c.kind() == SyntaxKind::NAME).map_or(f.text_range(), |n| n.text_range());
             let mut twin = String::new();
             let start = usize::from(f.text_range().start());
             let whole = f.text().to_string();
@@ -588,7 +618,9 @@ pub(super) fn flatten(files: &[dovy_syntax::Parse]) -> (Flattened, ValuesText) {
                             .params
                             .iter()
                             .flat_map(|p| match &p.value {
-                                Some(_) => p.leaves.iter().map(|(l, t)| format!("{l}: {}", t.text())).collect::<Vec<_>>(),
+                                Some(_) => {
+                                    p.leaves.iter().map(|(l, t)| format!("{l}: {}", t.text())).collect::<Vec<_>>()
+                                }
                                 None => vec![format!("{}: {}", p.name, p.ty)],
                             })
                             .collect();

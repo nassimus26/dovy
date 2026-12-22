@@ -624,7 +624,13 @@ impl Writer<'_> {
                 if going.is_empty() {
                     return self.body_rest(rest, stop);
                 }
-                return self.branches_on(s.text_range(), going.join(" and "), Part::Rest(rest.to_vec()), Part::Nothing, stop);
+                return self.branches_on(
+                    s.text_range(),
+                    going.join(" and "),
+                    Part::Rest(rest.to_vec()),
+                    Part::Nothing,
+                    stop,
+                );
             }
             if self.statement(s)?.is_some() {
                 return Err((s.text_range(), "a `return` inside a loop of a @Differentiable function".into()));
@@ -666,7 +672,14 @@ impl Writer<'_> {
     }
 
     /// `branches` with the condition's text worked out.
-    fn branches_on(&mut self, at: TextRange, cond: String, then: Part, other: Part, stop: Option<&str>) -> Result<(), Fail> {
+    fn branches_on(
+        &mut self,
+        at: TextRange,
+        cond: String,
+        then: Part,
+        other: Part,
+        stop: Option<&str>,
+    ) -> Result<(), Fail> {
         if then.has_loop() || other.has_loop() || self.makes_held(&then) || self.makes_held(&other) {
             return self.gated(at, cond, then, other, stop);
         }
@@ -943,8 +956,7 @@ impl Writer<'_> {
         match &body {
             Body::Loop(block, _) => {
                 for a in block.descendants().filter(|n| n.kind() == ASSIGN_STMT) {
-                    let name =
-                        a.children().next().map(|t| t.text().to_string().trim().to_string()).unwrap_or_default();
+                    let name = a.children().next().map(|t| t.text().to_string().trim().to_string()).unwrap_or_default();
                     if self.mutable.contains(&name) && !carried.contains(&name) {
                         carried.push(name);
                     }
@@ -2791,9 +2803,8 @@ impl Writer<'_> {
                 continue;
             }
             let g = format!("__g{}", c.n);
-            let used: Vec<usize> = (0..c.positions.len())
-                .filter(|i| steps.iter().any(|l| mentions(l, &format!("{g}.{i}"))))
-                .collect();
+            let used: Vec<usize> =
+                (0..c.positions.len()).filter(|i| steps.iter().any(|l| mentions(l, &format!("{g}.{i}")))).collect();
             if used.is_empty() || used.len() == c.positions.len() {
                 continue;
             }
@@ -2810,7 +2821,11 @@ impl Writer<'_> {
             let old_ty = grads_type(&c.tys);
             let new_ty = grads_type(&used.iter().map(|&i| c.tys[i].clone()).collect::<Vec<_>>());
             let tuple = |z: Vec<&String>| {
-                if z.len() == 1 { z[0].clone() } else { format!("({})", z.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) }
+                if z.len() == 1 {
+                    z[0].clone()
+                } else {
+                    format!("({})", z.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                }
             };
             let old_zero = tuple(c.zeros.iter().collect());
             let new_zero = tuple(used.iter().map(|&i| &c.zeros[i]).collect());
@@ -2914,7 +2929,8 @@ impl Part {
 
     /// Whether it holds a loop.
     fn has_loop(&self) -> bool {
-        let looping = |n: &SyntaxNode| n.descendants().any(|d| matches!(d.kind(), SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT));
+        let looping =
+            |n: &SyntaxNode| n.descendants().any(|d| matches!(d.kind(), SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT));
         match self {
             Part::Block(n) | Part::Elif(n) | Part::JumpIf(n) => looping(n),
             Part::Rest(stmts) => stmts.iter().any(looping),
@@ -3420,8 +3436,7 @@ fn call_sites(
                 ));
                 continue;
             }
-            let steppable =
-                |t: &Ty| (t.tensor && t.mesh.is_none()) || (t.is_value() && all_tensors.contains(&t.elem));
+            let steppable = |t: &Ty| (t.tensor && t.mesh.is_none()) || (t.is_value() && all_tensors.contains(&t.elem));
             if let Some(&i) = wanted.iter().find(|&&i| !steppable(&sig.params[i])) {
                 errors.push((
                     call.text_range(),
@@ -3516,7 +3531,10 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             } else {
                 let mut all = HashMap::new();
                 for (k, v) in sigs.iter().chain(site_sigs.iter()) {
-                    all.insert(k.clone(), Signature { params: v.params.clone(), ret: v.ret.clone(), checkpoint: v.checkpoint });
+                    all.insert(
+                        k.clone(),
+                        Signature { params: v.params.clone(), ret: v.ret.clone(), checkpoint: v.checkpoint },
+                    );
                 }
                 call_sites(p, &all, &no_jvp, &callable, &all_tensors, &mut wrts, &mut stepped, &mut wrong)
             };
@@ -3706,7 +3724,10 @@ fun main() {
         }
         let twin = written(source, "loss__flat");
         assert!(twin.contains("fun loss__flat(p__w: Tensor<f32>, p__inner__a: f32, p__inner__t: Tensor<f32>, x: Tensor<f32>, n: Int): f32"), "{twin}");
-        assert!(twin.contains("part__flat(p__inner__a, p__inner__t, x @ p__w) + part__flat(p__inner__a, p__w, x)"), "{twin}");
+        assert!(
+            twin.contains("part__flat(p__inner__a, p__inner__t, x @ p__w) + part__flat(p__inner__a, p__w, x)"),
+            "{twin}"
+        );
         let grad = written(source, "loss__grad");
         assert!(grad.contains("loss__flat__grad(p.w, p.inner.a, p.inner.t, x, n)"), "{grad}");
         assert!(grad.contains("Params(__d.0, Inner(__d.1, __d.2))"), "{grad}");

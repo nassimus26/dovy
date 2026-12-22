@@ -235,9 +235,10 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
         };
         Act::Wrap { call, lambda }
     } else if target_type.as_deref() == Some("TypeDecl") {
-        let block = fun.children().find(|n| n.kind() == BLOCK).or_else(|| {
-            child(&fun, FUN_BODY).and_then(|b| b.children().find(|n| n.kind() == BLOCK))
-        });
+        let block = fun
+            .children()
+            .find(|n| n.kind() == BLOCK)
+            .or_else(|| child(&fun, FUN_BODY).and_then(|b| b.children().find(|n| n.kind() == BLOCK)));
         let Some(block) = block else {
             cx.error(
                 file,

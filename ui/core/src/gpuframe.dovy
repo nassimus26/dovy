@@ -78,10 +78,22 @@ pub class GpuFrame {
     pub var damage: GpuClip? = null
     /// Whether nothing changed since the last frame: nothing to draw.
     pub var kept: Bool = false
+    /// Whether the back end can move pixels inside the frame it keeps
+    /// (`shift`); it sets this when it can.
+    pub var canShift: Bool = false
+    /// Pixels the back end moves before it draws `damage`: a container
+    /// scrolled, and its content kept in view is moved, not drawn again.
+    pub var shift: GpuShift? = null
+    /// The boxes of pixels drawn again: `damage`, or the parts of it
+    /// apart from each other after a move.
+    pub var boxes: List<GpuClip> = []
+    /// Frames whose scrolling was a move of pixels (`shift`).
+    pub var shifted: Int = 0
     // The last frame's display list and keys, and whether the back end
     // still holds its pixels.
     var lastOps: List<Op> = []
     var lastKeys: List<String> = []
+    var lastRuns: List<ScrollRun> = []
     var lastWidth: Int = -1
     var lastHeight: Int = -1
     var lastScale: f64 = -1
@@ -123,7 +135,11 @@ pub class GpuFrame {
     pub fun build(ops: List<Op>, width: Int, height: Int, scale: f64, window: Window? = null) {
         damage = null
         kept = false
+        shift = null
         var damageDp: Rect? = null
+        // With a move, the boxes drawn again when they are apart: the strip
+        // that came into view, and what changed elsewhere.
+        var pieces: List<GpuClip> = []
         // The last frame of a pause takes the keys again, for the next to
         // compare with.
         let track = window != null and pauseLeft <= 1
@@ -140,21 +156,68 @@ pub class GpuFrame {
             if changed == null {
                 kept = true
             } else {
-                let d = changed
-                let px = GpuClip(
+                var d = changed
+                var px = GpuClip(
                     max(0, Int((f64(d.x) * scale).floor()) - 1),
                     max(0, Int((f64(d.y) * scale).floor()) - 1),
                     min(width, Int((f64(d.x + d.w) * scale).ceil()) + 1),
                     min(height, Int((f64(d.y + d.h) * scale).ceil()) + 1),
                 )
+                var area = (px.x1 - px.x0) * (px.y1 - px.y0)
                 if px.isEmpty {
                     kept = true
-                } else if (px.x1 - px.x0) * (px.y1 - px.y0) * 2 <= width * height {
-                    // Most of the frame is drawn whole: it costs no more.
-                    damage = px
-                    damageDp = d
                 } else {
-                    big = true
+                    // A container scrolled: its pixels moved, and only
+                    // what the move cannot give drawn, when that is less.
+                    if canShift and area * 8 > width * height {
+                        let sd = window.scrollDamage(lastOps, lastKeys, lastRuns, ops, keys, window.scrollRuns, scale, width, height)
+                        if sd != null {
+                            var box = sd.exposed
+                            let sdd = sd.damage
+                            if sdd != null {
+                                let dpx = GpuClip(
+                                    max(0, Int((f64(sdd.x) * scale).floor()) - 1),
+                                    max(0, Int((f64(sdd.y) * scale).floor()) - 1),
+                                    min(width, Int((f64(sdd.x + sdd.w) * scale).ceil()) + 1),
+                                    min(height, Int((f64(sdd.y + sdd.h) * scale).ceil()) + 1),
+                                )
+                                box = if box.isEmpty then dpx else GpuClip(min(box.x0, dpx.x0), min(box.y0, dpx.y0), max(box.x1, dpx.x1), max(box.y1, dpx.y1))
+                            }
+                            var moved = (box.x1 - box.x0) * (box.y1 - box.y0)
+                            var parts: List<GpuClip> = []
+                            if sdd != null and not sd.exposed.isEmpty {
+                                let a = sd.exposed
+                                let b = GpuClip(
+                                    max(0, Int((f64(sdd.x) * scale).floor()) - 1),
+                                    max(0, Int((f64(sdd.y) * scale).floor()) - 1),
+                                    min(width, Int((f64(sdd.x + sdd.w) * scale).ceil()) + 1),
+                                    min(height, Int((f64(sdd.y + sdd.h) * scale).ceil()) + 1),
+                                )
+                                let two = (a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0)
+                                if a.meet(b).isEmpty and two * 3 < moved * 2 {
+                                    parts = [a, b]
+                                    moved = two
+                                }
+                            }
+                            if moved < area {
+                                pieces = parts
+                                shift = sd.shift
+                                shifted += 1
+                                px = box
+                                area = moved
+                                d = Rect(f32(f64(box.x0) / scale), f32(f64(box.y0) / scale), f32(f64(box.x1 - box.x0) / scale), f32(f64(box.y1 - box.y0) / scale))
+                            }
+                        }
+                    }
+                    if area * 2 <= width * height {
+                        // Most of the frame is drawn whole: it costs no more.
+                        damage = px
+                        damageDp = d
+                    } else {
+                        shift = null
+                        pieces = []
+                        big = true
+                    }
                 }
             }
             wholeRun = if big then wholeRun + 1 else 0
@@ -166,6 +229,7 @@ pub class GpuFrame {
         }
         lastOps = ops
         lastKeys = keys
+        lastRuns = if window != null and track then window.scrollRuns else []
         lastWidth = width
         lastHeight = height
         lastScale = scale
@@ -185,10 +249,27 @@ pub class GpuFrame {
         full = damage ?? GpuClip(0, 0, width, height)
         if kept {
             damage = GpuClip(0, 0, 0, 0)
+            boxes = []
             return
         }
-        batches.add(GpuBatch(0, 0, full))
-        let within = damageDp
+        boxes = if pieces.isEmpty then [full] else pieces
+        if pieces.isEmpty {
+            batches.add(GpuBatch(0, 0, full))
+            self.record(ops, window, damageDp)
+            return
+        }
+        // Each box on its own: the operations that reach into it, cut to it.
+        for p in pieces {
+            full = p
+            clips = []
+            batches.add(GpuBatch(instances.count / GPU_INSTANCE_FLOATS, 0, full))
+            self.record(ops, window, Rect(f32(f64(p.x0) / scale), f32(f64(p.y0) / scale), f32(f64(p.x1 - p.x0) / scale), f32(f64(p.y1 - p.y0) / scale)))
+        }
+        full = damage ?? full
+    }
+
+    // The operations of `ops` that reach into `within` (dp; null: all).
+    fun record(ops: List<Op>, window: Window?, within: Rect?) {
         for op in ops {
             // Outside the damage, an operation changes nothing (a clip is
             // kept, for the operations inside it and its end).

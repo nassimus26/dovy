@@ -1989,13 +1989,15 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     let built = Command::new(&rust).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     write(&base, "util/dovy.toml", "[package]\nname = \"util\"\nversion = \"0.3.1\"\nlicense = \"MIT\"\n");
-    write(&base, "util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n");
+    // A call the optimizer keeps, so the release build has code of `util`
+    // and of `app` for the size report to list.
+    write(&base, "util/src/lib.dovy", "@NoInline\npub fun twice(x: Int): Int = x * 2\n");
     write(&base, "unused/dovy.toml", "[package]\nname = \"unused\"\nversion = \"1.0.0\"\n");
     write(&base, "unused/src/lib.dovy", "pub fun nothing(): Int = 0\n");
     let app = base.join("app");
     let manifest = "[package]\nname = \"app\"\nversion = \"2.0.0\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\nunused = { path = \"../unused\" }\n";
     write(&app, "dovy.toml", manifest);
-    let source = "import util.twice\nimport crypto\n\nfun main() {\n    print(twice(21))\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
+    let source = "import util.twice\nimport crypto\n\n@NoInline\nfun shown(x: Int) {\n    print(twice(x))\n}\n\nfun main() {\n    shown(21)\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
     write(&app, "src/main.dovy", source);
     // `who` runs its compiler in the project; the outputs of the two go
     // side by side, in `out-rust` and `out-dovy`.
@@ -2801,16 +2803,28 @@ fn dovyc_manages_migrations_as_dovy_does() {
 
     // The development ledger: validate, undo, repair and baseline.
     assert_eq!(same(&["db", "migrate"]).0, Some(0));
-    assert_eq!(same(&["db", "validate"]), (Some(0), "the development ledger matches the migrations\n".into(), String::new()));
+    assert_eq!(
+        same(&["db", "validate"]),
+        (Some(0), "the development ledger matches the migrations\n".into(), String::new())
+    );
     let (code, _, err) = same(&["db", "undo"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("has no `-- down` section"), "{err}");
-    put("migrations/0002_add_done.sql", "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n");
+    put(
+        "migrations/0002_add_done.sql",
+        "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n",
+    );
     let (code, out, _) = same(&["db", "undo"]);
-    assert_eq!((code, out.as_str()), (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n"));
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n")
+    );
     let (code, _, _) = same(&["db", "migrate"]);
     assert_eq!(code, Some(0));
-    put("migrations/0001_create_todos.sql", "create table todos (id integer primary key, title text not null, done boolean);\n");
+    put(
+        "migrations/0001_create_todos.sql",
+        "create table todos (id integer primary key, title text not null, done boolean);\n",
+    );
     let (code, _, err) = same(&["db", "validate"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("does not match the migrations"), "{err}");
