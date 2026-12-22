@@ -112,13 +112,13 @@
 <tr><td>OBJ with MTL, glTF 2.0 and GLB, STL</td><td>Done</td><td><code>formats_test.dovy</code>, <code>trimesh_test.dovy</code></td></tr>
 <tr><td>CPU rasterizer: depth buffer, Lambert and PBR, wireframe and points, supersampling</td><td>Done</td><td><code>raster_test.dovy</code>, goldens of a cube and a sphere</td></tr>
 <tr><td><code>Viewport3D</code>: orbit, pan and zoom by mouse, touch and keys</td><td>Done</td><td><code>3d/ui/src/viewport_test.dovy</code></td></tr>
-<tr><td>The viewport on a GPU window: depth-sorted polygons through Dovy-UI's renderer</td><td>Done; Vulkan checked on lavapipe, Metal not yet on a Mac</td><td><code>3d/ui/src/gpu_test.dovy</code></td></tr>
+<tr><td>The viewport on a GPU window: <code>Op.Scene</code>, drawn by Vulkan's scene pipeline with a depth buffer and per-pixel shading</td><td>Done; Vulkan checked on lavapipe; Metal and Direct3D 12 draw the reference rasterizer's image</td><td><code>3d/ui/src/gpu_test.dovy</code>, <code>ui/vulkan/src/scene_test.dovy</code>, <code>ui/core/src/scene_test.dovy</code></td></tr>
 <tr><td>Model viewer</td><td>Runs on Linux (X11, Vulkan or CPU)</td><td><code>3d/examples/viewer</code></td></tr>
 </table></div>
 <p>Left:</p>
 <ul>
 <li>Textures: images referenced by MTL and glTF materials, read, written and sampled.</li>
-<li>A depth-buffered mesh pipeline in the GPU back ends, with per-pixel shading, in place of depth-sorted polygons (which mis-order intersecting faces).</li>
+<li>A scene pipeline in ui/metal and ui/d3d12 (they draw the reference rasterizer's image of a scene for now).</li>
 <li>The viewport checked on a Mac's Metal renderer and on Windows.</li>
 </ul>
 <p><code>dovy test</code> in <code>3d</code> and <code>3d/ui</code> runs the suite; <code>cargo test -p dovy_cli --test build the_3d_packages</code> runs both from the compiler's tests, and <code>DOVY_MODULES=3d</code> selects them.</p>
