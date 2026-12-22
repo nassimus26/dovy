@@ -366,6 +366,7 @@ internal shared class WebStats(internal hashFrames: Bool) {
     var device: String = ""
     var stopping: Bool = false
     var gpuN: Int = 0
+    var movesN: Int = 0
     var references: List<List<u8>> = []
 
     internal get tabs: Int = tabsN
@@ -398,8 +399,11 @@ internal shared class WebStats(internal hashFrames: Bool) {
 
     // A GPU frame went to a page; with `hashFrames`, `pixels` is the
     // reference rasterizer's frame of it.
-    internal fun sentGpu(pixels: List<u8>) {
+    internal fun sentGpu(pixels: List<u8>, moved: Bool) {
         gpuN += 1
+        if moved {
+            movesN += 1
+        }
         framesN += 1
         if hashFrames {
             references.add(pixels)
@@ -410,6 +414,7 @@ internal shared class WebStats(internal hashFrames: Bool) {
     }
 
     internal get gpuFrames: Int = gpuN
+    internal get gpuMoves: Int = movesN
     internal get gpuReferences: List<List<u8>> = references
 
     internal fun sentDom() {
@@ -436,6 +441,8 @@ pub class WebHost(pub port: Int, internal stats: WebStats, internal listening: L
 
     /// Frames sent to pages as GPU frames (drawn there with WebGPU).
     pub get gpuFrames: Int = stats.gpuFrames
+    /// GPU frames whose scrolled pixels the page moved instead of drawing.
+    pub get gpuMoves: Int = stats.gpuMoves
     /// With `hashFrames`, the reference rasterizer's pixels of the last
     /// 16 GPU frames sent, RGBA, oldest first.
     pub get gpuReferences: List<List<u8>> = stats.gpuReferences
@@ -565,7 +572,7 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
                 Ok(m) -> {
                     if m != null {
                         ws.sendBytes(m)?
-                        host.sentGpu(if host.hashFrames then ui.drawn(scale).rgba() else [])
+                        host.sentGpu(if host.hashFrames then ui.drawn(scale).rgba() else [], g.frame.shift != null)
                     }
                     return self.sendDom()
                 }

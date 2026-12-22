@@ -1821,9 +1821,14 @@ that compares their dumps.
      ?present=readback (target read back, putImageData) and checks the
      fallback: device lost -> new canvas, {t:"gpu"} to the program, pixel
      frames. WebStats.gpuReferences keeps the reference frames of the
-     last 16 GPU frames (hashFrames only). The scroll move on the page
-     (copyTextureToTexture through scratch) is not browser-tested yet;
-     the atlas goes whole (1 MB) each time it changes: send dirty rows.
+     last 16 GPU frames (hashFrames only); the scroll move on the page is
+     browser-tested (WebStats.gpuMoves). The atlas goes whole (1 MB) each
+     time it changes: send dirty rows.
+     SHARED CHANGE (22 Dec, ui/core input.dovy): a Wheel over a list or a
+     scroll view now does `repaints += 1` after buildNow(), so paintCount
+     moves and shells that wait for it (the web Tab) draw the scroll;
+     before, a wheel scrolled the tree but no frame went out until the
+     next event. Test: lazy_test.dovy "a wheel over a list scrolls it...".
      SHARED RENDERER CHANGES (22 Dec): an Android lane is starting
      (ui/shell-android, the Gradle plugin, touch, safe areas) and owns the
      mobile row's Android part. Changes to ui/core gpuframe.dovy,

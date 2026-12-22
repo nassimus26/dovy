@@ -6,7 +6,7 @@
 // `node` and `playwright` are there), driven like a person and like a
 // screen reader.
 
-import ui.{Column, Button, TextField, Switch, Text, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
+import ui.{Column, Row, Button, TextField, Switch, Text, Avatar, LazyColumn, Modifier, dp, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
 import os
 import json
 
@@ -361,3 +361,106 @@ test "with WebGPU the page draws the program's GPU frames, the reference rasteri
     assert(r == json.JsonValue.Str("webgpu") or r == json.JsonValue.Str("cpu"))
     assert(host.tabs == 2)
 }
+
+class Item(pub id: Int, pub name: String) {}
+
+fun listItems(): List<Item> {
+    var items: List<Item> = []
+    for i in 0..<200 {
+        items.add(Item(i, "Item number $i"))
+    }
+    return items
+}
+
+@View
+fun ScrollingList(items: List<Item>) {
+    Column {
+        Text("A list that scrolls")
+        LazyColumn(items, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { it ->
+            Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+                Avatar(it.name, size = 32.dp)
+                Text(it.name)
+            }
+        }
+    }
+}
+
+// A list scrolled by the wheel on a page drawing GPU frames: hex of the
+// kept frame once it settled.
+const SCROLL_DRIVER: String = """
+const { chromium } = require('playwright');
+(async () => {
+  const url = process.argv[1];
+  const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+  const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
+  const out = {};
+  const settle = async () => {
+    let last = -1;
+    for (let i = 0; i < 60; i++) {
+      const f = await page.evaluate(() => window.dovyUi.frames);
+      if (f === last) break;
+      last = f;
+      await page.waitForTimeout(200);
+    }
+  };
+  try {
+    await page.goto(url + '?present=readback');
+    await page.waitForFunction(() => window.dovyUi && window.dovyUi.frames > 0, null, { timeout: 20000 });
+    out.renderer = await page.evaluate(() => window.dovyUi.renderer);
+    await settle();
+    await page.mouse.move(160, 140);
+    for (let i = 0; i < 3; i++) {
+      await page.mouse.wheel(0, 40);
+      await page.waitForTimeout(100);
+    }
+
+    await settle();
+    out.scrolled = await page.evaluate(async () => {
+      const px = await window.dovyUi.readGpu();
+      let s = '';
+      for (let i = 0; i < px.length; i++) s += (px[i] < 16 ? '0' : '') + px[i].toString(16);
+      return s;
+    });
+  } catch (e) {
+    out.error = String(e);
+  }
+  console.log(JSON.stringify(out));
+  await browser.close();
+})();
+"""
+
+@Serial
+test "with WebGPU a scrolled list's pixels are moved on the page, and the frame is the reference rasterizer's" {
+    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
+    if node == null or node.status != 0 {
+        print("node with playwright not found: browser test skipped")
+        return Ok(())
+    }
+    let host = startWeb("List", port = 0, hashFrames = true) { ScrollingList(listItems()) }?
+    let finished = Finished()
+    let url = "http://127.0.0.1:${host.port}/"
+    let driver = async {
+        let out = os.run("node", ["-e", SCROLL_DRIVER, url], timeout = 120s)
+        finished.set()
+        out
+    }
+    var turns = 0
+    while not finished.get() and turns < 24000 {
+        sleep(5ms)
+        turns += 1
+    }
+    let run = (await driver)?
+    host.stop()
+    printError(run.stderr)
+    let out = json.parse(run.stdout.trim()).ok() ?? fail("no result")
+    assert(out.get("error") == null)
+    if out.get("renderer") != json.JsonValue.Str("webgpu") {
+        print("no WebGPU adapter in this Chromium: GPU test skipped")
+        return Ok(())
+    }
+    print("GPU frames ${host.gpuFrames}, moved ${host.gpuMoves}")
+    assert(host.gpuMoves > 0)
+    let refs = host.gpuReferences
+    assert(nearly(hexOf(out, "scrolled"), refs[refs.count - 1]))
+}
+
