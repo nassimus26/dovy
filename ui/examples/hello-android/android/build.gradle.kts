@@ -13,6 +13,19 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
+    // The upload key of Play App Signing, when gradle.properties (or -P) names
+    // it: `./gradlew bundleRelease` then makes the signed bundle for Google
+    // Play, with the Dovy code built with --release for each ABI.
+    val uploadStore = providers.gradleProperty("dovyUploadStore").orNull
+    if (uploadStore != null) {
+        signingConfigs.create("upload") {
+            storeFile = file(uploadStore)
+            storePassword = providers.gradleProperty("dovyUploadStorePassword").get()
+            keyAlias = providers.gradleProperty("dovyUploadKeyAlias").orElse("upload").get()
+            keyPassword = providers.gradleProperty("dovyUploadKeyPassword").orElse(storePassword!!).get()
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("upload")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

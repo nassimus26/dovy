@@ -3349,7 +3349,18 @@ that compares their dumps.
    -l<name>. KotlinInterfaceTest compiles the Kotlin with
    kotlin-compiler-embeddable and calls a host-built Dovy library when
    DOVY names a dovy (`DOVY=$PWD/target/release/dovy gradle test`).
-   Also left: AAB and Play signing, release builds carrying
+   AAB AND PLAY SIGNING (done 22 Dec): the plugin builds per build type
+   (dovyBuild<Type><Abi>, build/dovy/<type>/jniLibs into
+   sourceSets.<type>, hooked on pre<Type>Build; debug dev, others
+   --release; `release = true` forces it); AGP's bundleRelease and its
+   signingConfig do the rest (sample: -PdovyUploadStore=...). apk.sh -b
+   (BUNDLETOOL jar) -k keystore (DOVY_ANDROID_KEY_ALIAS,
+   DOVY_ANDROID_STORE_PASS, DOVY_ANDROID_KEY_PASS); aab-check.py checks
+   layout, ELF machine, 16 KiB p_align, APK zip alignment, signature
+   (hostcheck/test_aab_check.py, 6 tests). bundletool and aapt2 come from
+   dl.google.com too (maven.google.com redirects there), so apk.sh -b is
+   untried here.
+   Also left: release builds carrying
    the Android runtimes, the iOS toolchain in the Dovy compiler (it never
    got one either).
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
