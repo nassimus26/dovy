@@ -396,14 +396,21 @@ impl Sides {
         let what = format!("`bench {}` in {project}", args.join(" "));
         assert_eq!(plain(&want.stderr, &self.rust), plain(&got.stderr, &self.dovy), "{what}: the report");
         let printed = String::from_utf8_lossy(&want.stdout).into_owned();
-        assert_eq!(bench_shape(&printed), bench_shape(&String::from_utf8_lossy(&got.stdout)), "{what}: the tables");
+        let mine = String::from_utf8_lossy(&got.stdout).into_owned();
+        assert_eq!(bench_shape(&printed), bench_shape(&mine), "{what}: the tables");
+        let (want_bytes, got_bytes) = (bench_bytes(&printed), bench_bytes(&mine));
+        assert_eq!(want_bytes.len(), got_bytes.len(), "{what}: the rows with bytes");
+        for (a, b) in want_bytes.iter().zip(&got_bytes) {
+            assert!(same_bytes(*a, *b), "{what}: {a} and {b} bytes per run differ by more than 5%");
+        }
         assert_eq!(want.status.code(), got.status.code(), "{what}: the status");
         printed
     }
 }
 
-/// `dovy bench`'s tables without their times: each benchmark's heading, and
-/// each row's label, runs and allocation counts, which are exact.
+/// `dovy bench`'s tables without their times and byte counts: each
+/// benchmark's heading, and each row's label, runs and allocations per run,
+/// which are exact. The bytes per run are compared apart, by `same_bytes`.
 fn bench_shape(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
@@ -417,11 +424,30 @@ fn bench_shape(text: &str) -> String {
             // label, runs, then four times of two words, then two counts.
             let label = words[..words.len() - 11].join(" ");
             let n = words.len();
-            out.push_str(&format!("{label} {} {} {}", words[n - 11], words[n - 2], words[n - 1]));
+            out.push_str(&format!("{label} {} {}", words[n - 11], words[n - 2]));
         }
         out.push('\n');
     }
     out
+}
+
+/// The bytes per run of each row of `dovy bench`'s tables, in order.
+fn bench_bytes(text: &str) -> Vec<u64> {
+    text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|w| w.len() >= 12 && w.first() != Some(&"runs"))
+        .filter_map(|w| w[w.len() - 1].parse().ok())
+        .collect()
+}
+
+/// Whether two counts of bytes per run agree. They need not be equal: a
+/// block too large for the pool's size classes is counted at the size
+/// `malloc` says it has (`malloc_usable_size`), which depends on where the
+/// system allocator placed it, and so on what the program allocated
+/// earlier. That moves a list of 100 integers by up to 144 bytes in 4000
+/// (3856 to 4000 seen), so 5% is allowed.
+fn same_bytes(a: u64, b: u64) -> bool {
+    a.abs_diff(b) * 20 <= a.max(b)
 }
 
 /// A project testing its annotation with `assertCompiles`,
@@ -743,7 +769,12 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         assert!(tables.contains(expected), "`{expected}` is not in the tables:\n{tables}");
     }
     let shape = bench_shape(&tables);
-    assert!(shape.contains("100 squares 200 10 3856") && shape.contains("1000 squares 50 15 26728"), "{shape}");
+    assert!(shape.contains("100 squares 200 10") && shape.contains("1000 squares 50 15"), "{shape}");
+    let bytes = bench_bytes(&tables);
+    assert!(
+        bytes.iter().any(|b| same_bytes(*b, 3856)) && bytes.iter().any(|b| same_bytes(*b, 26728)),
+        "{bytes:?}"
+    );
     sides.bench("bench", &["making"]);
 
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
