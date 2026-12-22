@@ -257,7 +257,7 @@ pub class GELU(pub exact: Bool = false) : Layer {
 }
 
 // Layers one after the other.
-pub class Sequential(layers: List<any Layer>) : Layer {
+pub class Sequential(pub layers: List<any Layer>) : Layer {
     // A `Conv2d` followed by a `ReLU` runs as one layer: the ReLU is
     // applied as the convolution stores its sums, and its gradient read
     // through the ReLU's output as the convolution's backward pass copies
@@ -395,7 +395,7 @@ internal fun chainBack(backs: List<(Tensor<f32>) -> Tensor<f32>>, grad: Tensor<f
 
 // `x + inner(x)`: a residual connection around `inner`, whose output has
 // the shape of its input. Its parameters keep `inner`'s names.
-pub class Residual(inner: any Layer) : Layer {
+pub class Residual(pub inner: any Layer) : Layer {
     // The sum is written into the inner layer's result, in place when
     // nothing else holds it: no new tensor per step.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
@@ -492,6 +492,9 @@ pub class Embedding(
     pub var sparseGrad: RowGradient? = null
     var ids: List<Int> = []
     var shape: List<Int> = []
+
+    // Whether it has none of the options after `seed`.
+    pub get plain: Bool = padding == null and maxNorm == null and not scaleGradByFreq and not sparse
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         ids = x.toList().map { Int(it) }
@@ -1111,7 +1114,7 @@ unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, 
 // While training, zeroes each element with probability `rate` and scales
 // the others by `1 / (1 - rate)`; in evaluation, the identity. Each call
 // draws a new mask from `seed` and a counter, so runs repeat.
-pub class Dropout(rate: f32 = f32(0.5), seed: Int = 0) : Layer {
+pub class Dropout(pub rate: f32 = f32(0.5), pub seed: Int = 0) : Layer {
     var training: Bool = true
     var calls: Int = 0
     var mask: Tensor<f32> = zeros([0])

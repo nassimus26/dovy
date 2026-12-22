@@ -684,6 +684,21 @@ fn tool() -> Option<(PathBuf, bool)> {
     None
 }
 
+/// `input`, a file of LLVM IR, through LLVM's optimizer for `cpu` of
+/// `triple` into `output`: `llc` generates code for the IR as it is, so
+/// without this a kernel's loops keep every check and load the writers
+/// spelled out, and its code takes `llc` longer. False where there is no
+/// `opt` (`DOVY_OPT` names one), or one that refuses the IR.
+pub(crate) fn optimize(input: &std::path::Path, output: &std::path::Path, triple: &str, cpu: &str) -> bool {
+    let opt = std::env::var_os("DOVY_OPT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("opt"));
+    Command::new(opt)
+        .args(["-O3", "-S", &format!("-mtriple={triple}"), &format!("-mcpu={cpu}"), "-o"])
+        .arg(output)
+        .arg(input)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 /// The kernel's PTX, or `None` when no LLVM here has the NVPTX target.
 /// `Err` when LLVM refused the IR, which is a bug of this crate.
 pub fn compile(ir: &str, name: &str) -> Result<Option<String>, String> {
@@ -693,15 +708,22 @@ pub fn compile(ir: &str, name: &str) -> Result<Option<String>, String> {
     let input = dir.join("kernel.ll");
     let output = dir.join("kernel.ptx");
     std::fs::write(&input, ir).map_err(|e| format!("cannot write {}: {e}", input.display()))?;
-    let mut cmd = Command::new(&tool);
-    if llc {
-        cmd.args(["-mtriple=nvptx64-nvidia-cuda", &format!("-mcpu={ARCH}"), "-O3", "-o"]).arg(&output).arg(&input);
-    } else {
-        cmd.args(["-target", "nvptx64-nvidia-cuda", &format!("-march={ARCH}"), "-O3", "-S", "-x", "ir", "-o"])
-            .arg(&output)
-            .arg(&input);
+    let optimized = dir.join("kernel.opt.ll");
+    let ready = llc && optimize(&input, &optimized, "nvptx64-nvidia-cuda", ARCH);
+    let generate = |input: &std::path::Path| {
+        let mut cmd = Command::new(&tool);
+        if llc {
+            cmd.args(["-mtriple=nvptx64-nvidia-cuda", &format!("-mcpu={ARCH}"), "-O3", "-o"]);
+        } else {
+            cmd.args(["-target", "nvptx64-nvidia-cuda", &format!("-march={ARCH}"), "-O3", "-S", "-x", "ir", "-o"]);
+        }
+        cmd.arg(&output).arg(input).output().map_err(|e| format!("cannot run {}: {e}", tool.display()))
+    };
+    let mut run = generate(if ready { &optimized } else { &input })?;
+    if ready && !run.status.success() {
+        // An `opt` of another version than `llc`.
+        run = generate(&input)?;
     }
-    let run = cmd.output().map_err(|e| format!("cannot run {}: {e}", tool.display()))?;
     let result = if run.status.success() {
         std::fs::read_to_string(&output).map(Some).map_err(|e| format!("cannot read {}: {e}", output.display()))
     } else {

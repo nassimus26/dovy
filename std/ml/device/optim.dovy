@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The optimizers of `ml` for parameters on a device (chapter 27.8, *Training on a device*).
+// Parameters that lie one after the other are moved by one kernel. The
+// rate, the corrections and the limit on the norm are arguments of that
+// kernel, so a step reads nothing back.
+
+import gpu.tensor.{AdamStep, DeviceTensor, adamStep, fillWith, filled, sgdStep}
+
+/// What moves a device's parameters by their gradients.
+pub trait DeviceOptimizer {
+    /// One step on every parameter; their gradients are then forgotten.
+    fun step()
+    /// The rate, which a schedule changes between steps.
+    fun currentRate(): f32
+    fun setRate(rate: f32)
+}
+
+// A run of parameters one after the other in their model's block.
+class Run(internal store: ParameterStore, internal from: Int, internal var until: Int) {
+    internal get values: DeviceTensor = store.values.rows(from, until)
+    internal get grads: DeviceTensor = store.grads.rows(from, until)
+}
+
+fun runsOf(parameters: List<DeviceParameter>): List<Run> {
+    var out: List<Run> = []
+    for p in parameters {
+        let n = p.value.count
+        if not out.isEmpty and out[out.count - 1].store === p.store and out[out.count - 1].until == p.at {
+            out[out.count - 1].until += n
+        } else {
+            out.add(Run(p.store, p.at, p.at + n))
+        }
+    }
+    return out
+}
+
+// A parameter no `backward` reached since the last step has a gradient of
+// zero.
+fun settleGradients(parameters: List<DeviceParameter>) {
+    for p in parameters {
+        if not p.gather() {
+            fillWith(p.grad, 0.0)
+        }
+    }
+}
+
+// The sum of the squares of every gradient, for a limit on their norm.
+fun squaresOf(runs: List<Run>): DeviceTensor {
+    var total = runs[0].grads.sumOfSquares()
+    for i in 1..<runs.count {
+        total = total + runs[i].grads.sumOfSquares()
+    }
+    return total
+}
+
+/// The norm of all the gradients of `parameters` together, as a tensor of
+/// no axis.
+pub fun gradientNorm(parameters: List<DeviceParameter>): DeviceTensor {
+    settleGradients(parameters)
+    return squaresOf(runsOf(parameters)).sqrt()
+}
+
+fun powerOf(x: f32, n: Int): f32 {
+    var r = f32(1)
+    for _ in 0..<n {
+        r = r * x
+    }
+    return r
+}
+
+/// `ml.SGD` on a device. A `maxNorm` above 0 scales the gradients of a step
+/// so that their norm is at most that, as `ml.clipGradients` before it.
+pub class DeviceSGD(parameters: List<DeviceParameter>, pub var rate: f32 = 0.01, momentum: f32 = 0.0, maxNorm: f32 = 0.0) : DeviceOptimizer {
+    let runs: List<Run> = runsOf(parameters)
+    let velocity: List<DeviceTensor> = runs.map { filled([it.until - it.from], 0.0, it.store.values.device) }
+
+    pub fun currentRate(): f32 = rate
+
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun step() {
+        if runs.isEmpty {
+            return
+        }
+        settleGradients(parameters)
+        let squares = if maxNorm > 0.0 { squaresOf(runs) } else { runs[0].grads }
+        for (i, r) in runs.indexed() {
+            sgdStep(r.values, r.grads, velocity[i], squares, rate, momentum, maxNorm)
+        }
+        for p in parameters {
+            p.zeroGrad()
+        }
+    }
+}
+
+/// `ml.Adam` on a device, AdamW with a `weightDecay` above 0. A `maxNorm`
+/// above 0 scales the gradients of a step so that their norm is at most
+/// that, as `ml.clipGradients` before it.
+pub class DeviceAdam(
+    parameters: List<DeviceParameter>,
+    pub var rate: f32 = 0.001,
+    beta1: f32 = 0.9,
+    beta2: f32 = 0.999,
+    epsilon: f32 = 1e-8,
+    weightDecay: f32 = 0.0,
+    maxNorm: f32 = 0.0,
+) : DeviceOptimizer {
+    let runs: List<Run> = runsOf(parameters)
+    let first: List<DeviceTensor> = runs.map { filled([it.until - it.from], 0.0, it.store.values.device) }
+    let second: List<DeviceTensor> = runs.map { filled([it.until - it.from], 0.0, it.store.values.device) }
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun step() {
+        if runs.isEmpty {
+            return
+        }
+        steps += 1
+        settleGradients(parameters)
+        let by = AdamStep(
+            rate = rate, beta1 = beta1, beta2 = beta2,
+            correction1 = 1.0 - powerOf(beta1, steps), correction2 = 1.0 - powerOf(beta2, steps),
+            epsilon = epsilon, decay = if weightDecay > 0.0 then 1.0 - rate * weightDecay else 1.0, maxNorm = maxNorm)
+        let squares = if maxNorm > 0.0 { squaresOf(runs) } else { runs[0].grads }
+        for (i, r) in runs.indexed() {
+            adamStep(r.values, r.grads, first[i], second[i], squares, by)
+        }
+        for p in parameters {
+            p.zeroGrad()
+        }
+    }
+}

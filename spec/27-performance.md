@@ -179,7 +179,39 @@ fun main(): Result<Unit> {
 | WebGPU | `wasm32-web` | Tier 1 |
 | ROCm | Linux x64 | Tier 2 |
 
-Today the build compiles each kernel to PTX (for `sm_70` and later) through LLVM's NVPTX code generator, to AMD code objects through LLVM's AMDGPU code generator and `ld.lld`, one for each of `gfx906`, `gfx908`, `gfx90a`, `gfx942`, `gfx1030` and `gfx1100` (the same LLVM IR as the PTX's, with AMD's thread and block registers, the block's size read from the launch's dispatch packet, and its barrier), and to Metal Shading Language, and embeds them all in the binary; `Device.openCuda()` loads the CUDA driver at run time and launches the PTX, `Device.openRocm()` loads HIP (`libamdhip64`) and launches the first code object that loads on the GPU, `Device.best()` tries CUDA, then ROCm, then the CPU, and `Device.cpu()` runs the launcher's loop. `DOVY_EMIT_KERNELS=dir` writes each kernel's LLVM IR, PTX, AMD IR and code objects and Metal source to `dir`. The ROCm launch is tested with a stand-in HIP that checks each code object and runs the kernel's host form, not on an AMD GPU. The build also writes each kernel as WGSL for WebGPU (`name.wgsl` with `DOVY_EMIT_KERNELS`): WGSL has no pointers into buffers, no 64-bit integers and no `f64`, so the kernel runs over a model of memory as words (the device's storage buffer, holding every slice of the launch, the block's shared memory and the thread's own, an address saying which), with every integer in an `i32`: 8, 16 and 32-bit ones exactly, a 64-bit one only within 32 bits, an operation whose result does not fit failing the thread as a check does. A kernel in `f64`, or calling `thread.sync()` (WGSL allows a barrier only where every thread of the block reaches it together), has no WebGPU form and says why. The WGSL runs on WebGPU in headless Chromium with the CPU's results (`tests/gpu.rs`); it is not embedded yet, since a program reaches WebGPU only from a page, through the WebAssembly target. For Vulkan, the build translates that WGSL to SPIR-V with naga and embeds it, written for blocks of 64 threads, a launch writing its own size over the entry point's `LocalSize`; `spirv-val` accepts it. `Device.openVulkan()` opens the first Vulkan device through the loader (`libvulkan.so.1`), loaded when called: its memory is one heap mapped into the program (64 MB, `DOVY_VULKAN_HEAP` megabytes up to 256), a `GpuBuffer` a piece of it, read and written in place, and a launch gives the kernel each slice's offset in it. The launchers run there as on CUDA, with the CPU's results (`tests/gpu.rs`, on lavapipe); a kernel with no Vulkan form says why at its launch. Since its integers hold 32 bits, `Device.best()` does not choose Vulkan. The Metal launch, the MLIR path and the controls above beyond `Thread` are not built yet.
+Today the build compiles each kernel to PTX (for `sm_70` and later) through LLVM's NVPTX code generator, to AMD code objects through LLVM's AMDGPU code generator and `ld.lld`, one for each of `gfx906`, `gfx908`, `gfx90a`, `gfx942`, `gfx1030` and `gfx1100` (the same LLVM IR as the PTX's, with AMD's thread and block registers, the block's size read from the launch's dispatch packet, and its barrier), and to Metal Shading Language, and embeds them all in the binary; `Device.openCuda()` loads the CUDA driver at run time and launches the PTX, `Device.openRocm()` loads HIP (`libamdhip64`) and launches the first code object that loads on the GPU, `Device.best()` tries CUDA, then ROCm, then Metal, then the CPU, and `Device.cpu()` runs the launcher's loop. `DOVY_EMIT_KERNELS=dir` writes each kernel's LLVM IR, PTX, AMD IR and code objects and Metal source to `dir`. The ROCm launch is tested with a stand-in HIP that checks each code object and runs the kernel's host form, not on an AMD GPU. The build also writes each kernel as WGSL for WebGPU (`name.wgsl` with `DOVY_EMIT_KERNELS`): WGSL has no pointers into buffers, no 64-bit integers and no `f64`, so the kernel runs over a model of memory as words (the device's storage buffer, holding every slice of the launch, the block's shared memory and the thread's own, an address saying which), with every integer in an `i32`: 8, 16 and 32-bit ones exactly, a 64-bit one only within 32 bits, an operation whose result does not fit failing the thread as a check does. A kernel in `f64`, or calling `thread.sync()` (WGSL allows a barrier only where every thread of the block reaches it together), has no WebGPU form and says why. The WGSL runs on WebGPU in headless Chromium with the CPU's results (`tests/gpu.rs`); it is not embedded yet, since a program reaches WebGPU only from a page, through the WebAssembly target. For Vulkan, the build translates that WGSL to SPIR-V with naga and embeds it, written for blocks of 64 threads, a launch writing its own size over the entry point's `LocalSize`; `spirv-val` accepts it. `Device.openVulkan()` opens the first Vulkan device through the loader (`libvulkan.so.1`), loaded when called: its memory is one heap mapped into the program (64 MB, `DOVY_VULKAN_HEAP` megabytes up to 256), a `GpuBuffer` a piece of it, read and written in place, and a launch gives the kernel each slice's offset in it. The launchers run there as on CUDA, with the CPU's results (`tests/gpu.rs`, on lavapipe); a kernel with no Vulkan form says why at its launch. Since its integers hold 32 bits, `Device.best()` does not choose Vulkan. The MLIR path and the controls above beyond `Thread` are not built yet.
+
+### Tensors on a device
+
+`gpu.tensor.DeviceTensor` is a tensor of `f32` in a device's memory, a type of its own next to `Tensor`:
+
+```kotlin dovy
+import gpu.{Device}
+import gpu.tensor.{to}
+import tensor.{Tensor, randn}
+
+fun main(): Result<Unit> {
+    let dev = Device.best()?
+    let x: Tensor<f32> = randn([64, 32], seed = 1)
+    let w: Tensor<f32> = randn([32, 8], seed = 2)
+    let y = (x.to(dev) @ w.to(dev)).relu()       // kernels; nothing comes back
+    print(y.toCpu().shape)                       // waits, then copies
+    Ok(Unit)
+}
+```
+
+**Why a type and not a field of `Tensor`.** A device in `Tensor` would put a test of where the elements are before every CPU operation, whose cost on small tensors is counted in nanoseconds, and would bring every kernel into every program that uses a tensor. With its own type the CPU's paths keep their speed and their bits, a program that never says `to` compiles no kernel, and mixing the two is a compile error where PyTorch fails at run time.
+
+- **Where the elements are.** A `gpu.GpuBuffer<f32>`, row-major without gaps, from an offset, so `reshaped` and `rows(from, until)` share memory; `transposed` copies, and the products with a transposed operand (`matmulTransposed`, `transposedMatmul`) read it in place. `slice` gives the elements as a `GpuSlice` for a kernel of the program's own. A tensor is never changed after it is made, but through the functions of `gpu.tensor` that say what they write to (`copyTo`, `linearGradients`, `adamStep`), which layers and optimizers use.
+- **Nothing comes back.** `x.to(dev)`, `toCpu()`, `toList()`, `item()` and a loss's `value` are the only copies. An operation returns once its kernels are queued, and those five wait.
+- **Queued launches.** `dev.queued()` is the same device with launches that do not wait: they run in the order they were launched, and a kernel that fails is told by the next `synchronize`, `download`, `read` or `write`, with its name and its first failing thread. A launch on the device itself waits, as before. The CPU and Vulkan run each queued launch at once.
+- **Memory is used again.** `dev.scratch<T>(n)` gives a buffer holding anything, from the block a freed one of about its size left; a training step after the first asks the driver for nothing. Since launches run in order, a block still read by a queued kernel can be given to a later one; `uploadScratch` takes one no queued kernel uses. `releaseMemory()` gives what is kept back.
+- **Operations.** `+ - * /` with a number, a tensor of the same shape or one that repeats along the axes before and after its own; `@`, batched or by one matrix; `relu`, `gelu`, `geluExact`, `tanh`, `sigmoid`, `silu`, `exp`, `log`, `sqrt`, `square`, `abs`, `maximum`, `minimum`, `scaledAdd`; `sum`, `mean`, `sumOfSquares`; `softmax` (scaled, causal); `embedded`; and the functions `linear` (product, bias and activation in one kernel), `layerNorm`, `attention`, `conv2d`, `maxPool2d`, `dropout` and `crossEntropy`. Each has its backward form, named after it.
+- **Kernels.** Every operation has a portable form without `thread.sync()`, which all backends run. The matrix product, the cross-entropy and the layer norm of long rows, and attention have one in tiles as well, for CUDA, ROCm and Metal; attention is there `gpu.attentionOf`, the fused kernels above over heads that lie side by side in `[batch, positions, 3 * size]`, so it moves no head. In these kernels a product and the sum it is added to round once (`gpu.mulAdd`), and inner loops read `slice.peek(i)`, unchecked, the operation having checked the sizes; so results are the CPU's to rounding, not to the bit.
+
+`Device.openMetal()` opens the default GPU of a Mac with Apple silicon, and `Device.best()` chooses it there: Metal's messages go through the Objective-C runtime, loaded when called, each kernel's source is compiled at its first launch without fast mathematics, buffers are shared with the program, and launches are encoded one after the other until the program waits. A kernel in `f64` has no Metal form and gives an `Err` at its launch.
+
+**Status.** Built: all of the above (`run/gpu_tensor`, on the CPU device; `tests/gpu.rs` runs the same program on Vulkan, with lavapipe, and through Metal's messages on a stand-in for its framework that compiles the kernels' Metal source as C++ and runs it on the CPU). Not run yet on a real GPU of any vendor. Left: `bf16` and integers, tensor cores and `simdgroup_matrix` products, fusing a chain of elementwise operations into one kernel, and Vulkan launches that do not wait.
 
 ### Backend-specific operations
 
@@ -264,6 +296,27 @@ b -= rate * db
 - **API:** `grad`, `valueAndGrad`, `vjp`, `jvp`, `jacobian`, `wrt` to choose the gradients, `valueAndStep` for a training step, and `@Derivative(of = f)` for a hand-written derivative. Package `ml`'s layers and losses are differentiable functions.
 - **Memory (done):** the pullback keeps only what derivatives read; unused gradients are not computed; the optimizer runs inside the backward pass; `@Checkpoint` and `@MemoryBudget` recompute instead of storing; sums into gradients happen in place; the pullbacks of `relu`, `tanh` and `sqrt` are fused kernels.
 - **Not yet:** a `return` inside a branch; `break` and `continue` inside an `if` expression; an `if` expression giving a tensor on a mesh none of whose kind it names; `Simd`; forward mode, `jacobian` and `valueAndStep` of functions of `List<Tensor>` parameters; value types as results; forward mode through `max`, `min` and hand-written derivatives; freeing values at their last use inside the backward pass; and fused kernels beyond the elementwise activations.
+
+### Training on a device
+
+`ml.device.onDevice(model, dev)` copies the parameters of an `ml` model to a device and gives a `DeviceModel`, which computes there what the model computes on the CPU. The layers keep one definition of their options, names and initialization; the device has its own form of each, a `DeviceLayer` over `DeviceTensor`s with the same `forward`, `backward` and `backwardParameters`.
+
+```kotlin
+let net = onDevice(model, Device.best()?)?
+let opt = DeviceAdam(net.parameters(), rate = 0.001, weightDecay = 0.01, maxNorm = 1.0)
+for (x, labels) in batches {
+    let loss = crossEntropy(net.forwardFrom(x), DeviceIds(labels, [labels.count], net.device))
+    net.backwardParameters(loss.grad)
+    opt.step()                       // no copy back: loss.value would wait
+}
+net.pull()                           // the trained parameters, back in `model`
+```
+
+- **One block for the parameters, one for their gradients.** An optimizer's step is one kernel over all of them, with the gradients' clipping (`maxNorm`, whose norm stays on the device) in it. The first `backward` after a step writes over the gradients and the next ones add to them, so none is spent on zeroing.
+- **Fused layers.** A `Linear` and the `ReLU`, `Tanh` or `Sigmoid` after it are one kernel. The three projections of `MultiHeadAttention` lie side by side, so one product gives queries, keys and values and one the gradient of their input.
+- **Embeddings.** The rows a batch reads are sorted by id on the CPU, where the ids come from, so each row's gradient is summed by one thread, in order, with no atomic operation: the same result at every run.
+- **What has a form.** `Sequential`, `Residual`, `Linear`, `ReLU`, `GELU`, `Tanh`, `Sigmoid`, `SiLU`, `Dropout` (which draws other masks than the CPU's), `LayerNorm`, `Embedding`, `PositionalEmbedding`, `MultiHeadAttention`, `Conv2d`, `MaxPool2d` and `Flatten`, with their plain options. A model with another layer is an `Err`, never a silent copy to the CPU; `custom` gives a form for a layer of the program's own.
+- **The same training.** `run/ml_device` trains a perceptron, a convolutional network and a transformer on the CPU and on a device from the same parameters: the losses agree within 2e-4 and the parameters within 2e-5 after six steps of AdamW.
 
 ## 27.9 Benchmark gates
 

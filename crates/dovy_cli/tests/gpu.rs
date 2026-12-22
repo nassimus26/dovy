@@ -667,25 +667,28 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
     assert_eq!(gpu[3], "failed 0");
 }
 
-/// Compiles `program` and runs it on the stand-in Metal of
-/// tests/gpu/metal/standin.cpp, which runs the kernels' Metal source on
-/// the CPU: what it printed, or `None` where the stand-in does not build
-/// (no clang++). On a Mac with Apple silicon the program has the GPU.
-fn on_metal(program: &str, args: &[&str]) -> Option<String> {
+/// Compiles `program` into `dir`.
+fn built(dir: &Path, program: &str, emit: Option<&Path>) -> PathBuf {
+    let exe = dir.join("program");
+    let out = dovy(dir, &["build", root().join(program).to_str().unwrap(), "-o", exe.to_str().unwrap()], emit);
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    exe
+}
+
+/// What `exe`, given the device to run on in `DOVY_TEST_DEVICE`, prints on
+/// Metal: on a Mac with Apple silicon its GPU, elsewhere the stand-in of
+/// tests/gpu/metal/standin.cpp, which runs the kernels' Metal source on the
+/// CPU. `None` where there is neither (no clang++).
+fn on_metal(dir: &Path, exe: &Path) -> Option<String> {
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
         eprintln!("skipped: no Metal, and no clang++ for its stand-in");
         return None;
     }
-    let dir = tempfile::tempdir().unwrap();
-    let exe = dir.path().join("program");
-    let source = root().join(program);
-    let out = dovy(dir.path(), &["build", source.to_str().unwrap(), "-o", exe.to_str().unwrap()], None);
-    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
-    let mut run = Command::new(&exe);
-    run.args(args);
+    let mut run = Command::new(exe);
+    run.env("DOVY_TEST_DEVICE", "metal");
     if !mac {
-        let lib = dir.path().join("libmetal.so");
+        let lib = dir.join("libmetal.so");
         let o = Command::new("clang++")
             .args(["-std=c++17", "-O2", "-shared", "-fPIC", "-o"])
             .arg(&lib)
@@ -695,7 +698,7 @@ fn on_metal(program: &str, args: &[&str]) -> Option<String> {
             .unwrap();
         assert!(o.status.success(), "the stand-in does not build:\n{}", text(&o.stderr));
         run.env("DOVY_METAL_LIBRARY", &lib).env("DOVY_METAL_HEADERS", root().join("tests/gpu/metal"));
-        run.env("TMPDIR", dir.path());
+        run.env("TMPDIR", dir);
     }
     let run = run.output().expect("the program runs");
     if mac && text(&run.stderr).contains("no Metal") {
@@ -710,8 +713,69 @@ fn on_metal(program: &str, args: &[&str]) -> Option<String> {
 /// Metal source reads them, waited for or queued, with the CPU's results.
 #[test]
 fn a_program_runs_its_kernels_on_metal() {
-    let Some(got) = on_metal("tests/gpu/metal/metal.dovy", &[]) else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/gpu/metal/metal.dovy", None);
+    let Some(got) = on_metal(dir.path(), &exe) else { return };
     let (device, rest) = got.split_once('\n').unwrap();
     assert!(!device.is_empty());
     assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
+}
+
+/// The kernels a program of `gpu.tensor` launches have a form for every
+/// backend (the ones in tiles, which sync, for CUDA, ROCm and Metal only),
+/// and the program prints on Vulkan and on Metal what it does on the CPU.
+fn runs_on_every_device(name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), Some(&emit));
+    let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
+    let nvptx = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64"));
+    let mut kernels = 0;
+    for file in std::fs::read_dir(&emit).unwrap() {
+        let file = file.unwrap().path();
+        let Some(k) = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".host.ll")) else {
+            continue;
+        };
+        kernels += 1;
+        assert!(!nvptx || emit.join(format!("{k}.ptx")).is_file(), "no PTX for `{k}`");
+        let syncs = k.ends_with("Tiles") || k.starts_with("attention");
+        assert_eq!(emit.join(format!("{k}.spv")).is_file(), !syncs, "the SPIR-V of `{k}`");
+        let metal = emit.join(format!("{k}.metal"));
+        assert!(metal.is_file(), "no Metal source for `{k}`");
+        if have("clang++", "--version") {
+            let o = Command::new("clang++")
+                .args(["-std=c++17", "-fsyntax-only", "-Wno-unknown-attributes", "-Wno-implicitly-unsigned-literal"])
+                .arg("-I")
+                .arg(root().join("tests/gpu/metal"))
+                .args(["-x", "c++"])
+                .arg(&metal)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
+        }
+    }
+    assert!(kernels > 10, "{kernels} kernels");
+    if let Some(got) = on_metal(dir.path(), &exe) {
+        assert_eq!(got, want, "on Metal");
+    }
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "vulkan").output().expect("the program runs");
+    if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return;
+    }
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    assert_eq!(text(&run.stdout), want, "on Vulkan");
+}
+
+#[test]
+fn device_tensors_compute_the_same_on_every_device() {
+    runs_on_every_device("gpu_tensor");
+}
+
+#[test]
+fn models_train_the_same_on_every_device() {
+    runs_on_every_device("ml_device");
 }

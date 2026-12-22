@@ -4126,7 +4126,9 @@ fun gradients(vis: String, name: String, sig: String, args: String, ret: DTy, ty
 fun supplied(of: String, gTree: Tree, g: Int, files: List<Tree>): DText {
     var fTree: Tree? = null
     var f = -1
-    for tree in files {
+    // The one of its own file first: another package may have a function of
+    // that name.
+    for tree in [gTree] + files {
         for d in funsOf(tree) {
             if f < 0 and (nameOf(tree, d) ?? "") == of {
                 fTree = tree

@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Models trained on a device (27.8): a perceptron, a convolutional
+// network and a small transformer take the same steps on a device and on
+// the CPU, from the same parameters, with the same losses. On the CPU
+// device here; crates/dovy_cli/tests/gpu.rs runs the same program on
+// Vulkan and on Metal (or its stand-in), named by `DOVY_TEST_DEVICE`.
+
+import gpu.{Device}
+import gpu.tensor.{DeviceIds, DeviceTensor, filled}
+import gpu.tensor as device
+import ml.{Adam, Conv2d, Dropout, Embedding, Flatten, GELU, Layer, LayerNorm, Linear, MaxPool2d, MultiHeadAttention}
+import ml.{Parameter, PositionalEmbedding, ReLU, Residual, SGD, Sequential, SiLU, Tanh, clipGradients, crossEntropy, freeze, trainable}
+import ml.device.{DeviceAdam, DeviceBuilder, DeviceLayer, DeviceSGD, onDevice}
+import os
+import tensor.{Tensor, tensor, randn}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal" -> Device.openMetal().orFail("Metal")
+    "best" -> Device.best().orFail("a device")
+    else -> Device.cpu()
+}
+
+// The largest difference between the parameters of two models. Not the bias
+// of attention's keys: it moves every score of a query alike, which the
+// softmax does not see, so its gradient is 0 but for rounding, which Adam
+// makes a step of its full rate.
+fun apart(a: any Layer, b: any Layer): f32 {
+    var worst: f32 = 0.0
+    let (ps, qs) = (a.named(), b.named())
+    for i in 0..<ps.count {
+        if ps[i].0.endsWith("key.bias") {
+            continue
+        }
+        let (x, y) = (ps[i].1.value.toList(), qs[i].1.value.toList())
+        for j in 0..<x.count {
+            let d = (x[j] - y[j]).abs()
+            worst = if d <= worst then worst else d
+        }
+    }
+    return worst
+}
+
+// `steps` steps of Adam on `make()` on the CPU and on `dev`, `inputs(i)`
+// the batch of step `i`: whether the losses and the parameters agree.
+fun train(what: String, dev: Device, make: () -> any Layer, inputs: (Int) -> Tensor<f32>, labels: List<Int>, clip: f32, steps: Int = 6) {
+    let here = make()
+    let there = make()
+    let net = onDevice(there, dev).orFail(what)
+    let optimizer = Adam(here.parameters(), rate = 0.01, weightDecay = 0.01)
+    let onIt = DeviceAdam(net.parameters(), rate = 0.01, weightDecay = 0.01, maxNorm = clip)
+    let targets = DeviceIds(labels, [labels.count], dev)
+    var close = true
+    var (begun, last) = (f32(0), f32(0))
+    for i in 0..<steps {
+        let x = inputs(i)
+        let y = here.forward(x)
+        let want = crossEntropy(y.reshaped([labels.count, -1]), labels)
+        here.backwardParameters(want.grad.reshaped(y.shape))
+        if clip > 0.0 {
+            _ = clipGradients(here.parameters(), clip)
+        }
+        optimizer.step()
+        let out = net.forwardFrom(x)
+        let got = device.crossEntropy(out, targets)
+        net.backwardParameters(got.grad)
+        onIt.step()
+        last = got.value
+        if i == 0 {
+            begun = last
+        }
+        close = close and (last - want.value).abs() < 2e-4
+    }
+    net.pull()
+    print("$what: losses agree $close, parameters agree ${apart(here, there) < 2e-5}, it learns ${last < begun}")
+}
+
+fun block(seed: Int): List<any Layer> = [
+    Residual(Sequential([LayerNorm(16), MultiHeadAttention(16, 2, seed = seed)])),
+    Residual(Sequential([LayerNorm(16), Linear(16, 32, seed = seed + 5), GELU(exact = true), Linear(32, 16, seed = seed + 6)])),
+]
+
+// A layer `ml.device` does not know, and its form on a device.
+class Doubled() : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = x * f32(2)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad * f32(2)
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+class DeviceDoubled() : DeviceLayer {
+    pub fun forward(x: DeviceTensor): DeviceTensor = x * 2.0
+    pub fun backward(grad: DeviceTensor): DeviceTensor = grad * 2.0
+}
+
+fun formOf(layer: any Layer, builder: DeviceBuilder): (any DeviceLayer)? {
+    if layer is Doubled {
+        return DeviceDoubled()
+    }
+    return null
+}
+
+fun main(): Result<Unit> {
+    let dev = open()
+    let labels = List.generate(20) { i -> i * 7 % 5 }
+    train("perceptron", dev, { ->
+        Sequential([Linear(12, 33, seed = 1), ReLU(), Linear(33, 18, seed = 2), Tanh(), Linear(18, 5, seed = 3)])
+    }, { i -> randn([20, 12], seed = 40 + i % 2) }, labels, 0.0)
+    train("convolutions", dev, { ->
+        Sequential([Conv2d(2, 4, 3, padding = 1, seed = 1), ReLU(), MaxPool2d(2), Conv2d(4, 6, 3, stride = 2, seed = 2), SiLU(), Flatten(), Linear(24, 5, seed = 3)])
+    }, { i -> randn([20, 2, 11, 11], seed = 50 + i % 2) }, labels, 0.0)
+    // 3 windows of 8 tokens; the last positions of the table are unused.
+    train("transformer", dev, { ->
+        var layers: List<any Layer> = [Embedding(11, 16, seed = 1), PositionalEmbedding(10, 16, seed = 2)]
+        layers.addAll(block(10))
+        layers.addAll(block(20))
+        layers.addAll([LayerNorm(16), Linear(16, 11, seed = 30)])
+        Sequential(layers)
+    }, { i -> tensor(List.generate(24) { j -> f32((j * 5 + i % 2) % 11) }, [3, 8]) }, List.generate(24) { j -> (j * 5 + 1) % 11 }, 1.0)
+
+    // Gradients of two passes add up; a frozen layer stays; SGD.
+    let model = Sequential([Linear(6, 8, seed = 1), ReLU(), Linear(8, 3, seed = 2)])
+    let twin = Sequential([Linear(6, 8, seed = 1), ReLU(), Linear(8, 3, seed = 2)])
+    freeze(model.layers[0])
+    freeze(twin.layers[0])
+    let net = onDevice(twin, dev)?
+    let opt = SGD(trainable(model), rate = 0.1, momentum = 0.9)
+    let onIt = DeviceSGD(net.parameters(), rate = 0.1, momentum = 0.9)
+    for step in 0..<3 {
+        for pass in 0..<2 {
+            let x: Tensor<f32> = randn([4, 6], seed = 60 + step * 2 + pass)
+            let want = crossEntropy(model.forward(x), [0, 1, 2, 0])
+            model.backwardParameters(want.grad)
+            let got = device.crossEntropy(net.forwardFrom(x), DeviceIds([0, 1, 2, 0], [4], dev))
+            net.backwardParameters(got.grad)
+        }
+        opt.step()
+        onIt.step()
+    }
+    net.pull()
+    print("SGD over two passes, one layer frozen: ${apart(model, twin) < 1e-5}")
+
+    // Dropout keeps about the rate asked, scaled, and is the identity in
+    // evaluation.
+    let drop = onDevice(Dropout(0.25), dev)?
+    let ones = filled([4000], 1.0, dev)
+    let kept = drop.forward(ones)
+    let share = kept.toList().filter { it == 0.0 }.count
+    print("dropped a quarter: ${share > 900 and share < 1100}, mean near 1: ${(kept.mean().item() - 1.0).abs() < 0.05}")
+    print("backward, the same mask: ${drop.backward(ones).toList() == kept.toList()}")
+    drop.train(false)
+    print("in evaluation: ${drop.forward(ones).toList() == ones.toList()}")
+
+    // A layer without a form on a device says so, and takes one.
+    print(onDevice(Sequential([Doubled()]), dev) is Err)
+    let own = onDevice(Sequential([Doubled()]), dev, custom = formOf)?
+    print(own.forward(ones).sum().item())
+    Ok(Unit)
+}

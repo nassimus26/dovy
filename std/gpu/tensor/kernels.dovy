@@ -1,0 +1,661 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The kernels of `DeviceTensor` (chapter 27.7, *Tensors on a device*). Each has a portable form
+// without `thread.sync()`, which every backend runs (the CPU and Vulkan
+// included); the ones whose work is worth sharing in a block have a second
+// one, in tiles, for CUDA, ROCm and Metal. The launching functions are in
+// tensor.dovy; they check the sizes, so the inner loops read unchecked.
+
+import gpu.{GpuSlice, Thread, mulAdd}
+
+/// The side of the matrix product's tiles.
+internal const TILE: Int = 16
+/// The threads of a block of the row kernels in tiles, one block per row.
+internal const ROW_BLOCK: Int = 64
+
+// What `mapped` computes of an element, `a` and `b` its two numbers.
+internal const AXPB: Int = 0
+internal const RELU: Int = 1
+internal const GELU: Int = 2
+internal const GELU_EXACT: Int = 3
+internal const TANH: Int = 4
+internal const SIGMOID: Int = 5
+internal const SILU: Int = 6
+internal const EXP: Int = 7
+internal const LOG: Int = 8
+internal const SQRT: Int = 9
+internal const SQUARE: Int = 10
+internal const ABS: Int = 11
+internal const INVERSE: Int = 12
+internal const FILL: Int = 13
+
+// What `zipped` computes of two elements. The `_BACK` ones are the
+// gradient `x` through a function of input or output `y`.
+internal const ADD: Int = 0
+internal const SUB: Int = 1
+internal const MUL: Int = 2
+internal const DIV: Int = 3
+internal const AXPBY: Int = 4
+internal const RELU_BACK: Int = 5
+internal const GELU_BACK: Int = 6
+internal const GELU_EXACT_BACK: Int = 7
+internal const TANH_BACK: Int = 8
+internal const SIGMOID_BACK: Int = 9
+internal const SILU_BACK: Int = 10
+internal const MAXIMUM: Int = 11
+internal const MINIMUM: Int = 12
+
+@Inline
+fun sigmoidOf(x: f32): f32 = 1.0 / (1.0 + (-x).exp())
+
+fun geluOf(x: f32): f32 {
+    let u = 0.7978846 * (x + 0.044715 * x * x * x)
+    return 0.5 * x * (1.0 + u.tanh())
+}
+
+fun geluSlope(x: f32): f32 {
+    let u = 0.7978846 * (x + 0.044715 * x * x * x)
+    let t = u.tanh()
+    return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * 0.7978846 * (1.0 + 0.134145 * x * x)
+}
+
+// The error function in `f32` alone, from fdlibm's polynomials (s_erff.c):
+// Vulkan has none, and on CUDA `x.erf()` computes in `f64`.
+fun erfOf(x: f32): f32 {
+    let a = x.abs()
+    if a < 0.84375 {
+        let z = x * x
+        let r = mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, -2.3763017e-5, -5.7702703e-3), -2.848175e-2), -3.250421e-1), 1.2837917e-1)
+        let s = mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, -3.9602283e-6, 1.3249474e-4), 5.0813062e-3), 6.5022252e-2), 3.979172e-1), 1.0)
+        return mulAdd(x, r / s, x)
+    }
+    var y: f32 = 1.0
+    if a < 1.25 {
+        let s = a - 1.0
+        let p = mulAdd(s, mulAdd(s, mulAdd(s, mulAdd(s, mulAdd(s, mulAdd(s, -2.1663755e-3, 3.5478305e-2), -1.1089469e-1), 3.1834662e-1), -3.7220788e-1), 4.148561e-1), -2.3621186e-3)
+        let q = mulAdd(s, mulAdd(s, mulAdd(s, mulAdd(s, mulAdd(s, mulAdd(s, 1.19845e-2, 1.3637084e-2), 1.2617122e-1), 7.1828656e-2), 5.403979e-1), 1.0642088e-1), 1.0)
+        y = 8.450629e-1 + p / q
+    } else if a < 4.0 {
+        let z = 1.0 / (a * a)
+        var r: f32 = 0.0
+        var s: f32 = 1.0
+        if a < 2.857143 {
+            r = mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, -9.814329, -8.128744e1), -1.8460509e2), -1.6239667e2), -6.2375332e1), -1.0558626e1), -6.9385856e-1), -9.8649440e-3)
+            s = mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, -6.0424413e-2, 6.57025), 1.086350e2), 4.2900815e2), 6.4538727e2), 4.3456589e2), 1.3765776e2), 1.9651272e1), 1.0)
+        } else {
+            r = mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, -4.8351919e2, -1.0250951e3), -6.3756647e2), -1.6063639e2), -1.7757955e1), -7.992833e-1), -9.8649431e-3)
+            s = mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, -2.2440952e1, 4.7452853e2), 2.5530503e3), 3.1998582e3), 1.5367296e3), 3.2579251e2), 3.0338060e1), 1.0)
+        }
+        y = 1.0 - (r / s - 0.5625 - a * a).exp() / a
+    }
+    return if x < 0.0 then -y else y
+}
+
+fun geluExactOf(x: f32): f32 = 0.5 * x * (1.0 + erfOf(x * 0.70710677))
+
+fun geluExactSlope(x: f32): f32 =
+    0.5 * (1.0 + erfOf(x * 0.70710677)) + x * 0.3989423 * (-0.5 * x * x).exp()
+
+fun mappedOf(op: Int, x: f32, a: f32, b: f32): f32 = match op {
+    0 -> mulAdd(a, x, b)
+    1 -> if x > 0.0 then x else 0.0
+    2 -> geluOf(x)
+    3 -> geluExactOf(x)
+    4 -> x.tanh()
+    5 -> sigmoidOf(x)
+    6 -> x * sigmoidOf(x)
+    7 -> x.exp()
+    8 -> x.log()
+    9 -> x.sqrt()
+    10 -> x * x
+    11 -> x.abs()
+    12 -> 1.0 / x
+    else -> a
+}
+
+fun zippedOf(op: Int, x: f32, y: f32, a: f32, b: f32): f32 = match op {
+    0 -> x + y
+    1 -> x - y
+    2 -> x * y
+    3 -> x / y
+    4 -> mulAdd(a, x, b * y)
+    5 -> if y > 0.0 then x else 0.0
+    6 -> x * geluSlope(y)
+    7 -> x * geluExactSlope(y)
+    8 -> x * (1.0 - y * y)
+    9 -> x * y * (1.0 - y)
+    10 -> {
+        let s = sigmoidOf(y)
+        x * s * (1.0 + y * (1.0 - s))
+    }
+    11 -> if y > x then y else x
+    else -> if y < x then y else x
+}
+
+/// `y[i] = op(x[i])`.
+@Kernel
+internal fun dtMap(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, op: Int, a: f32, b: f32) {
+    let i = thread.global.x
+    y[i] = mappedOf(op, x[i], a, b)
+}
+
+/// `z[i] = op(x[i], y[i])`.
+@Kernel
+internal fun dtZip(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, z: GpuSlice<f32>, op: Int, a: f32, b: f32) {
+    let i = thread.global.x
+    z[i] = zippedOf(op, x[i], y[i], a, b)
+}
+
+/// `dtZip` where each of `x` and `y` repeats: element `i` of the result
+/// reads their element `i / inner % count`.
+@Kernel
+internal fun dtZipSpread(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    xInner: Int,
+    y: GpuSlice<f32>,
+    yInner: Int,
+    z: GpuSlice<f32>,
+    op: Int,
+    a: f32,
+    b: f32,
+) {
+    let i = thread.global.x
+    z[i] = zippedOf(op, x[i / xInner % x.count], y[i / yInner % y.count], a, b)
+}
+
+/// The sizes of `dtProduct`: `m` by `k` times `k` by `n`, for each of
+/// `heads` heads of each batch, with the steps between the rows, the
+/// columns, the heads and the batches of the three matrices. With `keep`
+/// 1 the product is added to what `c` holds; with `biased` 1 the bias of
+/// its column to each element; `act` is what `mapped` then computes of it
+/// (`AXPB` for nothing).
+@Layout(C)
+internal value Product(
+    internal m: Int, internal k: Int, internal n: Int, internal heads: Int,
+    internal aRow: Int, internal aCol: Int, internal aHead: Int, internal aBatch: Int,
+    internal bRow: Int, internal bCol: Int, internal bHead: Int, internal bBatch: Int,
+    internal cRow: Int, internal cHead: Int, internal cBatch: Int,
+    internal keep: Int, internal biased: Int, internal act: Int,
+)
+
+/// `c = a @ b`, a thread for each element of `c`.
+@Kernel
+internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product) {
+    let t = thread.global.x
+    let col = t % s.n
+    let row = t / s.n % s.m
+    let block = t / (s.n * s.m)
+    let head = block % s.heads
+    let batch = block / s.heads
+    var ia = batch * s.aBatch + head * s.aHead + row * s.aRow
+    var ib = batch * s.bBatch + head * s.bHead + col * s.bCol
+    let ic = batch * s.cBatch + head * s.cHead + row * s.cRow + col
+    var acc: f32 = 0.0
+    for _ in 0..<s.k {
+        acc = mulAdd(unsafe { a.peek(ia) }, unsafe { b.peek(ib) }, acc)
+        ia = ia.wrappingAdd(s.aCol)
+        ib = ib.wrappingAdd(s.bRow)
+    }
+    if s.biased == 1 {
+        acc += bias[col]
+    }
+    if s.keep == 1 {
+        acc += c[ic]
+    }
+    c[ic] = if s.act == 0 { acc } else { mappedOf(s.act, acc, 1.0, 0.0) }
+}
+
+/// `dtProduct` with a block of `16 x 16` threads for each tile of `c`, the
+/// tiles of `a` and `b` it needs read once into shared memory.
+@Kernel
+internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product) {
+    let tileA = thread.shared<f32>(256)
+    let tileB = thread.shared<f32>(256)
+    let tx = thread.local.x % TILE
+    let ty = thread.local.x / TILE
+    let across = (s.n + TILE - 1) / TILE
+    let down = (s.m + TILE - 1) / TILE
+    let tile = thread.block.x % (across * down)
+    let block = thread.block.x / (across * down)
+    let head = block % s.heads
+    let batch = block / s.heads
+    let row = tile / across * TILE + ty
+    let col = tile % across * TILE + tx
+    let a0 = batch * s.aBatch + head * s.aHead + row * s.aRow
+    let b0 = batch * s.bBatch + head * s.bHead + col * s.bCol
+    let mine = ty * TILE + tx
+    let inA = row < s.m
+    let inB = col < s.n
+    var acc: f32 = 0.0
+    var t = 0
+    while t < s.k {
+        unsafe {
+            tileA.poke(mine, if inA and t + tx < s.k { a.peek(a0 + (t + tx) * s.aCol) } else { 0.0 })
+            tileB.poke(mine, if inB and t + ty < s.k { b.peek(b0 + (t + ty) * s.bRow) } else { 0.0 })
+        }
+        thread.sync()
+        var ia = ty * TILE
+        var ib = tx
+        for _ in 0..<TILE {
+            acc = mulAdd(unsafe { tileA.peek(ia) }, unsafe { tileB.peek(ib) }, acc)
+            ia = ia.wrappingAdd(1)
+            ib = ib.wrappingAdd(TILE)
+        }
+        thread.sync()
+        t += TILE
+    }
+    if inA and inB {
+        let ic = batch * s.cBatch + head * s.cHead + row * s.cRow + col
+        if s.biased == 1 {
+            acc += bias[col]
+        }
+        if s.keep == 1 {
+            acc += c[ic]
+        }
+        c[ic] = if s.act == 0 { acc } else { mappedOf(s.act, acc, 1.0, 0.0) }
+    }
+}
+
+/// Sums over the middle axis of `x`, of `[outer, n, inner]`, `chunk`
+/// elements at a time: `out`, of `[outer, parts, inner]`, holds the sum of
+/// each run of `chunk`, of `x * y` with `products` 1. With `keep` 1 it is
+/// added to what `out` holds.
+@Kernel
+internal fun dtSumRuns(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    n: Int,
+    inner: Int,
+    chunk: Int,
+    parts: Int,
+    products: Int,
+    keep: Int,
+) {
+    let t = thread.global.x
+    let part = t / inner % parts
+    let first = part * chunk
+    let last = min(first + chunk, n)
+    var i = (t / (inner * parts) * n + first) * inner + t % inner
+    var sum: f32 = 0.0
+    if products == 1 {
+        for _ in first..<last {
+            sum = mulAdd(unsafe { x.peek(i) }, unsafe { y.peek(i) }, sum)
+            i = i.wrappingAdd(inner)
+        }
+    } else {
+        for _ in first..<last {
+            sum += unsafe { x.peek(i) }
+            i = i.wrappingAdd(inner)
+        }
+    }
+    out[t] = if keep == 1 then out[t] + sum else sum
+}
+
+/// The softmax of each row of `x * scale`, a thread for each row. With
+/// `causal` 1, row `i` of each `queries` rows sees its columns up to
+/// `i + cols - queries`, and the others get 0.
+@Kernel
+internal fun dtSoftmax(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, cols: Int, queries: Int, causal: Int, scale: f32) {
+    let r = thread.global.x
+    let base = r * cols
+    let seen = if causal == 1 then min(cols, max(0, r % queries + 1 + cols - queries)) else cols
+    var top: f32 = -3.4028235e38
+    for j in 0..<seen {
+        top = max(top, x[base + j] * scale)
+    }
+    var sum: f32 = 0.0
+    for j in 0..<seen {
+        let e = (x[base + j] * scale - top).exp()
+        y[base + j] = e
+        sum += e
+    }
+    for j in 0..<cols {
+        y[base + j] = if j < seen then y[base + j] / sum else 0.0
+    }
+}
+
+/// The gradient of `dtSoftmax`'s input from `g`, its output's, and `p`,
+/// its output: `p * (g - sum(g * p)) * scale` in each row.
+@Kernel
+internal fun dtSoftmaxBack(thread: Thread, g: GpuSlice<f32>, p: GpuSlice<f32>, out: GpuSlice<f32>, cols: Int, scale: f32) {
+    let base = thread.global.x * cols
+    var s: f32 = 0.0
+    for j in 0..<cols {
+        s = mulAdd(g[base + j], p[base + j], s)
+    }
+    for j in 0..<cols {
+        out[base + j] = p[base + j] * (g[base + j] - s) * scale
+    }
+}
+
+/// The cross-entropy of each row of `x` against its label, a thread for
+/// each row: its loss in `losses` and its gradient, divided by `rows`, in
+/// `grad`.
+@Kernel
+internal fun dtCrossEntropy(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    labels: GpuSlice<Int>,
+    losses: GpuSlice<f32>,
+    grad: GpuSlice<f32>,
+    cols: Int,
+    rows: f32,
+) {
+    let r = thread.global.x
+    let base = r * cols
+    let label = labels[r]
+    var top: f32 = -3.4028235e38
+    for j in 0..<cols {
+        top = max(top, x[base + j])
+    }
+    var sum: f32 = 0.0
+    for j in 0..<cols {
+        let e = (x[base + j] - top).exp()
+        grad[base + j] = e
+        sum += e
+    }
+    for j in 0..<cols {
+        let p = grad[base + j] / sum
+        grad[base + j] = (if j == label then p - 1.0 else p) / rows
+    }
+    losses[r] = sum.log() + top - x[base + label]
+}
+
+/// `dtCrossEntropy` with a block of threads for each row.
+@Kernel
+internal fun dtCrossEntropyTiles(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    labels: GpuSlice<Int>,
+    losses: GpuSlice<f32>,
+    grad: GpuSlice<f32>,
+    cols: Int,
+    rows: f32,
+) {
+    let part = thread.shared<f32>(64)
+    let t = thread.local.x
+    let r = thread.block.x
+    let base = r * cols
+    let label = labels[r]
+    var top: f32 = -3.4028235e38
+    var j = t
+    while j < cols {
+        top = max(top, x[base + j])
+        j += ROW_BLOCK
+    }
+    part[t] = top
+    thread.sync()
+    top = -3.4028235e38
+    for i in 0..<ROW_BLOCK {
+        top = max(top, part[i])
+    }
+    thread.sync()
+    var sum: f32 = 0.0
+    j = t
+    while j < cols {
+        let e = (x[base + j] - top).exp()
+        grad[base + j] = e
+        sum += e
+        j += ROW_BLOCK
+    }
+    part[t] = sum
+    thread.sync()
+    sum = 0.0
+    for i in 0..<ROW_BLOCK {
+        sum += part[i]
+    }
+    j = t
+    while j < cols {
+        let p = grad[base + j] / sum
+        grad[base + j] = (if j == label then p - 1.0 else p) / rows
+        j += ROW_BLOCK
+    }
+    if t == 0 {
+        losses[r] = sum.log() + top - x[base + label]
+    }
+}
+
+/// Each row of `x` normalized to mean 0 and variance 1 in `normal`, the
+/// factor in `inverse`, then scaled and shifted into `y`: a thread for
+/// each row.
+@Kernel
+internal fun dtLayerNorm(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    beta: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    normal: GpuSlice<f32>,
+    inverse: GpuSlice<f32>,
+    cols: Int,
+    eps: f32,
+) {
+    let r = thread.global.x
+    let base = r * cols
+    var sum: f32 = 0.0
+    for j in 0..<cols {
+        sum += x[base + j]
+    }
+    let mean = sum / f32(cols)
+    var sq: f32 = 0.0
+    for j in 0..<cols {
+        let d = x[base + j] - mean
+        sq = mulAdd(d, d, sq)
+    }
+    let inv = 1.0 / (sq / f32(cols) + eps).sqrt()
+    for j in 0..<cols {
+        let v = (x[base + j] - mean) * inv
+        normal[base + j] = v
+        y[base + j] = mulAdd(v, gamma[j], beta[j])
+    }
+    inverse[r] = inv
+}
+
+/// `dtLayerNorm` with a block of threads for each row.
+@Kernel
+internal fun dtLayerNormTiles(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    beta: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    normal: GpuSlice<f32>,
+    inverse: GpuSlice<f32>,
+    cols: Int,
+    eps: f32,
+) {
+    let part = thread.shared<f32>(64)
+    let t = thread.local.x
+    let r = thread.block.x
+    let base = r * cols
+    var sum: f32 = 0.0
+    var j = t
+    while j < cols {
+        sum += x[base + j]
+        j += ROW_BLOCK
+    }
+    part[t] = sum
+    thread.sync()
+    sum = 0.0
+    for i in 0..<ROW_BLOCK {
+        sum += part[i]
+    }
+    thread.sync()
+    let mean = sum / f32(cols)
+    var sq: f32 = 0.0
+    j = t
+    while j < cols {
+        let d = x[base + j] - mean
+        sq = mulAdd(d, d, sq)
+        j += ROW_BLOCK
+    }
+    part[t] = sq
+    thread.sync()
+    sq = 0.0
+    for i in 0..<ROW_BLOCK {
+        sq += part[i]
+    }
+    let inv = 1.0 / (sq / f32(cols) + eps).sqrt()
+    j = t
+    while j < cols {
+        let v = (x[base + j] - mean) * inv
+        normal[base + j] = v
+        y[base + j] = mulAdd(v, gamma[j], beta[j])
+        j += ROW_BLOCK
+    }
+    if t == 0 {
+        inverse[r] = inv
+    }
+}
+
+/// The gradient of `dtLayerNorm`'s input from `g`, its output's: a thread
+/// for each row.
+@Kernel
+internal fun dtLayerNormBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    normal: GpuSlice<f32>,
+    inverse: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    cols: Int,
+) {
+    let r = thread.global.x
+    let base = r * cols
+    var sum: f32 = 0.0
+    var along: f32 = 0.0
+    for j in 0..<cols {
+        let d = g[base + j] * gamma[j]
+        sum += d
+        along = mulAdd(d, normal[base + j], along)
+    }
+    let n = f32(cols)
+    let by = inverse[r] / n
+    for j in 0..<cols {
+        out[base + j] = (n * g[base + j] * gamma[j] - sum - normal[base + j] * along) * by
+    }
+}
+
+/// Row `ids[i]` of `table`, `size` elements long, as row `i` of `y`.
+@Kernel
+internal fun dtRows(thread: Thread, table: GpuSlice<f32>, ids: GpuSlice<Int>, y: GpuSlice<f32>, size: Int) {
+    let t = thread.global.x
+    y[t] = table[ids[t / size] * size + t % size]
+}
+
+/// The gradient of `dtRows`' table, added to `out`: row `rows[r]` gets the
+/// rows of `g` that `order` names from `starts[r]` to `starts[r + 1]`.
+@Kernel
+internal fun dtRowsBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    rows: GpuSlice<Int>,
+    starts: GpuSlice<Int>,
+    order: GpuSlice<Int>,
+    out: GpuSlice<f32>,
+    size: Int,
+) {
+    let t = thread.global.x
+    let r = t / size
+    let k = t % size
+    let at = rows[r] * size + k
+    var sum = out[at]
+    for i in starts[r]..<starts[r + 1] {
+        sum += g[order[i] * size + k]
+    }
+    out[at] = sum
+}
+
+/// `y`, of the sizes `d0` to `d3`, read from `x` with the steps `s0` to
+/// `s3`: any order of the axes.
+@Kernel
+internal fun dtPermute(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    d1: Int,
+    d2: Int,
+    d3: Int,
+    s0: Int,
+    s1: Int,
+    s2: Int,
+    s3: Int,
+) {
+    let t = thread.global.x
+    y[t] = x[t / (d1 * d2 * d3) * s0 + t / (d2 * d3) % d1 * s1 + t / d3 % d2 * s2 + t % d3 * s3]
+}
+
+/// Copies `x` into `y` from its element `at` on.
+@Kernel
+internal fun dtCopy(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, at: Int) {
+    y[at + thread.global.x] = x[thread.global.x]
+}
+
+/// The numbers of a step of an optimizer: `limit` is the largest norm of
+/// the gradients, 0 for any.
+@Layout(C)
+internal value StepBy(
+    internal rate: f32, internal beta1: f32, internal beta2: f32, internal c1: f32, internal c2: f32,
+    internal epsilon: f32, internal decay: f32, internal limit: f32,
+)
+
+/// What scales the gradients so that their norm, the root of `squares`, is
+/// at most `limit`.
+fun clippedBy(squares: f32, limit: f32): f32 {
+    let norm = squares.sqrt()
+    return if limit > 0.0 and norm > limit then limit / (norm + 1e-6) else 1.0
+}
+
+/// A step of Adam on the parameters `p`, as `ml.Adam` takes it.
+@Kernel
+internal fun dtAdam(
+    thread: Thread,
+    p: GpuSlice<f32>,
+    g: GpuSlice<f32>,
+    first: GpuSlice<f32>,
+    second: GpuSlice<f32>,
+    squares: GpuSlice<f32>,
+    s: StepBy,
+) {
+    let i = thread.global.x
+    let d = g[i] * clippedBy(squares[0], s.limit)
+    let m = s.beta1 * first[i] + (1.0 - s.beta1) * d
+    let v = s.beta2 * second[i] + (1.0 - s.beta2) * d * d
+    first[i] = m
+    second[i] = v
+    p[i] = p[i] * s.decay - s.rate * (m / s.c1) / ((v / s.c2).sqrt() + s.epsilon)
+}
+
+/// A step of gradient descent with momentum (`beta1`) on `p`, as `ml.SGD`
+/// takes it.
+@Kernel
+internal fun dtSgd(
+    thread: Thread,
+    p: GpuSlice<f32>,
+    g: GpuSlice<f32>,
+    velocity: GpuSlice<f32>,
+    squares: GpuSlice<f32>,
+    s: StepBy,
+) {
+    let i = thread.global.x
+    let v = s.beta1 * velocity[i] + g[i] * clippedBy(squares[0], s.limit)
+    velocity[i] = v
+    p[i] -= s.rate * v
+}
+
+/// While training, `x` with each element 0 with probability `rate` and the
+/// others divided by `1 - rate`. The draw is a hash of `seed` and the
+/// element's index, so the same call on a gradient is the backward pass.
+@Kernel
+internal fun dtDropout(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, seed: u32, rate: f32) {
+    let i = thread.global.x
+    // PCG's output permutation, on 32 bits.
+    let s = (u32(i) ^ seed).wrappingMul(747796405).wrappingAdd(2891336453)
+    let w = ((s >> ((s >> 28) + 4)) ^ s).wrappingMul(277803737)
+    let draw = f32((w >> 22 ^ w) >> 8) * 5.9604645e-8
+    y[i] = if draw < rate then 0.0 else x[i] / (1.0 - rate)
+}
