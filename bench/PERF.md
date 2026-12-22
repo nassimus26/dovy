@@ -1399,6 +1399,91 @@ expected output re-recorded.
 The port's model on main at 3e7b208 (before this entry's change), measured
 by its lane: 5.88 s an update against PyTorch's 7.63 s, 14.02 s against
 14.60 s; 1.56 GB against 3.29 GB, 2.12 GB against 4.81 GB.
+## 22 December: stride-1 weight gradients in even bands
+
+Profiles of the slowest models of the quiet-machine table, for whatever
+lies outside the products, attention and the strided and transposed
+convolutions (other agents hold those):
+
+- `Simd.min`, `max`, `abs` and `Mask.select` on 16 lanes are no longer
+  slow: since `Simd` members are always inlined, a 16-lane `max` over a
+  list costs about what an add does (0.105 against 0.093 ns an element),
+  `abs` and `select` 1.5 and 1.8 times as much, all as vector code. The
+  note above saying they are 4 to 6 times slower is out of date.
+- Image model, layer by layer at four threads (best of 12, ms): the
+  strided convolution 2.7 forward and 5.4 backward, the transposed one
+  8.7 and 13.1, of 44 ms of layers; the three stride-1 convolutions 10,
+  GroupNorm and SiLU about 5 together. The direct path for strides is
+  what closes this model's gap.
+- The strided convolution's weight and bias gradients differ with the
+  number of carriers: its unfolded path splits the batch into parts that
+  depend on the worker count and adds their gradients part by part. The
+  image model's loss was 1.322285 on one carrier, 1.3222852 on two to
+  four. The direct path for strides, merged meanwhile, fixes it: every
+  layer of the image model now gives the same sums on 1, 3 and 4
+  carriers.
+- Sequence inference and the decoder's training: products and the
+  parallel loop's scheduling, then softmax (6 to 7.5%) and page faults on
+  fresh large buffers (about 7% in the kernel).
+
+The one fix here: the weight gradient of a stride-1 convolution cut each
+plane into bands of 1024 positions and a remainder, so a 32x32 plane
+(1088 positions in padded rows) took a band of 1024 and one of 64, which
+paid a call and 27 sums for four runs. Bands are now of equal length, at
+most 2048. Weight gradient alone, alternating, ms:
+
+| Convolution, batch 8 | Before | After |
+|---|---|---|
+| 64 to 64, 32x32, one thread | 7.22 | 5.98 |
+| 64 to 64, 32x32, four threads | 2.06 to 3.06 | 1.94 to 2.02 |
+| 32 to 3, 64x64, four threads | 0.49 to 0.50 | 0.35 to 0.40 |
+| 64 to 64, 128x128, four threads | 30.8 to 38.2 | 28.4 to 36.9 |
+| 128 to 128, 64x64, four threads | 26.9 to 27.3 | 24.8 to 25.5 |
+
+Results do not depend on the carrier count (the bands follow the shapes
+only); conformance `ml_`, `tensor`, `autodiff`, `cluster_mesh` pass with
+their expected outputs unchanged.
+
+## 22 December, evening: the quiet table again, after the direct strided convolutions
+
+Same method as the morning table (five alternating runs per thread count,
+nothing else running), at main 04b9d93b. Full table:
+`bench/results/2026-12-22-evening-ai-suite-linux-x64.md` (and `.json`);
+`bench/ai/run.py`'s suite: `bench/results/2026-12-22-evening-ai-cpu-linux-x64.*`
+with its charts. Medians, ms, Dovy / PyTorch:
+
+| Model | 4 threads | 1 thread |
+|---|---|---|
+| Perceptron, step | 1.03 / 1.49 | 2.15 / 2.81 |
+| Convolutional classifier, step | 2.70 / 5.40 | 3.72 / 9.38 |
+| Convolutional classifier, batch inference | 10.0 / 43.2 | 22.6 / 109 |
+| Small transformer, step | 5.92 / 8.85 | 10.2 / 13.9 |
+| Small transformer, batch inference | 3.89 / 3.58 | 8.51 / 7.51 |
+| Image model, step | 31.2 / 31.5 | 74.0 / 78.5 |
+| Sequence inference | 146 / 123 | 294 / 276 |
+| Decoder training, step | 134 / 96 | 345 / 278 |
+| GRU training, step | 28.8 / 39.0 | 38.8 / 42.2 |
+| Larger transformer, step | 532 / 501 | 1767 / 1669 |
+
+The image model went from 1.60 times PyTorch's time to level (1.42 to 0.94
+on one thread). Still behind: the decoder's training (1.39), sequence
+inference (1.07 to 1.19), the small transformer's batch inference (1.09 to
+1.13), the larger transformer (1.06): products, the parallel loop's
+scheduling and softmax, held by the other performance agent. Peak memory
+stays 2 to 15 times below PyTorch's.
+
+On the convolution kernels themselves (asked: the weight-gradient tiles at
+about half of the fused multiply-add limit): `gradTile3` alone, its data in
+the first-level cache, runs at 55 to 75 billion multiply-adds a second on
+one thread for runs of 14 to 1024 vectors, which is the limit (about 67 at
+this clock). On a whole 64-to-64 convolution of 32x32 images its weight
+gradient reaches about 50 on one thread: the rest is the padded copies of
+the input and the gradient and the second-level cache between channels, not
+the tile, so a tile taking more filters per input load would save loads the
+tile is not limited by. Removing a store and a load of every element from
+GroupNorm's forward pass (computing `x - mean` again instead) gave the same
+bits and no measurable time on [8, 32, 64, 64] (about 1 ms either way): not
+kept.
 
 ## 22 December: large blocks come back without page faults
 

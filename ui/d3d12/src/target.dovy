@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An offscreen render target: an RGBA texture the GPU draws into, its
+// render-target view, and a buffer its pixels are copied to for the CPU
+// (a shell's frame, or a test's comparison with the reference
+// rasterizer).
+
+import ui.{Image, Color}
+
+/// What the GPU draws a frame into, and reads it back from.
+pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
+    internal var color: GpuImage? = null
+    internal var readback: GpuBuffer? = null
+    // The heap of its one render-target view, and the view.
+    internal var rtvHeap: Com? = null
+    internal var rtv: u64 = 0
+
+    // The rows of the readback buffer, 256-byte aligned as Direct3D wants.
+    internal get pitch: Int = (width * 4 + TEXTURE_PITCH_ALIGNMENT - 1) / TEXTURE_PITCH_ALIGNMENT * TEXTURE_PITCH_ALIGNMENT
+
+    /// A target of `width` by `height` pixels on `gpu`.
+    pub static fun open(gpu: Gpu, width: Int, height: Int): Result<Target, D3dError> {
+        let t = Target(gpu, width, height)
+        let img = gpu.image(width, height, FORMAT_R8G8B8A8_UNORM, target = true)?
+        t.color = img
+        t.readback = gpu.buffer(t.pitch * height, readback = true)?
+        let (heap, start) = rtvHeapOf(gpu)?
+        t.rtvHeap = heap
+        t.rtv = start
+        let d = gpu.dev
+        unsafe {
+            unsafe {
+        let m = method(d, DEVICE_CREATE_RENDER_TARGET_VIEW).cast<FnVPPU64>().read()
+        m(d, img.resource, null, start)
+    }
+        }
+        return Ok(t)
+    }
+
+    /// Fills the whole target with `c`.
+    pub fun clear(c: Color): Result<Unit, D3dError> {
+        gpu.begin()?
+        self.recordClear(f32(Int(c.r)) / 255, f32(Int(c.g)) / 255, f32(Int(c.b)) / 255, f32(Int(c.a)) / 255)
+        return gpu.submit()
+    }
+
+    internal fun recordClear(r: f32, g: f32, b: f32, a: f32) {
+        let img = color ?? return
+        gpu.transition(img, STATE_RENDER_TARGET)
+        let value = Raw(16).f32At(0, r).f32At(4, g).f32At(8, b).f32At(12, a)
+        unsafe {
+            unsafe {
+        let m = method(gpu.cmd, LIST_CLEAR_RENDER_TARGET_VIEW).cast<FnVU64PUP>().read()
+        m(gpu.cmd, rtv, value.at, 0, null)
+    }
+        }
+        value.release()
+    }
+
+    /// The target's pixels, copied back from the GPU.
+    pub fun read(): Result<Image, D3dError> {
+        let img = color ?? return Err(D3dError("no target", -1))
+        let buf = readback ?? return Err(D3dError("no target", -1))
+        gpu.begin()?
+        gpu.transition(img, STATE_COPY_SOURCE)
+        let dst = Raw(48).ptrAt(0, buf.resource).u32At(8, 1).u64At(16, 0)
+            .u32At(24, FORMAT_R8G8B8A8_UNORM).u32At(28, u32(width)).u32At(32, u32(height)).u32At(36, 1).u32At(40, u32(self.pitch))
+        let src = Raw(48).ptrAt(0, img.resource)
+        unsafe {
+            unsafe {
+        let m = method(gpu.cmd, LIST_COPY_TEXTURE_REGION).cast<FnVPUUUPP>().read()
+        m(gpu.cmd, dst.at, 0, 0, 0, src.at, null)
+    }
+        }
+        dst.release()
+        src.release()
+        gpu.finish()?
+        let n = width * height * 4
+        gpu.bytesDown += n
+        var px = List<u8>()
+        px.reserve(n)
+        let row = width * 4
+        unsafe {
+            for y in 0..<height {
+                let at = buf.mapped.offset(y * self.pitch)
+                for i in 0..<row {
+                    px.add(at.offset(i).read())
+                }
+            }
+        }
+        return Ok(Image.fromRgba(width, height, px))
+    }
+
+    /// Lets go of the target's texture and buffer.
+    pub fun close() {
+        gpu.idle()
+        release(color?.resource)
+        release(readback?.resource)
+        release(rtvHeap)
+        color = null
+        readback = null
+        rtvHeap = null
+    }
+}
+
+// A heap of one render-target view, and the view's CPU handle.
+internal fun rtvHeapOf(gpu: Gpu, count: Int = 1): Result<(Com, u64), D3dError> {
+    let d = gpu.dev
+    let desc = Raw(16).u32At(0, HEAP_TYPE_RTV).u32At(4, u32(count))
+    let iid = iidDescriptorHeap()
+    let out = Raw(8)
+    let hr = unsafe { unsafe {
+        let m = method(d, DEVICE_CREATE_DESCRIPTOR_HEAP).cast<FnHrPPP>().read()
+        m(d, desc.at, iid.at, out.at)
+    } }
+    let heap = out.readPtr(0)
+    for raw in [desc, iid, out] {
+        raw.release()
+    }
+    check("CreateDescriptorHeap", hr)?
+    let h = heap ?? return Err(D3dError("no descriptor heap", -1))
+    return Ok((h, heapStart(h, HEAP_GET_CPU_START)))
+}
+
+// The CPU or GPU handle of a heap's first descriptor (these methods give
+// their structure through a hidden result pointer).
+internal fun heapStart(heap: Com, which: Int): u64 {
+    let out = Raw(8)
+    unsafe {
+        unsafe {
+        let m = method(heap, which).cast<FnPP>().read()
+        m(heap, out.at)
+    }
+    }
+    let v = out.readU64(0)
+    out.release()
+    return v
+}

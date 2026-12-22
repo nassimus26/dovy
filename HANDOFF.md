@@ -1758,19 +1758,73 @@ that compares their dumps.
      scroll: 161 -> 3.5 KiB up, 4K GPU work 36.7 -> 8.8 ms. No layer for
      animations: no translate/opacity modifier exists; add one with a
      moving layer if a modifier comes. Metal (Mac lane) does not use
-     GpuFrame, so it is untouched. GPU PLAN complete except D3D12/WebGPU.
+     GpuFrame, so it is untouched. GPU PLAN complete except WebGPU (D3D12 done 22 Dec).
      Self-host (21 Dec): fixed the shell-linux signatures (dovyc's
      layoutOf now sets the root package's features), Ptr.prefetch inline
      in dovyc's codegen (selfhost_llvm IR order and ml_loader object),
      rtparts regenerated, selfhost_test's bench bytes/run updated to what
      both compilers count (3856 / 26728); quote_methods was already fixed
-     on main (2aa2a65a). Still failing on main, not from these lanes:
-     selfhost_unit dovyc_writes_the_bill_of_materials_as_dovy_does (a
-     release build now inlines the test's whole tiny program into main,
-     so the size report has no `package util` / `program app` line: the
-     test needs a program the optimizer keeps); conformance fused_kernels
-     on CI (0.5545997 printed for 0.55459976). main's CI had failed at
-     cargo fmt: formatted (ba739ecf). Was: one renderer interface (front: batching,
+     on main (2aa2a65a). Fixed on main 22 Dec (13f3ac68): selfhost_unit
+     bill of materials (the test's util function and app helper are
+     @NoInline, so a release build keeps them and both compilers report
+     `package util` / `program app`); conformance fused_kernels (MLIR's
+     kernel uses libm tanh, Dovy's f32 lanes its own: within 2 ulp, so
+     the test prints those f32 results rounded to 4 decimals, 80 ulp of
+     margin). main's CI had failed at cargo fmt: formatted (ba739ecf).
+     D3D12 DONE (22 Dec, ui/d3d12 package uid3d12): GpuBackend on
+     Direct3D 12. d3d.dovy: LoadLibraryA/GetProcAddress (address written
+     to a calloc'ed slot, read back as the @Convention(C) type, as
+     vulkanSymbol does), COM calls `unsafe { let m =
+     method(obj, SLOT).cast<FnX>().read()\n m(obj, ...) }` (a C fn value
+     is callable only from a local; a generic reader is refused), slots
+     and struct offsets printed by a mingw C program against the SDK
+     headers. Methods returning a struct (GetCPU/GPUDescriptorHandle-
+     ForHeapStart) take a hidden out pointer first. shaders/ui.hlsl is
+     written by shaders/port.py from ui/vulkan/shaders/ui.frag +
+     head.hlsl.in: rerun it after changing ui.frag. Wine's vkd3d HLSL
+     compiler reads no StructuredBuffer/Buffer and asserts on const int
+     arrays, so lines are an R32G32B32A32 texture 4096 wide and the
+     corners come from SV_VertexID tests. One submission in flight (begin
+     waits the fence); Target = default-heap RT texture + RTV heap +
+     readback buffer (rows 256-aligned); swapchain FLIP_DISCARD RGBA8,
+     the target copied into the back buffer. canShift via a scratch
+     texture. d3d12_test.dovy = vulkan_test minus deny-list and
+     pipeline cache: 9/9 under Wine, same bounds. Not done: two frames
+     in flight, a pipeline library on disk, incremental present
+     (Present1 dirty rects). Shell: ui/shell-windows/src/gpu.dovy
+     (feature uid3d12 default, DOVY_UI_RENDERER=cpu|d3d12,
+     DOVY_UI_PRESENT=readback), AppWindow.gpu/renderer, screenshot gives
+     presentedPixels() after a swapchain frame; shell tests 10, all pass
+     but test 9 (UI Automation walk: "no button in the tree" under Wine
+     9, never run before; Wine's UIA client side may not support it,
+     not investigated). WINE WORKS HERE: Wine 9 from apt aborts at
+     start ("free(): invalid pointer") whenever TMPDIR is set, to any
+     value. Run `env -u TMPDIR DISPLAY=:99 WINEPREFIX=<scratch>/wpfx
+     WINEDEBUG=-all /usr/lib/wine/wine64 x.exe` (wine64 directly; the
+     `wine` wrapper looks for wine32). The test runner's exit code is 0
+     even when a test fails: grep its output for `fail N`. Windows
+     dovy: DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu
+     CARGO_TARGET_DIR=/tmp/tx cargo build --release -p dovy_cli. Every
+     Windows test noted elsewhere as "built, never run (Wine aborts)"
+     can be run now.
+     SHARED RENDERER CHANGES (22 Dec): an Android lane is starting
+     (ui/shell-android, the Gradle plugin, touch, safe areas) and owns the
+     mobile row's Android part. Changes to ui/core gpuframe.dovy,
+     GpuBackend or the instance layout (GPU_INSTANCE_FLOATS=16) are kept
+     small and announced here first; the D3D12 back end changed none of
+     them.
+     WEB TARGET (asked 22 Dec, not started; D3D12 done first): blocked on
+     Phase 7's WebAssembly step. dovyc has no wasm codegen (only target
+     names in targets.rs), the runtime layouts are fixed 64-bit
+     (LIST_LEN=16, LIST_ELEMS=32: wasm32 needs pointer-size-aware
+     layouts; wasm64/memory64 runs in Chromium but not Safari, and Rust
+     has no std for wasm64), and ui/core needs 95 dovy_rt_* functions
+     (alloc, strings, fibers, monitors, once, timeouts, cycles) plus
+     ceil/expf/floor/pow/round/memmove from a wasm runtime, which is the
+     performance lane's crates/dovy_runtime. Order: wasm32 layouts in
+     dovyc, a wasm runtime, then the canvas back end (GpuBackend on
+     WebGPU, WebGL 2 fallback) and the semantic DOM layer within the
+     1.5 MB budget. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
