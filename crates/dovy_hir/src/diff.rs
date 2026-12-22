@@ -3689,13 +3689,7 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             if sites.is_empty() && extra.is_empty() {
                 return p.clone();
             }
-            let mut text = p.text().to_string();
-            for (range, with) in sites.iter().rev() {
-                text.replace_range(usize::from(range.start())..usize::from(range.end()), with);
-            }
-            text.push_str(&extra);
-            let full = dovy_syntax::parse(&text);
-            if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
+            p.edited(sites, &extra)
         })
         .collect();
     if std::env::var_os("DOVY_DUMP_DIFF").is_some() {

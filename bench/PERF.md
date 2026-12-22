@@ -2299,3 +2299,109 @@ loop exactly (whole-number elements).
 
 Left: the dot products themselves run 8 lanes; a transposed `b` with
 few rows could be packed by the parts that share it instead.
+
+## 22 December: broadcasting over three axes and more, on every thread
+
+`Tensor.combine` (`+ - * /` of two tensors) sent large `f32` operands to
+the parallel loop only when their shapes merged into rows of one matrix
+(a bias on every row, a column scaled). Any other layout walked an
+odometer on one thread: an axis of 1 in the middle (`[B, T, H] *
+[B, 1, H]`, a gate or a mask over time), the first and last axes of 1
+together, a view whose axes are not in the order of its elements. A GRU
+cell's pullback in the port's model spends its time there.
+
+Now, for 65,536 elements and more with runs of 8 and more, where each
+run starts is written to a table first and the runs go to the parallel
+loop (`tableInto`); the result buffer of the one-thread path is no
+longer allocated when it is not used (that alone was worth 20% on one
+thread: 16 MiB taken and given back for nothing).
+
+`--cpu native`, `x * y`, best of 20, ms:
+
+| shapes | 4 threads before | after | 1 thread before | after |
+|---|---|---|---|---|
+| `[64,128,512] * [64,1,512]` | 1.46 | 0.44 | 1.6 | 1.4 |
+| `[64,128,512] * [1,128,1]` | 1.39 | 0.44 | 1.6 | 1.4 |
+| `[64,128,8,64] * [64,1,8,1]` | 3.51 | 1.45 | 3.5 | 2.2 |
+| `[64,128,512] * ` a transposed view | 2.65 | 0.85 | 2.5 | 2.2 |
+| `[2,64,3,64,64] * [1,64,1,1,1]` | 0.65 | 0.14 | 0.49 | 0.46 |
+| `[2,64,3,64,64] * [2,1,3,1,64]` | 1.85 | 0.40 | 1.28 | 0.71 |
+
+New test `tensor_broadcast_shared`. Left: runs shorter than 8 (a last
+axis of 2 to 7) still go one at a time; the table is built by the
+odometer, 20 ns a run.
+
+## 22 December: `stft` with a frame length that is not a power of two
+
+`std/audio/stft.dovy` sent any `nFft` that is not a power of two (400,
+the usual length for speech, and `melSpectrogram`'s default) to a direct
+sum that worked out a cosine and a sine for every term: 160,000 pairs a
+frame. Ten seconds of sound at 16 kHz (1001 frames):
+
+| | before | after, 4 threads | after, 1 thread |
+|---|---|---|---|
+| `stft(nFft = 400, hop = 160)` | 5826 ms | 52 | 143 |
+| `istft` of it | 4494 ms | 86 | 249 |
+| `melSpectrogram(mels = 80)` | 4675 ms | 52 | 139 |
+| `stft(nFft = 512, hop = 128)` | 18 ms | 7 | 17 |
+
+The sines and cosines of a length are a table made once a call
+(`turns`), a real frame's transform stops at the bins asked for and
+skips the imaginary input it does not have, and frames are transformed
+in bands, a task each. Every sum adds the same terms in the same order:
+the spectrum is the same to the last bit (the sums printed by the
+benchmark are equal). Left: 400 is still 7 times a power of two's
+time; a chirp transform would bring it to 3 or 4.
+
+New test `audio_stft_any_length`.
+
+## 22 December: release-mode suite, and a bound on kept memory
+
+`release_builds_run_as_specified` ran whole for the first time, in three
+shards at a741a30b7: all pass (1483, 1544 and 1875 s).
+
+The lane porting a multi-task model compared today's runtime with the
+older one on its model, runs in turn: 1.14 to 1.33 times faster, peak
+memory 1.4 to 1.5 times higher (3.0 to 4.7 GB), from freed large blocks
+kept for reuse; its release build takes 302 s where it took 1650. No
+benchmark of this repository shows the memory (their peaks are the
+same with or without the kept blocks), so the default is unchanged and
+the bound is a setting: `DOVY_KEEP_PERCENT=n` holds live and kept large
+blocks together within `n` percent of the peak of live ones (unset:
+213). A program of blocks of 1 to 32 MiB of changing sizes: peak 290 MB
+unset, 270 at 150, 249 at 125. The default follows from that lane's
+measurements at 150, 125 and 100.
+
+## 22 December: the check phase, parsing
+
+Where `dovy check bench/ai/seq/seq_train.dovy` parses, before (one core, slow
+host, mean of 5): the 43 files of the program and `std` 191 ms, the prelude
+74 ms, files parsed again for their generated text 33 ms, members written for
+types 11 ms. `tensor.dovy` is parsed once here, not two or three times: the
+reparse was a tenth of the parsing, the first parse nine tenths.
+
+- A token's text is borrowed from the source; each was a string of its own.
+- Files are parsed on as many threads as the machine runs, the prelude among
+  them (`parse_all`, `parse_files`); under 32 KiB in all, on one.
+- Text generated for a file (derivatives, kernels, clients, repositories)
+  no longer parses the file again: `Parse::edited` keeps the trees of the
+  declarations that did not change, parses the edited ones and the new text,
+  and joins them. A part that does not stand alone (an error, an import, blanks that
+  meet) makes it parse the whole, as before. A debug build asserts that the
+  tree is the one a full parse gives.
+
+Instructions (callgrind, all threads):
+
+| Program | Before | Borrowed text, threads | And `edited` |
+|---|---|---|---|
+| `seq/seq_train` | 4.807 G | 4.592 G | 4.494 G (-6.5%) |
+| `large/large` | 4.709 G | 4.484 G | 4.387 G (-6.8%) |
+
+Wall time on four cores, 20 shuffled rounds, median of the ratios within a
+round: 0.93 and 0.82 (medians 1158 to 1040 ms, 1299 to 1089 ms; a noisy
+host). In an earlier 20 rounds with the first two only: 0.87 and 0.89, and
+`json.dovy`, which imports little, 1.00.
+
+Checked: the debug assertion on the 71 programs of the repository that
+generate code; the same output as before, positions included, on those and
+the programs of `tests/conformance/errors`.

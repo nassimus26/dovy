@@ -83,6 +83,11 @@ impl File {
 }
 
 impl Unit {
+    /// Every file parsed, as [`File::parse`].
+    pub fn parses(&self) -> Vec<dovy_syntax::Parse> {
+        dovy_hir::parse_files(&self.files.iter().map(|f| (f.text.as_str(), f.script)).collect::<Vec<_>>())
+    }
+
     /// The text of file `i` as the scans for imports read it: without
     /// what `@When` leaves out of every build with the features of the
     /// file's package (12.7).

@@ -29,7 +29,7 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize, WalkEvent};
 
 use crate::collect::Source;
-use crate::{Body, Diagnostic, FuncId, Hir, PRELUDE, Ty, TyTable, effects};
+use crate::{Body, Diagnostic, FuncId, Hir, Ty, TyTable, effects};
 
 /// What checking one function produced, and what it read to produce it.
 #[derive(Debug, Clone)]
@@ -207,7 +207,7 @@ impl Session {
                 }
             }
         }
-        let prelude = self.prelude.get_or_insert_with(|| dovy_syntax::parse(PRELUDE)).clone();
+        let prelude = self.prelude.get_or_insert_with(crate::prelude).clone();
         let mut all: Vec<Parse> = self.parses.iter().map(|(_, p)| p.clone()).collect();
         all.push(prelude);
 
@@ -343,7 +343,7 @@ impl Session {
     /// compared exactly. For testing the incremental check.
     pub fn check_from_scratch(&self, files: &[&str]) -> (Hir, Vec<Diagnostic>) {
         let mut all: Vec<Parse> = files.iter().map(|t| dovy_syntax::parse(t)).collect();
-        all.push(dovy_syntax::parse(PRELUDE));
+        all.push(crate::prelude());
         let pkgs = self.package_list(files.len());
         let layout = crate::Layout {
             packages: &pkgs,
