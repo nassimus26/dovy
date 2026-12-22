@@ -1824,6 +1824,9 @@ that compares their dumps.
      last 16 GPU frames (hashFrames only); the scroll move on the page is
      browser-tested (WebStats.gpuMoves). The atlas goes whole (1 MB) each
      time it changes: send dirty rows.
+     WINDOWS SHELL UNDER WINE: 10/10 now (22 Dec): the UIA test's nameOf
+     called slot 4 (GetPatternProvider) instead of 5 (GetPropertyValue);
+     the shell's own table was right.
      WEBGL 2 DONE (22 Dec, gl.vert + gl.frag): openGpu() tries WebGPU,
      then WebGL 2 (`?renderer=webgl` forces it). gl.frag is GENERATED from
      ui/vulkan/shaders/ui.frag by ui/shell-web/shaders/port_gl.py: rerun
