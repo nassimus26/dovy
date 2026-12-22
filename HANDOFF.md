@@ -3812,8 +3812,10 @@ that compares their dumps.
    Open: the port lane's re-timing at this main and its memory runs
    (large pages off, heap for blocks under 32 MiB); stacks of tiny
    products still 1.2 to 1.8x OpenBLAS; `a.t @ b` packing with the
-   worker; the `interp` test must be rerun (the MIR interpreter refuses
-   `dovy_rt_buffer_hold`, the test needs 78 programs to run).
+   worker (still 1.3 to 1.6x PyTorch on narrow gradients, worker's
+   own PyTorch timings). The `interp` test runs 446 programs (floor
+   78); its `script_*` programs need `dovy` on PATH. The macOS
+   dashboard build is confirmed by the owner.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
