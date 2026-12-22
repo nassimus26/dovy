@@ -1649,7 +1649,8 @@ fn dovyc_edits_the_dependencies_as_dovy_does() {
     assert!(step(&["cache", "clean"]).1.starts_with("Emptied SIDE"));
     assert!(!base.join("dovy/home/cache").exists());
     // Vendored sources build without the cache or the network.
-    assert_eq!(step(&["--offline", "tree"]).0, Some(0), "offline");
+    let offline = step(&["--offline", "tree"]);
+    assert_eq!(offline.0, Some(0), "{offline:?}");
     assert_eq!(step(&["remove", "near"]).1, "Removed near\n");
     assert_eq!(step(&["remove", "again"]).0, Some(0));
     assert_eq!(step(&["remove", "tip"]).0, Some(0));
@@ -4439,6 +4440,14 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     assert_eq!(said("app", &["run", "--features", "all"]), "true true opt over deep far=false\n");
     assert_eq!(said("app", &["run", "--features", "far"]), "false true opt over deep far=true\n");
     assert_eq!(said("app", &["run"]), "false false without\n");
+    // The graph shows them all, and says which the features asked leave out.
+    let shown = said("app", &["tree"]);
+    assert!(shown.contains("└── opt (../opt) (optional, left out)\n    └── deep (../deep)\n"), "{shown}");
+    let shown = said("app", &["tree", "--features", "all"]);
+    assert!(shown.contains("└── opt (../opt) (optional)\n") && !shown.contains("left out"), "{shown}");
+    let listed = said("app", &["tree", "--json"]);
+    assert!(listed.contains("\"name\":\"mid\",") && listed.matches("\"used\":false").count() == 2, "{listed}");
+    assert_eq!(said("app", &["tree", "--json", "--features", "opt"]).matches("\"used\":true").count(), 4);
     for who in ["rust", "dovyc"] {
         assert_eq!(std::fs::read_to_string(base.join(format!("by-{who}/app/dovy.lock"))).unwrap(), lock, "{who}");
         write(

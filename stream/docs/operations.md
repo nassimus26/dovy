@@ -107,4 +107,4 @@ Disk: the local retention of the partitions a node holds, times their replicatio
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.

@@ -6,14 +6,14 @@
 // paths draw the mesh.
 
 import ui.{render, Screen, State, state, Modifier, Dp, InputEvent, Key, KeyMods, GesturePhase, byLabel, expect, Op, displayList}
-import dovy3d.{Mesh, Vec3, cube, Rgba, Material, RenderOptions, DrawMode, expectGolden, imageDifference}
+import dovy3d.{Mesh, Scene, Node, Transform, Vec3, Hit, cube, sphere, Rgba, Material, Texture, Environment, Light, RenderOptions, DrawMode, expectGolden, imageDifference}
 import image
 
 fun model(): Mesh = cube().withMaterial(Material(baseColor = Rgba(70, 130, 220), roughness = 0.4))
 
-fun viewer(renderer: ViewportRenderer = ViewportRenderer.Cpu, options: RenderOptions = RenderOptions()): (Screen, State<OrbitCamera>) {
+fun viewer(renderer: ViewportRenderer = ViewportRenderer.Cpu, options: RenderOptions = RenderOptions(), mesh: Mesh = model()): (Screen, State<OrbitCamera>) {
     var kept: State<OrbitCamera>? = null
-    let m = model()
+    let m = mesh
     let screen = render(width = 200, height = 160) {
         let cam = state(OrbitCamera.framing(m))
         kept = cam
@@ -115,32 +115,165 @@ test "golden: the viewport on the CPU" {
     expectGolden(asImage(screen), "viewport-cpu.png")
 }
 
-test "golden: the viewport as GPU triangles, wireframe over the surface" {
+test "golden: the viewport as a GPU scene, wireframe over the surface" {
     let (screen, _) = viewer(ViewportRenderer.Gpu, RenderOptions(mode = DrawMode.SolidWireframe))
     expectGolden(asImage(screen), "viewport-gpu.png")
-    // The same view as the CPU draws it, within shading per face and
-    // antialiased edges: nearly every pixel close.
+    // The same view as the CPU draws it: the same depth test and shading,
+    // edges sampled the same way; nearly every pixel close.
     let (cpu, _) = viewer(ViewportRenderer.Cpu, RenderOptions(mode = DrawMode.SolidWireframe))
     let d = imageDifference(asImage(screen), asImage(cpu), 40) ?? fail("same size")
     assert d.pixels < 200 * 160 / 20, "${d.pixels} pixels differ"
 }
 
-test "Auto draws triangles once a GPU renderer draws the window" {
+test "Auto draws a scene once a GPU renderer draws the window" {
     let (screen, _) = viewer(ViewportRenderer.Auto)
     let cpu = asImage(screen)
     screen.window.gpuDrawn = true
     screen.resize(200, 160)
     screen.frame()
     let ops = screen.window.displayList()
-    var polygons = 0
+    var scenes = 0
+    var meshes = 0
     for op in ops {
         match op {
-            Op.Polygon(_, _) -> {
-                polygons += 1
+            Op.Scene(_, s) -> {
+                scenes += 1
+                meshes += s.meshes.count
             }
             else -> {}
         }
     }
-    assert polygons >= 6, "$polygons polygons"
+    assert scenes == 1 and meshes >= 1, "$scenes scenes"
+    // Points are drawn as squares sorted from far to near.
+    let (pts, _) = viewer(ViewportRenderer.Gpu, RenderOptions(mode = DrawMode.Points))
+    var squares = 0
+    for op in pts.window.displayList() {
+        match op {
+            Op.Fill(_, _) -> {
+                squares += 1
+            }
+            else -> {}
+        }
+    }
+    assert squares > 6, "$squares squares"
     _ = cpu
+}
+
+// A 16×16 checker of two colours, 4 texels a square, under a blue band.
+fun checkerTexture(): Texture {
+    var data: List<u8> = []
+    for y in 0..<16 {
+        for x in 0..<16 {
+            // The top rows are blue, so a texture upside down shows.
+            let on = ((x / 4) + (y / 4)) % 2 == 0
+            let top = y < 4
+            data.add(if top then 30 else if on then 230 else 40)
+            data.add(if top then 40 else if on then 120 else 170)
+            data.add(if top then 220 else if on then 40 else 120)
+        }
+    }
+    return Texture("checker.png", image.Image(16, 16, 3, data))
+}
+
+test "a textured mesh looks the same on the GPU path as on the CPU" {
+    let m = cube().withMaterial(Material(baseColor = Rgba.WHITE, roughness = 0.6, baseColorTexture = checkerTexture()))
+    let (gpu, _) = viewer(ViewportRenderer.Gpu, mesh = m)
+    let (cpu, _) = viewer(ViewportRenderer.Cpu, mesh = m)
+    let d = imageDifference(asImage(gpu), asImage(cpu), 24) ?? fail("same size")
+    // Both paths sample the image the same way up; they differ on edges
+    // (the GPU path draws two samples a side, the CPU one).
+    assert d.pixels < 200 * 160 / 25, "${d.pixels} pixels differ"
+}
+
+test "an environment and point lights look the same on the GPU path as on the CPU" {
+    let m = sphere(1, 32, 16).withMaterial(Material(baseColor = Rgba(220, 180, 120), metallic = 1, roughness = 0.3))
+    let opts = RenderOptions(environment = Environment.uniform(Rgba(180, 200, 255)), lights = [Light.point(Vec3(1, 1.5, 2), intensity = 4)])
+    let (gpu, _) = viewer(ViewportRenderer.Gpu, opts, m)
+    let (cpu, _) = viewer(ViewportRenderer.Cpu, opts, m)
+    let d = imageDifference(asImage(gpu), asImage(cpu), 16) ?? fail("same size")
+    assert d.pixels < 200 * 160 / 40, "${d.pixels} pixels differ"
+}
+
+// Three cubes of one mesh, side by side, and a red sphere above them.
+fun row(): Scene {
+    var s = Scene().addingMesh(model()).addingMesh(sphere(0.4, 24, 12).withMaterial(Material(baseColor = Rgba(220, 60, 50))))
+    s = s.adding(Node(name = "row"))
+    for x in [-1.3, 0.0, 1.3] {
+        s = s.adding(Node(transform = Transform(translation = Vec3(x, 0, 0), scale = Vec3(0.5, 0.5, 0.5)), mesh = 0), parent = 0)
+    }
+    s = s.adding(Node(transform = Transform(translation = Vec3(0, 0.9, 0)), mesh = 1), parent = 0)
+    return s
+}
+
+fun sceneViewer(renderer: ViewportRenderer, scene: Scene): Screen =
+    render(width = 200, height = 160) {
+        let cam = state(OrbitCamera.framingScene(scene))
+        SceneViewport3D(scene, cam, label = "Scene", renderer = renderer, modifier = Modifier.size(Dp(200), Dp(160)))
+    }
+
+test "a scene's instances share their scene meshes, and look the same on the GPU path as on the CPU" {
+    let s = row()
+    let gpu = sceneViewer(ViewportRenderer.Gpu, s)
+    var meshes: List<String> = []
+    for op in gpu.window.displayList() {
+        match op {
+            Op.Scene(_, sc) -> {
+                for m in sc.meshes {
+                    meshes.add(m.key)
+                }
+            }
+            else -> {}
+        }
+    }
+    // One part (the surface) for each of the four instances; the three
+    // cubes have one key, so their buffers are made once.
+    assert meshes.count == 4, "$meshes"
+    assert meshes[0] == meshes[1] and meshes[1] == meshes[2] and meshes[2] != meshes[3]
+    let cpu = sceneViewer(ViewportRenderer.Cpu, s)
+    let d = imageDifference(asImage(gpu), asImage(cpu), 16) ?? fail("same size")
+    assert d.pixels < 200 * 160 / 40, "${d.pixels} pixels differ"
+    // The sphere sits above the middle cube: red above the centre.
+    let (r, g, _) = pixel(cpu, 100, 66)
+    assert r > 150 and g < 120, "($r, $g)"
+}
+
+test "a click or tap picks what is under it; a drag picks nothing" {
+    var picks: List<Hit?> = []
+    let m = model()
+    let screen = render(width = 200, height = 160) {
+        let cam = state(OrbitCamera.framing(m))
+        Viewport3D(m, cam, label = "Model", modifier = Modifier.size(Dp(200), Dp(160)), onPick = { h -> picks.add(h) })
+    }
+    // Picking goes by the size the viewport was last drawn at.
+    _ = screen.image()
+    screen.dispatch(InputEvent.PointerDown(100, 80))
+    screen.dispatch(InputEvent.PointerUp(101, 81))
+    let h = picks[0] ?? fail("missed the cube")
+    // On the cube's surface, facing the camera.
+    let p = h.point
+    let onFace = max(max(p.x.abs(), p.y.abs()), p.z.abs())
+    assert (onFace - 0.5).abs() < 1e-9, "$p"
+    screen.dispatch(InputEvent.PointerDown(5, 5))
+    screen.dispatch(InputEvent.PointerUp(5, 5))
+    assert picks.count == 2 and picks[1] == null
+    screen.dispatch(InputEvent.PointerDown(100, 80))
+    screen.dispatch(InputEvent.PointerMove(140, 80))
+    screen.dispatch(InputEvent.PointerUp(140, 80))
+    assert picks.count == 2
+}
+
+test "a tap on a scene names the node under it" {
+    var nodes: List<Int> = []
+    let s = row()
+    let screen = render(width = 200, height = 160) {
+        let cam = state(OrbitCamera.framingScene(s))
+        SceneViewport3D(s, cam, modifier = Modifier.size(Dp(200), Dp(160)), onPick = { h -> nodes.add(h?.node ?? -1) })
+    }
+    _ = screen.image()
+    // The red sphere (node 4) above the centre, then the background.
+    screen.dispatch(InputEvent.PointerDown(100, 66))
+    screen.dispatch(InputEvent.PointerUp(100, 66))
+    screen.dispatch(InputEvent.PointerDown(10, 150))
+    screen.dispatch(InputEvent.PointerUp(10, 150))
+    assert nodes == [4, -1], "$nodes"
 }

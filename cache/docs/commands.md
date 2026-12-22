@@ -41,4 +41,4 @@ RESP2 and RESP3 on the same port. `HELLO 3` switches a connection to RESP3, with
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-Cache's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Cache's documentation.

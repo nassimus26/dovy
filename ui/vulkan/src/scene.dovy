@@ -1,0 +1,558 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 3D scenes (`ui.Op.Scene`) on Vulkan: each scene is drawn in a render
+// pass of its own into an offscreen colour image with a depth image, at
+// the scene's samples per pixel side, then blitted into the target (a
+// linear 2:1 blit averages each pixel's four samples), inside its batch's
+// clip. The display list's other operations keep their pipeline and pass;
+// the pass is ended before a scene and begun again after it.
+//
+// Shaders: `shaders/scene.vert` and `scene.frag`, which mirror the
+// reference rasterizer of ui/core/src/scene.dovy. Per draw, a storage
+// buffer holds the frame's records (160 floats a scene: projection,
+// eight lights, parameters, the environment; 64 a mesh: model-view and normal matrices,
+// material, texture), and two push constants say which. A mesh's vertices
+// and indices (`SceneMesh.gpuVertices`) are kept in buffers of their own
+// while its key stays the same; textures go in the pictures' texture.
+
+import ui.{GpuFrame, GpuClip, SceneMesh, SceneShading, SCENE_VERTEX_FLOATS, SCENE_MAX_LIGHTS}
+
+internal const SCENE_FLOATS: Int = 160
+internal const MESH_FLOATS: Int = 64
+
+// The triangle that covers the whole target, in clip space: the
+// environment's background.
+internal const BACKGROUND: SceneMesh = SceneMesh("scene:background", [-1, -1, 0, 3, -1, 0, -1, 3, 0], [0, 1, 2])
+
+// A mesh's vertices and indices on the GPU, and the last frame that drew it.
+internal class SceneBuffers(internal let vertices: GpuBuffer, internal let indices: GpuBuffer, internal let count: Int) {
+    internal var lastFrame: Int = 0
+}
+
+// The scene pipeline: its pass, pipelines, descriptors, the offscreen
+// images and the meshes' buffers.
+internal class ScenePipeline {
+    internal var pass: u64 = 0
+    internal var setLayout: u64 = 0
+    internal var pool: u64 = 0
+    internal var layout: u64 = 0
+    internal var opaque: u64 = 0
+    internal var translucent: u64 = 0
+    internal var vert: u64 = 0
+    internal var frag: u64 = 0
+    internal var color: GpuImage? = null
+    internal var depth: GpuImage? = null
+    internal var framebuffer: u64 = 0
+    internal var meshes: Map<String, SceneBuffers> = [:]
+    internal var frameNo: Int = 0
+    // This frame's record offsets (in floats) and mesh keys, by scene.
+    internal var sceneAt: List<Int> = []
+    internal var meshAt: List<List<Int>> = []
+    internal var meshKeys: List<List<String>> = []
+    // For each scene, the record of its environment background, or -1.
+    internal var backgroundAt: List<Int> = []
+}
+
+// The key a mesh's buffers are kept under: its vertices, and its base
+// colour where it has no colours of its own.
+internal fun buffersKey(m: SceneMesh): String {
+    var k = "${m.key}|${m.lines}"
+    if not m.hasColors {
+        k += "|" + m.baseColor.map { "$it" }.join(",")
+    }
+    return k
+}
+
+extend Renderer {
+    // The scene pass, its two pipelines (opaque meshes write depth,
+    // translucent ones do not) and their descriptors; after `textures`.
+    internal fun buildScenes(): Result<Unit, VulkanError> {
+        let d = gpu.device
+        let sp = ScenePipeline()
+        let out = Raw(8)
+        // Colour: cleared, left ready to be blitted. Depth: cleared, not kept.
+        let atts = Raw(72)
+            .u32At(4, FORMAT_R8G8B8A8_UNORM).u32At(8, 1).u32At(12, 1).u32At(16, 0).u32At(20, 2).u32At(24, 1)
+            .u32At(28, LAYOUT_COLOR_ATTACHMENT).u32At(32, LAYOUT_TRANSFER_SRC)
+            .u32At(40, FORMAT_D32_SFLOAT).u32At(44, 1).u32At(48, 1).u32At(52, 1).u32At(56, 2).u32At(60, 1)
+            .u32At(64, LAYOUT_UNDEFINED).u32At(68, LAYOUT_DEPTH_ATTACHMENT)
+        let colorRef = Raw(8).u32At(0, 0).u32At(4, LAYOUT_COLOR_ATTACHMENT)
+        let depthRef = Raw(8).u32At(0, 1).u32At(4, LAYOUT_DEPTH_ATTACHMENT)
+        let subpass = Raw(72).u32At(4, 0).u32At(24, 1).ptrAt(32, colorRef.at).ptrAt(48, depthRef.at)
+        let tests = STAGE_EARLY_FRAGMENT | STAGE_LATE_FRAGMENT
+        // The last scene's depth writes before this one's; this scene's
+        // colour before the blit that reads it.
+        let deps = Raw(56)
+            .u32At(0, 0xFFFFFFFF).u32At(4, 0).u32At(8, tests | STAGE_COLOR_OUTPUT | STAGE_TRANSFER).u32At(12, tests | STAGE_COLOR_OUTPUT)
+            .u32At(16, ACCESS_DEPTH_WRITE | ACCESS_COLOR_WRITE).u32At(20, ACCESS_DEPTH_READ | ACCESS_DEPTH_WRITE | ACCESS_COLOR_READ | ACCESS_COLOR_WRITE)
+            .u32At(28, 0).u32At(32, 0xFFFFFFFF).u32At(36, STAGE_COLOR_OUTPUT).u32At(40, STAGE_TRANSFER)
+            .u32At(44, ACCESS_COLOR_WRITE).u32At(48, ACCESS_TRANSFER_READ)
+        let passInfo = Raw(64).u32At(0, ST_RENDER_PASS_CREATE_INFO).u32At(20, 2).ptrAt(24, atts.at).u32At(32, 1).ptrAt(40, subpass.at)
+            .u32At(48, 2).ptrAt(56, deps.at)
+        check("vkCreateRenderPass", unsafe { vkCreateRenderPass(d, passInfo.at, null, out.at) })?
+        sp.pass = out.readU64(0)
+        sp.vert = self.module(embedBytes("../shaders/scene.vert.spv"))?
+        sp.frag = self.module(embedBytes("../shaders/scene.frag.spv"))?
+        let bindings = Raw(48)
+            .u32At(0, 0).u32At(4, DESCRIPTOR_STORAGE_BUFFER).u32At(8, 1).u32At(12, SHADER_VERTEX | SHADER_FRAGMENT)
+            .u32At(24, 1).u32At(28, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).u32At(32, 1).u32At(36, SHADER_FRAGMENT)
+        let setInfo = Raw(32).u32At(0, ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO).u32At(20, 2).ptrAt(24, bindings.at)
+        check("vkCreateDescriptorSetLayout", unsafe { vkCreateDescriptorSetLayout(d, setInfo.at, null, out.at) })?
+        sp.setLayout = out.readU64(0)
+        let sizes = Raw(16).u32At(0, DESCRIPTOR_STORAGE_BUFFER).u32At(4, u32(FRAMES_IN_FLIGHT)).u32At(8, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).u32At(12, u32(FRAMES_IN_FLIGHT))
+        let poolInfo = Raw(40).u32At(0, ST_DESCRIPTOR_POOL_CREATE_INFO).u32At(20, u32(FRAMES_IN_FLIGHT)).u32At(24, 2).ptrAt(32, sizes.at)
+        check("vkCreateDescriptorPool", unsafe { vkCreateDescriptorPool(d, poolInfo.at, null, out.at) })?
+        sp.pool = out.readU64(0)
+        let layouts = Raw(8 * FRAMES_IN_FLIGHT)
+        for i in 0..<FRAMES_IN_FLIGHT {
+            layouts.u64At(i * 8, sp.setLayout)
+        }
+        let sets = Raw(8 * FRAMES_IN_FLIGHT)
+        let allocInfo = Raw(40).u32At(0, ST_DESCRIPTOR_SET_ALLOCATE_INFO).u64At(16, sp.pool).u32At(24, u32(FRAMES_IN_FLIGHT)).ptrAt(32, layouts.at)
+        check("vkAllocateDescriptorSets", unsafe { vkAllocateDescriptorSets(d, allocInfo.at, sets.at) })?
+        let pics = picturesImage ?? return Err(VulkanError("no pictures texture", -1))
+        let image = Raw(24).u64At(0, sampler).u64At(8, pics.view).u32At(16, LAYOUT_SHADER_READ_ONLY)
+        for (i, sl) in slots.indexed() {
+            sl.sceneSet = sets.readU64(i * 8)
+            let write = Raw(64).u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, sl.sceneSet).u32At(24, 1).u32At(32, 1)
+                .u32At(36, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).ptrAt(40, image.at)
+            unsafe {
+                vkUpdateDescriptorSets(d, 1, write.at, 0, null)
+            }
+            write.release()
+        }
+        // Which records a draw reads: two ints, for both stages.
+        let push = Raw(12).u32At(0, SHADER_VERTEX | SHADER_FRAGMENT).u32At(4, 0).u32At(8, 8)
+        let layoutInfo = Raw(48).u32At(0, ST_PIPELINE_LAYOUT_CREATE_INFO).u32At(20, 1).ptrAt(24, layouts.at).u32At(32, 1).ptrAt(40, push.at)
+        check("vkCreatePipelineLayout", unsafe { vkCreatePipelineLayout(d, layoutInfo.at, null, out.at) })?
+        sp.layout = out.readU64(0)
+        sp.opaque = self.scenePipeline(sp, true)?
+        sp.translucent = self.scenePipeline(sp, false)?
+        for raw in [out, atts, colorRef, depthRef, subpass, deps, passInfo, bindings, setInfo, sizes, poolInfo, layouts, sets, allocInfo, image, push, layoutInfo] {
+            raw.release()
+        }
+        scenes = sp
+        frame.canDrawScenes = true
+        return Ok(())
+    }
+
+    internal fun scenePipeline(sp: ScenePipeline, writeDepth: Bool): Result<u64, VulkanError> {
+        let main = unsafe { strdup("main".toC()) }
+        let stages = Raw(96)
+            .u32At(0, ST_PIPELINE_SHADER_STAGE_CREATE_INFO).u32At(20, SHADER_VERTEX).u64At(24, sp.vert).ptrAt(32, main)
+            .u32At(48, ST_PIPELINE_SHADER_STAGE_CREATE_INFO).u32At(68, SHADER_FRAGMENT).u64At(72, sp.frag).ptrAt(80, main)
+        let binding = Raw(12).u32At(0, 0).u32At(4, u32(SCENE_VERTEX_FLOATS * 4)).u32At(8, 0)
+        let attrs = Raw(64)
+            .u32At(0, 0).u32At(4, 0).u32At(8, FORMAT_R32G32B32_SFLOAT).u32At(12, 0)
+            .u32At(16, 1).u32At(20, 0).u32At(24, FORMAT_R32G32B32_SFLOAT).u32At(28, 12)
+            .u32At(32, 2).u32At(36, 0).u32At(40, FORMAT_R32G32_SFLOAT).u32At(44, 24)
+            .u32At(48, 3).u32At(52, 0).u32At(56, FORMAT_R32G32B32A32_SFLOAT).u32At(60, 32)
+        let input = Raw(48).u32At(0, ST_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO).u32At(20, 1).ptrAt(24, binding.at).u32At(32, 4).ptrAt(40, attrs.at)
+        let assembly = Raw(32).u32At(0, ST_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO).u32At(20, 3)
+        let viewport = Raw(48).u32At(0, ST_PIPELINE_VIEWPORT_STATE_CREATE_INFO).u32At(20, 1).u32At(32, 1)
+        // No culling (the fragment shader culls when asked). The vertex
+        // shader flips y, so the image is not mirrored: a front face stays
+        // counter-clockwise.
+        let raster = Raw(64).u32At(0, ST_PIPELINE_RASTERIZATION_STATE_CREATE_INFO).u32At(36, 0).f32At(56, 1)
+        let multisample = Raw(48).u32At(0, ST_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO).u32At(20, 1)
+        let depthState = Raw(104).u32At(0, ST_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO).u32At(20, 1)
+            .u32At(24, if writeDepth then 1 else 0).u32At(28, 3).f32At(100, 1)
+        let blend = Raw(32).u32At(0, 1).u32At(4, 6).u32At(8, 7).u32At(12, 0).u32At(16, 1).u32At(20, 7).u32At(24, 0).u32At(28, 0xF)
+        let blendState = Raw(56).u32At(0, ST_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO).u32At(28, 1).ptrAt(32, blend.at)
+        let dynamics = Raw(8).u32At(0, 0).u32At(4, 1)
+        let dynamic = Raw(32).u32At(0, ST_PIPELINE_DYNAMIC_STATE_CREATE_INFO).u32At(20, 2).ptrAt(24, dynamics.at)
+        let info = Raw(144)
+            .u32At(0, ST_GRAPHICS_PIPELINE_CREATE_INFO)
+            .u32At(20, 2)
+            .ptrAt(24, stages.at)
+            .ptrAt(32, input.at)
+            .ptrAt(40, assembly.at)
+            .ptrAt(56, viewport.at)
+            .ptrAt(64, raster.at)
+            .ptrAt(72, multisample.at)
+            .ptrAt(80, depthState.at)
+            .ptrAt(88, blendState.at)
+            .ptrAt(96, dynamic.at)
+            .u64At(104, sp.layout)
+            .u64At(112, sp.pass)
+            .i32At(136, -1)
+        let out = Raw(8)
+        check("vkCreateGraphicsPipelines", unsafe { vkCreateGraphicsPipelines(gpu.device, pipelineCache, 1, info.at, null, out.at) })?
+        let p = out.readU64(0)
+        for raw in [stages, binding, attrs, input, assembly, viewport, raster, multisample, depthState, blend, blendState, dynamics, dynamic, info, out] {
+            raw.release()
+        }
+        return Ok(p)
+    }
+
+    // Before the frame's batches: the meshes' buffers, the records of the
+    // frame's scenes, and offscreen images large enough for each.
+    internal fun prepareScenes(f: GpuFrame): Result<Unit, VulkanError> {
+        let sp = scenes ?? return Ok(())
+        let sl = slot ?? return Err(VulkanError("no frame begun", -1))
+        sp.frameNo += 1
+        sp.sceneAt = []
+        sp.meshAt = []
+        sp.meshKeys = []
+        sp.backgroundAt = []
+        if f.scenes.isEmpty {
+            self.dropOldMeshes(sp)
+            return Ok(())
+        }
+        var data: List<f32> = []
+        var maxW = 1
+        var maxH = 1
+        for gs in f.scenes {
+            let s = gs.scene
+            let k = s.supersampling
+            let w = (gs.box.x1 - gs.box.x0) * k
+            let h = (gs.box.y1 - gs.box.y0) * k
+            maxW = max(maxW, w)
+            maxH = max(maxH, h)
+            let start = data.count
+            sp.sceneAt.add(start)
+            for v in s.projection {
+                data.add(v)
+            }
+            // Each light: its direction or, for a point light, its position,
+            // then 1 for a point light; its colour, then its range.
+            for i in 0..<SCENE_MAX_LIGHTS {
+                let l = s.lights.getOrNull(i)
+                for j in 0..<3 {
+                    data.add(if l == null then 0 else if l.isPoint then l.position[j] else l.direction[j])
+                }
+                data.add(if l != null and l.isPoint then 1 else 0)
+                for j in 0..<3 {
+                    data.add(if l != null then l.color[j] else 0)
+                }
+                data.add(l?.range ?? 0)
+            }
+            let shading: f32 = match s.shading {
+                SceneShading.Unlit   -> 0
+                SceneShading.Lambert -> 1
+                SceneShading.Pbr     -> 2
+            }
+            data.add(s.ambient)
+            data.add(shading)
+            data.add(f32(min(s.lights.count, SCENE_MAX_LIGHTS)))
+            data.add(if s.orthographic then 1 else 0)
+            data.add(f32(w))
+            data.add(f32(h))
+            data.add(f32(k))
+            data.add(if s.cullBackFaces then 1 else 0)
+            // 88: the environment, its image in the pictures' texture; 96
+            // its rotation; 112 its irradiance.
+            let env = s.environment
+            let usable = env != null and gs.environmentAt >= 0
+            data.add(if usable then 1 else 0)
+            data.add(f32(max(gs.environmentAt, 0)))
+            data.add(if env != null then f32(env.levels.width) else 1)
+            data.add(if env != null then f32(env.levels.height) else 1)
+            data.add(if env != null then f32(env.levelCount) else 1)
+            data.add(env?.intensity ?? 0)
+            while data.count < start + 96 {
+                data.add(0)
+            }
+            for j in 0..<9 {
+                data.add(env?.rotation?.getOrNull(j) ?? 0)
+            }
+            while data.count < start + 112 {
+                data.add(0)
+            }
+            for j in 0..<27 {
+                data.add(env?.irradiance?.getOrNull(j) ?? 0)
+            }
+            while data.count < start + SCENE_FLOATS {
+                data.add(0)
+            }
+            // The environment behind the meshes: a triangle over the whole
+            // target, its record flagged at 48.
+            if usable and s.showEnvironment {
+                self.meshBuffers(sp, BACKGROUND.key, BACKGROUND)?
+                let bgStart = data.count
+                sp.backgroundAt.add(bgStart)
+                while data.count < bgStart + 48 {
+                    data.add(0)
+                }
+                data.add(1)
+                while data.count < bgStart + MESH_FLOATS {
+                    data.add(0)
+                }
+            } else {
+                sp.backgroundAt.add(-1)
+            }
+            var ats: List<Int> = []
+            var keys: List<String> = []
+            for (mi, m) in s.meshes.indexed() {
+                let key = buffersKey(m)
+                keys.add(key)
+                self.meshBuffers(sp, key, m)?
+                let meshStart = data.count
+                ats.add(meshStart)
+                for v in m.modelView {
+                    data.add(v)
+                }
+                for v in m.normalMatrix {
+                    data.add(v)
+                }
+                for j in 0..<4 {
+                    data.add(m.baseColor.getOrNull(j) ?? 1)
+                }
+                data.add(m.metallic)
+                data.add(m.roughness)
+                data.add(if m.hasNormals then 1 else 0)
+                data.add(if m.lines then 1 else 0)
+                for j in 0..<3 {
+                    data.add(m.emissive.getOrNull(j) ?? 0)
+                }
+                data.add(m.lineWidth)
+                let at = gs.textureAt.getOrNull(mi) ?? -1
+                let t = m.texture
+                let textured = at >= 0 and t != null and m.hasUvs
+                data.add(f32(max(at, 0)))
+                data.add(if t != null then f32(t.width) else 1)
+                data.add(if t != null then f32(t.height) else 1)
+                data.add(if textured then 1 else 0)
+                while data.count < meshStart + MESH_FLOATS {
+                    data.add(0)
+                }
+            }
+            sp.meshAt.add(ats)
+            sp.meshKeys.add(keys)
+        }
+        // The records, in this frame's buffer; its descriptor written again
+        // when the buffer is made again.
+        let bytes = data.count * 4
+        let old = sl.sceneData
+        if old == null or old.size < bytes {
+            if old != null {
+                unsafe {
+                    vkDeviceWaitIdle(gpu.device)
+                    vkUnmapMemory(gpu.device, old.memory)
+                    vkDestroyBuffer(gpu.device, old.buffer, null)
+                    vkFreeMemory(gpu.device, old.memory, null)
+                }
+            }
+            let made = gpu.buffer(max(bytes * 2, 16384), BUFFER_STORAGE)?
+            sl.sceneData = made
+            let info = Raw(24).u64At(0, made.buffer).u64At(8, 0).u64At(16, u64(made.size))
+            let write = Raw(64).u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, sl.sceneSet).u32At(24, 0).u32At(32, 1)
+                .u32At(36, DESCRIPTOR_STORAGE_BUFFER).ptrAt(48, info.at)
+            unsafe {
+                vkUpdateDescriptorSets(gpu.device, 1, write.at, 0, null)
+            }
+            info.release()
+            write.release()
+        }
+        let buf = sl.sceneData ?? return Err(VulkanError("no scene buffer", -1))
+        copyInto(buf.mapped, 0, data, 4)
+        gpu.bytesUp += bytes
+        self.offscreen(sp, maxW, maxH)?
+        self.dropOldMeshes(sp)
+        return Ok(())
+    }
+
+    // The buffers of a mesh, made when its key is new.
+    internal fun meshBuffers(sp: ScenePipeline, key: String, m: SceneMesh): Result<Unit, VulkanError> {
+        let kept = sp.meshes[key]
+        if kept != null {
+            kept.lastFrame = sp.frameNo
+            return Ok(())
+        }
+        let (vs, ix) = m.gpuVertices()
+        let vb = gpu.buffer(max(vs.count * 4, 16), BUFFER_VERTEX)?
+        let ib = gpu.buffer(max(ix.count * 4, 16), BUFFER_INDEX)?
+        copyInto(vb.mapped, 0, vs, 4)
+        copyInto(ib.mapped, 0, ix, 4)
+        gpu.bytesUp += vs.count * 4 + ix.count * 4
+        let b = SceneBuffers(vb, ib, ix.count)
+        b.lastFrame = sp.frameNo
+        sp.meshes[key] = b
+        return Ok(())
+    }
+
+    // Lets go of the buffers of meshes no frame in flight can still read.
+    internal fun dropOldMeshes(sp: ScenePipeline) {
+        var gone: List<String> = []
+        for (k, b) in sp.meshes {
+            if b.lastFrame < sp.frameNo - FRAMES_IN_FLIGHT - 1 {
+                gone.add(k)
+            }
+        }
+        for k in gone {
+            let b = sp.meshes[k] ?? continue
+            self.freeBuffer(b.vertices)
+            self.freeBuffer(b.indices)
+            sp.meshes.remove(k)
+        }
+    }
+
+    internal fun freeBuffer(b: GpuBuffer) {
+        unsafe {
+            vkUnmapMemory(gpu.device, b.memory)
+            vkDestroyBuffer(gpu.device, b.buffer, null)
+            vkFreeMemory(gpu.device, b.memory, null)
+        }
+    }
+
+    // Offscreen colour and depth images of at least `w` by `h`, with their
+    // framebuffer.
+    internal fun offscreen(sp: ScenePipeline, w: Int, h: Int): Result<Unit, VulkanError> {
+        let c = sp.color
+        if c != null and c.width >= w and c.height >= h {
+            return Ok(())
+        }
+        let nw = max(w, c?.width ?? 0)
+        let nh = max(h, c?.height ?? 0)
+        self.dropOffscreen(sp)
+        let color = gpu.image(nw, nh, FORMAT_R8G8B8A8_UNORM, USAGE_COLOR_ATTACHMENT | USAGE_TRANSFER_SRC)?
+        let depth = gpu.depthImage(nw, nh)?
+        let views = Raw(16).u64At(0, color.view).u64At(8, depth.view)
+        let info = Raw(64).u32At(0, ST_FRAMEBUFFER_CREATE_INFO).u64At(24, sp.pass).u32At(32, 2).ptrAt(40, views.at)
+            .u32At(48, u32(nw)).u32At(52, u32(nh)).u32At(56, 1)
+        let out = Raw(8)
+        check("vkCreateFramebuffer", unsafe { vkCreateFramebuffer(gpu.device, info.at, null, out.at) })?
+        sp.framebuffer = out.readU64(0)
+        sp.color = color
+        sp.depth = depth
+        views.release()
+        info.release()
+        out.release()
+        return Ok(())
+    }
+
+    internal fun dropOffscreen(sp: ScenePipeline) {
+        if sp.color == null {
+            return
+        }
+        unsafe {
+            vkDeviceWaitIdle(gpu.device)
+            vkDestroyFramebuffer(gpu.device, sp.framebuffer, null)
+        }
+        for img in [sp.color, sp.depth] {
+            if img != null {
+                unsafe {
+                    vkDestroyImageView(gpu.device, img.view, null)
+                    vkDestroyImage(gpu.device, img.image, null)
+                    vkFreeMemory(gpu.device, img.memory, null)
+                }
+            }
+        }
+        sp.color = null
+        sp.depth = null
+        sp.framebuffer = 0
+    }
+
+    // Draws scene `index` of the frame offscreen and blits the part inside
+    // `clip` into `target`; outside any render pass.
+    internal fun drawScene(f: GpuFrame, index: Int, clip: GpuClip, target: GpuImage): Result<Unit, VulkanError> {
+        let sp = scenes ?? return Err(VulkanError("no scene pipeline", -1))
+        let sl = slot ?? return Err(VulkanError("no frame begun", -1))
+        let color = sp.color ?? return Err(VulkanError("no offscreen image", -1))
+        let gs = f.scenes[index]
+        let s = gs.scene
+        let k = s.supersampling
+        let w = (gs.box.x1 - gs.box.x0) * k
+        let h = (gs.box.y1 - gs.box.y0) * k
+        gpu.transition(color, LAYOUT_COLOR_ATTACHMENT)
+        let bg = s.background
+        let clears = Raw(32)
+            .f32At(0, f32(Int(bg.r)) / 255).f32At(4, f32(Int(bg.g)) / 255).f32At(8, f32(Int(bg.b)) / 255).f32At(12, f32(Int(bg.a)) / 255)
+            .f32At(16, 1)
+        let begin = Raw(64).u32At(0, ST_RENDER_PASS_BEGIN_INFO).u64At(16, sp.pass).u64At(24, sp.framebuffer)
+            .u32At(40, u32(w)).u32At(44, u32(h)).u32At(48, 2).ptrAt(56, clears.at)
+        let view = Raw(24).f32At(8, f32(w)).f32At(12, f32(h)).f32At(20, 1)
+        let scissor = Raw(16).u32At(8, u32(w)).u32At(12, u32(h))
+        let push = Raw(8)
+        let bufs = Raw(8)
+        let offsets = Raw(8)
+        let sets = Raw(8).u64At(0, sl.sceneSet)
+        unsafe {
+            vkCmdBeginRenderPass(gpu.cmd, begin.at, 0)
+            vkCmdSetViewport(gpu.cmd, 0, 1, view.at)
+            vkCmdSetScissor(gpu.cmd, 0, 1, scissor.at)
+            vkCmdBindDescriptorSets(gpu.cmd, 0, sp.layout, 0, 1, sets.at, 0, null)
+        }
+        // The environment first, at the far plane; then the opaque meshes,
+        // writing depth; then the translucent ones.
+        let bgAt = sp.backgroundAt.getOrNull(index) ?? -1
+        let back = sp.meshes[BACKGROUND.key]
+        if bgAt >= 0 and back != null {
+            push.i32At(0, (sp.sceneAt[index])).i32At(4, bgAt)
+            bufs.u64At(0, back.vertices.buffer)
+            unsafe {
+                vkCmdBindPipeline(gpu.cmd, 0, sp.opaque)
+                vkCmdPushConstants(gpu.cmd, sp.layout, SHADER_VERTEX | SHADER_FRAGMENT, 0, 8, push.at)
+                vkCmdBindVertexBuffers(gpu.cmd, 0, 1, bufs.at, offsets.at)
+                vkCmdBindIndexBuffer(gpu.cmd, back.indices.buffer, 0, INDEX_UINT32)
+                vkCmdDrawIndexed(gpu.cmd, u32(back.count), 1, 0, 0, 0)
+            }
+        }
+        for pass in [false, true] {
+            unsafe {
+                vkCmdBindPipeline(gpu.cmd, 0, if pass then sp.translucent else sp.opaque)
+            }
+            for (mi, m) in s.meshes.indexed() {
+                if m.translucent != pass {
+                    continue
+                }
+                let b = sp.meshes[sp.meshKeys[index][mi]] ?? continue
+                if b.count == 0 {
+                    continue
+                }
+                push.i32At(0, (sp.sceneAt[index])).i32At(4, (sp.meshAt[index][mi]))
+                bufs.u64At(0, b.vertices.buffer)
+                unsafe {
+                    vkCmdPushConstants(gpu.cmd, sp.layout, SHADER_VERTEX | SHADER_FRAGMENT, 0, 8, push.at)
+                    vkCmdBindVertexBuffers(gpu.cmd, 0, 1, bufs.at, offsets.at)
+                    vkCmdBindIndexBuffer(gpu.cmd, b.indices.buffer, 0, INDEX_UINT32)
+                    vkCmdDrawIndexed(gpu.cmd, u32(b.count), 1, 0, 0, 0)
+                }
+            }
+        }
+        unsafe {
+            vkCmdEndRenderPass(gpu.cmd)
+        }
+        color.layout = LAYOUT_TRANSFER_SRC
+        // Into the target, inside the clip.
+        gpu.transition(target, LAYOUT_TRANSFER_DST)
+        let region = Raw(80)
+            .u32At(0, ASPECT_COLOR).u32At(12, 1)
+            .i32At(16, ((clip.x0 - gs.box.x0) * k)).i32At(20, ((clip.y0 - gs.box.y0) * k))
+            .i32At(28, ((clip.x1 - gs.box.x0) * k)).i32At(32, ((clip.y1 - gs.box.y0) * k)).i32At(36, 1)
+            .u32At(40, ASPECT_COLOR).u32At(52, 1)
+            .i32At(56, (clip.x0)).i32At(60, (clip.y0))
+            .i32At(68, (clip.x1)).i32At(72, (clip.y1)).i32At(76, 1)
+        unsafe {
+            vkCmdBlitImage(gpu.cmd, color.image, LAYOUT_TRANSFER_SRC, target.image, LAYOUT_TRANSFER_DST, 1, region.at, if k > 1 then FILTER_LINEAR else FILTER_NEAREST)
+        }
+        for raw in [clears, begin, view, scissor, push, bufs, offsets, sets, region] {
+            raw.release()
+        }
+        return Ok(())
+    }
+
+    // Lets go of the scene pipeline.
+    internal fun closeScenes() {
+        let sp = scenes ?? return
+        let d = gpu.device
+        self.dropOffscreen(sp)
+        for (_, b) in sp.meshes {
+            self.freeBuffer(b.vertices)
+            self.freeBuffer(b.indices)
+        }
+        sp.meshes = [:]
+        unsafe {
+            vkDestroyPipeline(d, sp.opaque, null)
+            vkDestroyPipeline(d, sp.translucent, null)
+            vkDestroyPipelineLayout(d, sp.layout, null)
+            vkDestroyDescriptorPool(d, sp.pool, null)
+            vkDestroyDescriptorSetLayout(d, sp.setLayout, null)
+            vkDestroyShaderModule(d, sp.vert, null)
+            vkDestroyShaderModule(d, sp.frag, null)
+            vkDestroyRenderPass(d, sp.pass, null)
+        }
+        scenes = null
+    }
+}

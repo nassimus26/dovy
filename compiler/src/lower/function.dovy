@@ -1590,6 +1590,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return Val.Op(inl)
             }
         }
+        let turned = self.knownShuffle(x, retTy)
+        if turned != null {
+            return turned
+        }
         if self.setInPlace(e) {
             return Val.None
         }

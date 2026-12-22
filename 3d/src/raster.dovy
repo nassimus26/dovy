@@ -60,20 +60,43 @@ pub value RenderOptions(
     pub samples: Int = 1,
     /// Moves the mesh before the camera sees it.
     pub model: Mat4 = Mat4.identity(),
+    /// Light from the surroundings (`Environment.of(picture)`), in place
+    /// of `ambient`.
+    pub environment: Environment? = null,
+    /// Draw the environment behind the mesh, where it covers nothing, in
+    /// place of `background` (at the environment's own resolution).
+    pub showEnvironment: Bool = false,
 ) {}
 
 // A light in view space, its colour times its intensity, linear.
-internal value ViewLight(dir: Vec3, rgb: Vec3) {}
+internal value ViewLight(dir: Vec3, rgb: Vec3, pos: Vec3? = null, range: f64 = 0) {
+    // The direction from `p` towards the light, and how much of it gets
+    // there (point lights fall off with the square of the distance, to
+    // nothing at their range, as glTF's punctual lights).
+    internal fun at(p: Vec3): (Vec3, f64) {
+        let lp = pos ?? return (dir, 1)
+        let d = lp - p
+        let dist2 = d.dot(d)
+        var att = 1 / max(dist2, 1e-4)
+        if range > 0 {
+            let q = dist2 / (range * range)
+            let w = clamp(1 - q * q, 0.0, 1.0)
+            att *= w * w
+        }
+        return (d.normalized(), att)
+    }
+}
 
 // A vertex on its way through the pipeline: clip position, view position,
-// view normal, linear colour with alpha.
-internal value RVert(clip: Vec4, pos: Vec3, n: Vec3, col: Vec4) {}
+// view normal, linear colour with alpha, texture coordinate.
+internal value RVert(clip: Vec4, pos: Vec3, n: Vec3, col: Vec4, uv: Vec2 = Vec2.ZERO) {}
 
 internal fun lerpVert(a: RVert, b: RVert, t: f64): RVert = RVert(
     Vec4(a.clip.x + (b.clip.x - a.clip.x) * t, a.clip.y + (b.clip.y - a.clip.y) * t, a.clip.z + (b.clip.z - a.clip.z) * t, a.clip.w + (b.clip.w - a.clip.w) * t),
     a.pos.lerp(b.pos, t),
     a.n.lerp(b.n, t),
     Vec4(a.col.x + (b.col.x - a.col.x) * t, a.col.y + (b.col.y - a.col.y) * t, a.col.z + (b.col.z - a.col.z) * t, a.col.w + (b.col.w - a.col.w) * t),
+    Vec2(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t),
 )
 
 // The polygon left of a triangle in front of the near plane (z >= -w):
@@ -106,18 +129,26 @@ internal fun linearRgb(c: Rgba): Vec3 = Vec3(srgbToLinear(f64(c.r) / 255), srgbT
 // The sRGB byte of a linear component.
 internal fun srgbByte(c: f64): u8 = u8(clamp((linearToSrgb(clamp(c, 0.0, 1.0)) * 255).round(), 0.0, 255.0))
 
+// What shading reads besides the surface: the view-space lights, the
+// light from everywhere (`ambient`, or the surroundings `env`, whose
+// world `toWorld` turns view directions into), and how surfaces are lit.
+internal value Lighting(lights: List<ViewLight>, ambient: f64, shading: Shading, env: Environment? = null, toWorld: Mat4 = Mat4.identity()) {}
+
 /// The light a surface of colour `albedo` (linear) with normal `n` sends
-/// towards `v` (both of length 1, in view space).
-internal fun shadePoint(albedo: Vec3, n: Vec3, v: Vec3, m: Material, lights: List<ViewLight>, ambient: f64, shading: Shading): Vec3 {
+/// towards `v` (both of length 1), at `p`; in view space.
+internal fun shadePoint(albedo: Vec3, n: Vec3, v: Vec3, p: Vec3, m: Material, lit: Lighting): Vec3 {
     let emit = linearRgb(m.emissive)
-    match shading {
+    let env = lit.env
+    let ambient = lit.ambient
+    match lit.shading {
         Shading.Unlit   -> return albedo + emit
         Shading.Lambert -> {
-            var acc = albedo * ambient
-            for l in lights {
-                let d = n.dot(l.dir)
+            var acc = if env != null then albedo.scaled(env.diffuse(lit.toWorld.direction(n).normalized())) else albedo * ambient
+            for l in lit.lights {
+                let (ld, att) = l.at(p)
+                let d = n.dot(ld)
                 if d > 0 {
-                    acc = acc + albedo.scaled(l.rgb) * d
+                    acc = acc + albedo.scaled(l.rgb) * (d * att)
                 }
             }
             return acc + emit
@@ -133,12 +164,21 @@ internal fun shadePoint(albedo: Vec3, n: Vec3, v: Vec3, m: Material, lights: Lis
             // Light from everywhere: diffuse for dielectrics, the
             // reflectance at normal incidence for metals.
             var acc = albedo * ((1 - metal) * ambient) + f0 * (ambient * (0.3 + 0.7 * metal))
-            for l in lights {
-                let ndl = n.dot(l.dir)
+            if env != null {
+                // The surroundings: diffuse from their harmonics, specular
+                // from the prefiltered picture in the mirror direction.
+                let r = n * (2 * n.dot(v)) - v
+                let (ea, eb) = environmentBrdf(rough, ndv)
+                let spec = env.specular(lit.toWorld.direction(r).normalized(), rough).scaled(f0 * ea + Vec3(eb, eb, eb))
+                acc = albedo.scaled(env.diffuse(lit.toWorld.direction(n).normalized())) * (1 - metal) + spec
+            }
+            for l in lit.lights {
+                let (ld, att) = l.at(p)
+                let ndl = n.dot(ld)
                 if ndl <= 0 {
                     continue
                 }
-                let h = (l.dir + v).normalized()
+                let h = (ld + v).normalized()
                 let ndh = max(n.dot(h), 0.0)
                 let vdh = max(v.dot(h), 0.0)
                 let dd = ndh * ndh * (a2 - 1) + 1
@@ -150,18 +190,25 @@ internal fun shadePoint(albedo: Vec3, n: Vec3, v: Vec3, m: Material, lights: Lis
                 let kd = (Vec3.ONE - f) * (1 - metal)
                 // Radiance π × the light, so that a white Lambert surface
                 // facing a light of intensity 1 is white.
-                acc = acc + (kd.scaled(albedo) + spec * π).scaled(l.rgb) * ndl
+                acc = acc + (kd.scaled(albedo) + spec * π).scaled(l.rgb) * (ndl * att)
             }
             return acc + emit
         }
     }
 }
 
-// The view-space lights of the options.
+// The view-space lights of the options: directions of world lights are
+// turned by `view`, positions moved by it.
 internal fun viewLights(opts: RenderOptions, view: Mat4): List<ViewLight> = opts.lights.map { l ->
     let d = if l.fromCamera then l.direction.normalized() else view.direction(l.direction).normalized()
-    ViewLight(d, linearRgb(l.color) * l.intensity)
+    let at = l.position
+    let pos: Vec3? = if at == null then null else if l.fromCamera then at else view.point(at)
+    ViewLight(d, linearRgb(l.color) * l.intensity, pos, l.range)
 }
+
+// The lighting of a frame drawn with `view`.
+internal fun lightingOf(opts: RenderOptions, view: Mat4): Lighting =
+    Lighting(viewLights(opts, view * opts.model), opts.ambient, opts.shading, opts.environment, view.transposed())
 
 // The edge function of the line from `a` to `b` at (`x`, `y`): twice the
 // signed area of the triangle they make. It is computed from the endpoint
@@ -180,7 +227,7 @@ internal class Frame(
     internal let w: Int,
     internal let h: Int,
     internal let opts: RenderOptions,
-    internal let lights: List<ViewLight>,
+    internal let lighting: Lighting,
     internal let ortho: Bool,
 ) {
     internal var color: List<f64> = []
@@ -192,6 +239,25 @@ internal class Frame(
         color = List<f64>.generate(w * h * 3) { i -> if i % 3 == 0 then bg.x else if i % 3 == 1 then bg.y else bg.z }
         alpha = List<f64>.generate(w * h) { _ -> f64(opts.background.a) / 255 }
         depth = List<f64>.generate(w * h) { _ -> 1e300 }
+    }
+
+    // Every pixel set to what the environment shows in its direction
+    // (`viewProjection` takes the world to clip space), opaque.
+    internal fun surroundings(env: Environment, viewProjection: Mat4) {
+        let inv = viewProjection.inverse() ?? return
+        for y in 0..<h {
+            let ny = 1 - (f64(y) + 0.5) / f64(h) * 2
+            for x in 0..<w {
+                let nx = (f64(x) + 0.5) / f64(w) * 2 - 1
+                let d = (inv.point(Vec3(nx, ny, 1)) - inv.point(Vec3(nx, ny, -1))).normalized()
+                let c = env.background(d)
+                let i = y * w + x
+                color[i * 3] = c.x
+                color[i * 3 + 1] = c.y
+                color[i * 3 + 2] = c.z
+                alpha[i] = 1
+            }
+        }
     }
 
     // The screen position of a clip-space point: x, y in pixels, z the
@@ -215,7 +281,8 @@ internal class Frame(
     }
 
     // Fills a triangle of the pipeline, already in front of the near plane.
-    internal fun triangle(v0: RVert, v1: RVert, v2: RVert, m: Material, flat: Vec3?) {
+    internal fun triangle(v0: RVert, v1: RVert, v2: RVert, m: Material, flat: Vec3?, textured: Bool = false) {
+        let tex = if textured then m.baseColorTexture else null
         let s0 = screen(v0.clip)
         let s1 = screen(v1.clip)
         let s2 = screen(v2.clip)
@@ -261,16 +328,20 @@ internal class Frame(
                 let p0 = q0 / qs
                 let p1 = q1 / qs
                 let p2 = q2 / qs
-                let col = Vec4(
+                var col = Vec4(
                     v0.col.x * p0 + v1.col.x * p1 + v2.col.x * p2,
                     v0.col.y * p0 + v1.col.y * p1 + v2.col.y * p2,
                     v0.col.z * p0 + v1.col.z * p1 + v2.col.z * p2,
                     v0.col.w * p0 + v1.col.w * p1 + v2.col.w * p2,
                 )
+                if tex != null {
+                    let t = tex.sample(Vec2(v0.uv.x * p0 + v1.uv.x * p1 + v2.uv.x * p2, v0.uv.y * p0 + v1.uv.y * p1 + v2.uv.y * p2))
+                    col = Vec4(col.x * t.x, col.y * t.y, col.z * t.z, col.w * t.w)
+                }
                 let n0 = flat ?? (v0.n * p0 + v1.n * p1 + v2.n * p2).normalized()
                 let n = n0 * side
                 let viewDir = if ortho then Vec3.Z else (-(v0.pos * p0 + v1.pos * p1 + v2.pos * p2)).normalized()
-                let c = shadePoint(Vec3(col.x, col.y, col.z), n, viewDir, m, lights, opts.ambient, opts.shading)
+                let c = shadePoint(Vec3(col.x, col.y, col.z), n, viewDir, v0.pos * p0 + v1.pos * p1 + v2.pos * p2, m, lighting)
                 // The weights sum to 1 only within rounding.
                 let alpha = if col.w > 0.999999 then 1.0 else col.w
                 if alpha >= 1 {
@@ -368,7 +439,8 @@ internal fun pipelineVertices(mesh: Mesh, camera: Camera, opts: RenderOptions, a
             let l = linearRgb(c)
             col = Vec4(l.x, l.y, l.z, f64(c.a) / 255)
         }
-        out.add(RVert(mvp.clip(p), mv.point(p), n, col))
+        let uv = if mesh.hasUvs then mesh.uvs[i] else Vec2.ZERO
+        out.add(RVert(mvp.clip(p), mv.point(p), n, col, uv))
     }
     return out
 }
@@ -381,11 +453,16 @@ pub fun render(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOption
     let h = max(1, options.height) * s
     let aspect = f64(w) / f64(h)
     let view = camera.view()
-    let frame = Frame(w, h, options, viewLights(options, view * options.model), camera.orthographic)
+    let frame = Frame(w, h, options, lightingOf(options, view), camera.orthographic)
+    let env = options.environment
+    if env != null and options.showEnvironment {
+        frame.surroundings(env, camera.projection(aspect) * view)
+    }
     let verts = pipelineVertices(mesh, camera, options, aspect)
     let solid = options.mode == DrawMode.Solid or options.mode == DrawMode.SolidWireframe
     let flat = not (options.smooth and mesh.hasNormals)
     let several = mesh.materials.count > 1 and not mesh.faceMaterials.isEmpty
+    let textured = mesh.hasUvs
     if solid {
         for (fi, f) in mesh.faces.indexed() {
             let m = if several then mesh.materialOf(fi) else mesh.material
@@ -405,7 +482,7 @@ pub fun render(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOption
             }
             let poly = clipNear([a, b, c])
             for k in 1..<max(1, poly.count - 1) {
-                frame.triangle(poly[0], poly[k], poly[k + 1], m, fn)
+                frame.triangle(poly[0], poly[k], poly[k + 1], m, fn, textured)
             }
         }
     }

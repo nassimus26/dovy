@@ -1,0 +1,157 @@
+[
+ {
+  "tag_name": "v9.9.9",
+  "name": "draft",
+  "draft": true,
+  "prerelease": false,
+  "published_at": null,
+  "assets": []
+ },
+ {
+  "tag_name": "v0.4.0-rc.1",
+  "name": "Dovy 0.4.0 rc 1",
+  "draft": false,
+  "prerelease": true,
+  "published_at": "2026-12-21T10:00:00Z",
+  "assets": [
+   {
+    "name": "dovy-linux-x64.tar.gz",
+    "size": 1000,
+    "digest": null,
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.4.0-rc.1/dovy-linux-x64.tar.gz"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.3.0",
+  "name": "Dovy 0.3.0",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-18T13:42:15Z",
+  "assets": [
+   {
+    "name": "dovy-linux-x64.tar.gz",
+    "size": 20054946,
+    "digest": "sha256:08bd4e2441b428e9871966d680ac4dd9a2202a18dd97a5a395a3d4fe8339f136",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.3.0/dovy-linux-x64.tar.gz"
+   },
+   {
+    "name": "dovy-macos-arm64.tar.gz",
+    "size": 18453019,
+    "digest": "sha256:ed1b33e8ad12c276f3d5c098f5344aac692400f399dc171a7dfdb867918bcd9e",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.3.0/dovy-macos-arm64.tar.gz"
+   },
+   {
+    "name": "dovy-windows-x64.zip",
+    "size": 17878030,
+    "digest": "sha256:09ebbd23093b0b2792f830847f8722f5924319387663c52c62a4c892bedd1e9f",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.3.0/dovy-windows-x64.zip"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 1907,
+    "digest": "sha256:5f76ef8e562cb7b7705b7d12cc42c9e0d928a129039dc3ed5207c579da9a1927",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.3.0/SHA256SUMS"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.2.0",
+  "name": "Dovy 0.2.0",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-16T20:36:00Z",
+  "assets": [
+   {
+    "name": "dovy-linux-x64.tar.gz",
+    "size": 19824401,
+    "digest": "sha256:514e01051788e93a4d4ce87bb50c8851b3f24d5461976c6975b048a7042737c7",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.2.0/dovy-linux-x64.tar.gz"
+   },
+   {
+    "name": "dovy-macos-arm64.tar.gz",
+    "size": 18223874,
+    "digest": "sha256:bbd4b33563085c0d8a545ec6f44a39ab26958c65a3086cf4d5cbf7bd17977a16",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.2.0/dovy-macos-arm64.tar.gz"
+   },
+   {
+    "name": "dovy-windows-x64.zip",
+    "size": 17659249,
+    "digest": "sha256:ee3d8f3f83603774f0ba45d41357ce055e49fac1c60e4b12996f203141bbb382",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.2.0/dovy-windows-x64.zip"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 1047,
+    "digest": "sha256:daebbf4926b86d9b845cc4a432659a10ce0c72fc8afd469d1e51de3a10a5ab58",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.2.0/SHA256SUMS"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.1.1",
+  "name": "Dovy 0.1.1",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-14T19:36:57Z",
+  "assets": [
+   {
+    "name": "dovy-linux-x64.tar.gz",
+    "size": 18841608,
+    "digest": "sha256:525d9b363b1e900077f2fda01fe6171f6e526e1a4f4432f26f7da42303f39832",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.1/dovy-linux-x64.tar.gz"
+   },
+   {
+    "name": "dovy-macos-arm64.tar.gz",
+    "size": 17356414,
+    "digest": "sha256:44330003853ba94c21de4cf4b5e5ee1b2610d51b7cbd5e43d932298ffca5ecf4",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.1/dovy-macos-arm64.tar.gz"
+   },
+   {
+    "name": "dovy-windows-x64.zip",
+    "size": 16722155,
+    "digest": "sha256:1f4caa1a6ee7349a65a2213e889123df224d649477be8ea8a4113c12f1137776",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.1/dovy-windows-x64.zip"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 1047,
+    "digest": "sha256:8f7f9f872963569eaa6bb2007390cf3aed01a71da0c4b76349d54d668777d1a7",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.1/SHA256SUMS"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.1.0",
+  "name": "Dovy 0.1.0",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-12T17:41:39Z",
+  "assets": [
+   {
+    "name": "dovy-linux-x64.tar.gz",
+    "size": 18431076,
+    "digest": "sha256:e3ccb7d7207f7325f644e713100af3ab0417800cc71e450472256823f02ac7ff",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.0/dovy-linux-x64.tar.gz"
+   },
+   {
+    "name": "dovy-macos-arm64.tar.gz",
+    "size": 16978605,
+    "digest": "sha256:98cb190e1629f3e97a6134e99079962c41628d4d90092e58ac33257939a58ae8",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.0/dovy-macos-arm64.tar.gz"
+   },
+   {
+    "name": "dovy-windows-x64.zip",
+    "size": 16329941,
+    "digest": "sha256:5a09e47dc6eb4481a043711e0b297856d59761f29d4e1bd00f4a9fa1eaa51425",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.0/dovy-windows-x64.zip"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 692,
+    "digest": "sha256:07da47684aa0b8a4c57fd59a41726cdc27330d8f68a4caab484a149d42e95268",
+    "browser_download_url": "https://github.com/nassimus26/dovy/releases/download/v0.1.0/SHA256SUMS"
+   }
+  ]
+ }
+]

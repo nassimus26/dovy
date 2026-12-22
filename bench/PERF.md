@@ -1831,3 +1831,75 @@ d32371bf; same machine, same minute):
 Without the eighth above the peak the decoder took 454,000 faults and
 200 ms a step: near the top of a step every freed temporary pushed out
 the one kept before it.
+
+## 22 December: Simd choices and shuffles as whole vectors
+
+The two compiler findings of the softmax entry, fixed in both compilers.
+
+- `Mask.select`, `min`, `max`, `abs` and the comparisons of `Simd` were
+  lowered as a branch per lane, which LLVM joined back into vector code in
+  some loops and not in others. The MIR has a new operation, `Select(num,
+  cond, a, b)`, on scalars and vectors, and comparisons of whole vectors
+  give a vector of 0 or 1 lanes; each member is now two or three whole-vector
+  operations. LLVM, Cranelift, the interpreter, the GPU backends and the
+  x64 and Arm64 generators of `dovyc` all have it.
+- `v.shuffle([1, 0, ...])` with its lanes written as numbers is lowered as
+  copies at fixed offsets instead of a call that reads them through computed
+  addresses: one instruction (`vshuff64x2` for the halves of 16 lanes)
+  instead of about 25 through memory. A computed order goes through the call
+  as before.
+
+`std/tensor` had stand-ins for these members on 16 lanes, written with bit
+operations; they are gone (90 lines) and the 16-lane softmax uses `shuffle`
+and `select`. Same values. One thread, best of many alternating runs while
+a test used another core, so read the ratio, not the times:
+
+| | Before | After |
+|---|---|---|
+| `exp`, 64 x 1024 (us) | 60.6 | 51.8 |
+| `tanh` | 122.9 | 103.9 |
+| exact GELU | 93.9 | 76.4 |
+| softmax, rows of 1024 | 61.9 | 43.4 |
+| softmax, rows of 160 (ns a row) | 186 | 149 |
+| causal softmax, rows of 64 (ns a row) | 83 | 61 |
+
+Tests: new `run/simd_choose` (NaN, both zeros, signed, unsigned and half
+lanes, 2 to 32 lanes, written and computed shuffles), its expected output
+taken from the compiler before the change; the whole dev conformance suite;
+`selfhost_lower` and `selfhost_llvm`; every `simd` and `tensor` program
+built by `dovyc` in dev and release.
+
+`selfhost_mir`, on main before this change too, fails in
+`the_dovy_compiler_moves_references_as_the_rust_compiler_does`: with
+`DOVY_MIR_RAW=1` the unoptimized `saxpy` of `gpu_kernels.dovy` calls the
+runtime (`Poll`) and is refused as a GPU kernel, and the test stops there, so
+no program after it is compared. The 31 `simd`, `tensor`, `ml_conv`,
+`ml_norm` and `parallel` programs after it were compared by hand: the same.
+
+## 22 December (night): the AI suite at 38d61d29, on a slow host
+
+`bench/results/2026-12-22-night-ai-suite-linux-x64.md` (and `.json`), and
+`bench/ai/run.py`'s suite in `2026-12-22-night-ai-cpu-linux-x64.*`. The host
+ran two to four times slower than in the evening, for PyTorch and for the evening's
+own binaries too, so only the ratios inside the table count. The evening
+binaries run in turn with the new ones on the same host, 4 threads, 3 runs:
+decoder step 345 to 261 ms, small transformer batch inference 9.92 to
+6.69 ms, the larger transformer, GRU and small transformer steps level or a
+little better. That covers everything merged
+since 04b9d93b, not only the Simd work.
+
+Not ahead of PyTorch in this table: decoder training on one thread (1.17)
+and the larger transformer (1.06 and 1.12), all with overlapping ranges.
+
+`seq_train` release native build: 73 to 77 s, 6.2 MB (10.1 MB in the evening).
+
+Choice taken: the charts in `assets/bench` stay those of the evening. Drawn
+from this run they would show Dovy further ahead for a reason that may be the
+host's. To redraw on a host at its usual speed.
+
+Regression found, not fixed here: the convolutional classifier's batch
+inference went from 24.7 to 44.8 ms on 4 threads and 53.4 to 92.9 on one
+(medians of 5, same host, in turn) with c3f7de58 alone (mappings from 1 MiB,
+`pool.rs`): 248 260 page faults a run against 32 410. Its training step is
+unchanged. Inference outside a training loop seems to give its blocks back
+on every batch; the fix belongs to the runtime's allocator.

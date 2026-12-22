@@ -128,4 +128,4 @@ Errors carry PostgreSQL's SQLSTATE codes: `42601` syntax error, `42P01` undefine
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.

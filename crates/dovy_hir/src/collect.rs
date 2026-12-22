@@ -1899,9 +1899,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         }
                         crate::kernel::check_backend_only(&mut cx, file, &decl);
                         if crate::kernel::is_op_part(&decl) {
-                            if decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
-                                a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Op")
-                            }) {
+                            if decl
+                                .children()
+                                .filter(|n| n.kind() == ANNOTATION)
+                                .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Op"))
+                            {
                                 crate::kernel::expand_op(&mut cx, file, &decl, id);
                             }
                             crate::kernel::check_op_part(&mut cx, file, &decl);

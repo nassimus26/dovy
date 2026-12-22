@@ -194,7 +194,14 @@ pub class Gpu {
     }
 
     /// A `width` by `height` image of `format` in the GPU's memory.
-    pub fun image(width: Int, height: Int, format: u32, usage: u32): Result<GpuImage, VulkanError> {
+    pub fun image(width: Int, height: Int, format: u32, usage: u32): Result<GpuImage, VulkanError> = self.imageOf(width, height, format, usage, ASPECT_COLOR)
+
+    /// A `width` by `height` depth image (32-bit floats), for a depth
+    /// attachment.
+    pub fun depthImage(width: Int, height: Int): Result<GpuImage, VulkanError> =
+        self.imageOf(width, height, FORMAT_D32_SFLOAT, USAGE_DEPTH_ATTACHMENT, ASPECT_DEPTH)
+
+    internal fun imageOf(width: Int, height: Int, format: u32, usage: u32, aspect: u32): Result<GpuImage, VulkanError> {
         let info = Raw(88)
             .u32At(0, ST_IMAGE_CREATE_INFO)
             .u32At(20, 1)
@@ -217,7 +224,7 @@ pub class Gpu {
         let mem = self.allocate(req, MEMORY_DEVICE_LOCAL)?
         check("vkBindImageMemory", unsafe { vkBindImageMemory(device, image, mem, 0) })?
         let view = Raw(80).u32At(0, ST_IMAGE_VIEW_CREATE_INFO).u64At(24, image).u32At(32, 1).u32At(36, format)
-            .u32At(56, ASPECT_COLOR).u32At(64, 1).u32At(72, 1)
+            .u32At(56, aspect).u32At(64, 1).u32At(72, 1)
         check("vkCreateImageView", unsafe { vkCreateImageView(device, view.at, null, out.at) })?
         return Ok(GpuImage(image, mem, out.readU64(0), width, height))
     }

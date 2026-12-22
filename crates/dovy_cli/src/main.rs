@@ -60,6 +60,7 @@ mod task;
 mod test;
 mod timings;
 mod toolchain;
+mod toolchains;
 mod watchrun;
 
 use clap::{Parser, Subcommand};
@@ -253,6 +254,13 @@ enum Command {
     /// Show the targets this `dovy` builds for, and what each still needs
     /// (chapter 23.4).
     Targets,
+    /// The releases of Dovy: list them, download one into
+    /// ~/.dovy/toolchains (shared with the editor plugins), or make one the
+    /// `dovy` on the PATH (chapter 18.5).
+    Toolchain {
+        #[command(subcommand)]
+        action: toolchains::Action,
+    },
     /// See what a build lets other nodes call, and compare two builds
     /// before a rolling upgrade (chapter 29.8).
     Cluster {
@@ -625,6 +633,7 @@ fn command(cli: Cli) -> ExitCode {
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from),
+        Command::Toolchain { action } => done(toolchains::run(&action, cli.offline)),
         Command::Targets => {
             print!("{}", toolchain::report());
             Ok(ExitCode::SUCCESS)

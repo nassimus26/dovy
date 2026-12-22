@@ -23,4 +23,4 @@ The code of every tutorial is in [`code/`](code), one directory per tutorial, re
 
 ---
 
-The tutorials and their code are licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification and the documentation.
+The tutorials and their code are licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification and the documentation.

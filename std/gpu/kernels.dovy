@@ -1,0 +1,208 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy's own kernels: the matrix product, softmax and layer normalization
+// of `f32` matrices kept in row-major order, written as `@Kernel`
+// functions with the block's shared memory. They run on CUDA, on Metal
+// and on the CPU with the same code (chapter 27.7).
+
+/// The side of the matrix product's square tiles.
+const TILE: Int = 16
+
+/// The threads of a block of the row kernels, one block per row.
+const ROW_BLOCK: Int = 64
+
+/// `c = a @ b`, with `a` of `m` rows by `k` columns and `b` of `k` by `n`,
+/// all three in row-major order: one block of `16 x 16` threads per tile
+/// of `c`, the tiles of `a` and `b` it needs read once into shared memory.
+pub fun matmul(
+    a: GpuSlice<f32>,
+    b: GpuSlice<f32>,
+    c: GpuSlice<f32>,
+    m: Int,
+    k: Int,
+    n: Int,
+    on: Device,
+): Result<Unit, GpuError> {
+    if a.count < m * k or b.count < k * n or c.count < m * n {
+        return Err(GpuError("matmul: the slices hold fewer than m*k, k*n and m*n values"))
+    }
+    if m == 0 or n == 0 {
+        return Ok(Unit)
+    }
+    let tiles = ((m + TILE - 1) / TILE) * ((n + TILE - 1) / TILE)
+    return launchMatmulTiles(a, b, c, m, k, n, on = on, threads = tiles * TILE * TILE, block = TILE * TILE)
+}
+
+/// Each of the `rows` rows of `x`, `cols` values long, turned into
+/// probabilities in `y`: `exp(x - max) / sum`, one block per row.
+pub fun softmaxRows(x: GpuSlice<f32>, y: GpuSlice<f32>, rows: Int, cols: Int, on: Device): Result<Unit, GpuError> {
+    if x.count < rows * cols or y.count < rows * cols {
+        return Err(GpuError("softmaxRows: the slices hold fewer than rows*cols values"))
+    }
+    if rows == 0 or cols == 0 {
+        return Ok(Unit)
+    }
+    return launchSoftmaxRowTiles(x, y, cols, on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
+}
+
+/// Each row of `x` normalized to mean 0 and variance 1 (`eps` added to the
+/// variance), then scaled by `gamma` and shifted by `beta`, both `cols`
+/// long, into `y`: one block per row.
+pub fun layerNormRows(
+    x: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    beta: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    rows: Int,
+    cols: Int,
+    eps: f32,
+    on: Device,
+): Result<Unit, GpuError> {
+    if x.count < rows * cols or y.count < rows * cols or gamma.count < cols or beta.count < cols {
+        return Err(GpuError("layerNormRows: the slices hold fewer than rows*cols values, or gamma and beta fewer than cols"))
+    }
+    if rows == 0 or cols == 0 {
+        return Ok(Unit)
+    }
+    return launchLayerNormRowTiles(x, gamma, beta, y, cols, eps, on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
+}
+
+@Kernel
+internal fun matmulTiles(
+    thread: Thread,
+    a: GpuSlice<f32>,
+    b: GpuSlice<f32>,
+    c: GpuSlice<f32>,
+    m: Int,
+    k: Int,
+    n: Int,
+) {
+    let tileA = thread.shared<f32>(256)
+    let tileB = thread.shared<f32>(256)
+    let tx = thread.local.x % TILE
+    let ty = thread.local.x / TILE
+    let across = (n + TILE - 1) / TILE
+    let row = thread.block.x / across * TILE + ty
+    let col = thread.block.x % across * TILE + tx
+    var acc: f32 = 0.0
+    var t = 0
+    while t < k {
+        tileA[ty * TILE + tx] = if row < m and t + tx < k { a[row * k + t + tx] } else { 0.0 }
+        tileB[ty * TILE + tx] = if t + ty < k and col < n { b[(t + ty) * n + col] } else { 0.0 }
+        thread.sync()
+        for i in 0..<TILE {
+            acc += tileA[ty * TILE + i] * tileB[i * TILE + tx]
+        }
+        thread.sync()
+        t += TILE
+    }
+    if row < m and col < n {
+        c[row * n + col] = acc
+    }
+}
+
+@Kernel
+internal fun softmaxRowTiles(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, cols: Int) {
+    let part = thread.shared<f32>(64)
+    let t = thread.local.x
+    let base = thread.block.x * cols
+    var m: f32 = -3.4028235e38
+    var j = t
+    while j < cols {
+        m = max(m, x[base + j])
+        j += ROW_BLOCK
+    }
+    part[t] = m
+    thread.sync()
+    var s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = max(part[t], part[t + s])
+        }
+        thread.sync()
+        s /= 2
+    }
+    let top = part[0]
+    thread.sync()
+    var sum: f32 = 0.0
+    j = t
+    while j < cols {
+        let e = (x[base + j] - top).exp()
+        y[base + j] = e
+        sum += e
+        j += ROW_BLOCK
+    }
+    part[t] = sum
+    thread.sync()
+    s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = part[t] + part[t + s]
+        }
+        thread.sync()
+        s /= 2
+    }
+    let total = part[0]
+    j = t
+    while j < cols {
+        y[base + j] = y[base + j] / total
+        j += ROW_BLOCK
+    }
+}
+
+@Kernel
+internal fun layerNormRowTiles(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    beta: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    cols: Int,
+    eps: f32,
+) {
+    let part = thread.shared<f32>(64)
+    let t = thread.local.x
+    let base = thread.block.x * cols
+    var sum: f32 = 0.0
+    var j = t
+    while j < cols {
+        sum += x[base + j]
+        j += ROW_BLOCK
+    }
+    part[t] = sum
+    thread.sync()
+    var s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = part[t] + part[t + s]
+        }
+        thread.sync()
+        s /= 2
+    }
+    let mean = part[0] / f32(cols)
+    thread.sync()
+    var sq: f32 = 0.0
+    j = t
+    while j < cols {
+        let d = x[base + j] - mean
+        sq += d * d
+        j += ROW_BLOCK
+    }
+    part[t] = sq
+    thread.sync()
+    s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = part[t] + part[t + s]
+        }
+        thread.sync()
+        s /= 2
+    }
+    let inv = 1.0 / (part[0] / f32(cols) + eps).sqrt()
+    j = t
+    while j < cols {
+        y[base + j] = (x[base + j] - mean) * inv * gamma[j] + beta[j]
+        j += ROW_BLOCK
+    }
+}

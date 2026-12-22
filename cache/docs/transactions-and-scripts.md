@@ -87,4 +87,4 @@ redis-cli fcall transfer 2 {acct}:a {acct}:b 30
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-Cache's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Cache's documentation.

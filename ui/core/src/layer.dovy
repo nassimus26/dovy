@@ -37,6 +37,7 @@ pub fun shiftedOp(op: Op, dx: f32, dy: f32): Op = match op {
     }
     Icon(r, i, c)                -> Op.Icon(moved(r, dx, dy), i, c)
     Picture(r, img)              -> Op.Picture(moved(r, dx, dy), img)
+    Scene(r, s)                  -> Op.Scene(moved(r, dx, dy), s)
     Clip(r)                      -> Op.Clip(moved(r, dx, dy))
     Unclip                       -> Op.Unclip
 }
@@ -55,6 +56,7 @@ internal fun anchorOf(op: Op): (f32, f32)? = match op {
     Polygon(pts, _)              -> if pts.count >= 2 then (pts[0], pts[1]) else null
     Icon(r, _, _)                -> (r.x, r.y)
     Picture(r, _)                -> (r.x, r.y)
+    Scene(r, _)                  -> (r.x, r.y)
     Clip(r)                      -> (r.x, r.y)
     Unclip                       -> null
 }

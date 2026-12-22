@@ -7,7 +7,7 @@
 <meta name="description" content="A Mesh is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.">
 <link rel="canonical" href="https://dovy.cc/dovy-3d/meshes.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/meshes.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, Meshes">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/dovy-3d/meshes.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
   }, {
   "@type": "BreadcrumbList",
@@ -81,6 +81,7 @@
 <ul>
 <li><a href="meshes.html" aria-current="page">Meshes</a></li>
 <li><a href="formats.html">Formats</a></li>
+<li><a href="scenes.html">Scenes</a></li>
 <li><a href="rendering.html">Rendering</a></li>
 <li><a href="viewport.html">The viewport</a></li>
 </ul>
@@ -112,13 +113,13 @@
 <tr><td><code>faces</code></td><td><code>List&lt;Face&gt;</code></td><td>Triangles, three vertex indices each, counter-clockwise seen from the front</td></tr>
 <tr><td><code>colors</code></td><td><code>List&lt;Rgba&gt;</code></td><td>One colour per vertex, or empty</td></tr>
 <tr><td><code>normals</code></td><td><code>List&lt;Vec3&gt;</code></td><td>One unit normal per vertex, or empty</td></tr>
-<tr><td><code>uvs</code></td><td><code>List&lt;Vec2&gt;</code></td><td>One texture coordinate per vertex, or empty</td></tr>
+<tr><td><code>uvs</code></td><td><code>List&lt;Vec2&gt;</code></td><td>One texture coordinate per vertex, or empty; (0, 0) is the image's bottom-left corner</td></tr>
 <tr><td><code>materials</code></td><td><code>List&lt;Material&gt;</code></td><td>At least one; the first is the mesh's own</td></tr>
 <tr><td><code>faceMaterials</code></td><td><code>List&lt;Int&gt;</code></td><td>The material of each face, or empty for the first</td></tr>
 <tr><td><code>name</code></td><td><code>String</code></td><td>Set from the file name by <code>load</code></td></tr>
 </table></div>
 <p>Optional attributes are either empty or exactly as long as <code>positions</code>; <code>hasColors</code>, <code>hasNormals</code> and <code>hasUvs</code> say which. <code>validate()</code> checks the lengths, that every face names existing vertices and that no position is NaN.</p>
-<p>A <code>Material</code> has a <code>baseColor</code> (sRGB, with alpha), <code>metallic</code> and <code>roughness</code> between 0 and 1, and an <code>emissive</code> colour: glTF's PBR metallic-roughness model, which the OBJ and PLY readers fill as closely as their files allow.</p>
+<p>A <code>Material</code> has a <code>baseColor</code> (sRGB, with alpha), <code>metallic</code> and <code>roughness</code> between 0 and 1, an <code>emissive</code> colour and an optional <code>baseColorTexture</code>: glTF's PBR metallic-roughness model, which the OBJ and PLY readers fill as closely as their files allow. A <code>Texture(name, image)</code> holds an <code>image.Image</code> and the file name it is stored under; it multiplies the base colour, read at the mesh's texture coordinates, bilinear and repeated (<code>texture.sample(uv)</code> gives the linear colour). See <a href="formats.html#textures">Textures</a> for how each format stores it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{Mesh, Face, Vec3, Rgba, Material}
 
 let triangle = Mesh(
@@ -147,8 +148,10 @@ let moved = mesh.transformed(t.matrix())</code></pre></div>
 </ul>
 <h2 id="simplification">Simplification</h2>
 <p><code>simplify(faces)</code> reduces a mesh to at most <code>faces</code> triangles by vertex clustering: space is cut into a grid of cells, the vertices in each cell become one at their average position (and average colour and texture coordinate), and faces whose corners fall into fewer than three cells disappear. The size of the grid is found by bisection, so the result is the largest the grid can give under the target. It is fast and keeps the overall shape, not fine detail; <code>clustered(mesh, cells)</code> uses a grid of a given size directly.</p>
+<h2 id="bounds-and-picking">Bounds and picking</h2>
+<p><code>mesh.bounds()</code> is the box around the mesh and <code>mesh.boundingSphere()</code> a sphere around it. To find what a ray meets, build a bounding volume hierarchy once with <code>mesh.bvh()</code> and call <code>cast(ray)</code> on it: the nearest <code>Hit</code>, with its face, point, normal and the weights of the face's vertices. <code>Ray.through(camera, x, y, width, height)</code> is the ray through a point of a rendered image, so <code>mesh.bvh().cast(Ray.through(camera, x + 0.5, y + 0.5, w, h))</code> names the face drawn at pixel (x, y). Scenes are picked the same way through a <code>ScenePicker</code> (see <a href="scenes.html">Scenes</a>).</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="formats.html"><small>Next</small>Formats</a></nav>
 </main>
@@ -160,6 +163,7 @@ let moved = mesh.transformed(t.matrix())</code></pre></div>
 <li><a href="#bounds-centring-and-normalising">Bounds, centring and normalising</a></li>
 <li><a href="#normals-welding-edges">Normals, welding, edges</a></li>
 <li><a href="#simplification">Simplification</a></li>
+<li><a href="#bounds-and-picking">Bounds and picking</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
@@ -168,7 +172,7 @@ let moved = mesh.transformed(t.matrix())</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

@@ -3,6 +3,8 @@
 
 // Reading and writing by file name: the extension picks the format.
 
+import fs
+
 /// The formats Dovy-3D reads and writes.
 pub enum MeshFormat {
     Ply
@@ -62,6 +64,36 @@ pub fun save(path: String, mesh: Mesh): Result<Unit, any Error> {
         MeshFormat.Gltf -> writeGltf(path, mesh)?
         MeshFormat.Glb  -> writeGlb(path, mesh)?
         MeshFormat.Stl  -> writeStl(path, mesh)?
+    }
+    return Ok(())
+}
+
+/// The scene in the file at `path`: a glTF or GLB file's node tree,
+/// instances and animations; any other format's mesh as a scene of one.
+pub fun loadScene(path: String): Result<Scene, any Error> {
+    let f = MeshFormat.of(path) ?? return Err(MeshError("`$path`: unknown extension (.ply, .obj, .gltf, .glb, .stl)"))
+    let resolve = { uri: String -> fs.readBytes(siblingPath(path, uri)).ok() }
+    var scene = match f {
+        MeshFormat.Gltf -> decodeGltfScene(fs.readText(path)?, resolve)?
+        MeshFormat.Glb  -> decodeGlbScene(fs.readBytes(path)?, resolve)?
+        else            -> Scene.of(load(path)?)
+    }
+    if scene.name == "" {
+        let base = baseName(path)
+        let dot = base.split(".")
+        scene.name = if dot.count > 1 then dot.take(dot.count - 1).join(".") else base
+    }
+    return Ok(scene)
+}
+
+/// Writes `scene` to `path`: as it is to glTF and GLB, flattened into one
+/// mesh for the other formats.
+pub fun saveScene(path: String, scene: Scene): Result<Unit, any Error> {
+    let f = MeshFormat.of(path) ?? return Err(MeshError("`$path`: unknown extension (.ply, .obj, .gltf, .glb, .stl)"))
+    match f {
+        MeshFormat.Gltf -> fs.writeText(path, encodeGltfScene(scene))?
+        MeshFormat.Glb  -> fs.writeBytes(path, encodeGlbScene(scene))?
+        else            -> save(path, scene.flattened())?
     }
     return Ok(())
 }

@@ -1,0 +1,4 @@
+matmul as a loop: true, c[0] = 0.8125, c[last] = -2.8125
+softmax within 1e-5: true
+layer norm within 1e-5: true
+Err(GpuError(message=matmul: the slices hold fewer than m*k, k*n and m*n values))

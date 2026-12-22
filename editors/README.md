@@ -31,7 +31,7 @@ cd editors/intellij
 ./gradlew runIde           # a sandboxed IDE with the plugin installed
 ```
 
-Install: Settings > Plugins > the gear > Install Plugin from Disk, and choose the zip. Then Settings > Languages & Frameworks > Dovy sets the paths to `dovy` and `lldb-dap` (empty means the `PATH`, then `~/.dovy/bin` and `~/.cargo/bin`).
+Install: Settings > Plugins > the gear > Install Plugin from Disk, and choose the zip. Then Settings > Languages & Frameworks > Dovy lists the toolchains (downloaded, on the `PATH`, local builds), with **+** to download a release of Dovy from the list of releases, and chooses the one for the IDE and for the project; it also sets the path to `lldb-dap`. Tools > Download Dovy Toolchain… opens the same list.
 
 What it does: highlighting from the shared grammar, `dovy lsp` through the platform's LSP client, run configurations for `dovy run`, `build`, `test` and `check` (from the gutter icons on `main` and on each `test`, or from the context menu of a file or project), links from errors to their lines, and the Debug button on a `run` configuration through `dovy dap`.
 
@@ -50,4 +50,4 @@ code --install-extension dovy.vsix
 
 To work on the extension, open `editors/vscode` in VS Code and press F5 after `npm run compile` (or run `npm run watch`).
 
-What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run and Debug buttons on `.dovy` editors. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.trace.server`.
+What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run and Debug buttons on `.dovy` editors. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.trace.server`. Dovy: Select Toolchain (or the version in the status bar) lists the releases of Dovy and downloads one.

@@ -6,9 +6,14 @@
 name: deploy-site
 on:
   workflow_dispatch:
+  # After a release's archives are built: releases/index.json, the mirror
+  # the editor plugins and `dovy toolchain` read, lists the new version.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   push:
     branches: [main]
-    paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml', 'docs/**', 'tutorials/*.md', 'spec/**', 'SPEC.md', 'db/docs/**', 'cache/docs/**', 'stream/docs/**', 'ai/docs/**', 'ui/docs/**', '.claude/skills/**']
+    paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', 'tools/site/**', '.github/workflows/deploy-site.yml', 'docs/**', 'tutorials/*.md', 'spec/**', 'SPEC.md', 'db/docs/**', 'cache/docs/**', 'stream/docs/**', 'ai/docs/**', 'ui/docs/**', '.claude/skills/**']
 permissions:
   contents: read
 # One deploy at a time, and never cut short: stopping an upload half way
@@ -28,6 +33,8 @@ jobs:
           P: ${{ secrets.OVH_FTP_PASSWORD }}
         run: '[ -n "$U" ] && [ -n "$P" ] || { echo "Add OVH_FTP_USER and OVH_FTP_PASSWORD repository secrets" >&2; exit 1; }'
       - name: Stage the site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: ./deploy.sh --dry-run
       - name: Upload to OVH
         env:
@@ -51,8 +58,8 @@ jobs:
               # newer date on the server (a stale deploy.sh) never wins; videos,
               # which are large, go up only when they changed.
               if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
-                  set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
-                  mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ target/site www; mirror --reverse --verbose --exclude-glob .DS_Store target/site/videos www/videos; bye"; then
+                  set sftp:auto-confirm yes; set xfer:use-temp-file yes; set xfer:temp-file-name .in.*; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
+                  mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ target/site www; mirror --reverse --overwrite --verbose --exclude-glob .DS_Store target/site/videos www/videos; mirror --reverse --overwrite --verbose --transfer-all --exclude-glob v*/ target/site/releases www/releases; mirror --reverse --overwrite --verbose target/site/releases www/releases; bye"; then
                 echo "Deployed via $proto://$h"; exit 0
               fi
             done

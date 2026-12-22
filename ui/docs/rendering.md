@@ -11,6 +11,7 @@ Dovy-UI owns the whole path from the component tree to the pixels, so layout, te
 | Layout | Measures and places components in one pass with constraints in, sizes out; results are cached and recomputed only below a change |
 | Display list | Each component records drawing commands (paths, text runs, images, shadows, clips, effects) into a list kept between frames |
 | Rasterization | A GPU renderer turns the lists into pixels: Metal on Apple systems, Direct3D 12 on Windows, Vulkan on Linux and Android, WebGPU on the web with WebGL 2 where WebGPU is missing; a CPU rasterizer for headless runs and tests |
+| 3D scenes | `Op.Scene` holds meshes, their matrices, materials and textures, directional and point lights, and image-based lighting (`SceneEnvironment`, optionally drawn as the background with `showEnvironment`); it is drawn with a depth buffer of its own and per-pixel shading, by Vulkan's scene pipeline or, elsewhere, by the reference rasterizer (`ui/core/src/scene.dovy`), whose image the other back ends draw. Dovy-3D's `Viewport3D` draws through it |
 | Text | Shaping through HarfBuzz, bidirectional text and line breaking by the Unicode algorithms of the standard library, glyphs from system fonts with bundled fallbacks, cached in an atlas |
 | Composition | Layers for scrolling, animation and video, composed on the GPU at the display's refresh rate, with frame pacing that keeps work off the frame's critical path |
 
@@ -49,4 +50,4 @@ See [30.13 of the specification](../../spec/30-user-interfaces.md#3013-memory).
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-UI's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-UI's documentation.

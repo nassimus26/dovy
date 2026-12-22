@@ -726,7 +726,7 @@ fn addressed_locals(func: &Function) -> std::collections::HashSet<u32> {
                         see(a);
                         see(b);
                     }
-                    Rvalue::Fma(_, a, b, c) => {
+                    Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                         see(a);
                         see(b);
                         see(c);
@@ -1492,6 +1492,10 @@ impl<'c, 'b> FnGen<'c, 'b> {
             Rvalue::Fma(_, a, b, c) => {
                 let (a, b, c) = (self.operand(a), self.operand(b), self.operand(c));
                 self.b.ins().fma(a, b, c)
+            }
+            Rvalue::Select(_, c, a, b) => {
+                let (c, a, b) = (self.operand(c), self.operand(a), self.operand(b));
+                self.b.ins().select(c, a, b)
             }
             Rvalue::Un(op, num, a, site) => {
                 let a = self.operand(a);
