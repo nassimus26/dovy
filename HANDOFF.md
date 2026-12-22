@@ -3769,6 +3769,38 @@ that compares their dumps.
    build is slow again, keep the IR (`DOVY_KEEP_LLVM=1`), count lines per
    function and calls to `dovy.rc.release` in the largest.
 
+   **22 Dec 21:00 UTC.** The release conformance suite passed in full, in
+   three shards of 25 to 31 minutes (at a741a30b; run subsets with
+   `DOVY_CONFORMANCE_ONLY` after std changes). `selfhost_lower` passes 4
+   of 4; `selfhost` still fails on `inout_places.dovy` (another lane's).
+   On main since noon, all in `bench/PERF.md`: products of every size
+   from 2048 multiply-adds on the tiles (`PACK_WORK`); a batch of a few
+   rows through a wide layer (`fewRows` for 4 rows or fewer, `dot2x4`
+   for transposed weights, columns shared out); broadcasting over three
+   axes through tables; `stft` of any length (direct transform in bands:
+   100 times faster at `nFft` 400); `DOVY_KEEP_PERCENT` (memory the
+   allocator keeps, default 213, documented in docs/18-performance.md);
+   small `f32` operations at addresses (2 to 4 times less per call);
+   `gruGates`/`lstmGates` and their ways back in `std/tensor` (a
+   recurrent step in two results where it made forty; same bits);
+   `DOVY_TENSOR_PROFILE=1` (the worker's: a table of tensor operations by
+   shape at exit, the first tool to reach for). PyTorch cannot be
+   installed in a fresh container here (its index is blocked): NumPy on
+   OpenBLAS in a scratch directory is the yardstick for products. The
+   port's model, by its lane at width 64: still 3 to 3.7 times PyTorch's
+   time on its text tasks before the few-row kernels (its products have
+   2 rows; they should be measured again at 3694b8d7 or later), level on
+   its speech task after the port's own fixes. Left, by measured size:
+   a training step of a recurrent layer is bound by memory its steps
+   keep for the way back (25 MB a step through the second cache);
+   `tanh` (22 ns for 16 lanes, a division in it); weight gradients
+   `a.t @ b` at half the forward's speed and `accumulate` of a
+   transposed gradient (the worker has both); the port's peak memory
+   (1.4 to 1.5 times up with the kept blocks: try `DOVY_KEEP_PERCENT`
+   150 and 125 there before changing the default); `size.rs`
+   `unreached_runtime_components_are_left_out` fails on main since
+   before 23e4f68b (not this lane's).
+
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
    Done: targets `android-arm64`/`android-x64` in both compilers
