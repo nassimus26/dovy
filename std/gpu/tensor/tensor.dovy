@@ -1,0 +1,726 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tensors in a device's memory (chapter 27.7, *Tensors on a device*). `x.to(dev)` copies a
+// `Tensor<f32>` to a device and `y.toCpu()` copies one back; between the
+// two every operation launches kernels that read and write device memory,
+// so nothing goes through the program:
+//
+//     let dev = Device.best()?
+//     let y = (x.to(dev) @ w.to(dev) + b.to(dev)).relu()
+//     print(y.toCpu())
+//
+// An operation returns once its kernels are queued; `toCpu`, `item` and
+// `Device.synchronize` wait for them. Its result takes the memory a freed
+// tensor of about its size left, so a training step after the first asks
+// the driver for none. A launch that fails (no memory, a driver's error)
+// stops the program with its message, as an operation on the CPU does.
+//
+// The elements are `f32` in row-major order without gaps: a view that has
+// gaps on the CPU (a transposed matrix) is a copy here, and the products
+// with a transposed operand have their own operations.
+
+import gpu.{AttentionShape, Backend, BlasMatrix, Device, GpuBuffer, GpuError, GpuSlice, attentionOf, attentionOfBackward}
+import tensor.{Tensor, tensor}
+
+/// How many elements one thread of a sum adds.
+const RUN: Int = 64
+
+/// A tensor of `f32` in a device's memory.
+pub value DeviceTensor(
+    /// The sizes of the axes.
+    pub shape: List<Int>,
+    internal buffer: GpuBuffer<f32>,
+    internal start: Int,
+    // The elements on the CPU, for a tensor that came from there.
+    internal host: Tensor<f32>?,
+) : Add, Sub, Mul, Div, Neg, MatMul, Add<f32, DeviceTensor>, Sub<f32, DeviceTensor>, Mul<f32, DeviceTensor>, Div<f32, DeviceTensor> {
+    /// The number of elements.
+    pub get count: Int = sizeOf(shape)
+    pub get rank: Int = shape.count
+    /// The device that holds it.
+    pub get device: Device = buffer.device
+    /// Its elements as a kernel's argument, for a kernel of your own.
+    pub get slice: GpuSlice<f32> = GpuSlice<f32>(unsafe { buffer.slice.ptr.offset(start) }, count)
+
+    // --- To the CPU ---
+
+    /// A copy on the CPU, once every operation queued has run.
+    pub fun toCpu(): Tensor<f32> = tensor(toList(), shape)
+
+    /// The elements in row-major order, once every operation queued has
+    /// run.
+    pub fun toList(): List<f32> = done(buffer.read(start, count))
+
+    /// The only element.
+    pub fun item(): f32 {
+        if count != 1 {
+            fail("item() of a tensor of shape $shape, which has $count elements")
+        }
+        return done(buffer.read(start, 1))[0]
+    }
+
+    pub fun show(): String = "DeviceTensor($shape on ${device.name})"
+
+    // --- Shape ---
+
+    /// The same elements in another shape, sharing the memory; one size may
+    /// be -1.
+    pub fun reshaped(shape: List<Int>): DeviceTensor {
+        var out = shape
+        var known = 1
+        var free = -1
+        for (i, n) in shape.indexed() {
+            if n == -1 and free < 0 {
+                free = i
+            } else {
+                known *= n
+            }
+        }
+        if free >= 0 and known > 0 {
+            out[free] = count / known
+        }
+        if sizeOf(out) != count {
+            fail("cannot reshape ${self.shape} into $shape")
+        }
+        return DeviceTensor(out, buffer, start, null)
+    }
+
+    /// The rows `from` to `until` (excluded) of the first axis, sharing the
+    /// memory.
+    pub fun rows(from: Int, until: Int): DeviceTensor {
+        if rank == 0 or from < 0 or until < from or until > shape[0] {
+            fail("rows $from to $until of a tensor of shape $shape")
+        }
+        var out = shape
+        out[0] = until - from
+        let size = if shape[0] == 0 then 0 else count / shape[0]
+        return DeviceTensor(out, buffer, start + from * size, null)
+    }
+
+    /// A copy with the axes `a` and `b` exchanged (at most 4 axes).
+    pub fun transposed(a: Int = -2, b: Int = -1): DeviceTensor {
+        let i = if a < 0 then a + rank else a
+        let j = if b < 0 then b + rank else b
+        if rank > 4 or i < 0 or j < 0 or i >= rank or j >= rank {
+            fail("transposed($a, $b) of a tensor of shape $shape: at most 4 axes")
+        }
+        var steps: List<Int> = List.generate(rank) { _ -> 1 }
+        for k in 1..<rank {
+            steps[rank - 1 - k] = steps[rank - k] * shape[rank - k]
+        }
+        var out = shape
+        out[i] = shape[j]
+        out[j] = shape[i]
+        let moved = steps[i]
+        steps[i] = steps[j]
+        steps[j] = moved
+        var sizes = out
+        while sizes.count < 4 {
+            sizes.insert(0, 1)
+            steps.insert(0, 0)
+        }
+        let y = room(device, out)
+        if count > 0 {
+            done(launchDtPermute(
+                slice, y.slice, sizes[1], sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], on = device, threads = count))
+        }
+        return y
+    }
+
+    // --- Elementwise ---
+
+    /// Elementwise operations take a tensor of the same shape, or one that
+    /// repeats along the axes before and after its own, as a bias does.
+    pub fun add(other: DeviceTensor): DeviceTensor = zipped(self, other, ADD)
+    pub fun sub(other: DeviceTensor): DeviceTensor = zipped(self, other, SUB)
+    pub fun mul(other: DeviceTensor): DeviceTensor = zipped(self, other, MUL)
+    pub fun div(other: DeviceTensor): DeviceTensor = zipped(self, other, DIV)
+    pub fun add(other: f32): DeviceTensor = mapped(AXPB, 1.0, other)
+    pub fun sub(other: f32): DeviceTensor = mapped(AXPB, 1.0, -other)
+    pub fun mul(other: f32): DeviceTensor = mapped(AXPB, other, 0.0)
+    pub fun div(other: f32): DeviceTensor = mapped(AXPB, 1.0 / other, 0.0)
+    pub fun neg(): DeviceTensor = mapped(AXPB, -1.0, 0.0)
+    pub fun maximum(other: DeviceTensor): DeviceTensor = zipped(self, other, MAXIMUM)
+    pub fun minimum(other: DeviceTensor): DeviceTensor = zipped(self, other, MINIMUM)
+
+    /// `self * a + other * b`, in one pass.
+    pub fun scaledAdd(a: f32, other: DeviceTensor, b: f32): DeviceTensor = zipped(self, other, AXPBY, a, b)
+
+    pub fun relu(): DeviceTensor = mapped(RELU)
+    /// The GELU in its tanh form, as `Tensor.gelu`.
+    pub fun gelu(): DeviceTensor = mapped(GELU)
+    pub fun geluExact(): DeviceTensor = mapped(GELU_EXACT)
+    pub fun tanh(): DeviceTensor = mapped(TANH)
+    pub fun sigmoid(): DeviceTensor = mapped(SIGMOID)
+    pub fun silu(): DeviceTensor = mapped(SILU)
+    pub fun exp(): DeviceTensor = mapped(EXP)
+    pub fun log(): DeviceTensor = mapped(LOG)
+    pub fun sqrt(): DeviceTensor = mapped(SQRT)
+    pub fun square(): DeviceTensor = mapped(SQUARE)
+    pub fun abs(): DeviceTensor = mapped(ABS)
+
+    // Each is the gradient of a function's input from `self`, its output's:
+    // `reluBackward`, `tanhBackward` and `sigmoidBackward` from its output,
+    // the others from its input.
+    pub fun reluBackward(output: DeviceTensor): DeviceTensor = zipped(self, output, RELU_BACK)
+    pub fun tanhBackward(output: DeviceTensor): DeviceTensor = zipped(self, output, TANH_BACK)
+    pub fun sigmoidBackward(output: DeviceTensor): DeviceTensor = zipped(self, output, SIGMOID_BACK)
+    pub fun geluBackward(input: DeviceTensor): DeviceTensor = zipped(self, input, GELU_BACK)
+    pub fun geluExactBackward(input: DeviceTensor): DeviceTensor = zipped(self, input, GELU_EXACT_BACK)
+    pub fun siluBackward(input: DeviceTensor): DeviceTensor = zipped(self, input, SILU_BACK)
+
+    internal fun mapped(op: Int, a: f32 = 1.0, b: f32 = 0.0): DeviceTensor {
+        let y = room(device, shape)
+        if count > 0 {
+            done(launchDtMap(slice, y.slice, op, a, b, on = device, threads = count))
+        }
+        return y
+    }
+
+    // --- Products ---
+
+    /// `self @ other`: matrices, `[..., m, k]` by one matrix `[k, n]`, or
+    /// two tensors of the same batch axes.
+    pub fun matmul(other: DeviceTensor): DeviceTensor = multiplied(self, other, false, false)
+
+    /// `self @ other.t`, the last two axes of `other` exchanged.
+    pub fun matmulTransposed(other: DeviceTensor): DeviceTensor = multiplied(self, other, false, true)
+
+    /// `self.t @ other`, the last two axes of `self` exchanged.
+    pub fun transposedMatmul(other: DeviceTensor): DeviceTensor = multiplied(self, other, true, false)
+
+    // --- Sums ---
+
+    /// The sum of every element, or along `axis`, which goes unless `keep`.
+    pub fun sum(axis: Int? = null, keep: Bool = false): DeviceTensor {
+        let along = axis ?? return summed(slice, null, device, 1, count, 1, []).reshaped(if keep { shape.map { _ -> 1 } } else { [] })
+        let a = if along < 0 then along + rank else along
+        if a < 0 or a >= rank {
+            fail("sum along axis $along of a tensor of shape $shape")
+        }
+        var out: List<Int> = []
+        var outer = 1
+        var inner = 1
+        for (i, n) in shape.indexed() {
+            if i < a {
+                outer *= n
+            } else if i > a {
+                inner *= n
+            }
+            if i != a {
+                out.add(n)
+            } else if keep {
+                out.add(1)
+            }
+        }
+        return summed(slice, null, device, outer, shape[a], inner, out)
+    }
+
+    pub fun mean(axis: Int? = null, keep: Bool = false): DeviceTensor {
+        let total = sum(axis, keep)
+        return total / (f32(count) / f32(max(total.count, 1)))
+    }
+
+    /// The sum of the squares of the elements, a tensor of no axis.
+    pub fun sumOfSquares(): DeviceTensor = summed(slice, slice, device, 1, count, 1, [])
+
+    // --- Rows ---
+
+    /// The softmax along the last axis of `self * scale`. With `causal`,
+    /// row `i` sees the columns up to `i` only (the last ones line up when
+    /// there are more columns than rows).
+    pub fun softmax(scale: f32 = 1.0, causal: Bool = false): DeviceTensor {
+        let cols = lastOf(shape)
+        let y = room(device, shape)
+        if count > 0 {
+            let queries = if rank >= 2 then shape[rank - 2] else 1
+            done(launchDtSoftmax(slice, y.slice, cols, queries, if causal then 1 else 0, scale, on = device, threads = count / cols))
+        }
+        return y
+    }
+
+    /// From `self`, the output of `softmax(scale)`, and `grad`, its
+    /// gradient, the gradient of its input.
+    pub fun softmaxBackward(grad: DeviceTensor, scale: f32 = 1.0): DeviceTensor {
+        let y = room(device, shape)
+        if grad.count != count {
+            fail("softmaxBackward: a gradient of shape ${grad.shape} for an output of shape $shape")
+        }
+        if count > 0 {
+            let cols = lastOf(shape)
+            done(launchDtSoftmaxBack(grad.slice, slice, y.slice, cols, scale, on = device, threads = count / cols))
+        }
+        return y
+    }
+
+    /// The rows of this table that `ids` name: `[ids..., size]`.
+    pub fun embedded(ids: DeviceIds): DeviceTensor {
+        if rank != 2 {
+            fail("embedded: the table has shape $shape, not [count, size]")
+        }
+        ids.below(shape[0])
+        var out = ids.shape
+        out.add(shape[1])
+        let y = room(device, out)
+        if y.count > 0 {
+            done(launchDtRows(slice, ids.buffer.slice, y.slice, shape[1], on = device, threads = y.count))
+        }
+        return y
+    }
+}
+
+fun sizeOf(shape: List<Int>): Int {
+    var n = 1
+    for d in shape {
+        n *= d
+    }
+    return n
+}
+
+internal fun lastOf(shape: List<Int>): Int = if shape.isEmpty then 1 else shape[shape.count - 1]
+
+// What an operation of the device gave, or the end of the program with
+// what the device said.
+internal fun done<T>(r: Result<T, GpuError>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+/// A tensor of `shape` in `on`'s memory, holding anything.
+internal fun room(on: Device, shape: List<Int>): DeviceTensor =
+    DeviceTensor(shape, done(on.scratch<f32>(max(sizeOf(shape), 1))), 0, null)
+
+/// A copy of `x` on the device `on`, its operations queued.
+pub fun Tensor<f32>.to(on: Device): DeviceTensor {
+    let dev = on.queued()
+    let list = if isContiguous and storageStart == 0 and storage.count == count { storage } else { self.toList() }
+    let buffer = done(dev.uploadScratch(if list.isEmpty { [f32(0)] } else { list }))
+    return DeviceTensor(shape, buffer, 0, self)
+}
+
+/// A tensor of `shape` filled with `value` on the device `on`.
+pub fun filled(shape: List<Int>, value: f32, on: Device): DeviceTensor {
+    let y = room(on.queued(), shape)
+    fill(y, value)
+    return y
+}
+
+/// Overwrites every element of `y` with `value`.
+internal fun fill(y: DeviceTensor, value: f32) {
+    if y.count > 0 {
+        done(launchDtMap(y.slice, y.slice, FILL, value, 0.0, on = y.device, threads = y.count))
+    }
+}
+
+/// Copies `x` over the elements of `y`, of as many.
+internal fun copyInto(x: DeviceTensor, y: DeviceTensor) {
+    if x.count != y.count {
+        fail("a tensor of shape ${x.shape} is copied into one of shape ${y.shape}")
+    }
+    if x.count > 0 {
+        done(launchDtCopy(x.slice, y.slice, 0, on = y.device, threads = x.count))
+    }
+}
+
+// Where an operand that repeats finds its element for element `i` of the
+// result: `i / inner % count`.
+fun repeats(x: List<Int>, out: List<Int>): Int? {
+    let lead = out.count - x.count
+    if lead < 0 {
+        return null
+    }
+    // Its axes: ones, then the result's, then ones.
+    var end = x.count
+    var inner = 1
+    while end > 0 and x[end - 1] == 1 {
+        inner *= out[lead + end - 1]
+        end -= 1
+    }
+    var from = 0
+    while from < end and x[from] == 1 {
+        from += 1
+    }
+    for i in from..<end {
+        if x[i] != out[lead + i] {
+            return null
+        }
+    }
+    return inner
+}
+
+fun zipped(x: DeviceTensor, y: DeviceTensor, op: Int, a: f32 = 1.0, b: f32 = 1.0): DeviceTensor {
+    if x.shape == y.shape {
+        let z = room(x.device, x.shape)
+        if x.count > 0 {
+            done(launchDtZip(x.slice, y.slice, z.slice, op, a, b, on = x.device, threads = x.count))
+        }
+        return z
+    }
+    let rank = max(x.rank, y.rank)
+    var out: List<Int> = []
+    for i in 0..<rank {
+        let p = if i < rank - x.rank then 1 else x.shape[i - (rank - x.rank)]
+        let q = if i < rank - y.rank then 1 else y.shape[i - (rank - y.rank)]
+        out.add(if p == 1 then q else p)
+    }
+    let xi = repeats(x.shape, out)
+    let yi = repeats(y.shape, out)
+    if xi == null or yi == null {
+        fail("tensors of shapes ${x.shape} and ${y.shape} do not go together on a device")
+    }
+    let z = room(x.device, out)
+    if z.count > 0 {
+        done(launchDtZipSpread(x.slice, xi, y.slice, yi, z.slice, op, a, b, on = x.device, threads = z.count))
+    }
+    return z
+}
+
+/// Whether the device runs kernels that share a block's memory well: the
+/// CPU runs a block's threads as fibers, and Vulkan has no barrier here.
+internal fun sharesBlocks(on: Device): Bool = match on.backend {
+    Backend.Cuda | Backend.Rocm | Backend.Metal -> true
+    else -> false
+}
+
+// A matrix of `rows` by `cols`, whose elements lie by the steps `down` and
+// `across`, as a BLAS takes it: `null` when neither its rows nor its
+// columns are in one piece.
+fun lined(x: GpuSlice<f32>, down: Int, across: Int, rows: Int, cols: Int, next: Int): BlasMatrix? {
+    if across == 1 and down >= cols {
+        return BlasMatrix(x, down, true, next)
+    }
+    return if down == 1 and across >= rows { BlasMatrix(x, across, false, next) } else { null }
+}
+
+/// Launches a product of the sizes `s` over `blocks` heads and batches.
+internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device) {
+    if blocks == 0 or s.m == 0 or s.n == 0 {
+        return
+    }
+    let shift = bias ?? c
+    if s.m * s.n >= 64 and fitsSimd(s, on) {
+        simdProduct(a, b, c, shift, s, blocks, on)
+        return
+    }
+    if s.heads == 1 and s.m * s.n >= 64 and on.hasBlas {
+        let left = lined(a, s.aRow, s.aCol, s.m, s.k, s.aBatch)
+        let right = lined(b, s.bRow, s.bCol, s.k, s.n, s.bBatch)
+        if left != null and right != null {
+            done(on.multiply(left, right, BlasMatrix(c, s.cRow, true, s.cBatch), s.m, s.k, s.n, keep = s.keep == 1, count = blocks))
+            if s.biased == 1 or s.act != AXPB {
+                done(launchDtFinish(c, shift, s, on = on, threads = blocks * s.m * s.n))
+            }
+            return
+        }
+    }
+    if sharesBlocks(on) and s.m >= TILE / 2 and s.n >= TILE / 2 {
+        let tiles = ((s.m + TILE - 1) / TILE) * ((s.n + TILE - 1) / TILE)
+        done(launchDtProductTiles(a, b, c, shift, s, on = on, threads = blocks * tiles * TILE * TILE, block = TILE * TILE))
+        return
+    }
+    done(launchDtProduct(a, b, c, shift, s, on = on, threads = blocks * s.m * s.n))
+}
+
+/// The sizes of a plain product of `m` by `k` and `k` by `n` matrices, one
+/// after the other, either one stored transposed.
+internal fun plain(m: Int, k: Int, n: Int, aT: Bool = false, bT: Bool = false, bias: Bool = false, act: Int = 0, keep: Bool = false): Product =
+    Product(
+        m = m, k = k, n = n, heads = 1,
+        aRow = if aT then 1 else k, aCol = if aT then m else 1, aHead = 0, aBatch = m * k,
+        bRow = if bT then 1 else n, bCol = if bT then k else 1, bHead = 0, bBatch = k * n,
+        cRow = n, cHead = 0, cBatch = m * n,
+        keep = if keep then 1 else 0, biased = if bias then 1 else 0, act = act)
+
+fun multiplied(a: DeviceTensor, b: DeviceTensor, aT: Bool, bT: Bool): DeviceTensor {
+    if a.rank < 2 or b.rank < 2 {
+        fail("a product of tensors of shapes ${a.shape} and ${b.shape}")
+    }
+    let (ar, ac) = (a.shape[a.rank - 2], a.shape[a.rank - 1])
+    let (br, bc) = (b.shape[b.rank - 2], b.shape[b.rank - 1])
+    var m = if aT then ac else ar
+    let k = if aT then ar else ac
+    let n = if bT then br else bc
+    var lead = a.shape.take(a.rank - 2)
+    var blocks = sizeOf(lead)
+    var out = lead
+    out.addAll([m, n])
+    if (if bT then bc else br) != k {
+        fail("a product of tensors of shapes ${a.shape} and ${b.shape}: $k columns by ${if bT then bc else br} rows")
+    }
+    if b.rank == 2 and not aT {
+        // One matrix on the right: the batches are more rows.
+        m *= blocks
+        blocks = 1
+    } else if b.shape.take(b.rank - 2) != lead {
+        fail("a product of tensors of shapes ${a.shape} and ${b.shape}: their batches differ")
+    }
+    let c = room(a.device, out)
+    product(a.slice, b.slice, c.slice, null, plain(m, k, n, aT = aT, bT = bT), blocks, a.device)
+    return c
+}
+
+/// The sums over the middle axis of `x` (of `x * y` with `y`), of
+/// `[outer, n, inner]`, as a tensor of `shape`.
+internal fun summed(x: GpuSlice<f32>, y: GpuSlice<f32>?, on: Device, outer: Int, n: Int, inner: Int, shape: List<Int>): DeviceTensor {
+    let out = room(on, shape)
+    sumInto(x, y, out.slice, on, outer, n, inner, false)
+    return out
+}
+
+/// `summed` written into `out`, or added to it with `keep`: runs of `RUN`
+/// elements, then runs of their sums, until one is left.
+internal fun sumInto(x: GpuSlice<f32>, y: GpuSlice<f32>?, out: GpuSlice<f32>, on: Device, outer: Int, n: Int, inner: Int, keep: Bool) {
+    if outer * inner == 0 {
+        return
+    }
+    if n <= RUN {
+        done(launchDtSumRuns(
+            x, y ?? x, out, n, inner, RUN, 1, if y == null then 0 else 1, if keep then 1 else 0, on = on, threads = outer * inner))
+        return
+    }
+    let parts = (n + RUN - 1) / RUN
+    let sums = room(on, [outer, parts, inner])
+    done(launchDtSumRuns(x, y ?? x, sums.slice, n, inner, RUN, parts, if y == null then 0 else 1, 0, on = on, threads = sums.count))
+    sumInto(sums.slice, null, out, on, outer, parts, inner, keep)
+}
+
+/// Whole numbers on a device, such as the ids an embedding reads or the
+/// labels of a loss.
+pub class DeviceIds(internal ids: List<Int>, pub shape: List<Int>, on: Device) {
+    internal let buffer: GpuBuffer<Int> = done(on.queued().uploadScratch(if ids.isEmpty { [0] } else { ids }))
+    pub get count: Int = ids.count
+
+    // The rows a gradient goes back to: each row named, and the places it
+    // is named at. Made when first asked for.
+    internal var grouped: IdGroups? = null
+
+    // Fails when an id is not a row of a table of `rows`.
+    internal fun below(rows: Int) {
+        for id in ids {
+            if id < 0 or id >= rows {
+                fail("the id $id is outside 0..<$rows")
+            }
+        }
+    }
+
+    internal fun groups(rows: Int): IdGroups {
+        let known = grouped
+        if known != null {
+            return known
+        }
+        // A counting sort: the places of each id, in order.
+        var counts: List<Int> = List.generate(rows + 1) { _ -> 0 }
+        for id in ids {
+            counts[id + 1] += 1
+        }
+        var named: List<Int> = []
+        var starts: List<Int> = []
+        for r in 0..<rows {
+            if counts[r + 1] > 0 {
+                named.add(r)
+                starts.add(counts[r])
+            }
+            counts[r + 1] += counts[r]
+        }
+        starts.add(ids.count)
+        var order: List<Int> = List.generate(max(ids.count, 1)) { _ -> 0 }
+        for (i, id) in ids.indexed() {
+            order[counts[id]] = i
+            counts[id] += 1
+        }
+        let dev = on.queued()
+        let n = named.count
+        if n == 0 {
+            named.add(0)
+        }
+        let made = IdGroups(n, done(dev.uploadScratch(named)), done(dev.uploadScratch(starts)), done(dev.uploadScratch(order)))
+        grouped = made
+        return made
+    }
+}
+
+internal class IdGroups(
+    internal count: Int,
+    internal rows: GpuBuffer<Int>,
+    internal starts: GpuBuffer<Int>,
+    internal order: GpuBuffer<Int>,
+)
+
+/// The whole numbers `x` holds, as ids: from its elements on the CPU when
+/// it came from there.
+pub fun idsOf(x: DeviceTensor): DeviceIds {
+    let host = x.host
+    let list = if host == null then x.toList() else host.toList()
+    return DeviceIds(list.map { Int(it) }, x.shape, x.device)
+}
+
+/// Adds to `out`, a table's gradient, the gradient `grad` of the rows
+/// `ids` read from the table.
+internal fun addRows(out: DeviceTensor, ids: DeviceIds, grad: DeviceTensor) {
+    let size = out.shape[1]
+    let g = ids.groups(out.shape[0])
+    if g.count > 0 and size > 0 {
+        done(launchDtRowsBack(grad.slice, g.rows.slice, g.starts.slice, g.order.slice, out.slice, size, on = out.device, threads = g.count * size))
+    }
+}
+
+/// A loss on a device and the gradient of what it was computed from.
+pub class DeviceLoss(internal losses: DeviceTensor, pub grad: DeviceTensor) {
+    /// The loss, the mean over the rows, as a tensor of no axis.
+    pub get mean: DeviceTensor = losses.mean()
+    /// The loss as a number: this waits for the device, so a training loop
+    /// reads it when it prints it, not at every step.
+    pub get value: f32 = mean.item()
+}
+
+/// Softmax cross-entropy of `logits` (`[rows, classes]`, or `[..., classes]`)
+/// against `labels`, one for each row, averaged, as `ml.crossEntropy`.
+pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss {
+    let classes = lastOf(logits.shape)
+    let rows = if classes == 0 then 0 else logits.count / classes
+    if labels.count != rows or rows == 0 {
+        fail("crossEntropy: ${labels.count} labels for logits of shape ${logits.shape}")
+    }
+    labels.below(classes)
+    let dev = logits.device
+    let losses = room(dev, [rows])
+    let grad = room(dev, logits.shape)
+    if sharesBlocks(dev) and classes >= 8 * ROW_BLOCK {
+        done(launchDtCrossEntropyTiles(
+            logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows),
+            on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK))
+    } else {
+        done(launchDtCrossEntropy(logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows), on = dev, threads = rows))
+    }
+    return DeviceLoss(losses, grad)
+}
+
+/// What `layerNorm` gives: the output, and what its backward pass reads.
+pub class DeviceNorm(pub output: DeviceTensor, internal normal: DeviceTensor, internal inverse: DeviceTensor)
+
+/// Each row of the last axis of `x` normalized to mean 0 and variance 1
+/// (`epsilon` added to the variance), times `weight`, plus `bias`.
+pub fun layerNorm(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor, epsilon: f32 = 1e-5): DeviceNorm {
+    let cols = lastOf(x.shape)
+    if weight.count != cols or bias.count != cols {
+        fail("layerNorm: a weight of shape ${weight.shape} and a bias of shape ${bias.shape} for rows of $cols")
+    }
+    let dev = x.device
+    let rows = if cols == 0 then 0 else x.count / cols
+    let y = room(dev, x.shape)
+    let normal = room(dev, x.shape)
+    let inverse = room(dev, [rows])
+    if rows > 0 {
+        if sharesBlocks(dev) and cols >= 8 * ROW_BLOCK {
+            done(launchDtLayerNormTiles(
+                x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon,
+                on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK))
+        } else {
+            done(launchDtLayerNorm(x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, on = dev, threads = rows))
+        }
+    }
+    return DeviceNorm(y, normal, inverse)
+}
+
+/// The gradient of the input of `layerNorm` from `grad`, its output's.
+pub fun layerNormBackward(grad: DeviceTensor, norm: DeviceNorm, weight: DeviceTensor): DeviceTensor {
+    let out = room(grad.device, grad.shape)
+    let rows = norm.inverse.count
+    if rows > 0 {
+        done(launchDtLayerNormBack(
+            grad.slice, weight.slice, norm.normal.slice, norm.inverse.slice, out.slice, lastOf(grad.shape), on = grad.device, threads = rows))
+    }
+    return out
+}
+
+/// What `attention` gives: the output, `[batch, positions, size]`, and what
+/// its backward pass reads (each query's log-sum-exp in the fused kernels,
+/// the weights in the portable one).
+pub class DeviceAttention(
+    pub output: DeviceTensor,
+    internal kept: DeviceTensor,
+    internal shape: AttentionShape,
+    internal batches: Int,
+    internal fused: Bool,
+)
+
+// The part of `x` from element `from` on.
+fun part(x: GpuSlice<f32>, from: Int): GpuSlice<f32> = GpuSlice<f32>(unsafe { x.ptr.offset(from) }, x.count - from)
+
+/// Self-attention of `heads` heads over `qkv`, `[batch, positions, 3 *
+/// size]`: each position's queries, keys and values one after the other, as
+/// one product with the three projections' weights gives them. With
+/// `causal`, a position sees itself and those before it. On CUDA, ROCm and
+/// Metal it is one fused kernel (`gpu.attentionOf`), which keeps no scores,
+/// for heads of up to 128 values.
+pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false): DeviceAttention {
+    if qkv.rank != 3 or heads < 1 or qkv.shape[2] % (3 * heads) != 0 or qkv.count == 0 {
+        fail("attention takes [batch, positions, 3 * size], $heads heads in `size`, not ${qkv.shape}")
+    }
+    let dev = qkv.device
+    let (b, t, size) = (qkv.shape[0], qkv.shape[1], qkv.shape[2] / 3)
+    let dim = size / heads
+    let shape = AttentionShape(
+        seqQ = t, seqK = t, dim = dim, heads = heads, causal = if causal then 1 else 0,
+        qRow = 3 * size, qHead = dim, qBatch = 3 * size * t,
+        kRow = 3 * size, kHead = dim, kBatch = 3 * size * t,
+        oRow = size, oHead = dim, oBatch = size * t)
+    let out = room(dev, [b, t, size])
+    let (q, k, v) = (qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size))
+    if sharesBlocks(dev) and dim <= 128 {
+        let lse = room(dev, [b * heads * t])
+        done(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev))
+        return DeviceAttention(out, lse, shape, b, true)
+    }
+    let scores = room(dev, [b * heads, t, t])
+    product(q, k, scores.slice, null, scoresOf(shape), b * heads, dev)
+    let weights = scores.softmax(1.0 / f32(dim).sqrt(), causal)
+    product(weights.slice, v, out.slice, null, weighted(shape, false), b * heads, dev)
+    return DeviceAttention(out, weights, shape, b, false)
+}
+
+/// The gradient of `attention`'s `qkv` from `grad`, its output's.
+pub fun attentionBackward(grad: DeviceTensor, qkv: DeviceTensor, made: DeviceAttention): DeviceTensor {
+    let dev = grad.device
+    let shape = made.shape
+    let (b, t, heads) = (made.batches, shape.seqQ, shape.heads)
+    let size = heads * shape.dim
+    let d = room(dev, qkv.shape)
+    let (q, k, v) = (qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size))
+    let (dq, dk, dv) = (d.slice, part(d.slice, size), part(d.slice, 2 * size))
+    if made.fused {
+        done(attentionOfBackward(q, k, v, made.output.slice, made.kept.slice, grad.slice, dq, dk, dv, b, shape, on = dev))
+        return d
+    }
+    // The weights' gradient, `grad @ v.t`, then through the softmax.
+    let dWeights = room(dev, [b * heads, t, t])
+    var outer = scoresOf(shape)
+    outer = outer.copy(aRow = shape.oRow, aHead = shape.oHead, aBatch = shape.oBatch)
+    product(grad.slice, v, dWeights.slice, null, outer, b * heads, dev)
+    let dScores = made.kept.softmaxBackward(dWeights, 1.0 / f32(shape.dim).sqrt())
+    let back = weighted(shape, true)
+    let toQkv = back.copy(cRow = shape.qRow, cHead = shape.qHead, cBatch = shape.qBatch)
+    product(dScores.slice, k, dq, null, toQkv.copy(aRow = t, aCol = 1), b * heads, dev)
+    product(dScores.slice, q, dk, null, toQkv, b * heads, dev)
+    product(made.kept.slice, grad.slice, dv, null, toQkv.copy(bRow = shape.oRow, bHead = shape.oHead, bBatch = shape.oBatch), b * heads, dev)
+    return d
+}
+
+// `q @ k.t` for each head: `[positions, positions]`, one after the other.
+fun scoresOf(s: AttentionShape): Product = Product(
+    m = s.seqQ, k = s.dim, n = s.seqK, heads = s.heads,
+    aRow = s.qRow, aCol = 1, aHead = s.qHead, aBatch = s.qBatch,
+    bRow = 1, bCol = s.kRow, bHead = s.kHead, bBatch = s.kBatch,
+    cRow = s.seqK, cHead = s.seqQ * s.seqK, cBatch = s.heads * s.seqQ * s.seqK,
+    keep = 0, biased = 0, act = 0)
+
+// `w @ v` for each head, or `w.t @ v` with `flipped`, where the output's
+// rows go.
+fun weighted(s: AttentionShape, flipped: Bool): Product = Product(
+    m = s.seqQ, k = s.seqK, n = s.dim, heads = s.heads,
+    aRow = if flipped then 1 else s.seqK, aCol = if flipped then s.seqK else 1,
+    aHead = s.seqQ * s.seqK, aBatch = s.heads * s.seqQ * s.seqK,
+    bRow = s.kRow, bCol = 1, bHead = s.kHead, bBatch = s.kBatch,
+    cRow = s.oRow, cHead = s.oHead, cBatch = s.oBatch,
+    keep = 0, biased = 0, act = 0)

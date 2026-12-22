@@ -3009,3 +3009,40 @@ a @ b.t               2048x2048 by 512                       24    1186.56    49
 a @ b.t               2048x512 by 2048                       24    1183.54    49.3142    7.5%    1.0    43.5
 a @ b.t               2048x512 by 512                        96    1180.53    12.2971    7.5%    1.0    43.6
 ```
+## 22 December: tensors and training on a GPU (not measured on one)
+
+`gpu.tensor` and `ml.device` keep a training step on the device: launches
+are queued, freed buffers are used again, all parameters lie in one block
+so that clipping and AdamW are one kernel each, and the first gradient of a
+step is written, not added to zeros. Attention's three projections are one
+product and its heads are read where they lie.
+
+There is no GPU here, so no figure of a GPU. What was run: the CPU device,
+Vulkan on lavapipe (software), and the Metal source compiled as C++ on a
+stand-in for Metal's framework. CUDA and ROCm code was compiled only; the
+26 kernels' PTX passes NVIDIA's `ptxas` 12.9 for `sm_70`.
+
+What can be said without one, of the code the build makes:
+
+- Kernels went to `llc` without LLVM's optimizer. The inner loop of a
+  product tested its bounds twice a turn and checked its counter for
+  overflow; through `opt -O3` it is four loads and `fma`s unrolled. Fused
+  attention's AMD code object went from 314 KB to 17 KB.
+- Building a program with 26 kernels: 32 s before, 7 s with the optimizer
+  (which makes `llc` quick) and the kernels compiled on every core.
+- The `f32` functions computed in `f64` on CUDA and ROCm, which is 1/32 or
+  1/64 speed on most cards. `exp`, `log`, `tanh`, `erf` and the roundings
+  compute in `f32` now, within 0.86, 0.85, 1.38 and 0.83 ulp and exactly,
+  over one `f32` in 61 of them all.
+- Metal source was the blocks as the cases of a `switch` in a loop. Built
+  by clang as C++ (Metal's compiler is LLVM too), the product kernel kept
+  the `switch` and 1072 phis at it; nested as loops and branches, 23.
+- On Apple GPUs a product runs on `simdgroup_matrix`, 32 by 32 elements of
+  the result for each SIMD group.
+
+Losses after 6 steps, `Tensor` on the CPU against the kernels on the CPU
+device: transformer 4.0981636 and 4.0981636, perceptron 2.3388507 and
+2.3388505. The kernels on the CPU device are 70 times slower than `Tensor`
+(2.0 s a step against 30 ms on the transformer): they are for checking.
+
+To measure: `sh bench/ai/gpu/run.sh` on a Mac or a machine with a GPU.

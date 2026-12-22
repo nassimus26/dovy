@@ -33,6 +33,9 @@ pub class Conv2d(
     let options: ConvOptions = ConvOptions(kernel, stride, padding, dilation, groups, paddingMode, 0)
     let general: Bool = dilation != 1 or groups != 1 or padding == SAME or not plainPadding(paddingMode)
     pub let bias: Parameter = Parameter(zeros([filters]))
+    // Whether it is a plain convolution with a bias: no dilation, no
+    // groups, zeros around the input.
+    pub get plain: Bool = useBias and not general
     // The input, kept for the backward pass, which unfolds it again: an
     // unfolded input is `kernel * kernel` times the input's size.
     var input: Tensor<f32> = zeros([0])

@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The matrix product on Apple GPUs (chapter 27.7, *Tensors on a device*):
+// written in Metal Shading Language, for `simdgroup_matrix`, the 8 by 8
+// products a SIMD group computes together, which no portable kernel can
+// say. A block is one SIMD group of 32 threads and gives 32 by 32 elements
+// of the result; it reads `a` and `b` where they are, in pieces of 8 by 8,
+// through a copy padded with zeros at the edges.
+//
+// It takes over from `dtProductTiles` on a device where it compiles, whose
+// SIMD groups have 32 threads, and where it has given the results of the
+// portable kernel on a small product, tried once.
+
+import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode}
+import os
+
+/// The side of the piece of the result a block computes.
+const PIECE: Int = 32
+/// The threads of a block: one SIMD group.
+const GROUP: Int = 32
+
+const SOURCE: String = r"""
+#include <metal_stdlib>
+#include <metal_simdgroup_matrix>
+using namespace metal;
+
+// `Product` of kernels.dovy.
+struct DovyProduct {
+    long m, k, n, heads;
+    long aRow, aCol, aHead, aBatch;
+    long bRow, bCol, bHead, bBatch;
+    long cRow, cHead, cBatch;
+    long keep, biased, act;
+};
+
+// The 8 by 8 elements at (row, col) of a matrix of rows by cols, whose
+// elements lie by the steps `down` and `across`, one of which is 1.
+static inline simdgroup_float8x8 dovy_piece(
+    device const float* x, long rows, long cols, long down, long across, long row, long col,
+    threadgroup float* pad, uint lane, uint lanes) {
+    simdgroup_float8x8 out;
+    if (row + 8 <= rows && col + 8 <= cols) {
+        bool turned = across != 1;
+        simdgroup_load(out, x + row * down + col * across, ulong(turned ? across : down), ulong2(0, 0), turned);
+        return out;
+    }
+    for (uint i = lane; i < 64; i += lanes) {
+        long r = row + long(i / 8), c = col + long(i % 8);
+        pad[i] = r < rows && c < cols ? x[r * down + c * across] : 0.0f;
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(out, pad, 8);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    return out;
+}
+
+kernel void dtProductSimd(
+    device const float* a [[buffer(0)]],
+    constant long& a_count [[buffer(1)]],
+    device const float* b [[buffer(2)]],
+    constant long& b_count [[buffer(3)]],
+    device float* c [[buffer(4)]],
+    constant long& c_count [[buffer(5)]],
+    device const float* bias [[buffer(6)]],
+    constant long& bias_count [[buffer(7)]],
+    constant DovyProduct& s [[buffer(8)]],
+    constant long& dovy_threads [[buffer(9)]],
+    device long* dovy_failed [[buffer(10)]],
+    uint3 group [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint lanes [[threads_per_simdgroup]]) {
+    threadgroup float pad[64];
+    threadgroup float result[1024];
+    long across = (s.n + 31) / 32, down = (s.m + 31) / 32;
+    long tile = long(group.x) % (across * down), block = long(group.x) / (across * down);
+    long head = block % s.heads, batch = block / s.heads;
+    long row = tile / across * 32, col = tile % across * 32;
+    device const float* a0 = a + batch * s.aBatch + head * s.aHead;
+    device const float* b0 = b + batch * s.bBatch + head * s.bHead;
+    device float* c0 = c + batch * s.cBatch + head * s.cHead;
+    // The pieces of 8 there are in this one.
+    int rows = int(min(4L, (s.m - row + 7) / 8)), cols = int(min(4L, (s.n - col + 7) / 8));
+    simdgroup_float8x8 sum[16];
+    for (int i = 0; i < 16; i++) { sum[i] = simdgroup_float8x8(0.0f); }
+    for (long k = 0; k < s.k; k += 8) {
+        simdgroup_float8x8 left[4], right[4];
+        for (int i = 0; i < rows; i++) { left[i] = dovy_piece(a0, s.m, s.k, s.aRow, s.aCol, row + i * 8, k, pad, lane, lanes); }
+        for (int j = 0; j < cols; j++) { right[j] = dovy_piece(b0, s.k, s.n, s.bRow, s.bCol, k, col + j * 8, pad, lane, lanes); }
+        for (int i = 0; i < rows; i++) {
+            for (int j = 0; j < cols; j++) {
+                simdgroup_multiply_accumulate(sum[i * 4 + j], left[i], right[j], sum[i * 4 + j]);
+            }
+        }
+    }
+    for (int i = 0; i < rows; i++) {
+        for (int j = 0; j < cols; j++) { simdgroup_store(sum[i * 4 + j], result + i * 256 + j * 8, 32); }
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = lane; e < 1024; e += lanes) {
+        long r = row + long(e / 32), q = col + long(e % 32);
+        if (r >= s.m || q >= s.n) { continue; }
+        float v = result[e];
+        device float* to = c0 + r * s.cRow + q;
+        if (s.biased == 1) { v += bias[q]; }
+        if (s.keep == 1) { v += *to; }
+        if (s.act == 1) { v = v > 0.0f ? v : 0.0f; }
+        else if (s.act == 4) { v = precise::tanh(v); }
+        else if (s.act == 5) { v = 1.0f / (1.0f + precise::exp(-v)); }
+        *to = v;
+    }
+}
+"""
+
+fun launchSimd(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(a)
+    args.slice(b)
+    args.slice(c)
+    args.slice(bias)
+    args.value(s)
+    let pieces = ((s.m + PIECE - 1) / PIECE) * ((s.n + PIECE - 1) / PIECE)
+    return on.run(KernelCode("dtProductSimd", "", SOURCE), blocks * pieces * GROUP, GROUP, args)
+}
+
+// Whether the kernel runs here and is right: products of sizes with and
+// without edges, plain and transposed, with a bias, added to what is there
+// and through an activation, against the portable kernel's.
+// `DOVY_METAL_SIMD=0` turns it off.
+fun simdWorks(): Bool {
+    if (os.env("DOVY_METAL_SIMD") ?? "") == "0" {
+        return false
+    }
+    return simdAgrees().ok() ?? false
+}
+
+fun simdAgrees(): Result<Bool, GpuError> {
+    let dev = Device.openMetal()?
+    if dev.simdWidth != GROUP {
+        return Ok(false)
+    }
+    for (m, k, n) in [(40, 24, 33), (7, 19, 70)] {
+        let x = dev.upload(List.generate(m * k) { i -> f32(i * 37 % 101) * 0.02 - 1.0 })?
+        let y = dev.upload(List.generate(k * n) { i -> f32(i * 53 % 97) * 0.02 - 1.0 })?
+        let bias = dev.upload(List.generate(n) { i -> f32(i % 7) * 0.25 - 0.5 })?
+        for turned in [false, true] {
+            for act in [AXPB, RELU, TANH, SIGMOID] {
+                let s = plain(m, k, n, aT = turned, bT = turned, bias = true, act = act, keep = act == AXPB)
+                let start = List.generate(m * n) { i -> f32(i % 5) }
+                let (got, want) = (dev.upload(start)?, dev.upload(start)?)
+                launchSimd(x.slice, y.slice, got.slice, bias.slice, s, 1, dev)?
+                launchDtProduct(x.slice, y.slice, want.slice, bias.slice, s, on = dev, threads = m * n)?
+                let (g, w) = (got.download()?, want.download()?)
+                for i in 0..<g.count {
+                    // Not `>`, which a NaN would pass.
+                    if not ((g[i] - w[i]).abs() < 1e-4) {
+                        return Ok(false)
+                    }
+                }
+            }
+        }
+    }
+    return Ok(true)
+}
+
+lazy let SIMD_WORKS: Bool = simdWorks()
+
+/// Whether products on `on` run on the matrix units of its SIMD groups: on
+/// a Metal device where that kernel compiles and has given the portable
+/// one's results. Where it is false on a Mac's GPU, products are slower
+/// than they should be.
+pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and SIMD_WORKS
+
+/// Whether `s` on `on` is a product for `launchSimd`.
+internal fun fitsSimd(s: Product, on: Device): Bool =
+    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and SIMD_WORKS
+
+/// Launches it.
+internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product, blocks: Int, on: Device) {
+    done(launchSimd(a, b, c, bias, s, blocks, on))
+}
