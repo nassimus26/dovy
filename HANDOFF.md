@@ -3002,13 +3002,19 @@ that compares their dumps.
    drop functions after all others. Non-shared classes are refused (a shared table cannot
    hold them), as are methods named close/handle/read/write. (c) Lists of `Int`, `i64`,
    `i32`, `i16`, `f64`, `f32` have an array form (`java_methods`/`javaMethodsOf`), the same
-   wire, bulk copies in `In`/`Out`. Row 30% -> 55%.
+   wire, bulk copies in `In`/`Out`. (d) `dovy publish --maven` (`maven.rs` =
+   `driver/maven.dovy`; `--repository`, `--sign`, `--no-build`; `[lib.java] repository`;
+   `dovy_pkg::http` for GET/PUT; MD5 through `aws_lc_sys::MD5`, `crypto.legacy` in Dovy);
+   tests publish to a directory (gpg-signed too), to a local HTTP server in the test
+   (`javacommon::maven_server`), and compare both compilers' layouts. (e) A Kotlin caller:
+   `editors/gradle-android` `kotlinCallsADovyJavaLibrary` (release 17, JNI, JDK 21).
+   Row 30% -> 70%.
    Left (recommended order): callbacks (`(String) -> Bool` as generated
    functional interfaces through FFM upcall stubs);
    `ByteBuffer` for read-only `Bytes`; the
    targets of `[lib.java] targets` in one jar (cross builds of the C library
-   per target); Android AARs;
-   `dovy publish --maven`; a Kotlin caller and macOS/Windows runs.
+   per target); Android AARs; Maven Central's portal upload (a bundle
+   POST, not PUTs); macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

@@ -85,6 +85,35 @@ fn a_java_library_builds_the_same() {
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&runtime).output().unwrap();
     assert!(built.status.success(), "{}", text(&built));
     builds_the_same(&dir, &exe, &project, &home, &runtime, "lib");
+    // `publish --maven`: the same files and metadata from both compilers.
+    let mut layouts = Vec::new();
+    for (tag, program) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("mine", exe.clone())] {
+        let repo = dir.join(format!("repo-{tag}"));
+        let out = Command::new(&program)
+            .args(["publish", "--maven", "--no-build", "--repository"])
+            .arg(&repo)
+            .current_dir(&project)
+            .env("JAVA_HOME", &home)
+            .env("SOURCE_DATE_EPOCH", "1766361600")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{tag}: {}", text(&out));
+        assert!(text(&out).contains("Published com.acme:textkit:1.2.0"), "{tag}: {}", text(&out));
+        let mut names: Vec<String> = std::fs::read_dir(repo.join("com/acme/textkit/1.2.0"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let meta = std::fs::read_to_string(repo.join("com/acme/textkit/maven-metadata.xml")).unwrap();
+        let sha1 = std::fs::read_to_string(repo.join("com/acme/textkit/1.2.0/textkit-1.2.0.jar.sha1")).unwrap();
+        layouts.push((names, meta, sha1));
+    }
+    assert_eq!(layouts[0], layouts[1]);
+    // And over HTTP.
+    let (port, seen) = maven_server();
+    let out = publish_over_http(&exe, &project, &home, port);
+    assert!(out.status.success(), "{}", text(&out));
+    check_deployed(&seen.lock().unwrap(), &project);
     // Release 17: the classes call through JNI glue, the same C file.
     if let Some(old) = jdk_from(17) {
         let project = project_for(&dir.join("jni"), Some(17));

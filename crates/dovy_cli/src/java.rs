@@ -502,8 +502,7 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     if funs.is_empty() {
         eprintln!("warning: the Java library `{lib}` exports nothing; mark the functions Java calls `@Export`");
     }
-    let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
-    let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
+    let (group, artifact) = coordinates(&lib, config);
     let dovy = glue(&lib, &funs, &values, &enums, &classes);
     unit.files.push(crate::project::File {
         display: format!("<java>/{lib}.dovy"),
@@ -519,6 +518,15 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums, &classes, jni);
     let glue_c = jni.then(|| jni_glue(&lib, &group, &artifact, funs.len()));
     Ok(JavaLib { group, artifact, version: version.to_string(), release: config.release, sources, jni: glue_c })
+}
+
+/// The Maven group and artifact of the Java library `lib`: as `[lib.java]`
+/// gives them, else the artifact is the name with `-` for `_` and the group
+/// the artifact without `-`.
+pub fn coordinates(lib: &str, config: &dovy_pkg::manifest::JavaConfig) -> (String, String) {
+    let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
+    let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
+    (group, artifact)
 }
 
 /// A name as a C identifier.
@@ -1393,7 +1401,7 @@ final class %NATIVE% {
 /// The JDK's `bin` directory: `DOVY_JAVA_HOME`, else `JAVA_HOME`, else
 /// the one of `javac` on the PATH; it must compile for `release`: 22 or
 /// newer for the Foreign Function and Memory API, 17 or newer through JNI.
-fn jdk_bin(release: u32) -> Result<PathBuf, String> {
+pub fn jdk_bin(release: u32) -> Result<PathBuf, String> {
     let home = std::env::var_os("DOVY_JAVA_HOME").or_else(|| std::env::var_os("JAVA_HOME"));
     let javac = match &home {
         Some(h) => PathBuf::from(h).join("bin").join(if cfg!(windows) { "javac.exe" } else { "javac" }),
@@ -1423,7 +1431,7 @@ fn jdk_bin(release: u32) -> Result<PathBuf, String> {
     Ok(javac.parent().map(Path::to_path_buf).unwrap_or_default())
 }
 
-fn tool(bin: &Path, name: &str) -> PathBuf {
+pub fn tool(bin: &Path, name: &str) -> PathBuf {
     if bin.as_os_str().is_empty() {
         PathBuf::from(name)
     } else {
