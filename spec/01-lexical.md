@@ -114,7 +114,7 @@ A `Char` is one Unicode scalar value.
 | `\0` | Null character |
 | `\u{...}` | Unicode scalar, 1 to 6 hex digits |
 
-`$name` interpolates a single identifier. `${expr}` interpolates any expression, optionally followed by `:` and a format specification.
+`$name` interpolates a single identifier. `${expr}` interpolates any expression, optionally followed by `:` and a format specification. So `"$user.name"` shows `user` followed by the text `.name`; when `user` has a field `name`, the compiler warns and suggests `${user.name}` (`run/interp_member.dovy`).
 
 Multi-line strings use three quotes. The common leading indentation and the first and last line breaks are removed:
 

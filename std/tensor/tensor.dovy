@@ -4185,6 +4185,9 @@ const PANELS_L2 = 1048576
 const AHEAD = 8
 // Panels of `c` from which the rows of `a` are packed (`blocks`).
 const PACK_A_PANELS = 12
+// The same for a transposed `a`, whose steps share few sets of the
+// caches: read where it is, it comes from far for every panel.
+const PACK_T_PANELS = 2
 // Tiles whose rows of a transposed `a` are packed in one pass.
 const PACK_TOGETHER = 4
 // Steps ahead from which that pass fetches: each is on a page of its
@@ -4921,7 +4924,7 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     let rowBytes = ldc * size
     // Rows of `a` are packed when many panels read them: one pointer
     // then reaches every row of a tile.
-    let packA = j1 - j0 >= PACK_A_PANELS
+    let packA = j1 - j0 >= (if ars == 1 and acs > 1 { PACK_T_PANELS } else { PACK_A_PANELS })
     unsafe {
         let ep = scratch
         let packs = scratch.offset(edgeBytes(N, R, size))

@@ -342,7 +342,7 @@ fn compared(program: &str, want: &[u8], got: &[u8], differences: &mut Vec<String
         // written by the Rust compiler where LLVM has those targets; dovyc
         // does not generate GPU code yet, and keeps the placeholder.
         let short = name.rsplit('.').next().unwrap_or(name);
-        if ["__kernelPtx_", "__kernelMsl_", "__kernelHsaco_"].iter().any(|p| short.starts_with(p)) {
+        if ["__kernelPtx_", "__kernelMsl_", "__kernelHsaco_", "__kernelSpirv_"].iter().any(|p| short.starts_with(p)) {
             same += 1;
             continue;
         }

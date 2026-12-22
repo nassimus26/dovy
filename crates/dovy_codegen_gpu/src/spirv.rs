@@ -32,6 +32,15 @@ pub fn from_wgsl(wgsl: &str, name: &str) -> Result<Vec<u32>, String> {
     naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline)).map_err(|e| format!("kernel `{name}`: {e}"))
 }
 
+/// The kernel as the program embeds it for the `gpu` package's Vulkan
+/// launch: the SPIR-V's bytes in base64, or `!` and why there is none.
+pub fn embedded(spirv: &Result<Vec<u32>, String>) -> String {
+    match spirv {
+        Ok(words) => crate::amdgpu::base64(&bytes(words)),
+        Err(why) => format!("!{why}"),
+    }
+}
+
 /// The words as bytes, little-endian, as a `.spv` file holds them.
 pub fn bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()

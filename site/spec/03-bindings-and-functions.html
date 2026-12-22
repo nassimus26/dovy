@@ -240,6 +240,7 @@ connect(host = "db", tls = false)</code></pre></div>
 <li>Any parameter may be passed by name.</li>
 <li>Positional arguments come first. After the first named argument, the rest are named.</li>
 <li>A default value is an expression evaluated at each call. It may refer to earlier parameters.</li>
+<li>Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it (<code>run/default_earlier.dovy</code>); the compiler written in Dovy leaves such calls unported. A default does not yet read the fields of <code>self</code>.</li>
 </ul>
 <p>This replaces builders and most overloads.</p>
 <h3 id="variable-arguments">Variable arguments</h3>
@@ -368,7 +369,7 @@ fun main(args: List&lt;String&gt;): Result&lt;Unit&gt; {
 }</code></pre></div>
 <p>A program starts at <code>fun main</code> in <code>src/main.dovy</code>. It may take the command-line arguments and may return <code>Result&lt;Unit&gt;</code> or <code>Int</code>. An <code>Err</code> prints the error with its error return trace (<a href="09-errors.html#error-return-traces">9.4</a>) and exits with status 1.</p>
 <ul>
-<li>The arguments are a <code>List&lt;String&gt;</code> without the program's name. An <code>Int</code> result is the exit status. An <code>Err</code> prints <code>error: </code> and the error's <code>message</code> on the standard error.</li>
+<li>The arguments are a <code>List&lt;String&gt;</code> without the program's name. An <code>Int</code> result is the exit status. An <code>Err</code> prints <code>error: </code> and the error's <code>message</code> on the standard error; an error of a built-in type, such as <code>Result&lt;Unit, String&gt;</code>, is printed as its text (<code>run/main_result_string.dovy</code>).</li>
 <li><code>main</code> writes its result type when it returns a value, since that value becomes the exit status: <code>fun main() = 3</code> is an error.</li>
 <li><code>Unit</code> is also the name of the one value of the type <code>Unit</code>, as <code>()</code> is: <code>Ok(Unit)</code>.</li>
 <li>Status: implemented.</li>

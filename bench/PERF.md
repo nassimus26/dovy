@@ -2164,6 +2164,53 @@ gain for programs that take large blocks fresh, and none for a training
 loop. `json` is 5% the other way with nearly the same faults: noise as
 far as I can tell, not chased.
 
+## 22 December (night): where the larger transformer's one-thread gap is
+
+Every operation of a step timed on both sides, own time only, one thread, 8
+runs in shuffled order, medians, ms a step. Dovy: a build with a timer in
+each `Tensor` operation (not committed); PyTorch: `torch.profiler` by input
+shapes. The operations add up to the whole step on both sides, but each row
+is a median of its own, so the rows do not sum exactly to the totals: 3198
+before, 3095 now, PyTorch 2870 (the profiler's own cost included).
+
+| Operation | Calls, Dovy / PyTorch | Dovy before, ms | Dovy now, ms | PyTorch, ms | Now minus PyTorch |
+|---|---|---|---|---|---|
+| 2048x2048 @ 2048x512 | 12 / 12 | 709 | 706 | 623 | +83 |
+| heads: products | 24 / 24 | 359 | 321 | 254 | +66 |
+| 2048x512 @ 512x2048 | 8 / 8 | 467 | 468 | 404 | +64 |
+| 2048x512 @ 512x512 | 32 / 32 | 462 | 463 | 413 | +50 |
+| 512x2048 @ 2048x2048 | 4 / 4 | 268 | 260 | 234 | +25 |
+| 512x2048 @ 2048x512 | 16 / 16 | 258 | 252 | 233 | +19 |
+| geluBackward | 4 / 4 | 61 | 59 | 45 | +14 |
+| optimizer | 216 / 299 | 87 | 91 | 87 | +4 |
+| sum, mean | 284 / 85 | 56 | 59 | 60 | -1 |
+| gelu | 4 / 4 | 33 | 33 | 35 | -1 |
+| softmax | 10 / 15 | 54 | 55 | 57 | -2 |
+| copies (heads merged, views) | 83 / 313 | 31 | 32 | 50 | -18 |
+| attention scores: scale, mask | 12 / 12 | 57 | 60 | 80 | -20 |
+| elementwise + - * / | 337 / 337 | 221 | 229 | 253 | -24 |
+| other | 204 / 2759 | 4 | 4 | 54 | -50 |
+
+All of the gap is in the products; elementwise work, masks, copies and what
+PyTorch's autograd costs ("other") give some 110 ms back.
+
+"Before" to "now": a transposed left operand is packed from 2 panels on,
+not 12 (`PACK_T_PANELS`), since the pack of four tiles at a time is cheap
+and reading such an operand where it is misses the caches for every panel.
+The heads' products alone, one thread, best of 24 shuffled rounds and the
+median of the ratios within a round: `w.t @ g` (256x256 by 64) 11.2 to
+8.3 ms, 0.71 (PyTorch 7.6); `q.t @ w` (64x256 by 256) 10.9 to 10.0, 0.86
+(PyTorch 7.3). Shapes the change does not reach read 0.87 to 1.00 in the same
+rounds, so only the first is certain.
+
+Not kept: packing `b` for fewer rows of `a` (`DIRECT_ROWS` 128 or 32): noise.
+
+Left: a product with `k` of 2048 takes about 59 ms in the model and 38 to 43
+alone, where the operands are warm; to measure again with 2 MiB pages.
+
+A note on method: always running the same binary first after PyTorch made it
+look 10% to 20% slower. Earlier tables tonight ran in a fixed order, so
+differences of that size in them are not proof of anything.
 ## 22 December: what a release build of an `f32` model still carries (not changed)
 
 After the handler fix, `bench/ai/seq/seq_train.dovy` is 757,000 lines of

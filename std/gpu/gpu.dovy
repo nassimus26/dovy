@@ -12,8 +12,9 @@
 //
 // The compiler checks that it stays inside what a GPU runs (scalars,
 // value types, `GpuSlice`, `math`, no allocation, classes, fibers or
-// I/O), compiles it to PTX for CUDA and to Metal Shading Language for
-// Metal, embeds both, and declares `launchSaxpy(a, x, y, on, threads)`,
+// I/O), compiles it to PTX for CUDA, to code objects for AMD GPUs, to
+// Metal Shading Language for Metal and to SPIR-V for Vulkan, embeds
+// them, and declares `launchSaxpy(a, x, y, on, threads)`,
 // which runs it on a device: `Device.best()` picks CUDA when a driver
 // and a GPU are there, Metal on a Mac, and the CPU otherwise. On the CPU
 // the kernel is the same compiled function, called once per thread, so
@@ -27,13 +28,13 @@ import os
 import sync.{ConcurrentMap}
 
 @Foreign
-unsafe fun malloc(size: c.Size): Ptr<u8>?
+internal unsafe fun malloc(size: c.Size): Ptr<u8>?
 @Foreign
-unsafe fun free(p: Ptr<u8>?)
+internal unsafe fun free(p: Ptr<u8>?)
 @Foreign
-unsafe fun dlopen(path: Ptr<u8>, flags: c.Int): Ptr<Unit>?
+internal unsafe fun dlopen(path: Ptr<u8>, flags: c.Int): Ptr<Unit>?
 @Foreign
-unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+internal unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
 
 /// A failure of a device: no driver, no memory, a kernel that failed. The
 /// message is the driver's own where there is one.
@@ -276,7 +277,7 @@ fun sizeOf<T: CLayout>(): Int {
 }
 
 /// The address `address` as a pointer to `T`.
-fun pointerAt<T: CLayout>(address: Int): Ptr<T> {
+internal fun pointerAt<T: CLayout>(address: Int): Ptr<T> {
     unsafe {
         let cell = malloc(u64(8)) ?? fail("out of memory")
         cell.cast<Int>().write(address)
@@ -286,7 +287,7 @@ fun pointerAt<T: CLayout>(address: Int): Ptr<T> {
     }
 }
 
-fun cString(text: String): Ptr<u8> {
+internal fun cString(text: String): Ptr<u8> {
     let bytes = text.bytes().toList()
     unsafe {
         let p = malloc(u64(bytes.count + 1)) ?? fail("out of memory")
@@ -302,6 +303,8 @@ fun cString(text: String): Ptr<u8> {
 pub class Device(pub backend: Backend, driver: Cuda?) {
     // The capability of a planned CUDA device.
     var plannedCapability: Capability? = null
+    // A Vulkan device's queue and memory.
+    internal var vulkan: Vulkan? = null
 
     /// The device's name: `CPU`, or the GPU's.
     pub get name: String = match backend {
@@ -309,7 +312,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         Backend.Cuda -> driver?.name ?? "CUDA (planned)"
         Backend.Rocm -> driver?.name ?? "ROCm"
         Backend.Metal -> "Metal"
-        Backend.Vulkan -> "Vulkan"
+        Backend.Vulkan -> vulkan?.name ?? "Vulkan"
         Backend.WebGpu -> "WebGPU"
     }
 
@@ -393,6 +396,19 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         return Ok(Device(Backend.Rocm, c))
     }
 
+    /// The first Vulkan device, through the Vulkan loader
+    /// (`libvulkan.so.1`), loaded when this is called. Its kernels are the
+    /// SPIR-V the build makes from their WGSL: integers in 32 bits (an
+    /// `Int` past them fails the thread), no `f64` and no `thread.sync()`,
+    /// so `best` does not choose it. `Err` when there is no loader or no
+    /// device.
+    pub static fun openVulkan(): Result<Device, GpuError> {
+        let v = Vulkan.open()?
+        let d = Device(Backend.Vulkan, null)
+        d.vulkan = v
+        return Ok(d)
+    }
+
     /// The fastest device here: a CUDA GPU, an AMD GPU, then the CPU.
     pub static fun best(): Result<Device, GpuError> {
         match Device.openCuda() {
@@ -409,6 +425,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// A buffer of `count` elements of `T` on the device, set to zero.
     pub fun allocate<T: CLayout>(count: Int): Result<GpuBuffer<T>, GpuError> {
         let bytes = count * sizeOf<T>()
+        let v = vulkan
+        if v != null {
+            return Ok(GpuBuffer<T>(self, v.alloc(bytes)?, count))
+        }
         if backend != Backend.Cpu and driver == null {
             return Err(GpuError("$name is planned or not bound: it holds no memory"))
         }
@@ -447,7 +467,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
             let d = driver ?? return Err(GpuError("a planned device runs nothing: kernel `${code.name}`"))
             d.launch(code, threads, blockOf(block), args)
         }
-        Backend.Vulkan -> Err(GpuError("Vulkan launches are not bound yet: kernel `${code.name}`"))
+        Backend.Vulkan -> {
+            let v = vulkan ?? return Err(GpuError("a planned device runs nothing: kernel `${code.name}`"))
+            v.launch(code, threads, blockOf(block), args)
+        }
         Backend.WebGpu -> Err(GpuError("WebGPU launches are not bound yet: kernel `${code.name}`"))
     }
 
@@ -621,7 +644,10 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
             return
         }
         freed = true
-        if device.onDriver {
+        let v = device.vulkan
+        if v != null {
+            v.release(address)
+        } else if device.onDriver {
             device.driverOf().release(address)
         } else {
             unsafe { free(pointerAt<u8>(address)) }
@@ -630,11 +656,12 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
 }
 
 /// A kernel as the compiler embeds it: its name, its PTX, its Metal
-/// source and its AMD code objects (`gfx90a:<base64>;...`, one for each
-/// architecture). A text is empty when the build had no way to make it
+/// source, its AMD code objects (`gfx90a:<base64>;...`, one for each
+/// architecture) and its SPIR-V for Vulkan (in base64, or `!` and why it
+/// has none). A text is empty when the build had no way to make it
 /// (PTX needs LLVM's NVPTX target in `clang` or `llc`, the code objects
 /// its AMDGPU target and `ld.lld`).
-pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "")
+pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "", pub spirv: String = "")
 
 /// The arguments of a launch, each the bytes of one parameter of the
 /// kernel's entry point: a scalar as itself, a `GpuSlice` as its address
@@ -1004,7 +1031,7 @@ fun check(table: Ptr<u8>, status: c.Int, what: String): Result<Unit, GpuError> {
 }
 
 // Base64 text decoded into C memory, which the caller frees.
-fun decodeBase64(text: String): Ptr<u8> {
+internal fun decodeBase64(text: String): Ptr<u8> {
     let bytes = text.bytes().toList()
     unsafe {
         let out = malloc(u64(bytes.count / 4 * 3 + 4)) ?? fail("out of memory")

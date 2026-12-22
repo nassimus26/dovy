@@ -3,7 +3,8 @@
 
 //! `@Kernel` functions in a build (chapter 27.7): once the program is
 //! lowered, each kernel a launch reaches is compiled to PTX, to Metal
-//! source and to AMD code objects (`dovy_codegen_gpu`), and the text replaces what the stubs
+//! source, to AMD code objects and to SPIR-V for Vulkan (through WGSL)
+//! (`dovy_codegen_gpu`), and the text replaces what the stubs
 //! generated next to it (`dovy_hir::kernel`) give, so the binary carries
 //! both. A kernel that a GPU cannot run is an error, at the line that
 //! does what it cannot.
@@ -66,6 +67,7 @@ pub fn embed(program: &mut Program) -> Vec<Refused> {
         };
         let msl_stub = find(program, &format!("__kernelMsl_{name}"));
         let hsaco_stub = find(program, &format!("__kernelHsaco_{name}"));
+        let spirv_stub = find(program, &format!("__kernelSpirv_{name}"));
         let Some(launcher) = find(program, &dovy_hir::kernel::launcher_name(&name)) else { continue };
         let Some(id) = dovy_codegen_gpu::kernel_of(program, launcher) else { continue };
         let k = match dovy_codegen_gpu::kernel(program, id, &name) {
@@ -92,27 +94,29 @@ pub fn embed(program: &mut Program) -> Vec<Refused> {
                 continue;
             }
         };
+        // WGSL for WebGPU, and from it SPIR-V for Vulkan.
+        let wgsl = dovy_codegen_gpu::wgsl::write(&k);
+        let spirv = match &wgsl {
+            Ok(text) => dovy_codegen_gpu::spirv::from_wgsl(text, &name),
+            Err(why) => Err(format!("kernel `{name}` has no Vulkan form (Vulkan runs its WGSL): {why}")),
+        };
         if let Some(dir) = &emit {
             let _ = std::fs::create_dir_all(dir);
             let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
-            match dovy_codegen_gpu::wgsl::write(&k) {
+            match &wgsl {
                 Ok(text) => {
-                    match dovy_codegen_gpu::spirv::from_wgsl(&text, &name) {
-                        Ok(words) => {
-                            let _ =
-                                std::fs::write(dir.join(format!("{name}.spv")), dovy_codegen_gpu::spirv::bytes(&words));
-                        }
-                        Err(why) => {
-                            let _ = std::fs::write(
-                                dir.join(format!("{name}.spv.txt")),
-                                format!("naga refused the WGSL: {why}\n"),
-                            );
-                        }
-                    }
                     let _ = std::fs::write(dir.join(format!("{name}.wgsl")), text);
                 }
                 Err(why) => {
                     let _ = std::fs::write(dir.join(format!("{name}.wgsl.txt")), format!("no WebGPU form: {why}\n"));
+                }
+            }
+            match &spirv {
+                Ok(words) => {
+                    let _ = std::fs::write(dir.join(format!("{name}.spv")), dovy_codegen_gpu::spirv::bytes(words));
+                }
+                Err(why) => {
+                    let _ = std::fs::write(dir.join(format!("{name}.spv.txt")), format!("{why}\n"));
                 }
             }
             for (arch, bytes) in &hsaco {
@@ -142,6 +146,14 @@ pub fn embed(program: &mut Program) -> Vec<Refused> {
                 h,
                 &dovy_hir::kernel::placeholder("hsaco", &name),
                 &dovy_codegen_gpu::amdgpu::embedded(&hsaco),
+            );
+        }
+        if let Some(v) = spirv_stub {
+            patch(
+                program,
+                v,
+                &dovy_hir::kernel::placeholder("spirv", &name),
+                &dovy_codegen_gpu::spirv::embedded(&spirv),
             );
         }
     }
