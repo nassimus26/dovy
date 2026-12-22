@@ -11,7 +11,7 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{closestName, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_TRAIT_INIT, SOURCE_FIELD_SETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM}
@@ -1302,6 +1302,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if kind == FuncKind.Member {
             selfTrait = def.owner
             isMethod = not program.traits[def.owner].members[def.index].isStatic
+            mutates = program.traits[def.owner].members[def.index].mutates
         } else if kind == FuncKind.Extension or kind == FuncKind.Getter {
             inExtension = true
             isMethod = true
@@ -1358,6 +1359,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let root = body.exprs.count - 1
             finishInferred(root)
             body.root = root
+        } else if source.kind == SOURCE_FIELD_SETTER {
+            // `self.name = value` (5.3).
+            let t = fieldTy(selfAdt, source.node) ?? ERROR
+            let v = addLocal("value", t, false, false)
+            body.params.add(v)
+            let base = localExpr(selfLocal, 0, 0)
+            let target = alloc(E_FIELD, t, 0, 0)
+            target.a = base
+            target.b = source.node
+            let targetId = body.exprs.count - 1
+            let value = localExpr(v, 0, 0)
+            let blk = alloc(E_BLOCK, UNIT, 0, 0)
+            blk.stmts = [Stmt(S_ASSIGN, targetId, value, -1)]
+            blk.a = -1
+            body.root = body.exprs.count - 1
+        } else if source.kind == SOURCE_TRAIT_INIT {
+            self.traitInitBody(source.node, ck.cx.traitOfInit(func))
         } else if source.kind == SOURCE_LAZY_GETTER {
             lazyGetter(source.node)
         } else if source.kind == SOURCE_CTOR {
@@ -1618,7 +1636,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 ownHeader += 1
             }
         }
-        var stmts = self.parentPart(adt, decl)
+        var stmts = if ck.cx.traitState(adt) then self.traitPart(adt) else self.parentPart(adt, decl)
         var parentLocals = partLocals
         for l in fieldLocals {
             parentLocals.add(l)
@@ -1740,6 +1758,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let e = body.exprs[target]
         if e.kind == E_CALL and e.b >= 0 and e.a >= 0 {
             let fd = program.funcs[e.a]
+            // A trait's `var` field, through its hidden setter (5.3).
+            if fd.kind == FuncKind.Member and fd.owner >= 0 {
+                let t = program.traits[fd.owner]
+                if fd.index < 0 or fd.index >= t.members.count or not t.members[fd.index].getter {
+                    return -1
+                }
+                let set = "${t.members[fd.index].name}\$set"
+                for x in t.members {
+                    if x.name == set {
+                        return x.func
+                    }
+                }
+                return -1
+            }
             if fd.kind != FuncKind.Method and fd.kind != FuncKind.MutMethod {
                 return -1
             }
@@ -1782,6 +1814,27 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // `recv.name$set(value)`: the setter `f` called on `recv`, which may
     // be an instance of a subclass of its type.
     internal fun setterCall(f: Int, recv: Int, value: Int, start: Int, end: Int): Int {
+        if program.funcs[f].kind == FuncKind.Member {
+            let rt = ty(recv)
+            let tr = program.traits[program.funcs[f].owner]
+            var targs: List<Type> = []
+            let given = self.traitArgs(rt, program.funcs[f].owner)
+            if given != null {
+                targs = given
+            } else {
+                for g in tr.generics {
+                    targs.add(ERROR)
+                }
+            }
+            targs.add(rt)
+            let c = alloc(E_CALL, UNIT, start, end)
+            c.a = f
+            c.b = recv
+            c.items = [value]
+            c.places = [0]
+            c.tys = targs
+            return body.exprs.count - 1
+        }
         let owner = program.funcs[f].owner
         let rt = ty(recv)
         let up = if types.adtOf(rt) == owner then rt else ancestor(rt, owner)
@@ -1801,7 +1854,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // temporary holding `recv`, `{ tmp = recv; var cur = tmp.x; cur op= v;
     // tmp.x$set(cur) }`.
     internal fun setThrough(target: Int, f: Int, op: Int, rhs: Int): Stmt? {
-        let ok = if body.exprs[target].kind == E_FIELD then checkAssignable(target) else true
+        var ok = if body.exprs[target].kind == E_FIELD then checkAssignable(target) else true
+        // A trait's field changes the value holding it (5.3).
+        let tgt = body.exprs[target]
+        if tgt.kind == E_CALL and tgt.b >= 0 and program.funcs[f].kind == FuncKind.Member {
+            let why = assignable(tgt.b)
+            if why != null {
+                let pieces = program.funcs[tgt.a].name.split(".")
+                let name = pieces[pieces.count - 1]
+                let r = body.exprs[tgt.b]
+                let msg = if r.kind == E_LOCAL and not body.locals[r.a].isSelf then "setting `$name` changes `${body.locals[r.a].name}`, which is not a `var`" else "setting `$name` changes the value it belongs to: $why"
+                error(tgt.start, msg, tgt.end, whyHelp)
+                ok = false
+            }
+        }
         if rhs < 0 {
             return null
         }
@@ -1831,8 +1897,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return null
             }
             let rt = ty(recv)
-            let tmp = temp(rt)
-            var stmts: List<Stmt> = [Stmt(S_LET, tmp, recv, -1)]
+            // A local is read again in place: a value it holds is changed
+            // there, not in a copy.
+            var tmp = -1
+            var stmts: List<Stmt> = []
+            if body.exprs[recv].kind == E_LOCAL {
+                tmp = body.exprs[recv].a
+            } else {
+                tmp = temp(rt)
+                stmts.add(Stmt(S_LET, tmp, recv, -1))
+            }
             let base = localExpr(tmp, start, end)
             if te.kind == E_CALL {
                 let c = alloc(E_CALL, t, start, end)
@@ -1868,8 +1942,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return null
         }
         let rt = ty(recv)
-        let tmp = temp(rt)
-        var stmts: List<Stmt> = [Stmt(S_LET, tmp, recv, -1)]
+        // A local is read again in place.
+        var tmp = -1
+        var stmts: List<Stmt> = []
+        if body.exprs[recv].kind == E_LOCAL {
+            tmp = body.exprs[recv].a
+        } else {
+            tmp = temp(rt)
+            stmts.add(Stmt(S_LET, tmp, recv, -1))
+        }
         let base = localExpr(tmp, start, end)
         if te.kind == E_CALL {
             let c = alloc(E_CALL, t, start, end)
@@ -2054,6 +2135,105 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let vis = ck.cx.memberVis(adt, field.name)
             let private = vis != null and vis == Vis.Private
             let named = not private and lookupLocal(field.name) < 0
+            let l = addLocal(if named then field.name else "<inherited>", t, named and field.mutable, false)
+            stmts.add(Stmt(S_LET, l, vId, -1))
+            out.add(l)
+            i += 1
+        }
+        partLocals = out
+        return stmts
+    }
+
+    // The function computing a trait's fields from its header arguments
+    // (5.3): its `init` blocks run with the fields as locals, and it gives
+    // them in a value.
+    internal fun traitInitBody(decl: Int, t: Int) {
+        let state = ck.cx.traitParts(t)
+        if t < 0 or state < 0 {
+            return
+        }
+        let fields = program.traits[t].fields
+        let n = nameNode(decl)
+        let start = if n >= 0 then tree.starts[n] else tree.starts[decl]
+        let end = if n >= 0 then tree.ends[n] else tree.ends[decl]
+        var locals: List<Int> = []
+        var i = 0
+        while i < def.params.count and i < fields.count {
+            let p = def.params[i]
+            let l = addLocal(p.name, p.ty, fields[i].mutable, false)
+            body.params.add(l)
+            locals.add(l)
+            i += 1
+        }
+        var stmts: List<Stmt> = []
+        let b = tree.child(decl, Kind.BODY)
+        if b >= 0 {
+            for m in tree.nodes(b) {
+                if tree.kinds[m] == Kind.INIT_BLOCK {
+                    let blk = tree.child(m, Kind.BLOCK)
+                    if blk >= 0 {
+                        stmts.add(exprStmt(block(blk, DISCARD)))
+                    }
+                }
+            }
+        }
+        var values: List<Int> = []
+        for l in locals {
+            values.add(localExpr(l, start, end))
+        }
+        let st = selfTy(state)
+        let nw = alloc(E_NEW, st, start, end)
+        nw.a = state
+        nw.items = values
+        let newId = body.exprs.count - 1
+        let blk = alloc(E_BLOCK, st, start, end)
+        blk.stmts = stmts
+        blk.a = newId
+        body.root = body.exprs.count - 1
+    }
+
+    // The fields a trait gives `adt` (5.3), computed by the trait's
+    // function from the arguments after its name in the parent list.
+    internal fun traitPart(adt: Int): List<Stmt> {
+        partLocals = []
+        var stmts: List<Stmt> = []
+        let init = ck.cx.traitStateInit(adt)
+        let entry = ck.cx.traitStateEntry(adt)
+        if init < 0 or entry < 0 {
+            return stmts
+        }
+        let list = tree.child(entry, Kind.ARG_LIST)
+        if list < 0 {
+            return stmts
+        }
+        var args: List<Int> = []
+        for a in tree.nodes(list) {
+            if tree.kinds[a] == Kind.ARG {
+                args.add(a)
+            }
+        }
+        explicitTargs = ck.cx.traitStateArgs(adt)
+        explicitAt = tree.starts[list]
+        let call = finishCall(init, -1, args, tree.starts[list], tree.ends[list], INFER)
+        let sty = ty(call)
+        if sty.kind == TypeKind.Error {
+            return stmts
+        }
+        let tmp = temp(sty)
+        stmts.add(Stmt(S_LET, tmp, call, -1))
+        var out: List<Int> = []
+        var i = 0
+        while i < program.adts[adt].inherited {
+            let t = fieldTy(adt, i) ?? ERROR
+            let base = localExpr(tmp, tree.starts[list], tree.ends[list])
+            let v = alloc(E_FIELD, t, tree.starts[list], tree.ends[list])
+            v.a = base
+            v.b = i
+            let vId = body.exprs.count - 1
+            // The type's fields and `init` read the trait's fields by name,
+            // unless a header parameter has the name.
+            let field = program.adts[adt].fields[i]
+            let named = lookupLocal(field.name) < 0
             let l = addLocal(if named then field.name else "<inherited>", t, named and field.mutable, false)
             stmts.add(Stmt(S_LET, l, vId, -1))
             out.add(l)
@@ -3731,13 +3911,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if v == Vis.Protected and selfAdt >= 0 and ancestor(selfTy(selfAdt), owner) != null {
             return
         }
-        let adtName = program.adts[owner].name
+        var adtName = program.adts[owner].name
         if v == Vis.Internal {
             if ck.cx.adtPkg(owner) != ck.cx.pkgOf(file) {
                 error(at, "`$name` of `$adtName` is `internal` to ${ck.cx.pkgShown(ck.cx.adtPkg(owner))}", to, "mark it `pub` to use it from another package")
             }
             return
         }
+        // A trait's field is the trait's (5.3).
+        adtName = ck.cx.traitFieldOwner(owner, name) ?? adtName
         if v == Vis.Private {
             error(at, "`$name` is private to `$adtName`", to, "mark it `pub` or `internal` to use it outside `$adtName`")
         } else if v == Vis.Protected {
@@ -7086,7 +7268,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_METHOD {
                 checkVis(adt, name, nameAt)
-                if program.funcs[m.id].kind == FuncKind.MutMethod {
+                // A trait's `mut fun` default changes a value, not a class
+                // instance (5.2).
+                let mf = program.funcs[m.id]
+                let traitMut = mf.kind == FuncKind.Member and mf.owner >= 0 and mf.index >= 0 and mf.index < program.traits[mf.owner].members.count and program.traits[mf.owner].members[mf.index].mutates and program.adts[adt].kind == AdtKind.Value
+                if mf.kind == FuncKind.MutMethod or traitMut {
                     let why = changeable(recv, m.id)
                     if why != null {
                         error(nameAt, mutMessage(recv, name, why), if nameAt == start then end else -1, whyHelp)

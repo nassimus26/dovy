@@ -239,7 +239,16 @@ that compares their dumps.
    `Cx::nested_traits`/`trait_outer`, scopes walked as `Item`s by
    `nested_item_here`; Dovy `nestedTraits`, `nestedItemHere`), and paths of
    any depth in patterns (`Outer.Middle.Level.Low`, which failed before).
-   Left: traits with fields (5.3, other session).
+   Then traits with fields (5.3, `run/trait_fields`, `errors/trait_fields`):
+   `TraitDef.fields`; each trait's hidden `Name.parts` value and its
+   function computing them (`hir.trait_inits`, `Source::TraitInit`, Dovy
+   `traitInits`/`SOURCE_TRAIT_INIT`); the implementing type records the
+   entry (`Cx::trait_states`, Dovy `traitStates`), takes the fields first
+   (`inherited` counts them, `parent` stays empty) and its constructor
+   calls the trait's function (`trait_part`, Dovy `traitPart`). Trait
+   members read a field through a required getter and write a `var` field
+   through a hidden required `name$set` (`Source::TraitField`,
+   `Source::FieldSetter`, Dovy `SOURCE_FIELD_SETTER`).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,

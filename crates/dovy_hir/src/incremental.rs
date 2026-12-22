@@ -649,10 +649,11 @@ pub(crate) fn idents(source: &Source) -> Vec<u64> {
         | Source::LazyGetter { node, .. }
         | Source::Setter { node, .. }
         | Source::LazyField { node, .. }
-        | Source::Generated { node, .. } => vec![node],
+        | Source::Generated { node, .. }
+        | Source::TraitInit { node, .. } => vec![node],
         Source::Default { expr, .. } => vec![expr],
         Source::Script { node, stmts, .. } => std::iter::once(node).chain(stmts).collect(),
-        Source::FieldGetter { .. } => Vec::new(),
+        Source::FieldGetter { .. } | Source::FieldSetter { .. } | Source::TraitField { .. } => Vec::new(),
     };
     let mut out: Vec<u64> = nodes
         .iter()
@@ -731,6 +732,9 @@ pub(crate) fn key(source: &Source, func: FuncId) -> u64 {
         Source::Lazy { file, node } => hash(&(5u8, *file, node.text().to_string())),
         Source::LazyGetter { file, node, init } => hash(&(6u8, *file, node.text().to_string(), init.0)),
         Source::FieldGetter { file, adt, index } => hash(&(2u8, *file, adt.0, *index, func.0)),
+        Source::FieldSetter { file, adt, index } => hash(&(11u8, *file, adt.0, *index, func.0)),
+        Source::TraitField { file, node } => hash(&(10u8, *file, node.text().to_string(), func.0)),
+        Source::TraitInit { file, node, trait_ } => hash(&(12u8, *file, node.text().to_string(), trait_.0)),
         Source::Setter { file, node, guard } => hash(&(8u8, *file, node.text().to_string(), *guard)),
         Source::LazyField { file, node, field } => hash(&(9u8, *file, node.text().to_string(), *field)),
         Source::Generated { file, node, at } => hash(&(3u8, *file, node.text().to_string(), u32::from(at.start()))),
@@ -758,8 +762,10 @@ pub(crate) fn extent(source: &Source, span: crate::Span) -> (usize, TextRange) {
         | Source::Lazy { file, node }
         | Source::LazyGetter { file, node, .. }
         | Source::Setter { file, node, .. }
-        | Source::LazyField { file, node, .. } => (*file, node.text_range()),
-        Source::FieldGetter { file, .. } => (*file, span.range),
+        | Source::LazyField { file, node, .. }
+        | Source::TraitField { file, node }
+        | Source::TraitInit { file, node, .. } => (*file, node.text_range()),
+        Source::FieldGetter { file, .. } | Source::FieldSetter { file, .. } => (*file, span.range),
         Source::Generated { file, at, .. } => (*file, *at),
         Source::Script { file, stmts, .. } => {
             let cover = stmts.iter().map(|s| s.text_range()).reduce(|a, b| a.cover(b));
