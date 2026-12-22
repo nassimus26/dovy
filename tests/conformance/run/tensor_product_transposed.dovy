@@ -60,6 +60,13 @@ fun main() {
         let exact = a.toF64().t.contiguous() @ b.toF64()
         let off = (c.toF64() - exact).abs().max().item()
         let shifted = (a.t.matmulAdd(b, bias).toF64() - exact - bias.toF64()).abs().max().item()
+        // Into a gradient that holds something, in place.
+        var into: Tensor<f32> = randn([m, n], seed = 8)
+        let held = into
+        let sum = into.toF64() + exact
+        into.accumulateProduct(a.t, b)
+        let added = (into.toF64() - sum).abs().max().item()
+        print("added ${m}x${k}x${n}: ${added < 1e-3} ${same(held, randn<f32>([m, n], seed = 8))}")
         print("long ${m}x${k}x${n}: ${same(c, a.t.contiguous() @ b)} ${same(c, a.t @ b.t.contiguous().t)} ${off < 1e-3} ${shifted < 1e-3}")
     }
 }

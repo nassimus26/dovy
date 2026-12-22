@@ -838,7 +838,18 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         let begun = profileStart()
         let (at, zero, size) = (start, kind.zero, bytesOf(kind.name))
-        gemmStrided(a.data, a.start, b.data, b.start, Strides(a.steps[0], a.steps[1], b.steps[0], b.steps[1]), &data, at, m, k, n, zero, size)
+        let strides = Strides(a.steps[0], a.steps[1], b.steps[0], b.steps[1])
+        if splitsK<T>(m, k, n) {
+            // As `a @ b` sums it, then added.
+            data[at] = data[at]
+            unsafe {
+                let held = __bufferHold(data) ?? fail("an empty gradient")
+                splitProduct(a.data, a.start, b.data, b.start, strides, held.offset(at * size), n, m, k, n, true, null, zero, size)
+                __bufferRelease(held)
+            }
+        } else {
+            gemmStrided(a.data, a.start, b.data, b.start, strides, &data, at, m, k, n, zero, size)
+        }
         profileNote(begun, a.productCode(b), 1, m, k, n)
     }
 
@@ -5159,6 +5170,11 @@ const PACK_A_PANELS = 12
 // The same for a transposed `a`, whose steps share few sets of the
 // caches: read where it is, it comes from far for every panel.
 const PACK_T_PANELS = 2
+// The most rows of a transposed `a` whose tiles read it where it is, and
+// the most panels: more would read the packed copy often enough to pay
+// for it.
+const A_PLACE = 256
+const A_PLACE_PANELS = 4
 // Tiles whose rows of a transposed `a` are packed in one pass.
 const PACK_TOGETHER = 4
 // Steps ahead from which that pass fetches: each is on a page of its
@@ -6314,6 +6330,10 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         // of `k` a whole row further: several tiles are packed in one
         // pass, so that each line is read once and whole.
         let together = if packA and ars == 1 { PACK_TOGETHER } else { 1 }
+        // Unless the rows are few: a step of all of them is then a few
+        // lines, those of a block of `k` stay in the second cache, and a
+        // whole tile reads its own where they are.
+        let place = together > 1 and acs <= A_PLACE and j1 - j0 <= A_PLACE_PANELS and acs * size % 512 != 0
         var pk = 0
         while pk < k {
             let kn = if k - pk < KC { k - pk } else { KC }
@@ -6335,8 +6355,14 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                     // Where this tile's packed rows are: the only ones,
                     // or among those of `together` tiles.
                     let slotAt = if together > 1 { (i - i0) / R % together } else { 0 }
-                    let ap = packs.offset(slotAt * R * kn * size)
-                    if together > 1 {
+                    let there = place and rows == R
+                    let ap = if there { a.offset(ai * size) } else if place { packs } else { packs.offset(slotAt * R * kn * size) }
+                    let aStep = if there { acs * size } else { R * size }
+                    if there {
+                        // Nothing to pack.
+                    } else if place {
+                        packTogether<T, R>(a, ai, acs, rows, kn, ap, size)
+                    } else if together > 1 {
                         if slotAt == 0 {
                             packTogether<T, R>(a, ai, acs, i1 - i, kn, ap, size)
                         }
@@ -6366,7 +6392,7 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                         let srcLd = if fromRow { 0 } else { rowBytes }
                         if cols == nr {
                             if packA {
-                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size)
+                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size, aStep)
                             } else {
                                 tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size)
                             }
@@ -6380,13 +6406,13 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                             // in half or a quarter of the lanes.
                             let lanes = if cols * 4 <= nr { nr / 4 } else if cols * 2 <= nr { nr / 2 } else { nr }
                             if N == 32 and lanes == 16 {
-                                edgeTile<T, 16, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                                edgeTile<T, 16, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
                             } else if N >= 16 and lanes == 8 {
-                                edgeTile<T, 8, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                                edgeTile<T, 8, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
                             } else if N == 16 and lanes == 4 {
-                                edgeTile<T, 4, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                                edgeTile<T, 4, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
                             } else {
-                                edgeTile<T, N, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                                edgeTile<T, N, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
                             }
                             copyTile(ep, nr * size, at, rowBytes, rows, cols, zero, size)
                         }
@@ -6429,10 +6455,11 @@ unsafe fun edgeTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     load: Bool,
     zero: T,
     size: Int,
+    aStep: Int,
 ) {
     unsafe {
         if packA {
-            packedTile<T, N, R>(ap, rows, b, brs, kn, e, eLd, load, e, eLd, e, false, zero, size)
+            packedTile<T, N, R>(ap, rows, b, brs, kn, e, eLd, load, e, eLd, e, false, zero, size, aStep)
         } else {
             tile<T, N, R>(a, ai, ars, acs, rows, b, brs, kn, e, eLd, load, e, eLd, e, false, zero, size)
         }
@@ -6448,20 +6475,20 @@ fun edgeBytes(nr: Int, rows: Int, size: Int): Int = (rows * nr * size + 63) / 64
 fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, rows, size) + PACK_TOGETHER * rows * (if k < KC { k } else { KC }) * size
 
 // `tileA` for the size of a `T`, known to it as a constant.
-unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, src: Ptr<u8>, srcLd: Int, next: Ptr<u8>, fetch: Bool, zero: T, size: Int) {
+unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, src: Ptr<u8>, srcLd: Int, next: Ptr<u8>, fetch: Bool, zero: T, size: Int, aStep: Int) {
     unsafe {
         if __sameType<T, f32>() {
-            tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+            tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero, aStep)
         } else if __sameType<T, f64>() {
-            tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+            tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero, aStep)
         } else if __sameType<T, f16>() or __sameType<T, bf16>() {
-            tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+            tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero, aStep)
         } else if size == 4 {
-            tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+            tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero, aStep)
         } else if size == 8 {
-            tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+            tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero, aStep)
         } else {
-            tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
+            tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero, aStep)
         }
     }
 }
@@ -6867,8 +6894,9 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
 }
 
 // As `tile`, with the rows of `a` packed: the `R` values of step `p`
-// are side by side at the address `a` plus `p * R * size` bytes, rows
-// past `rows` holding copies of the last; `S` is the size of a `T`. The loop goes 1 steps at a time.
+// are side by side at the address `a` plus `p * aStep` bytes (`R` values
+// when they were packed), rows past `rows` holding any numbers; `S` is
+// the size of a `T`. The loop goes 1 steps at a time.
 unsafe fun tileA<T: Add + Sub + Mul + Div, N: Int, R: Int, S: Int>(
     a: Ptr<u8>,
     rows: Int,
@@ -6883,6 +6911,7 @@ unsafe fun tileA<T: Add + Sub + Mul + Div, N: Int, R: Int, S: Int>(
     next: Ptr<u8>,
     fetch: Bool,
     zero: T,
+    aStep: Int,
 ) {
     require(rows >= 1 and rows <= R and brs >= 0 and kn >= 0, "a tile is out of shape")
     let width = N * S
@@ -7145,7 +7174,7 @@ unsafe fun tileA<T: Add + Sub + Mul + Div, N: Int, R: Int, S: Int>(
         }
     }
     let fused = FMA
-    let step = R * S
+    let step = aStep
     let ahead = AHEAD * brs
     var pa = a
     var pb = b

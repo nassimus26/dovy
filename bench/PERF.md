@@ -2851,3 +2851,35 @@ memory back to the system after every update. `memory.release()` does
 that for a Dovy program: every kept large block and the free top of
 the heap go back. Six products of 2048 by 2048: 51 MB held, 19 MB
 after the call, 51 MB again after the next six, same result.
+
+## 22 December: narrow weight gradients, `a` read where it is
+
+- `accumulateProduct`, which adds a layer's gradient in place, did not sum a
+  long `k` in runs as `a @ b` does, so the decoder's gradients were back on 4
+  uneven parts. It does now, and the sums are then added to the gradient.
+- With few panels (4 at most) and few rows (256 at most) a transposed `a` is
+  no longer packed: the 12 numbers a tile takes at each step are side by
+  side already, a row of `a` apart, and packing them was 22% of the time of
+  104x2304 by 104. Steps a multiple of 512 bytes apart are still packed (they
+  share few sets of the first cache), and so is a last tile short of rows.
+
+Same bits as before for `a @ b` (9 shapes, 1 to 4 threads). ps a
+multiply-add, best of 9 shuffled runs, median of the ratios within a round:
+
+| Product | 1 thread | Ratio | PyTorch | 4 threads | Ratio | PyTorch |
+|---|---|---|---|---|---|---|
+| 104x2304 by 104 | 28.0 to 25.1 | 0.89 | 20.6 | 8.0 to 7.3 | 0.88 | 7.5 |
+| 104x6240 by 104 | 28.9 to 26.7 | 0.98 | 21.2 | 7.3 to 6.9 | 0.89 | 5.8 |
+| 64x512 by 64 | 27.3 to 20.8 | 0.78 | 17.3 | 12.8 to 12.7 | 0.99 | 11.9 |
+| 200x2304 by 104 | 27.2 to 27.4 | 1.01 | 18.1 | 7.8 to 7.4 | 0.87 | 5.3 |
+| 128x1000 by 60 (packed) | 29.1 to 29.6 | 1.02 | 18.6 | 14.4 to 14.5 | 0.97 | 11.5 |
+
+Decoder step, both changes: 0.91 on four threads (14 shuffled rounds,
+medians 222 to 196 ms), 1.02 on one (8 rounds, noise). In its profile the
+gradients run at 62 to 77 GMAC/s, for 25 to 45 when it was first taken.
+
+Not kept: `a` read in place for wider products (13 panels: 1.5 times
+slower; the packed copy is denser and read 13 times); fetching `a` ahead in the
+packed tile's loop, which made every packed product 1.15 to 1.26 times
+slower even with the fetch switched off by a constant: that loop is best
+left alone.
