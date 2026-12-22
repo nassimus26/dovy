@@ -26,4 +26,3 @@ xi = { system = "xi", install = { apt = "libxi-dev", dnf = "libXi-devel" } }
 xtst = { system = "xtst", install = { apt = "libxtst-dev", dnf = "libXtst-devel" } }
 wayland = { system = "wayland-client", install = { apt = "libwayland-dev", dnf = "wayland-devel" } }
 xkbcommon = { system = "xkbcommon", install = { apt = "libxkbcommon-dev", dnf = "libxkbcommon-devel" } }
-dbus = { system = "dbus-1", install = { apt = "libdbus-1-dev", dnf = "dbus-devel" } }

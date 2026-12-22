@@ -93,6 +93,12 @@ pub enum Hot {
     Patch { n: u32, imports: std::collections::HashMap<String, String> },
 }
 
+/// The slot a hot program's or a patch's function `name` is called
+/// through once a patch replaces it.
+pub fn hot_slot(name: &str) -> String {
+    format!("{name}$slot")
+}
+
 /// The empty slots of a hot program's list of trace tables.
 pub const HOT_TABLE_SLOTS: usize = 256;
 

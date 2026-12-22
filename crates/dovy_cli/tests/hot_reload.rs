@@ -70,7 +70,7 @@ fn until(rx: &mpsc::Receiver<String>, what: &str, seen: &mut Vec<String>, from: 
 }
 
 #[test]
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn a_changed_function_is_loaded_into_the_running_program() {
     let dir = std::env::temp_dir().join(format!("dovy-hot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -40,9 +40,9 @@ pub class AppWindow(internal var ui: Window) {
     internal var im: Ptr<Unit>? = null
     internal var ic: Ptr<Unit>? = null
     internal var status: Ptr<u8>? = null
-    // The frame on the screen, and its pixels' memory.
-    internal var image: Ptr<u8>? = null
-    internal var pixels: Ptr<u8>? = null
+    // The size of the last whole frame sent to the X server: later frames
+    // of that size send only the rows that changed. The X server keeps
+    // the pixels; the shell keeps no copy of its own (30.13).
     internal var imageW: Int = 0
     internal var imageH: Int = 0
     internal var drawnFrame: Int = -1
@@ -225,11 +225,6 @@ pub class AppWindow(internal var ui: Window) {
         }
         unsafe {
             if display != null {
-                if image != null {
-                    XFree(image)
-                    free(pixels)
-                    image = null
-                }
                 if ic != null {
                     XDestroyIC(ic)
                     ic = null
@@ -350,56 +345,42 @@ pub class AppWindow(internal var ui: Window) {
         let img = self.frameImage(scale)
         // Only what changed goes to the X server again (30.3); a GPU frame
         // is drawn whole.
-        if not onGpu and image != null and imageW == img.width and imageH == img.height and not always {
+        if not onGpu and imageW == img.width and imageH == img.height and not always {
             match ui.lastFrameWork {
                 FrameWork.Kept -> return
                 FrameWork.Partial(d) -> {
                     let y0 = Int(d.y)
                     let y1 = Int(d.y + d.h)
-                    let rows = img.bgraRows(y0, y1)
-                    unsafe {
-                        let held = __bufferHold(rows)
-                        memcpy(pixels?.offset(y0 * img.width * 4), held, u64(rows.count))
-                        __bufferRelease(held)
-                        XPutImage(display, xid, gc, image, i32(d.x), i32(y0), i32(d.x), i32(y0), u32(d.w), u32(y1 - y0))
-                        XFlush(display)
-                    }
+                    self.putRows(img.bgraRows(y0, y1), img.width, y0, Int(d.x), Int(d.w))
                     presented += 1
                     return
                 }
                 else -> {}
             }
         }
-        let bytes = img.bgra()
-        unsafe {
-            if image == null or imageW != img.width or imageH != img.height {
-                if image != null {
-                    XFree(image)
-                    free(pixels)
-                }
-                pixels = malloc(u64(bytes.count))
-                image = XCreateImage(
-                    display,
-                    visual,
-                    u32(depth),
-                    Z_PIXMAP,
-                    0,
-                    pixels,
-                    u32(img.width),
-                    u32(img.height),
-                    32,
-                    i32(img.width * 4),
-                )
-                imageW = img.width
-                imageH = img.height
-            }
-            let held = __bufferHold(bytes)
-            memcpy(pixels, held, u64(bytes.count))
-            __bufferRelease(held)
-            XPutImage(display, xid, gc, image, 0, 0, 0, 0, u32(img.width), u32(img.height))
-            XFlush(display)
-        }
+        self.putRows(img.bgra(), img.width, 0, 0, img.width)
+        imageW = img.width
+        imageH = img.height
         presented += 1
+    }
+
+    // Sends `rows`, whole rows of BGRA pixels `width` wide, to the window
+    // from row `y`, the columns from `x` for `w`: an X image made over
+    // them for the call, so no copy of the frame stays in the shell.
+    internal fun putRows(rows: List<u8>, width: Int, y: Int, x: Int, w: Int) {
+        let h = rows.count / (width * 4)
+        if h == 0 or w <= 0 {
+            return
+        }
+        unsafe {
+            let held = __bufferHold(rows)
+            let img = XCreateImage(display, visual, u32(depth), Z_PIXMAP, 0, held?.cast<u8>(), u32(width), u32(h), 32, i32(width * 4))
+            XPutImage(display, xid, gc, img, i32(x), 0, i32(x), i32(y), u32(w), u32(h))
+            // The structure only: the pixels are the list's.
+            XFree(img)
+            XFlush(display)
+            __bufferRelease(held)
+        }
     }
 
     /// The pixels of the window as the X server holds them, red, green,
