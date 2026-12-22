@@ -2479,3 +2479,65 @@ x512 17.8 / 15.9, x520 18.4 / 16.7, x528 18.1 / 16.1; `b` of 512x2040
 18.3 / 15.9, x2048 17.8 / 15.7, x2056 18.5 / 15.8, x2080 18.3 / 15.7. The
 power of two is Dovy's cheapest of each four, not its dearest: with 2048 rows of
 `a`, `b` is packed, not read where it is.
+## 22 December: small tensors (a recurrent cell's operations) and a handful of rows
+
+The tensor profiler (`DOVY_TENSOR_PROFILE=1`, the helper lane's) on the
+GRU of `seq_train`: tens of thousands of operations on 2496 elements at
+2 to 6 microseconds each, where the arithmetic is 0.2. The lane porting
+a multi-task model reports the same shape of cost: a batch of 2 through
+GRU cells, every product with 2 rows.
+
+Per operation on a `[24, 104]` of `f32` (`--cpu native`, nanoseconds,
+and instructions counted by callgrind on an AVX2 build):
+
+| operation | before | after | instructions before | after |
+|---|---|---|---|---|
+| `a * b` (same shape) | 890 | 650 | 15,900 | 5,300 |
+| `a + bias` (`[104]`) | 3500 | 880 | 13,800 | 8,000 |
+| `a * column` (`[24, 1]`) | 3000 | 950 | | |
+| `a * number` | 880 | 470 | 17,900 | 4,900 |
+| `slice + b` (a view of `[24, 312]`) | 3400 | 1000 | 11,900 | 8,900 |
+| `a.sum(0)` | 2000 | 600 | 22,200 | 6,700 |
+
+What changed in `std/tensor/tensor.dovy`:
+
+- `combine`: matrices and vectors of `f32` whose rows both sides walk
+  or one side stays in go straight to the rows (`spreadInto`), with
+  none of the lists the general broadcast works out (`broadcast`,
+  `expandedSteps` twice, `merged`, an odometer); `spreadInto` with one
+  part takes no plan;
+- `lanewise`, `addRun`, `withScalar` and sums along an axis of `f32`
+  check their lists once and work at addresses (`combineAt`); the
+  lists' own `Simd.load` and `store` check every vector, about 40
+  instructions a step where the arithmetic is 4;
+- `combineAt` has a loop for each operator (the operator was chosen
+  for every vector) and a step of 8 lanes before the last elements.
+
+A handful of rows (`fewRows`): a product of 4 rows or fewer by a `b`
+whose rows are runs summed 12 rows of a tile for its 2. It now takes
+its rows two at a time over runs of 64 and 16 columns, `b` read where
+it is in blocks of `k` that stay in the second cache, columns shared
+out from 524,288 multiply-adds; the sums are those of a tile (in the
+order of `p`). Microseconds, against NumPy on OpenBLAS:
+
+| product | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[2, 563] @ [563, 1689]` | 241 | 42 | 96 | 633 | 160 | 267 |
+| `[2, 1689] @ [1689, 563]` | 275 | 97 | 92 | 487 | 175 | 290 |
+| `[2, 256] @ [256, 768]` | 32 | 9 | 12 | 32 | 9 | 12 |
+| `[2, 563].t`-side `a.t @ b` | 236 | 51 | 93 | 591 | 145 | 283 |
+
+Runs of 192 columns in one vector were five times slower than runs of
+64: such a vector does not stay in registers.
+
+The GRU step of `seq_train` (24 by 104, 160 steps) does not move (34
+to 38 ms either way on this host): its time is in the products of 24
+rows, already at OpenBLAS's speed, and in what is outside the tensor
+operations (45% by the profiler). The short model's GRU (64 wide, 24
+steps): 9.8 to 10.4 ms before, 6.7 to 8.9 after.
+
+Left: `tanh` on 2496 elements takes 3.4 microseconds (22 ns for 16
+lanes); a transposed `b` with 2 rows (`x @ w.t`, a layer's forward at
+batch 2) is 2.4 times OpenBLAS's time on four threads; every operation
+still allocates its result, its shape and its steps (about 0.4
+microseconds).

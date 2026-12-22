@@ -89,7 +89,7 @@ fun main() {
     // The same in stacks, one product for each pair.
     let (sx, sy) = (whole(6 * 20 * 24, 7), whole(6 * 24 * 5, 5))
     let stacked = (tensor(sx, [6, 20, 24]) @ tensor(sy, [6, 24, 5])).toList()
-    var same = 0
+    var matching = 0
     for s in 0..<6 {
         var xs: List<f32> = []
         var ys: List<f32> = []
@@ -107,10 +107,33 @@ fun main() {
             }
         }
         if equal {
-            same += 1
+            matching += 1
         }
     }
-    print("stacks: ${same} of 6")
+    print("stacks: ${matching} of 6")
+    // One to four rows with a bias the sums start from, and many columns
+    // (shared out when there are enough).
+    good = 0
+    all = 0
+    for m in [1, 2, 3, 4] {
+        for (k, n) in [(9, 16), (20, 77), (600, 1700), (64, 4000)] {
+            let (x, y, z) = (whole(m * k, 7), whole(k * n, 5), whole(n, 3))
+            var want = plain(x, y, m, k, n)
+            for i in 0..<m {
+                for j in 0..<n {
+                    want[i * n + j] = want[i * n + j] + z[j]
+                }
+            }
+            all += 2
+            if same(tensor(x, [m, k]).matmulAdd(tensor(y, [k, n]), tensor(z, [n])), want) {
+                good += 1
+            }
+            if same(tensor(x, [m, k]) @ tensor(y, [k, n]) + tensor(z, [n]), want) {
+                good += 1
+            }
+        }
+    }
+    print("with a bias: ${good} of ${all}")
     // Whole numbers of 64 bits take the same road.
     let c = tensor(List.generate(3 * 500) { i -> i * 7 % 13 - 6 }, [3, 500])
     let d = tensor(List.generate(500 * 90) { i -> i * 5 % 11 - 5 }, [500, 90])
