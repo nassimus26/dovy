@@ -1851,9 +1851,14 @@ that compares their dumps.
      dynamic_lookup) are on in hot::supported(); macOS NOT run on a Mac.
      The program writes `0 ready` to <exe>.ui-hot-done at its first
      takePatches; without it the watch restarts at once (no 3 s wait), so
-     a shell that never calls takePatches costs nothing. MAC LANE: call
-     `ui.takePatches()` in ui/shell-macos's pump and cap the wait at
-     200 ms while `ui.hotWatched` (as shell-linux does). WINDOWS (windows-*-gnu
+     a shell that never calls takePatches costs nothing. ui/shell-macos's
+     pump now calls `ui.takePatches()` and waitForInput caps its wait at
+     200 ms while `ui.hotWatched` (22 Dec, written from the UI lane at the
+     coordinator's request, as shell-linux does): it type-checks and the
+     shell's Linux tests pass, but it is UNVERIFIED ON A MAC. MAC LANE: run
+     `dovy run --watch` on a Dovy-UI program there, change a function
+     body, and check `reloaded: 1 function replaced` with the same pid;
+     crates/dovy_cli/tests/hot_reload.rs runs on macOS as it is. WINDOWS (windows-*-gnu
      only): exe linked with -Wl,--export-all-symbols; hot.rs
      link_windows_patch reads the running exe's exports and the patch
      object's undefined names (object crate), writes a .def with
