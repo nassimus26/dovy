@@ -3586,6 +3586,15 @@ that compares their dumps.
    env levels placed in the pictures texture. GPU limit 8 lights.
    Left: the viewport on a Mac (Metal) and Windows; showing the
    environment as the background.
+   SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
+   Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
+   poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,
+   animations into one document); `decode/encodeGl(b|tf)Scene`,
+   `loadScene`/`saveScene` (non-glTF flattened). dovy3dui
+   `SceneViewport3D`: per-mesh scene meshes cached by key
+   (`graphParts`), one copy per instance with its own modelView, so
+   Vulkan shares buffers. No frame clock in ui for playback: apps pass
+   `scene.at(...)`. trimesh interop checked both ways (scratch).
    REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
    `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
    was outside this session's GitHub scope, so it is not published yet.

@@ -45,13 +45,26 @@ Every public declaration of the `dovy3d` and `dovy3dui` packages. Lengths are `f
 
 | Format | Functions |
 |---|---|
-| Any | `enum MeshFormat { Ply, Obj, Gltf, Glb, Stl }` with `of(path)`; `load(path)`, `save(path, mesh)`, `decode(bytes, format)` |
+| Any | `enum MeshFormat { Ply, Obj, Gltf, Glb, Stl }` with `of(path)`; `load(path)`, `save(path, mesh)`, `decode(bytes, format)`; `loadScene(path)`, `saveScene(path, scene)` |
 | PLY | `enum PlyFormat { Ascii, BinaryLittleEndian, BinaryBigEndian }`; `decodePly(bytes)`, `encodePly(mesh, format)`, `readPly(path)`, `writePly(path, mesh, format)` |
 | OBJ | `value ObjFiles(obj, mtl, mtlName)`; `decodeObj(obj, mtl = "")`, `decodeMtl(text): Map<String, Material>`, `encodeObj(mesh, mtlName): ObjFiles`, `readObj(path)`, `writeObj(path, mesh)` |
-| glTF | `decodeGlb(bytes)`, `decodeGltf(text, resolve)`, `encodeGlb(mesh): Bytes`, `encodeGltf(mesh): String`, `readGlb`, `readGltf`, `writeGlb`, `writeGltf` |
+| glTF | `decodeGlb(bytes)`, `decodeGltf(text, resolve)`, `encodeGlb(mesh): Bytes`, `encodeGltf(mesh): String`, `readGlb`, `readGltf`, `writeGlb`, `writeGltf`; scenes: `decodeGlbScene(bytes, resolve)`, `decodeGltfScene(text, resolve)`, `encodeGlbScene(scene)`, `encodeGltfScene(scene)` |
 | STL | `decodeStl(bytes)`, `encodeStl(mesh, ascii = false)`, `readStl(path)`, `writeStl(path, mesh, ascii)` |
 
 Decoders return `Result<Mesh, MeshError>`; file functions `Result<_, any Error>`.
+
+## `dovy3d`: scenes
+
+| Declaration | Meaning |
+|---|---|
+| `value Scene(meshes, nodes, roots, animations, name)` | `of(mesh)`, `addingMesh(mesh)`, `adding(node, parent)`, `validate()`, `worldMatrices()`, `instances()`, `flattened(): Mesh`, `bounds()`, `at(index, time, looping = false): Scene` |
+| `value Node(name, transform, matrix: Mat4? = null, mesh: Int? = null, children)` | `local(): Mat4` |
+| `value Instance(mesh, node, matrix)` | A mesh placed by a node |
+| `value Animation(name, channels)` | `duration` |
+| `value Channel(node, property, times, values, interpolation = Linear)` | `width`, `sample(time): List<f64>` |
+| `enum AnimatedProperty { Translation, Rotation, Scale }`, `enum Interpolation { Linear, Step, CubicSpline }` | |
+
+See [Scenes](scenes.md).
 
 ## `dovy3d`: rendering
 
@@ -73,6 +86,7 @@ Decoders return `Result<Mesh, MeshError>`; file functions `Result<_, any Error>`
 | Declaration | Meaning |
 |---|---|
 | `@View fun Viewport3D(mesh, camera: State<OrbitCamera>, label = "3D view", options = RenderOptions(), renderer = ViewportRenderer.Auto, maxTriangles = 20000, modifier)` | See [The viewport](viewport.md) |
-| `value OrbitCamera(target, distance, yaw, pitch, fovY)` | `framing(mesh)`, `camera()`, `orbited(dx, dy)`, `panned(dx, dy)`, `zoomed(factor)` |
+| `@View fun SceneViewport3D(scene, camera, ...)` | The same parameters with a `Scene`; see [Scenes](scenes.md) |
+| `value OrbitCamera(target, distance, yaw, pitch, fovY)` | `framing(mesh)`, `framingScene(scene)`, `camera()`, `orbited(dx, dy)`, `panned(dx, dy)`, `zoomed(factor)` |
 | `enum ViewportRenderer { Auto, Cpu, Gpu }` | |
 | `const ORBIT_PER_DP` | Radians of orbit per dp dragged (0.01) |

@@ -169,6 +169,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Getting started](https://dovy.cc/dovy-3d/getting-started.md): Dovy-3D is two packages: dovy3d, the meshes, formats and rasterizer, which needs only the standard library, and dovy3dui, the Viewport3D widget for Dovy-UI.
 - [Meshes](https://dovy.cc/dovy-3d/meshes.md): A Mesh is a value: copying one is cheap, and every operation returns a new mesh and leaves the old one as it was.
 - [Formats](https://dovy.cc/dovy-3d/formats.md): Every format is read from bytes or text with decodeX and written with encodeX, and from files with readX and writeX; load and save choose by extension, and decode(bytes, format) by MeshFormat.
+- [Scenes](https://dovy.cc/dovy-3d/scenes.md): A Mesh is one object.
 - [Rendering](https://dovy.cc/dovy-3d/rendering.md): render(mesh, camera, options) draws a mesh on the CPU and returns an image.Image (RGBA, 8 bits a channel).
 - [The viewport](https://dovy.cc/dovy-3d/viewport.md): Viewport3D is a Dovy-UI component in the dovy3dui package: a mesh in a window, turned, moved and zoomed by the person.
 - [API reference](https://dovy.cc/dovy-3d/api-reference.md): Every public declaration of the dovy3d and dovy3dui packages.
