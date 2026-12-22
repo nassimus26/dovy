@@ -1933,6 +1933,26 @@ that compares their dumps.
      main(): Result<Unit, String> prints e not e.message (collect.rs
      entry_of + hir/collect.dovy); memory SQL: aggregates inside
      expressions (coalesce(sum(n), 0)) via hasAggregate/aggregatesComputed.
+     BOOK GAPS 2 (22 Dec, peer queue): done: linear groupBy, orElse with
+     a lambda (__orElseWith), main prints error causes (__errorChain),
+     From in the ? help, #!/usr/bin/env dovy (main.rs script_argv: a
+     .dovy first runs it; words after a #! file get a -- unless the first
+     starts with -), spec 31.3 says top-level runs on script.run(inputs),
+     dovy serve template lines (mapLines in one pass; {% ending its line;
+     cache "dovy-template 2"), --from-php SELECT after a newline, compileAs
+     lines (worker sends "line"; Diagnostic without line prints no :0),
+     <name>ScriptApi with an unshareable impl refused at the call
+     (reflect.rs/.dovy), computed page import message, script worker
+     found beside the program or on PATH, TLS 1.3 CertificateRequest
+     (MySQL 8.4), assertFails/assertNear (assertions.dovy), assert shows
+     values of Results/lists/value types (explained_assert/shownPlain),
+     @PublicApiOnly (Cx.public_only / collected.publicOnly). LEFT:
+     sleep(1h) in a test on test.clock should auto-advance only for the
+     test's own fiber (needs a fiber identity the runtime does not expose;
+     auto-advance from any fiber breaks clock.advance tests);
+     assertSnapshot and assertNear for tensors; a page declaring a class
+     goes to the full engine, whose generated API code names stage 1's
+     `Any` (page.dovy writeEscaped etc.) and fails "unknown type Any".
      BENCH BYTES (22 Dec): selfhost_test compares bench bytes/run within 5%
      (same_bytes): blocks past the pool's classes are counted at
      malloc_usable_size (pool.rs realloc), which follows heap state.
