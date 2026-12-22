@@ -1876,6 +1876,59 @@ runtime (`Poll`) and is refused as a GPU kernel, and the test stops there, so
 no program after it is compared. The 31 `simd`, `tensor`, `ml_conv`,
 `ml_norm` and `parallel` programs after it were compared by hand: the same.
 
+## 22 December (night): the AI suite at 38d61d29, on a slow host
+
+`bench/results/2026-12-22-night-ai-suite-linux-x64.md` (and `.json`), and
+`bench/ai/run.py`'s suite in `2026-12-22-night-ai-cpu-linux-x64.*`. The host
+ran two to four times slower than in the evening, for PyTorch and for the evening's
+own binaries too, so only the ratios inside the table count. The evening
+binaries run in turn with the new ones on the same host, 4 threads, 3 runs:
+decoder step 345 to 261 ms, small transformer batch inference 9.92 to
+6.69 ms, the larger transformer, GRU and small transformer steps level or a
+little better. That covers everything merged
+since 04b9d93b, not only the Simd work.
+
+Not ahead of PyTorch in this table: decoder training on one thread (1.17)
+and the larger transformer (1.06 and 1.12), all with overlapping ranges.
+
+`seq_train` release native build: 73 to 77 s, 6.2 MB (10.1 MB in the evening).
+
+Choice taken: the charts in `assets/bench` stay those of the evening. Drawn
+from this run they would show Dovy further ahead for a reason that may be the
+host's. To redraw on a host at its usual speed.
+
+Regression found, not fixed here: the convolutional classifier's batch
+inference went from 24.7 to 44.8 ms on 4 threads and 53.4 to 92.9 on one
+(medians of 5, same host, in turn) with c3f7de58 alone (mappings from 1 MiB,
+`pool.rs`): 248 260 page faults a run against 32 410. Its training step is
+unchanged. Inference outside a training loop seems to give its blocks back
+on every batch; the fix belongs to the runtime's allocator.
+
+## 22 December (night): the softmax's adjoint on 16 lanes
+
+`softmaxBack16`: a row's last part of a vector is a whole vector (its last 16
+elements, those already summed masked out), one fused chain for the sum,
+summed by halves. One thread, ns a row, best (median) of 8 alternating runs:
+
+| Row length | Before | After |
+|---|---|---|
+| 16 | 13.2 (13.3) | 7.5 (7.5) |
+| 40 | 53.0 (53.4) | 18.9 (19.4) |
+| 64 | 33.4 (49.5) | 29.8 (30.8) |
+| 96 | 48.0 (59.2) | 46.9 (51.2) |
+| 128 | 74.3 (105) | 71.1 (78.4) |
+| 160 | 105 (177) | 131 (184) |
+
+The gain is in short rows and rows with a tail. From 64 up, whole vectors,
+memory decides and the difference is within the noise. The benchmark models
+have rows of whole vectors and spend 0.8% to 2.6% there on one thread, so
+no visible gain is expected on them. Two sums side by side gave nothing
+more and were dropped.
+
+Test: `tensor_softmax_rows` gains the adjoint for 12 lengths against `f64`;
+its new lines are the output of the compiler before the change. Same output
+built `--cpu native` on 1, 3 and 4 threads.
+
 Looked at while there, not changed: the language benchmarks against C
 on this machine (CPU seconds, best of 7; C's time over Dovy's): `dot`
 1.04, `json` 1.05, `knucleotide` 1.03, `montecarlo` 1.11, `words` 0.98,

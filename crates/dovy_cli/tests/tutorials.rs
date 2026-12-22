@@ -1209,7 +1209,7 @@ const PRODUCTS: &[Product] = &[
                 window has one.",
         groups: &[
             ("Start here", &["getting-started"]),
-            ("Guides", &["meshes", "formats", "rendering", "viewport"]),
+            ("Guides", &["meshes", "formats", "scenes", "rendering", "viewport"]),
             ("Reference", &["api-reference", "status"]),
         ],
     },

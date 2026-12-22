@@ -214,7 +214,7 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>,
 
 // What a file the bindings were made from is now: its size and a hash
 // of its bytes, or `missing`.
-fun fingerprint(path: String): String {
+internal fun fingerprint(path: String): String {
     let bytes = fs.readBytes(path).ok() ?? return "missing"
     var h = 0
     var i = 0
@@ -834,17 +834,17 @@ internal class CGen(pub package: String, pub windows: Bool = WINDOWS) {
 
 // ------------------------------------------------------ clang's tree
 
-fun jStr(v: JsonValue?, key: String): String? {
+internal fun jStr(v: JsonValue?, key: String): String? {
     let n = v ?? return null
     return stringOf(n.get(key))
 }
 
-fun jItems(v: JsonValue?): List<JsonValue> = match v {
+internal fun jItems(v: JsonValue?): List<JsonValue> = match v {
     JsonValue.Array(items) -> items
     else                   -> []
 }
 
-fun jTrue(v: JsonValue?, key: String): Bool {
+internal fun jTrue(v: JsonValue?, key: String): Bool {
     let n = v ?? return false
     return match n.get(key) {
         JsonValue.Bool(b) -> b

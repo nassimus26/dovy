@@ -4,12 +4,14 @@ Dovy-3D is two packages: `dovy3d`, the meshes, formats and rasterizer, which nee
 
 ## Adding the packages
 
-From the package registry, once version 0.1.0 is published there (`dovy3dui` follows when its own dependencies are published, as Dovy-UI's other sub-packages):
+From the package registry (`dovy3dui` follows when its own dependencies are published, as Dovy-UI's other sub-packages):
 
 ```toml
 [dependencies]
 dovy3d = "0.1"
 ```
+
+`dovy add dovy3d` writes that line and locks the version.
 
 From a clone of the repository, by path:
 
@@ -17,6 +19,21 @@ From a clone of the repository, by path:
 [dependencies]
 dovy3d = { path = "../dovy/3d" }
 dovy3dui = { path = "../dovy/3d/ui" }
+```
+
+A first program, to check the package is there: it makes a cube, casts a ray at it and writes it as a GLB file.
+
+```kotlin dovy
+import dovy3d.*
+
+fun main(): Result<Unit> {
+    let box = cube(2)
+    print("${box.vertexCount} vertices, ${box.faceCount} faces, area ${box.area()}")
+    let hit = box.cast(Ray(Vec3(0, 0, 5), Vec3(0, 0, -1)))
+    print("the ray meets the cube at z = ${hit?.point?.z ?? 0.0}")
+    save("cube.glb", box)?
+    return Ok(())
+}
 ```
 
 ## Loading, changing and saving a mesh

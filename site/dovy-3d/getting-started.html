@@ -81,6 +81,7 @@
 <ul>
 <li><a href="meshes.html">Meshes</a></li>
 <li><a href="formats.html">Formats</a></li>
+<li><a href="scenes.html">Scenes</a></li>
 <li><a href="rendering.html">Rendering</a></li>
 <li><a href="viewport.html">The viewport</a></li>
 </ul>
@@ -106,13 +107,25 @@
 <p class="hero-lead">Dovy-3D is two packages: <code>dovy3d</code>, the meshes, formats and rasterizer, which needs only the standard library, and <code>dovy3dui</code>, the <code>Viewport3D</code> widget for Dovy-UI.</p>
 </header>
 <h2 id="adding-the-packages">Adding the packages</h2>
-<p>From the package registry, once version 0.1.0 is published there (<code>dovy3dui</code> follows when its own dependencies are published, as Dovy-UI's other sub-packages):</p>
+<p>From the package registry (<code>dovy3dui</code> follows when its own dependencies are published, as Dovy-UI's other sub-packages):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
 dovy3d = "0.1"</code></pre></div>
+<p><code>dovy add dovy3d</code> writes that line and locks the version.</p>
 <p>From a clone of the repository, by path:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
 dovy3d = { path = "../dovy/3d" }
 dovy3dui = { path = "../dovy/3d/ui" }</code></pre></div>
+<p>A first program, to check the package is there: it makes a cube, casts a ray at it and writes it as a GLB file.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.*
+
+fun main(): Result&lt;Unit&gt; {
+    let box = cube(2)
+    print("${box.vertexCount} vertices, ${box.faceCount} faces, area ${box.area()}")
+    let hit = box.cast(Ray(Vec3(0, 0, 5), Vec3(0, 0, -1)))
+    print("the ray meets the cube at z = ${hit?.point?.z ?? 0.0}")
+    save("cube.glb", box)?
+    return Ok(())
+}</code></pre></div>
 <h2 id="loading-changing-and-saving-a-mesh">Loading, changing and saving a mesh</h2>
 <p><code>load</code> picks the format from the file's extension (<code>.ply</code>, <code>.obj</code>, <code>.gltf</code>, <code>.glb</code>, <code>.stl</code>) and <code>save</code> writes it the same way, so converting a file is two lines:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{load, save}

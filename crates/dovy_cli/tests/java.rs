@@ -316,6 +316,71 @@ fn a_java_library_jar_carries_every_target() {
 }
 
 #[test]
+fn a_java_library_jar_carries_windows_natives() {
+    // `[lib.java] targets = ["windows-x64-gnu"]` from Linux: the library
+    // and its JNI glue as DLLs, the glue built against a `jni_md.h` for
+    // Windows (the Linux JDK has only its own), and stored where the
+    // generated loader looks on Windows. Needs a dovy carrying the
+    // windows-x64-gnu runtime (DOVY_RUNTIME_TARGETS) and mingw-w64.
+    let Some(home) = jdk_from(17) else { return };
+    let targets = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("targets").output().unwrap();
+    let listing = String::from_utf8_lossy(&targets.stdout).into_owned();
+    if !listing.lines().any(|l| l.starts_with("windows-x64-gnu ") && l.contains("ready")) {
+        eprintln!("skipped: windows-x64-gnu is not ready here");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let project = dir.join("mt");
+    write(
+        &project.join("dovy.toml"),
+        "[package]\nname = \"mt\"\nversion = \"0.1.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nrelease = 17\ntargets = [\"linux-x64\", \"windows-x64-gnu\"]\n",
+    );
+    write(
+        &project.join("src/lib.dovy"),
+        "@Export\npub fun add(a: Int, b: Int): Int = a + b\n\n@Export\npub fun apply(n: Int, f: (Int) -> Int): Int = f(n) + 1\n",
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .current_dir(&project)
+        .env("JAVA_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let jar = project.join("target/dev/java/mt-0.1.0.jar");
+    let entries = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(&jar).output().unwrap();
+    let entries = String::from_utf8_lossy(&entries.stdout).into_owned();
+    for want in ["META-INF/native/windows-x64-gnu/mt.dll", "META-INF/native/windows-x64-gnu/mt_jni.dll"] {
+        assert!(entries.contains(want), "{want} is not in the jar:\n{entries}");
+    }
+    let has = |file: &str, what: &str| {
+        let bytes = std::fs::read(project.join("target/windows-x64-gnu/dev").join(file)).unwrap();
+        assert_eq!(&bytes[..2], b"MZ", "{file} is not a Windows library");
+        assert!(bytes.windows(what.len()).any(|w| w == what.as_bytes()), "{file} does not export {what}");
+    };
+    has("mt.dll", "dovy_java_mt_dispatch");
+    has("mt_jni.dll", "Java_com_acme_mt_MtNative_callNative");
+    has("mt_jni.dll", "mt.dll");
+    // The loader finds them on Windows, whose `os.name` maps to `windows-x64`.
+    let sources = listing_of(&project.join("target/dev/java/src"));
+    assert!(sources.contains("target() + \"-gnu/\" + file"), "the loader does not look for a GNU build");
+}
+
+/// Every file's text under `dir`, joined.
+fn listing_of(dir: &Path) -> String {
+    let mut out = String::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.push_str(&listing_of(&path));
+        } else if let Ok(t) = std::fs::read_to_string(&path) {
+            out.push_str(&t);
+        }
+    }
+    out
+}
+
+#[test]
 fn a_java_library_listing_android_targets_writes_an_aar() {
     // `[lib.java] targets = ["android-arm64"]`: an AAR with the classes, the
     // JNI glue and library under `jni/arm64-v8a/`. With no NDK here, a

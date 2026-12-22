@@ -1,0 +1,360 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Picking: rays from the camera through a point of the image, tested
+// against boxes, spheres and triangles, and a bounding volume hierarchy
+// that finds the nearest face a ray meets without testing every face.
+
+/// A half-line from `origin` along `direction` (not necessarily of
+/// length 1: distances along the ray are in units of its length).
+pub value Ray(pub origin: Vec3, pub direction: Vec3) {
+    /// The point `t` along the ray.
+    pub fun at(t: f64): Vec3 = origin + direction * t
+
+    /// The ray from `camera` through the point (`x`, `y`) of an image
+    /// `width` by `height` (from its top-left corner, in the same units),
+    /// with a direction of length 1. For a perspective camera it starts
+    /// at the eye; for an orthographic one on the near plane.
+    pub static fun through(camera: Camera, x: f64, y: f64, width: f64, height: f64): Ray {
+        let w = max(width, 1e-9)
+        let h = max(height, 1e-9)
+        let inv = (camera.projection(w / h) * camera.view()).inverse() ?? Mat4.identity()
+        let nx = 2 * x / w - 1
+        let ny = 1 - 2 * y / h
+        let a = inv.point(Vec3(nx, ny, -1))
+        let b = inv.point(Vec3(nx, ny, 1))
+        let d = (b - a).normalized()
+        return if camera.orthographic then Ray(a, d) else Ray(camera.eye, d)
+    }
+
+    /// The ray moved by `m` (its direction scaled with it, so that `t`
+    /// along it names the same points).
+    pub fun transformed(m: Mat4): Ray = Ray(m.point(origin), m.direction(direction))
+
+    /// Where the ray enters and leaves `box` (`t` from 0), or null when it
+    /// misses it.
+    pub fun hits(box: Box3): (f64, f64)? {
+        if box.isEmpty {
+            return null
+        }
+        var lo = 0.0
+        var hi = 1e300
+        let o = [origin.x, origin.y, origin.z]
+        let d = [direction.x, direction.y, direction.z]
+        let bmin = [box.min.x, box.min.y, box.min.z]
+        let bmax = [box.max.x, box.max.y, box.max.z]
+        for k in 0..<3 {
+            if d[k] == 0 {
+                if o[k] < bmin[k] or o[k] > bmax[k] {
+                    return null
+                }
+                continue
+            }
+            let inv = 1 / d[k]
+            var t0 = (bmin[k] - o[k]) * inv
+            var t1 = (bmax[k] - o[k]) * inv
+            if t0 > t1 {
+                let s = t0
+                t0 = t1
+                t1 = s
+            }
+            lo = max(lo, t0)
+            hi = min(hi, t1)
+            if lo > hi {
+                return null
+            }
+        }
+        return (lo, hi)
+    }
+
+    /// The first `t` (from 0) at which the ray meets `sphere`, or null.
+    pub fun hitsSphere(sphere: Sphere): f64? {
+        let oc = origin - sphere.center
+        let a = direction.dot(direction)
+        if a == 0 {
+            return null
+        }
+        let b = oc.dot(direction)
+        let c = oc.dot(oc) - sphere.radius * sphere.radius
+        let disc = b * b - a * c
+        if disc < 0 {
+            return null
+        }
+        let r = disc.sqrt()
+        let t0 = (-b - r) / a
+        if t0 >= 0 {
+            return t0
+        }
+        let t1 = (-b + r) / a
+        return if t1 >= 0 then t1 else null
+    }
+
+    /// Where the ray meets the triangle `a`, `b`, `c` from either side:
+    /// `t` and the weights of `b` and `c` (Möller and Trumbore), or null.
+    pub fun hitsTriangle(a: Vec3, b: Vec3, c: Vec3): (f64, f64, f64)? {
+        let e1 = b - a
+        let e2 = c - a
+        let p = direction.cross(e2)
+        let det = e1.dot(p)
+        if det.abs() < 1e-300 {
+            return null
+        }
+        let inv = 1 / det
+        let s = origin - a
+        let u = s.dot(p) * inv
+        if u < 0 or u > 1 {
+            return null
+        }
+        let q = s.cross(e1)
+        let v = direction.dot(q) * inv
+        if v < 0 or u + v > 1 {
+            return null
+        }
+        let t = e2.dot(q) * inv
+        return if t >= 0 then (t, u, v) else null
+    }
+}
+
+/// Where a ray meets a mesh: `t` along the ray, the face, the point, the
+/// face's normal facing the ray, and the weights of the face's second and
+/// third vertices at the point.
+pub value Hit(pub t: f64, pub face: Int, pub point: Vec3, pub normal: Vec3, pub u: f64, pub v: f64) {}
+
+/// A bounding volume hierarchy over a mesh's faces: boxes inside boxes,
+/// each leaf holding a few faces. Build it once with `Bvh.of(mesh)` (or
+/// `mesh.bvh()`) and cast as many rays as needed.
+pub class Bvh(
+    pub mesh: Mesh,
+    // For each node: its box, and either its children (the left one next
+    // to it, the right one at `right`) or its faces, `count` of them from
+    // `first` in `order`.
+    internal var lo: List<Vec3> = [],
+    internal var hi: List<Vec3> = [],
+    internal var right: List<Int> = [],
+    internal var first: List<Int> = [],
+    internal var count: List<Int> = [],
+    internal var order: List<Int> = [],
+) {
+    /// The most faces in one leaf.
+    pub static const LEAF: Int = 4
+
+    pub static fun of(mesh: Mesh): Bvh {
+        let b = Bvh(mesh)
+        b.build()
+        return b
+    }
+
+    /// Its number of boxes.
+    pub get nodeCount: Int = lo.count
+
+    /// The box around the whole mesh.
+    pub get bounds: Box3 = if lo.isEmpty then Box3.EMPTY else Box3(lo[0], hi[0])
+
+    internal fun build() {
+        let n = mesh.faceCount
+        var boxes: List<Box3> = []
+        boxes.reserve(n)
+        var centres: List<Vec3> = []
+        centres.reserve(n)
+        for f in mesh.faces {
+            let a = mesh.positions[f.a]
+            let b = mesh.positions[f.b]
+            let c = mesh.positions[f.c]
+            let box = Box3(a.least(b).least(c), a.most(b).most(c))
+            boxes.add(box)
+            centres.add((a + b + c) * (1.0 / 3))
+        }
+        order = List<Int>.generate(n) { i -> i }
+        if n == 0 {
+            return
+        }
+        // Nodes are made depth first: a node's left child follows it, its
+        // right child is at `right`.
+        var stack: List<(Int, Int, Int)> = [(0, n, -1)]
+        while not stack.isEmpty {
+            let (start, end, parent) = stack.removeLast() ?? break
+            let node = lo.count
+            if parent >= 0 {
+                right[parent] = node
+            }
+            var box = Box3.EMPTY
+            var cb = Box3.EMPTY
+            for i in start..<end {
+                box = box.union(boxes[order[i]])
+                cb = cb.including(centres[order[i]])
+            }
+            lo.add(box.min)
+            hi.add(box.max)
+            right.add(-1)
+            first.add(start)
+            count.add(end - start)
+            if end - start <= LEAF {
+                continue
+            }
+            // Split at the middle of the centres' longest side; when every
+            // centre falls on one side, split the faces in half.
+            let size = cb.size
+            let axis = if size.x >= size.y and size.x >= size.z then 0 else if size.y >= size.z then 1 else 2
+            let mid = match axis {
+                0    -> cb.center.x
+                1    -> cb.center.y
+                else -> cb.center.z
+            }
+            var i = start
+            var j = end - 1
+            while i <= j {
+                let c = centres[order[i]]
+                let k = match axis {
+                    0    -> c.x
+                    1    -> c.y
+                    else -> c.z
+                }
+                if k < mid {
+                    i += 1
+                } else {
+                    let s = order[i]
+                    order[i] = order[j]
+                    order[j] = s
+                    j -= 1
+                }
+            }
+            var split = i
+            if split == start or split == end {
+                split = (start + end) / 2
+            }
+            count[node] = 0
+            // The right half is pushed first, so the left one is made next,
+            // right after its parent.
+            stack.add((split, end, node))
+            stack.add((start, split, -1))
+        }
+    }
+
+    /// The nearest face `ray` meets no farther than `maxT`, or null.
+    pub fun cast(ray: Ray, maxT: f64 = 1e300): Hit? {
+        if lo.isEmpty {
+            return null
+        }
+        var best: Hit? = null
+        var limit = maxT
+        var stack: List<Int> = [0]
+        while not stack.isEmpty {
+            let node = stack.removeLast() ?? break
+            let span = ray.hits(Box3(lo[node], hi[node])) ?? continue
+            if span.0 > limit {
+                continue
+            }
+            if count[node] > 0 {
+                for k in first[node]..<(first[node] + count[node]) {
+                    let fi = order[k]
+                    let f = mesh.faces[fi]
+                    let a = mesh.positions[f.a]
+                    let b = mesh.positions[f.b]
+                    let c = mesh.positions[f.c]
+                    let h = ray.hitsTriangle(a, b, c) ?? continue
+                    if h.0 <= limit {
+                        limit = h.0
+                        var n = (b - a).cross(c - a).normalized()
+                        if n.dot(ray.direction) > 0 {
+                            n = -n
+                        }
+                        best = Hit(h.0, fi, ray.at(h.0), n, h.1, h.2)
+                    }
+                }
+            } else {
+                stack.add(right[node])
+                stack.add(node + 1)
+            }
+        }
+        return best
+    }
+
+    /// Every face whose box `ray` passes through, by testing the boxes:
+    /// the candidates `cast` tests (for counting and debugging).
+    pub fun candidates(ray: Ray): Int {
+        if lo.isEmpty {
+            return 0
+        }
+        var n = 0
+        var stack: List<Int> = [0]
+        while not stack.isEmpty {
+            let node = stack.removeLast() ?? break
+            if ray.hits(Box3(lo[node], hi[node])) == null {
+                continue
+            }
+            if count[node] > 0 {
+                n += count[node]
+            } else {
+                stack.add(right[node])
+                stack.add(node + 1)
+            }
+        }
+        return n
+    }
+}
+
+extend Mesh {
+    /// A bounding volume hierarchy over the mesh's faces, for `cast`.
+    pub fun bvh(): Bvh = Bvh.of(self)
+
+    /// The nearest face `ray` meets, testing every face (build a `bvh()`
+    /// to cast many rays).
+    pub fun cast(ray: Ray): Hit? = Bvh.of(self).cast(ray)
+}
+
+/// Where a ray meets a scene: the instance's node and mesh, and the hit
+/// in world space (its `face`, `u` and `v` are the mesh's own).
+pub value SceneHit(pub node: Int, pub mesh: Int, pub hit: Hit) {}
+
+/// A scene ready for picking: one `Bvh` for each of its meshes, made
+/// once, however many nodes show it.
+pub class ScenePicker(pub scene: Scene) {
+    internal var bvhs: List<Bvh> = []
+    internal var inverses: List<(Instance, Mat4)> = []
+
+    /// Makes the hierarchies and the instances' inverse matrices.
+    pub static fun of(scene: Scene): ScenePicker {
+        let p = ScenePicker(scene)
+        p.bvhs = scene.meshes.map { Bvh.of(it) }
+        for inst in scene.instances() {
+            let inv = inst.matrix.inverse() ?? continue
+            p.inverses.add((inst, inv))
+        }
+        return p
+    }
+
+    /// The same meshes' hierarchies for the scene posed differently (by
+    /// an animation): the meshes must be the same.
+    pub fun posed(scene: Scene): ScenePicker {
+        let p = ScenePicker(scene)
+        p.bvhs = bvhs
+        for inst in scene.instances() {
+            let inv = inst.matrix.inverse() ?? continue
+            p.inverses.add((inst, inv))
+        }
+        return p
+    }
+
+    /// The nearest instance `ray` (in world space) meets, or null.
+    pub fun cast(ray: Ray): SceneHit? {
+        var best: SceneHit? = null
+        var bestT = 1e300
+        for (inst, inv) in inverses {
+            let local = ray.transformed(inv)
+            let h = bvhs[inst.mesh].cast(local) ?? continue
+            // The same `t` names the same point in both spaces.
+            if h.t < bestT {
+                bestT = h.t
+                let n = (inv.transposed().direction(h.normal)).normalized()
+                best = SceneHit(inst.node, inst.mesh, Hit(h.t, h.face, ray.at(h.t), n, h.u, h.v))
+            }
+        }
+        return best
+    }
+}
+
+extend Scene {
+    /// The nearest instance `ray` meets (build a `ScenePicker` to cast
+    /// many rays).
+    pub fun cast(ray: Ray): SceneHit? = ScenePicker.of(self).cast(ray)
+}

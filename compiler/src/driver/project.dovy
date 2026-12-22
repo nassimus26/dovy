@@ -538,12 +538,13 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     var i = 0
     while i < unit.files.count {
         let lang = foreignImport(scanText(unit, i))
-        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "py" and lang != "go" {
+        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "cpp" and lang != "py" and lang != "go" {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }
         i += 1
     }
     addCBindings(unit)?
+    addCppBindings(unit)?
     addGoBindings(unit)?
     addRustBindings(unit)?
     addOpenApiBindings(unit)?

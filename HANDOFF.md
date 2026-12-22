@@ -1841,12 +1841,34 @@ that compares their dumps.
      hotWatched; shell-linux pump calls it, waits at most 200 ms). Only
      for units with package `ui` (dovyc's watch has no hot mode, and the
      selfhost_unit watch comparison needs plain programs unchanged).
-     Linux x86-64 only: 14-byte `jmp [rip]` fits as functions are
-     16-aligned. Next: aarch64 (16-byte ldr x16/br x16, check alignment),
-     macOS/Windows shells calling takePatches. DOVY_HOT=0 turns it off.
+     Since the second pass: no code is written. Every function of a hot
+     exe (and of a patch) has an exported 8-byte slot `<sym>$slot` and
+     starts by calling what it holds when non-null (Cranelift, FnGen::run);
+     hotpatch.dovy writes the patch's address into the slots
+     (Window.hotSlots keeps, per replaced function, the exe's slot and each
+     earlier patch's, all rewritten by a later patch). So Linux any arch
+     and macOS (dlsym RTLD_DEFAULT=-2, patch linked with -undefined
+     dynamic_lookup) are on in hot::supported(); macOS NOT run on a Mac.
+     The program writes `0 ready` to <exe>.ui-hot-done at its first
+     takePatches; without it the watch restarts at once (no 3 s wait), so
+     a shell that never calls takePatches costs nothing. MAC LANE: call
+     `ui.takePatches()` in ui/shell-macos's pump and cap the wait at
+     200 ms while `ui.hotWatched` (as shell-linux does). WINDOWS: off; the
+     loader side is written (LoadLibraryA/GetProcAddress in hotpatch.dovy)
+     but the exe needs --export-all-symbols + an import library and the
+     patch DLL linked against it (data references through __imp_);
+     check under wine. DOVY_HOT=0 turns it off.
+     BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
+     buffer of its own (putRows wraps the frame bytes in an XImage per
+     call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
+     a11yAddress skips it with no DBUS_SESSION_BUS_ADDRESS and no
+     $XDG_RUNTIME_DIR/bus). Empty window 17.3 -> 13.7 MB. METAL GOLDEN
+     TEST: needs a Mac (ui/metal is the Mac lane's), not done here.
      PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
      (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
-     13/15 met. Linux shell: first frame on the CPU, GPU opens at the next
+     13/15 met on the first VM; 11/15 on a slower one later the same day
+     (the scrolling p99 rows, machine-bound: the earlier commit gives 15-18
+     ms there too). Linux shell: first frame on the CPU, GPU opens at the next
      pump (AppWindow.gpuLater); no /dev/dri/renderD* and no /dev/nvidiactl
      -> CPU renderer unless DOVY_UI_RENDERER=vulkan (DOVY_UI_GPU_NODES for
      tests). NOT MET, owners outside this lane: the runtime's pool refill
@@ -3112,10 +3134,43 @@ that compares their dumps.
    the glue's `bufferAddress`; `reachabilityFence` after the call.
    The iOS .xcframework and its Swift interface are left for a Mac lane (no
    Swift toolchain or Xcode here).
-   Left (recommended order): C++ bindings (Phase 8 row, `import cpp`, 15.6);
-   a callback calling its library again (untested: the carrier is inside a C
-   call); Maven Central's portal upload (a bundle POST, not PUTs); macOS/Windows
-   runs.
+   (i) C++ bindings, 15.6 (Phase 8 mobile/C++ row 20% -> 35%):
+   `import cpp "x.hpp" as x`, `crates/dovy_cli/src/cppbridge.rs` and
+   `compiler/src/driver/cppbridge.dovy` (same text byte for byte; each its own
+   cache key), helpers in `std/cppbridge` (error slot, length-prefixed
+   strings/lists from malloc). clang++ `-ast-dump=json` of a one-line
+   `#include` file, with `-include-pch` of a PCH made from the header's own
+   `#include <...>` lines (146 MB of JSON for `<string>` becomes 0.5 MB; when
+   the PCH fails, a conditional include, the full dump is read). Only the
+   header's own decls: clang names a node's file only when it changes from the
+   last location printed anywhere, so `track`/`trackRest` follow every loc and
+   range in order. Shims: `extern "C"` per function with a `uint8_t **` error
+   out-param, try/catch -> `what()`; classes as `pub(read) class X(var handle)
+   : Closeable` (delete in close, which runs at the last reference too).
+   Bindings are `unsafe` (spec 15.9). Links the shims' object and -lstdc++
+   (-lc++ on Apple). Tests: conformance `run/cpp_import` and
+   `errors/cpp_import` (header copied beside each), selfhost_unit's `bind/cpp`
+   fixture. Not tested: macOS, Windows, cross builds (the PCH and target flags
+   should work but are unverified).
+   Left (recommended order): C++ `std::shared_ptr`, enums, inheritance,
+   explicit template instances, callbacks (`std::function`); `dovy bind cpp`;
+   a Java callback calling its library again (untested: the carrier is inside
+   a C call); Maven Central's portal upload (a bundle POST, not PUTs);
+   macOS/Windows runs of the Java library.
+   (j) Windows and Kotlin (22 Dec): `[lib.java] targets = ["windows-x64-gnu"]`
+   cross-builds `mt.dll` and `mt_jni.dll` from Linux (mingw-w64, rustup target
+   x86_64-pc-windows-gnu, a dovy built with
+   DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu). Two fixes, both compilers: the
+   glue is compiled against a `jni_md.h` written for the target when the JDK
+   has no `include/<os>/jni_md.h` (a Linux JDK has only `linux`); the loader
+   tries `META-INF/native/<os>-<arch>-gnu/` after `<os>-<arch>/`, since Java's
+   `os.name` gives `windows-x64`. Test `a_java_library_jar_carries_windows_natives`
+   (skips without that runtime). Not run: wine 9 aborts in this container
+   ("free(): invalid pointer", even a mingw C hello), and api.adoptium.net is
+   blocked, so no Windows JDK. macOS: no SDK here (Apple's licence), left for
+   the Mac lane with the .xcframework. Kotlin runs: the Gradle plugin's
+   KotlinInterfaceTest (needs DOVY=<path to dovy>, else 2 of 4 skip) calls the
+   library from Kotlin, callbacks included; all 10 plugin tests pass.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3311,9 +3366,11 @@ that compares their dumps.
    `selfhost_test`. Next: objects and `extend` blocks, composed
    annotations (`annotation Service = [A, B]` needs grammar), and
    `call.receiver`/`call.proceedWith`/`target.declaringType`.
-   Note: `cargo test -p dovy_syntax` fails `spec_examples` on 11 examples
-   other lanes wrote for syntax not parsed yet (composed annotations,
-   object expressions, validation forms); not this lane's change.
+   Spec examples of syntax designed but not parsed yet (composed
+   annotations, object expressions, `for ... where`, validation forms,
+   multi-key `with`, `bench` with a parameter) are tagged
+   `kotlin dovy design`: `spec_examples` checks that they still fail to
+   parse, and says to drop the tag once one parses (22 Dec).
    Next in the row: `addNestedType` (a type must exist at declaration
    time, as `builder_decl` does, so it needs an early syntactic pass),
    `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),
@@ -3575,12 +3632,67 @@ that compares their dumps.
    bilinear/repeat perspective-correct; viewport passes uvs (flipped to
    top-left) and the image to SceneMesh. Checked with trimesh both ways
    (scratch venv, not in the suite).
+   LIGHTS (item 3, done): point lights (Light.position/range,
+   `Light.point`; glTF punctual falloff) and IBL: dovy3d
+   `environment.dovy` `Environment.of(equirect)` = SH9 irradiance (times
+   band convolution) + 6 prefiltered levels 64x32 stacked (sRGB RGBA8);
+   split-sum with Karis's EnvBRDFApprox; replaces `ambient` when set.
+   Same maths in dovy3d raster (`Lighting` value), ui/core scene.dovy
+   (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
+   records are 160 floats (88 env params, 96 rotation, 112 irradiance),
+   env levels placed in the pictures texture. GPU limit 8 lights.
    Left: the viewport on a Mac (Metal) and Windows.
-   REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
-   `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
-   was outside this session's GitHub scope, so it is not published yet.
-   `dovy3dui` cannot be published while it has `path` dependencies (as
-   ui/vulkan and the other ui sub-packages).
+   METAL / D3D12 SCENE PIPELINE (not started: needs a Mac, then a Windows
+   machine; no machine was attached to the cloud session, and an untested
+   GPU pipeline was not put on main). Today both draw `sceneImage(...)`
+   as a picture (GpuFrame.canDrawScenes false), which is correct but CPU
+   bound. Plan, mirroring ui/vulkan/src/scene.dovy: port
+   shaders/scene.vert|frag to MSL (then HLSL) unchanged in maths; same
+   per-frame records (scene 160 floats, mesh 64; float 48 of a mesh =
+   the environment background triangle); vertex buffers cached by
+   `buffersKey`; an offscreen RGBA8 + Depth32Float target at 2x, opaque
+   pipeline (depth write, LESS_EQUAL) then translucent (no write), CCW
+   front faces, no culling (fragment discards back faces when asked);
+   blit linear into box ∩ clip, then resume the main pass. Test as
+   ui/vulkan/src/scene_test.dovy does: the crossing scene, textures and
+   environment against `Image.drawing` (<=0.1% channels off by >3),
+   then set canDrawScenes true for that back end.
+   BACKGROUND (done): `RenderOptions.showEnvironment` /
+   `Scene3D.showEnvironment` draw the environment's level 0 where nothing
+   is covered. Vulkan draws it as a fullscreen triangle first
+   (`BACKGROUND` SceneMesh, mesh record float 48 = 1, depth 1.0, view
+   direction from the projection's p0/p5/p8/p9); Metal/D3D12 get it
+   through `sceneImage`.
+   SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
+   Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
+   poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,
+   animations into one document); `decode/encodeGl(b|tf)Scene`,
+   `loadScene`/`saveScene` (non-glTF flattened). dovy3dui
+   `SceneViewport3D`: per-mesh scene meshes cached by key
+   (`graphParts`), one copy per instance with its own modelView, so
+   Vulkan shares buffers. Playback: ui/core `frameClock(running)`
+   (animate.dovy; a FrameClock slot, adds the component to `animating`
+   while running so `moving` keeps shells drawing); the viewer's
+   `Player` poses the scene with it (Play switch). trimesh interop checked both ways (scratch).
+   PICKING (item 5, done): dovy3d `pick.dovy` (Ray.through via inverse
+   projection*view, slab box test, sphere, Möller-Trumbore; Bvh: midpoint
+   split on longest centroid axis, 4 faces a leaf, flat arrays, depth
+   first; ScenePicker with `posed`). Viewports: `onPick` on tap (moves
+   under PICK_SLOP_DP); size comes from the last draw (cache.width/
+   height), so tests draw a frame (`screen.image()`) before tapping.
+   REGISTRY (item 6): `dovy3d` 0.1.0 is PUBLISHED (22 Dec, done from the
+   owner's Mac with his approval): tag `3d/v0.1.0` at c76f0fb2,
+   dovy-index commit 22109cc, `tools/index.py check` ok; from empty
+   projects `dovy search mesh`, `dovy add dovy3d`, build and run work
+   (checked on the Mac and in a cloud container). For the next version:
+   bump `3d/dovy.toml`, merge, then from a clone on main `git tag
+   3d/vX.Y.Z && git push origin 3d/vX.Y.Z`, `cd 3d && dovy publish
+   --index <clone of dovy-index>`, `python3 tools/index.py check`, commit
+   and push the index (tag and index pushes need the owner's yes).
+   `dovy3dui` cannot be published while it has `path` dependencies
+   (dovy3d, ui), as ui/vulkan and the other ui sub-packages: once
+   dovy3d and ui are on the registry, switch them to `version`
+   dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
 
 ## Deploying dovy.cc
 

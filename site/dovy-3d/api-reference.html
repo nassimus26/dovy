@@ -81,6 +81,7 @@
 <ul>
 <li><a href="meshes.html">Meshes</a></li>
 <li><a href="formats.html">Formats</a></li>
+<li><a href="scenes.html">Scenes</a></li>
 <li><a href="rendering.html">Rendering</a></li>
 <li><a href="viewport.html">The viewport</a></li>
 </ul>
@@ -143,18 +144,40 @@
 <h2 id="dovy3d-formats"><code>dovy3d</code>: formats</h2>
 <div class="table"><table>
 <tr><th>Format</th><th>Functions</th></tr>
-<tr><td>Any</td><td><code>enum MeshFormat { Ply, Obj, Gltf, Glb, Stl }</code> with <code>of(path)</code>; <code>load(path)</code>, <code>save(path, mesh)</code>, <code>decode(bytes, format)</code></td></tr>
+<tr><td>Any</td><td><code>enum MeshFormat { Ply, Obj, Gltf, Glb, Stl }</code> with <code>of(path)</code>; <code>load(path)</code>, <code>save(path, mesh)</code>, <code>decode(bytes, format)</code>; <code>loadScene(path)</code>, <code>saveScene(path, scene)</code></td></tr>
 <tr><td>PLY</td><td><code>enum PlyFormat { Ascii, BinaryLittleEndian, BinaryBigEndian }</code>; <code>decodePly(bytes)</code>, <code>encodePly(mesh, format)</code>, <code>readPly(path)</code>, <code>writePly(path, mesh, format)</code></td></tr>
 <tr><td>OBJ</td><td><code>value ObjFiles(obj, mtl, mtlName)</code>; <code>decodeObj(obj, mtl = "")</code>, <code>decodeMtl(text): Map&lt;String, Material&gt;</code>, <code>encodeObj(mesh, mtlName): ObjFiles</code>, <code>readObj(path)</code>, <code>writeObj(path, mesh)</code></td></tr>
-<tr><td>glTF</td><td><code>decodeGlb(bytes)</code>, <code>decodeGltf(text, resolve)</code>, <code>encodeGlb(mesh): Bytes</code>, <code>encodeGltf(mesh): String</code>, <code>readGlb</code>, <code>readGltf</code>, <code>writeGlb</code>, <code>writeGltf</code></td></tr>
+<tr><td>glTF</td><td><code>decodeGlb(bytes)</code>, <code>decodeGltf(text, resolve)</code>, <code>encodeGlb(mesh): Bytes</code>, <code>encodeGltf(mesh): String</code>, <code>readGlb</code>, <code>readGltf</code>, <code>writeGlb</code>, <code>writeGltf</code>; scenes: <code>decodeGlbScene(bytes, resolve)</code>, <code>decodeGltfScene(text, resolve)</code>, <code>encodeGlbScene(scene)</code>, <code>encodeGltfScene(scene)</code></td></tr>
 <tr><td>STL</td><td><code>decodeStl(bytes)</code>, <code>encodeStl(mesh, ascii = false)</code>, <code>readStl(path)</code>, <code>writeStl(path, mesh, ascii)</code></td></tr>
 </table></div>
 <p>Decoders return <code>Result&lt;Mesh, MeshError&gt;</code>; file functions <code>Result&lt;_, any Error&gt;</code>.</p>
+<h2 id="dovy3d-scenes"><code>dovy3d</code>: scenes</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>Meaning</th></tr>
+<tr><td><code>value Scene(meshes, nodes, roots, animations, name)</code></td><td><code>of(mesh)</code>, <code>addingMesh(mesh)</code>, <code>adding(node, parent)</code>, <code>validate()</code>, <code>worldMatrices()</code>, <code>instances()</code>, <code>flattened(): Mesh</code>, <code>bounds()</code>, <code>at(index, time, looping = false): Scene</code></td></tr>
+<tr><td><code>value Node(name, transform, matrix: Mat4? = null, mesh: Int? = null, children)</code></td><td><code>local(): Mat4</code></td></tr>
+<tr><td><code>value Instance(mesh, node, matrix)</code></td><td>A mesh placed by a node</td></tr>
+<tr><td><code>value Animation(name, channels)</code></td><td><code>duration</code></td></tr>
+<tr><td><code>value Channel(node, property, times, values, interpolation = Linear)</code></td><td><code>width</code>, <code>sample(time): List&lt;f64&gt;</code></td></tr>
+<tr><td><code>enum AnimatedProperty { Translation, Rotation, Scale }</code>, <code>enum Interpolation { Linear, Step, CubicSpline }</code></td><td></td></tr>
+</table></div>
+<p>See <a href="scenes.html">Scenes</a>.</p>
+<h2 id="dovy3d-picking"><code>dovy3d</code>: picking</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>Meaning</th></tr>
+<tr><td><code>value Ray(origin, direction)</code></td><td><code>through(camera, x, y, width, height)</code> (a pixel's ray), <code>at(t)</code>, <code>transformed(m)</code>, <code>hits(box): (f64, f64)?</code>, <code>hitsSphere(sphere): f64?</code>, <code>hitsTriangle(a, b, c): (t, u, v)?</code></td></tr>
+<tr><td><code>value Hit(t, face, point, normal, u, v)</code></td><td>Where a ray meets a mesh; the normal faces the ray</td></tr>
+<tr><td><code>class Bvh</code></td><td><code>of(mesh)</code>, <code>cast(ray, maxT): Hit?</code>, <code>candidates(ray)</code>, <code>nodeCount</code>, <code>bounds</code>, <code>LEAF</code> (4 faces a leaf)</td></tr>
+<tr><td><code>mesh.bvh()</code>, <code>mesh.cast(ray)</code></td><td>Extensions of <code>Mesh</code></td></tr>
+<tr><td><code>value SceneHit(node, mesh, hit)</code>, <code>class ScenePicker</code></td><td><code>ScenePicker.of(scene)</code>, <code>posed(scene)</code> (same meshes, new pose), <code>cast(ray)</code>; <code>scene.cast(ray)</code></td></tr>
+</table></div>
 <h2 id="dovy3d-rendering"><code>dovy3d</code>: rendering</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>Meaning</th></tr>
 <tr><td><code>value Camera(eye, target, up, fovY, near, far, orthographic, height)</code></td><td><code>orbit(...)</code>, <code>framing(sphere, yaw, pitch, margin)</code>, <code>of(mesh)</code>; <code>view()</code>, <code>projection(aspect)</code>, <code>forward</code></td></tr>
-<tr><td><code>value Light(direction, color, intensity, fromCamera)</code></td><td><code>studio()</code>: a key and a fill light</td></tr>
+<tr><td><code>value Light(direction, color, intensity, fromCamera, position: Vec3? = null, range = 0)</code></td><td><code>studio()</code>: a key and a fill light; <code>point(position, color, intensity, range)</code>: a point light in the world</td></tr>
+<tr><td><code>value Environment(irradiance, levels, levelCount, intensity)</code></td><td><code>of(picture, intensity = 1, levels = 6)</code>, <code>uniform(color, intensity)</code>; <code>diffuse(n): Vec3</code>, <code>specular(d, rough): Vec3</code>, <code>background(d): Vec3</code> (linear, world directions)</td></tr>
+<tr><td><code>fun environmentBrdf(rough, ndv): (f64, f64)</code></td><td>Karis's fit of the split sum: scale and bias of F0</td></tr>
 <tr><td><code>enum Shading { Unlit, Lambert, Pbr }</code>, <code>enum DrawMode { Solid, Wireframe, Points, SolidWireframe }</code></td><td></td></tr>
 <tr><td><code>value RenderOptions(...)</code></td><td>See <a href="rendering.html">Rendering</a></td></tr>
 <tr><td><code>fun render(mesh, camera, options): image.Image</code></td><td>The CPU rasterizer</td></tr>
@@ -166,7 +189,9 @@
 <div class="table"><table>
 <tr><th>Declaration</th><th>Meaning</th></tr>
 <tr><td><code>@View fun Viewport3D(mesh, camera: State&lt;OrbitCamera&gt;, label = "3D view", options = RenderOptions(), renderer = ViewportRenderer.Auto, maxTriangles = 20000, modifier)</code></td><td>See <a href="viewport.html">The viewport</a></td></tr>
-<tr><td><code>value OrbitCamera(target, distance, yaw, pitch, fovY)</code></td><td><code>framing(mesh)</code>, <code>camera()</code>, <code>orbited(dx, dy)</code>, <code>panned(dx, dy)</code>, <code>zoomed(factor)</code></td></tr>
+<tr><td><code>@View fun SceneViewport3D(scene, camera, ...)</code></td><td>The same parameters with a <code>Scene</code>; see <a href="scenes.html">Scenes</a></td></tr>
+<tr><td><code>onPick</code> (both viewports)</td><td><code>(Hit?) -&gt; Unit</code> for <code>Viewport3D</code>, <code>(SceneHit?) -&gt; Unit</code> for <code>SceneViewport3D</code>; <code>PICK_SLOP_DP</code></td></tr>
+<tr><td><code>value OrbitCamera(target, distance, yaw, pitch, fovY)</code></td><td><code>framing(mesh)</code>, <code>framingScene(scene)</code>, <code>camera()</code>, <code>orbited(dx, dy)</code>, <code>panned(dx, dy)</code>, <code>zoomed(factor)</code></td></tr>
 <tr><td><code>enum ViewportRenderer { Auto, Cpu, Gpu }</code></td><td></td></tr>
 <tr><td><code>const ORBIT_PER_DP</code></td><td>Radians of orbit per dp dragged (0.01)</td></tr>
 </table></div>
@@ -181,6 +206,8 @@
 <li><a href="#dovy3d-values">dovy3d: values</a></li>
 <li><a href="#dovy3d-meshes">dovy3d: meshes</a></li>
 <li><a href="#dovy3d-formats">dovy3d: formats</a></li>
+<li><a href="#dovy3d-scenes">dovy3d: scenes</a></li>
+<li><a href="#dovy3d-picking">dovy3d: picking</a></li>
 <li><a href="#dovy3d-rendering">dovy3d: rendering</a></li>
 <li><a href="#dovy3dui">dovy3dui</a></li>
 </ul>

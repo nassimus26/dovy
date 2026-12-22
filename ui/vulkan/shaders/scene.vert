@@ -9,7 +9,7 @@ layout(location = 1) in vec3 inNormal;   // a line's other end
 layout(location = 2) in vec2 inUv;       // a line's side and end
 layout(location = 3) in vec4 inColor;
 
-// The frame's scene records (96 floats a scene, then 64 a mesh).
+// The frame's scene records (160 floats a scene, then 64 a mesh).
 layout(std430, set = 0, binding = 0) readonly buffer Data { float d[]; };
 layout(push_constant) uniform Push { int scene; int mesh; } pc;
 
@@ -28,6 +28,19 @@ mat4 mat(int o) {
 void main() {
     int s = pc.scene;
     int m = pc.mesh;
+    if (d[m + 48] > 0.5) {
+        // The environment behind everything: a triangle over the whole
+        // target at the far plane, carrying each point's view direction
+        // (straight ahead when orthographic, else through the frustum).
+        mat4 p0 = mat(s);
+        vPos = d[s + 83] > 0.5 ? vec3(0.0, 0.0, -1.0)
+            : vec3((inPos.x + p0[2][0]) / p0[0][0], (inPos.y + p0[2][1]) / p0[1][1], -1.0);
+        vNormal = vec3(0.0, 0.0, 1.0);
+        vUv = vec2(0.0);
+        vColor = vec4(1.0);
+        gl_Position = vec4(inPos.x, -inPos.y, 1.0, 1.0);
+        return;
+    }
     mat4 proj = mat(s);
     mat4 mv = mat(m);
     bool lines = d[m + 39] > 0.5;

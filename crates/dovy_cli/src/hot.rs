@@ -88,8 +88,13 @@ pub(crate) fn applies(unit: &crate::project::Unit) -> bool {
     active() && unit.files.iter().any(|f| f.package == "ui")
 }
 
+/// Linux and macOS, on any processor: a patch writes the slots the
+/// functions are called through, never code (`ui/core/src/hotpatch.dovy`).
+/// Windows waits on its link step: the program would be linked with its
+/// symbols exported and an import library, and the patch against that
+/// library, its references to the program's data going through it.
 fn supported() -> bool {
-    cfg!(all(target_os = "linux", target_arch = "x86_64")) && !crate::targets::cross()
+    cfg!(any(target_os = "linux", target_os = "macos")) && !crate::targets::cross()
 }
 
 /// The last build's outcome, once.
@@ -377,8 +382,13 @@ fn build_patch(
 
 fn link_patch(obj: &Path, lib: &Path) -> Result<(), String> {
     let cc = std::env::var_os("DOVY_LINKER").unwrap_or_else(|| "cc".into());
-    let out = std::process::Command::new(cc)
-        .arg("-shared")
+    let mut cmd = std::process::Command::new(cc);
+    cmd.arg("-shared");
+    // The program's names are bound when the patch loads into it.
+    if cfg!(target_os = "macos") {
+        cmd.arg("-undefined").arg("dynamic_lookup");
+    }
+    let out = cmd
         .arg("-o")
         .arg(lib)
         .arg(obj)

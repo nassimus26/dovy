@@ -79,3 +79,55 @@ test "a GPU front end without a scene pipeline gets the scene as a picture" {
     assert g.scenes.count == 1 and g.pictures.isEmpty
     assert g.batches.filter { it.scene == 0 }.count == 1
 }
+
+test "a point light falls off with distance, and a uniform environment lights like ambient light of its colour" {
+    // A big square facing the viewer, lit by a point light just in front
+    // of its centre.
+    let ortho: List<f32> = [0.25, 0, 0, 0, 0, 0.25, 0, 0, 0, 0, -0.1, 0, 0, 0, 0, 1]
+    let wall = SceneMesh("wall", [-4, -4, 0, 4, -4, 0, 4, 4, 0, -4, 4, 0], [0, 1, 2, 0, 2, 3], baseColor = [1, 1, 1, 1])
+    let lit = Scene3D([wall], ortho, lights = [SceneLight([0, 0, 1], [1, 1, 1], position = [0, 0, 1], range = 3)], ambient = 0, shading = SceneShading.Lambert, orthographic = true, samples = 1)
+    let img = Image.drawing(40, 40, [Op.Scene(Rect(0, 0, 40, 40), lit)])
+    // At distance 1 the range of 3 takes 2.5% off: (1 - (1/3)⁴)².
+    assert img.at(20, 20).r >= 247 and img.at(20, 20).r <= 251
+    assert img.at(20, 20).r > img.at(26, 20).r and img.at(26, 20).r > img.at(28, 20).r
+    assert img.at(1, 1).r == 0
+    // Radiance 1 from everywhere: the irradiance's first coefficient is
+    // π × the integral of Y00 (0.282095 × 4π); every level is white.
+    let c0 = f32(3.14159265358979 * 0.282095 * 4 * 3.14159265358979)
+    var irr = List<f32>.generate(27) { _ -> f32(0) }
+    irr[0] = c0
+    irr[1] = c0 * 0.5
+    irr[2] = c0 * 0.25
+    let white = Image.fromRgba(4, 4, List<u8>.generate(64) { _ -> u8(255) })
+    let env = SceneEnvironment(irr, white, 2)
+    let grey = SceneMesh("grey", [-4, -4, 0, 4, -4, 0, 4, 4, 0, -4, 4, 0], [0, 1, 2, 0, 2, 3], baseColor = [0.5, 0.5, 0.5, 1])
+    let surrounded = Scene3D([grey], ortho, ambient = 0, shading = SceneShading.Lambert, orthographic = true, samples = 1, environment = env)
+    let p = Image.drawing(10, 10, [Op.Scene(Rect(0, 0, 10, 10), surrounded)]).at(5, 5)
+    // Red gets all of it, green half, blue a quarter: linear 0.5, 0.25,
+    // 0.125 in sRGB.
+    assert p.r >= 186 and p.r <= 189, "$p"
+    assert p.g >= 135 and p.g <= 138 and p.b >= 98 and p.b <= 101, "$p"
+}
+
+test "the environment drawn where no mesh covers the scene" {
+    let ortho: List<f32> = [0.25, 0, 0, 0, 0, 0.25, 0, 0, 0, 0, -0.1, 0, 0, 0, 0, 1]
+    // Every level a mid blue; a small quad in the middle.
+    var px: List<u8> = []
+    for _ in 0..<16 {
+        px.add(40)
+        px.add(90)
+        px.add(200)
+        px.add(255)
+    }
+    let env = SceneEnvironment(List<f32>.generate(27) { _ -> f32(0) }, Image.fromRgba(4, 4, px), 2)
+    let quad = SceneMesh("quad", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3], baseColor = [1, 0, 0, 1])
+    let shown = Scene3D([quad], ortho, shading = SceneShading.Unlit, orthographic = true, samples = 1, environment = env, showEnvironment = true)
+    let img = Image.drawing(40, 40, [Op.Scene(Rect(0, 0, 40, 40), shown)])
+    let corner = img.at(1, 1)
+    assert corner.r == 40 and corner.g == 90 and corner.b == 200 and corner.a == 255, "$corner"
+    assert img.at(20, 20).r == 255 and img.at(20, 20).b == 0
+    // The flag changes the scene's key, so damage redraws it.
+    assert shown.key() != shown.copy(showEnvironment = false).key()
+    let plain = Image.drawing(40, 40, [Op.Scene(Rect(0, 0, 40, 40), shown.copy(showEnvironment = false))])
+    assert plain.at(1, 1).r == 250
+}
