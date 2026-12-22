@@ -102,6 +102,10 @@ final class DovyNative {
         return (keyboard ? 1 : 0) | ((textVersion % 1024) << 1) | ((fieldVersion % 1024) << 11);
     }
 
+    static boolean idle(int limitMs) {
+        return true;
+    }
+
     static void pause() {
         calls.add("pause");
     }

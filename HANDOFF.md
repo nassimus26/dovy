@@ -3720,9 +3720,13 @@ that compares their dumps.
    (JUnit reads @Config outside the sandbox). The Choreographer is paused
    with a 16 ms frame delay, else DovyView's self-posting frames keep
    ActivityController.setup() idling forever. fake/ replaces DovyNative.
-   Seen once: the_android_shell_runs_in_a_jvm_on_the_host failed while the
-   Robolectric test ran beside it (CPU load), then passed 3 times; watch
-   it.
+   HOST CHECK UNDER LOAD (fixed 22 Dec): the library takes one beat at a
+   time and drops the beats sent meanwhile, so when a frame took more than
+   16 ms HostCheck's fixed `beats(5)` read before the tap was handled (it
+   failed every time with 8 busy loops on 4 cores). `DovyNative.idle(ms)`
+   (dovy_shell_idle, Note.Idle through `ask`) waits until the loop handled
+   everything posted before; HostCheck's beats wait for it after each beat
+   (retrying while the loop has not started). Passes 3/3 under that load.
    Also left: the iOS toolchain in the Dovy compiler (it never got one
    either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
