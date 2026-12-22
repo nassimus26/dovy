@@ -3496,7 +3496,9 @@ that compares their dumps.
    instance is lowered (release builds of ML programs: 38 s to 23 s, half
    the binary), and the allocator settings redone after they cost general
    programs memory: mappings from 1 MiB, freed ones kept by size within
-   the peak, growing ones lengthened by `mremap` (`pool.rs`, `HUGE_FROM`;
+   the peak (sizes a loop takes again are bounded apart, or batch
+   inference refaults every layer), growing ones lengthened by `mremap`
+   (`pool.rs`, `HUGE_FROM`;
    check `bench/manifest.toml` programs' peak against a run with
    `GLIBC_TUNABLES` set before changing it again). Quiet-machine tables are the dated files in
    `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
@@ -3507,8 +3509,13 @@ that compares their dumps.
    products with `k` of 2048, packing a transposed `a`, batches of small
    products) and the small decoder on one thread (about 1.1 times). Every
    entry, kept or not, is in `bench/PERF.md`. Not rerun since: the release
-   conformance suite in full; README tables. The self-host test takes 28
-   minutes here; `selfhost_lower` one.
+   conformance suite in full (tried twice on 22 Dec and given up: the
+   `ml_` and `cluster_` programs take two to three minutes each in a
+   release build, hours in all; run it in shards on a quiet machine with
+   `DOVY_CONFORMANCE_SHARD=i/n`); README tables. The self-host test takes
+   28 minutes here; `selfhost_lower` one. `selfhost_mir` fails on main at
+   `gpu_kernels.dovy` (the GPU lane's: `saxpy` is refused as a kernel
+   under `DOVY_MIR_RAW=1`), so the programs after it are not compared.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
