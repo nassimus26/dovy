@@ -3565,8 +3565,17 @@ that compares their dumps.
    draw `sceneImage` as a picture (GpuFrame.canDrawScenes false): a Metal
    scene pipeline is for the Mac lane. Viewport3D emits Op.Scene on GPU
    windows (points still painter-sorted squares).
-   Left: textures (MTL `map_Kd`, glTF images), the viewport on a Mac
-   (Metal) and Windows.
+   TEXTURES (item 2, done): `Material.baseColorTexture: Texture(name,
+   image?)` (std `image.Image`), `textures.dovy` (withTextureFiles: unique
+   `.png` names the writers use; resolveTextures beside the file;
+   writeTextures). Mesh.uvs origin bottom-left (OBJ/PLY/trimesh); glTF
+   flips v on read/write; shapes' uvs changed to match. OBJ `map_Kd`
+   (Kd set to white), PLY `comment TextureFile` (trimesh), glTF images
+   embedded as PNG in the buffer (both .glb and .gltf). CPU raster samples
+   bilinear/repeat perspective-correct; viewport passes uvs (flipped to
+   top-left) and the image to SceneMesh. Checked with trimesh both ways
+   (scratch venv, not in the suite).
+   Left: the viewport on a Mac (Metal) and Windows.
    REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
    `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
    was outside this session's GitHub scope, so it is not published yet.

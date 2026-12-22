@@ -26,7 +26,7 @@ A `Camera` looks from `eye` at `target` with `up` as the up direction, with a ve
 | `samples` | 1 | Supersampling: 2 draws at twice the size and averages, 4 at four times |
 | `model` | identity | A matrix applied to the mesh before drawing |
 
-Shading is done in linear light and the result converted to sRGB; vertex colours multiply the material's base colour. Triangles are clipped at the near plane, rasterized with a depth buffer and perspective-correct interpolation, and edges shared by two triangles are filled exactly once, so there are no cracks or doubled pixels along them.
+Shading is done in linear light and the result converted to sRGB; vertex colours stand in for the material's base colour, and a base colour texture multiplies it, sampled bilinear and repeated at the perspective-correct texture coordinate. Triangles are clipped at the near plane, rasterized with a depth buffer and perspective-correct interpolation, and edges shared by two triangles are filled exactly once, so there are no cracks or doubled pixels along them.
 
 ```kotlin dovy
 import dovy3d.{render, Camera, RenderOptions, DrawMode, Shading}
@@ -40,4 +40,4 @@ let edges = render(mesh, Camera.of(mesh), RenderOptions(mode = DrawMode.SolidWir
 
 ## Golden images
 
-`expectGolden(img, name)` compares an image with `goldens/NAME` (the directory is `DOVY_GOLDENS`, `goldens` by default) and fails with the number of pixels that differ; a failing image is written to `goldens/failures/` beside it. `dovy test --update-goldens` writes the goldens instead. Its tolerance is per channel (6 levels by default) and a share of pixels allowed to miss (0.2%), so a change of floating-point order on another machine does not fail it. Dovy-3D's own goldens are a cube, a sphere, a metal sphere and a cube in wireframe; `dovy3dui`'s are the viewport drawn on the CPU and on the GPU path.
+`expectGolden(img, name)` compares an image with `goldens/NAME` (the directory is `DOVY_GOLDENS`, `goldens` by default) and fails with the number of pixels that differ; a failing image is written to `goldens/failures/` beside it. `dovy test --update-goldens` writes the goldens instead. Its tolerance is per channel (6 levels by default) and a share of pixels allowed to miss (0.2%), so a change of floating-point order on another machine does not fail it. Dovy-3D's own goldens are a cube, a sphere, a metal sphere, a cube in wireframe and a textured cube; `dovy3dui`'s are the viewport drawn on the CPU and on the GPU path.

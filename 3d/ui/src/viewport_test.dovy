@@ -6,14 +6,14 @@
 // paths draw the mesh.
 
 import ui.{render, Screen, State, state, Modifier, Dp, InputEvent, Key, KeyMods, GesturePhase, byLabel, expect, Op, displayList}
-import dovy3d.{Mesh, Vec3, cube, Rgba, Material, RenderOptions, DrawMode, expectGolden, imageDifference}
+import dovy3d.{Mesh, Vec3, cube, Rgba, Material, Texture, RenderOptions, DrawMode, expectGolden, imageDifference}
 import image
 
 fun model(): Mesh = cube().withMaterial(Material(baseColor = Rgba(70, 130, 220), roughness = 0.4))
 
-fun viewer(renderer: ViewportRenderer = ViewportRenderer.Cpu, options: RenderOptions = RenderOptions()): (Screen, State<OrbitCamera>) {
+fun viewer(renderer: ViewportRenderer = ViewportRenderer.Cpu, options: RenderOptions = RenderOptions(), mesh: Mesh = model()): (Screen, State<OrbitCamera>) {
     var kept: State<OrbitCamera>? = null
-    let m = model()
+    let m = mesh
     let screen = render(width = 200, height = 160) {
         let cam = state(OrbitCamera.framing(m))
         kept = cam
@@ -157,4 +157,30 @@ test "Auto draws a scene once a GPU renderer draws the window" {
     }
     assert squares > 6, "$squares squares"
     _ = cpu
+}
+
+// A 16×16 checker of two colours, 4 texels a square, under a blue band.
+fun checkerTexture(): Texture {
+    var data: List<u8> = []
+    for y in 0..<16 {
+        for x in 0..<16 {
+            // The top rows are blue, so a texture upside down shows.
+            let on = ((x / 4) + (y / 4)) % 2 == 0
+            let top = y < 4
+            data.add(if top then 30 else if on then 230 else 40)
+            data.add(if top then 40 else if on then 120 else 170)
+            data.add(if top then 220 else if on then 40 else 120)
+        }
+    }
+    return Texture("checker.png", image.Image(16, 16, 3, data))
+}
+
+test "a textured mesh looks the same on the GPU path as on the CPU" {
+    let m = cube().withMaterial(Material(baseColor = Rgba.WHITE, roughness = 0.6, baseColorTexture = checkerTexture()))
+    let (gpu, _) = viewer(ViewportRenderer.Gpu, mesh = m)
+    let (cpu, _) = viewer(ViewportRenderer.Cpu, mesh = m)
+    let d = imageDifference(asImage(gpu), asImage(cpu), 24) ?? fail("same size")
+    // Both paths sample the image the same way up; they differ on edges
+    // (the GPU path draws two samples a side, the CPU one).
+    assert d.pixels < 200 * 160 / 25, "${d.pixels} pixels differ"
 }

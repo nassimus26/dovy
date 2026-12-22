@@ -7,13 +7,17 @@
 // rotation and scale, and gathers every triangle primitive (modes 4, 5 and
 // 6) into one mesh: `POSITION`, `NORMAL`, `TEXCOORD_0`, `COLOR_0` (floats
 // or normalized integers, three or four components) and the indices, each
-// primitive's material from its PBR metallic-roughness factors. Textures
-// are not read: a material keeps its factors only. The writer writes one
+// primitive's material from its PBR metallic-roughness factors and its
+// base colour texture (the image in a buffer view, a data URI or a file
+// beside the document; PNG or JPEG). glTF's texture coordinates start at
+// the image's top and `Mesh.uvs` at its bottom: v is flipped both ways. The writer writes one
 // mesh with one primitive per material, sharing the vertex attributes.
 
 import fs
 import json
 import json.{JsonValue, parse}
+import image
+import image.{encodePng}
 
 internal const GLB_MAGIC: Int = 0x46546C67
 internal const CHUNK_JSON: Int = 0x4E4F534A
@@ -53,7 +57,37 @@ internal fun jlist(v: JsonValue?): List<JsonValue> = match v ?? JsonValue.Null {
 internal fun jnums(v: JsonValue?): List<f64> = jlist(v).map { jnum(it) ?? 0.0 }
 
 // The parts of a glTF asset being read: its JSON and its buffers.
-internal class GltfAsset(internal let json: JsonValue, internal let buffers: List<Bytes>) {
+internal class GltfAsset(internal let json: JsonValue, internal let buffers: List<Bytes>, internal let resolve: (String) -> Bytes? = { _ -> null }) {
+    // The texture `index` names: its image's name and, when its bytes are
+    // found and decode, the image.
+    internal fun texture(index: Int): Texture? {
+        let t = jlist(json.get("textures")).getOrNull(index) ?? return null
+        let j = jint(t.get("source")) ?? return null
+        let img = jlist(json.get("images")).getOrNull(j) ?? return null
+        let uri = jstr(img.get("uri"))
+        let ext = if (jstr(img.get("mimeType")) ?? "") == "image/jpeg" then "jpg" else "png"
+        let name = jstr(img.get("name")) ?? (if uri != null and not uri.startsWith("data:") then uri else "texture$j.$ext")
+        var bytes: Bytes? = null
+        let view = jint(img.get("bufferView"))
+        if view != null {
+            let v = jlist(json.get("bufferViews")).getOrNull(view)
+            if v != null {
+                let buf = buffers.getOrNull(jint(v.get("buffer")) ?? 0)
+                if buf != null {
+                    let off = jint(v.get("byteOffset")) ?? 0
+                    let len = jint(v.get("byteLength")) ?? 0
+                    if off + len <= buf.count {
+                        bytes = buf.slice(off, off + len)
+                    }
+                }
+            }
+        } else if uri != null {
+            bytes = dataUri(uri) ?? resolve(uri)
+        }
+        let data = bytes ?? return Texture(name)
+        return Texture(name, image.decode(data).ok())
+    }
+
     // The elements of accessor `index` as numbers, `width` per element
     // (1 for SCALAR to 4 for VEC4); normalized integers mapped to 0..1.
     internal fun accessor(index: Int): Result<(List<f64>, Int), MeshError> {
@@ -121,12 +155,14 @@ internal class GltfAsset(internal let json: JsonValue, internal let buffers: Lis
         let base = jnums(pbr.get("baseColorFactor"))
         let color = if base.count == 4 then Rgba.of(base[0], base[1], base[2], base[3]) else Rgba.WHITE
         let em = jnums(m.get("emissiveFactor"))
+        let ti = jint(pbr.get("baseColorTexture")?.get("index"))
         return Material(
             name = jstr(m.get("name")) ?? "material$i",
             baseColor = color,
             metallic = jnum(pbr.get("metallicFactor")) ?? 1.0,
             roughness = jnum(pbr.get("roughnessFactor")) ?? 1.0,
             emissive = if em.count == 3 then Rgba.of(em[0], em[1], em[2]) else Rgba.BLACK,
+            baseColorTexture = if ti != null then self.texture(ti) else null,
         )
     }
 }
@@ -198,7 +234,7 @@ internal fun addPrimitive(asset: GltfAsset, prim: JsonValue, world: Mat4, b: Glt
             let (tv, _) = asset.accessor(ti)?
             padTo(&m.uvs, base, Vec2.ZERO)
             for i in 0..<n {
-                m.uvs.add(Vec2(tv[i * 2], tv[i * 2 + 1]))
+                m.uvs.add(Vec2(tv[i * 2], 1 - tv[i * 2 + 1]))
             }
             b.anyUv = true
         } else if b.anyUv {
@@ -295,12 +331,12 @@ internal fun addMesh(asset: GltfAsset, index: Int, world: Mat4, b: GltfBuilder):
 }
 
 // The mesh of a parsed glTF document and its buffers.
-internal fun gltfMesh(doc: JsonValue, buffers: List<Bytes>): Result<Mesh, MeshError> {
+internal fun gltfMesh(doc: JsonValue, buffers: List<Bytes>, resolve: (String) -> Bytes? = { _ -> null }): Result<Mesh, MeshError> {
     let version = jstr(doc.get("asset")?.get("version")) ?? ""
     if not version.startsWith("2") {
         return Err(MeshError("glTF: version `$version`, and only 2.0 is read"))
     }
-    let asset = GltfAsset(doc, buffers)
+    let asset = GltfAsset(doc, buffers, resolve)
     let b = GltfBuilder()
     let scenes = jlist(doc.get("scenes"))
     let nodes = jlist(doc.get("nodes"))
@@ -338,8 +374,9 @@ internal fun gltfMesh(doc: JsonValue, buffers: List<Bytes>): Result<Mesh, MeshEr
     return Ok(m)
 }
 
-/// The mesh of a GLB file's bytes.
-pub fun decodeGlb(bytes: Bytes): Result<Mesh, MeshError> {
+/// The mesh of a GLB file's bytes; `resolve` gives the bytes of files it
+/// names (images outside the file), when it can.
+pub fun decodeGlb(bytes: Bytes, resolve: (String) -> Bytes? = { _ -> null }): Result<Mesh, MeshError> {
     if bytes.count < 20 or bytes.readU32(0) != GLB_MAGIC {
         return Err(MeshError("GLB: the file does not start with `glTF`"))
     }
@@ -375,7 +412,7 @@ pub fun decodeGlb(bytes: Bytes): Result<Mesh, MeshError> {
             buffers.add(dataUri(uri ?? "") ?? Bytes.empty())
         }
     }
-    return gltfMesh(d, buffers)
+    return gltfMesh(d, buffers, resolve)
 }
 
 /// The mesh of a `.gltf` document's text; buffers that are not data URIs
@@ -389,7 +426,7 @@ pub fun decodeGltf(text: String, resolve: (String) -> Bytes? = { _ -> null }): R
         let data = dataUri(uri) ?? resolve(uri) ?? return Err(MeshError("glTF: buffer `$uri` cannot be read"))
         buffers.add(data)
     }
-    return gltfMesh(doc, buffers)
+    return gltfMesh(doc, buffers, resolve)
 }
 
 // The bytes of a base64 `data:` URI, or null for any other URI.
@@ -447,7 +484,7 @@ internal fun gltfParts(mesh: Mesh): (String, Bytes) {
         views.add("{\"buffer\":0,\"byteOffset\":${bin.count},\"byteLength\":${n * 8},\"target\":34962}")
         for t in mesh.uvs {
             addF32(bin, t.x)
-            addF32(bin, t.y)
+            addF32(bin, 1 - t.y)
         }
         attrs += ",\"TEXCOORD_0\":${accessors.count}"
         accessors.add("{\"bufferView\":${views.count - 1},\"componentType\":$FLOAT,\"count\":$n,\"type\":\"VEC2\"}")
@@ -487,11 +524,40 @@ internal fun gltfParts(mesh: Mesh): (String, Bytes) {
         let mat = if mesh.materials.isEmpty then "" else ",\"material\":$k"
         prims.add("{\"attributes\":{$attrs},\"indices\":$acc$mat,\"mode\":4}")
     }
-    var mats: List<String> = []
+    // The textures' images, PNG, in the buffer.
+    var images: List<String> = []
+    var textures: List<String> = []
+    var textureOf: List<Int> = []
     for m in mesh.materials {
+        let t = m.baseColorTexture
+        if t == null {
+            textureOf.add(-1)
+            continue
+        }
+        let img = t.image
+        if img != null {
+            let png = encodePng(img)
+            while bin.count % 4 != 0 {
+                bin.add(u8(0))
+            }
+            views.add("{\"buffer\":0,\"byteOffset\":${bin.count},\"byteLength\":${png.count}}")
+            bin.addBytes(png)
+            images.add("{\"name\":${jtext(t.name)},\"bufferView\":${views.count - 1},\"mimeType\":\"image/png\"}")
+        } else {
+            images.add("{\"name\":${jtext(t.name)},\"uri\":${jtext(t.name)}}")
+        }
+        textureOf.add(textures.count)
+        textures.add("{\"source\":${images.count - 1}}")
+    }
+    var mats: List<String> = []
+    for (mi, m) in mesh.materials.indexed() {
         let c = m.baseColor.unitComponents()
         let e = m.emissive.unitComponents()
-        var s = "{\"name\":${jtext(m.name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${jfloat(c.x)},${jfloat(c.y)},${jfloat(c.z)},${jfloat(c.w)}],\"metallicFactor\":${jfloat(m.metallic)},\"roughnessFactor\":${jfloat(m.roughness)}}"
+        var s = "{\"name\":${jtext(m.name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${jfloat(c.x)},${jfloat(c.y)},${jfloat(c.z)},${jfloat(c.w)}],\"metallicFactor\":${jfloat(m.metallic)},\"roughnessFactor\":${jfloat(m.roughness)}"
+        if textureOf[mi] >= 0 {
+            s += ",\"baseColorTexture\":{\"index\":${textureOf[mi]}}"
+        }
+        s += "}"
         if m.emissive != Rgba.BLACK {
             s += ",\"emissiveFactor\":[${jfloat(e.x)},${jfloat(e.y)},${jfloat(e.z)}]"
         }
@@ -502,8 +568,9 @@ internal fun gltfParts(mesh: Mesh): (String, Bytes) {
         mats.add(s)
     }
     let name = if mesh.name == "" then "mesh" else mesh.name
-    let doc = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Dovy-3D\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":${jtext(name)}}],\"meshes\":[{\"name\":${jtext(name)},\"primitives\":[${prims.join(",")}]}],\"materials\":[${mats.join(",")}],\"accessors\":[${accessors.join(",")}],\"bufferViews\":[${views.join(",")}],\"buffers\":[{BUFFER}]}"
-    return (doc, bin.toBytes())
+    let doc = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Dovy-3D\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":${jtext(name)}}],\"meshes\":[{\"name\":${jtext(name)},\"primitives\":[${prims.join(",")}]}],\"materials\":[${mats.join(",")}],{TEXTURES}\"accessors\":[${accessors.join(",")}],\"bufferViews\":[${views.join(",")}],\"buffers\":[{BUFFER}]}"
+    let tex = if textures.isEmpty then "" else "\"textures\":[${textures.join(",")}],\"images\":[${images.join(",")}],"
+    return (doc.replace("{TEXTURES}", tex), bin.toBytes())
 }
 
 /// The bytes of `mesh` as a GLB file.
@@ -542,7 +609,7 @@ pub fun encodeGltf(mesh: Mesh): String {
 }
 
 /// The mesh of the GLB file at `path`.
-pub fun readGlb(path: String): Result<Mesh, any Error> = Ok(decodeGlb(fs.readBytes(path)?)?)
+pub fun readGlb(path: String): Result<Mesh, any Error> = Ok(decodeGlb(fs.readBytes(path)?, { uri -> fs.readBytes(siblingPath(path, uri)).ok() })?)
 
 /// The mesh of the `.gltf` file at `path`, its buffers read from data URIs
 /// or from files beside it.

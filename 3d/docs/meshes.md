@@ -10,14 +10,14 @@ A `Mesh` is a value: copying one is cheap, and every operation returns a new mes
 | `faces` | `List<Face>` | Triangles, three vertex indices each, counter-clockwise seen from the front |
 | `colors` | `List<Rgba>` | One colour per vertex, or empty |
 | `normals` | `List<Vec3>` | One unit normal per vertex, or empty |
-| `uvs` | `List<Vec2>` | One texture coordinate per vertex, or empty |
+| `uvs` | `List<Vec2>` | One texture coordinate per vertex, or empty; (0, 0) is the image's bottom-left corner |
 | `materials` | `List<Material>` | At least one; the first is the mesh's own |
 | `faceMaterials` | `List<Int>` | The material of each face, or empty for the first |
 | `name` | `String` | Set from the file name by `load` |
 
 Optional attributes are either empty or exactly as long as `positions`; `hasColors`, `hasNormals` and `hasUvs` say which. `validate()` checks the lengths, that every face names existing vertices and that no position is NaN.
 
-A `Material` has a `baseColor` (sRGB, with alpha), `metallic` and `roughness` between 0 and 1, and an `emissive` colour: glTF's PBR metallic-roughness model, which the OBJ and PLY readers fill as closely as their files allow.
+A `Material` has a `baseColor` (sRGB, with alpha), `metallic` and `roughness` between 0 and 1, an `emissive` colour and an optional `baseColorTexture`: glTF's PBR metallic-roughness model, which the OBJ and PLY readers fill as closely as their files allow. A `Texture(name, image)` holds an `image.Image` and the file name it is stored under; it multiplies the base colour, read at the mesh's texture coordinates, bilinear and repeated (`texture.sample(uv)` gives the linear colour). See [Textures](formats.md#textures) for how each format stores it.
 
 ```kotlin dovy
 import dovy3d.{Mesh, Face, Vec3, Rgba, Material}

@@ -11,7 +11,9 @@
 // writer writes trimesh's layout: `float x y z`, `float nx ny nz` when the
 // mesh has normals, `uchar red green blue alpha` when it has colours,
 // `float s t` when it has texture coordinates, and `list uchar int
-// vertex_indices` faces.
+// vertex_indices` faces. A texture is the `comment TextureFile NAME` line
+// trimesh reads and writes: the file beside the PLY, whose image is the
+// base colour (white under it).
 
 import fs
 
@@ -117,9 +119,14 @@ pub fun decodePly(bytes: Bytes): Result<Mesh, MeshError> {
     let header = bytes.slice(0, end).decodeUtf8() ?? return Err(MeshError("PLY: the header is not text"))
     var format = PlyFormat.Ascii
     var elements: List<PlyElement> = []
+    var textureFile = ""
     for raw in header.split("\n") {
         let words = raw.trim().split(" ").filter { not it.isEmpty }
         if words.isEmpty {
+            continue
+        }
+        if words.count >= 3 and words[0] == "comment" and words[1] == "TextureFile" {
+            textureFile = words.drop(2).join(" ")
             continue
         }
         match words[0] {
@@ -185,7 +192,10 @@ pub fun decodePly(bytes: Bytes): Result<Mesh, MeshError> {
             }
         }
     }
-    let mesh = Mesh(positions = ps, faces = fs, colors = cs, normals = ns, uvs = ts)
+    var mesh = Mesh(positions = ps, faces = fs, colors = cs, normals = ns, uvs = ts)
+    if textureFile != "" {
+        mesh.materials = [Material(name = "texture", baseColor = Rgba.WHITE, baseColorTexture = Texture(textureFile))]
+    }
     mesh.validate()?
     return Ok(mesh)
 }
@@ -309,6 +319,7 @@ internal fun readFaces(r: PlyReader, e: PlyElement, fs: inout List<Face>): Resul
 
 /// The bytes of `mesh` as a PLY file, in trimesh's layout.
 pub fun encodePly(mesh: Mesh, format: PlyFormat = PlyFormat.BinaryLittleEndian): Bytes {
+    let mesh = withTextureFiles(mesh)
     let normals = mesh.hasNormals
     let colors = mesh.hasColors
     let uvs = mesh.hasUvs
@@ -319,6 +330,10 @@ pub fun encodePly(mesh: Mesh, format: PlyFormat = PlyFormat.BinaryLittleEndian):
         PlyFormat.BinaryBigEndian    -> "format binary_big_endian 1.0\n"
     }
     h += "comment written by Dovy-3D\n"
+    let t = mesh.material.baseColorTexture
+    if t != null {
+        h += "comment TextureFile ${t.name}\n"
+    }
     h += "element vertex ${mesh.vertexCount}\n"
     h += "property float x\nproperty float y\nproperty float z\n"
     if normals {
@@ -401,10 +416,13 @@ internal fun addF32(out: ByteBuffer, v: f64, big: Bool = false) {
 internal fun num(v: f64): String = "${f32(v)}"
 
 /// The mesh in the PLY file at `path`.
-pub fun readPly(path: String): Result<Mesh, any Error> = Ok(decodePly(fs.readBytes(path)?)?)
+pub fun readPly(path: String): Result<Mesh, any Error> = Ok(resolveTextures(decodePly(fs.readBytes(path)?)?, path))
 
-/// Writes `mesh` to `path` as a PLY file.
+/// Writes `mesh` to `path` as a PLY file, and its texture's image (the
+/// first material's) beside it as a PNG file.
 pub fun writePly(path: String, mesh: Mesh, format: PlyFormat = PlyFormat.BinaryLittleEndian): Result<Unit, any Error> {
     fs.writeBytes(path, encodePly(mesh, format))?
+    let named = withTextureFiles(mesh)
+    writeTextures(named.copy(materials = [named.material]), path)?
     return Ok(())
 }

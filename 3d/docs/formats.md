@@ -6,11 +6,21 @@ Every format is read from bytes or text with `decodeX` and written with `encodeX
 |---|---|---|---|
 | PLY | `.ply` | ASCII, binary little-endian and big-endian; any element and property layout; colours as bytes or floats; texture coordinates as `s`/`t`, `u`/`v` or `texture_u`/`texture_v`; faces as `vertex_indices` or `vertex_index`, polygons cut into fans; other elements skipped | trimesh's layout: `float x y z`, `nx ny nz`, `uchar red green blue alpha`, `float s t`, `list uchar int vertex_indices`, binary little-endian by default or ASCII |
 | OBJ | `.obj` with `.mtl` | `v` (with the common `v x y z r g b` colour extension), `vt`, `vn`, faces in every form with negative indices, polygons as fans, `usemtl`, `mtllib` read from beside the file | positions, colours, texture coordinates, normals, one `usemtl` group per material, and its MTL |
-| MTL | `.mtl` | `Kd`, `d` and `Tr`, `Ke`, `Pm` and `Pr` (the PBR extension), `Ns` mapped to roughness | `Kd`, `d`, `Ke`, `Pm`, `Pr`, `Ns` |
+| MTL | `.mtl` | `Kd`, `d` and `Tr`, `Ke`, `Pm` and `Pr` (the PBR extension), `Ns` mapped to roughness, `map_Kd` | `Kd`, `d`, `Ke`, `Pm`, `Pr`, `Ns`, `map_Kd` |
 | glTF 2.0 | `.gltf`, `.glb` | every mesh of the default scene with node transforms (matrices or translation, rotation, scale) applied; triangles, strips and fans; every accessor type, normalized integers and strides; `POSITION`, `NORMAL`, `TEXCOORD_0`, `COLOR_0`; PBR metallic-roughness factors; buffers embedded, in a GLB's binary chunk, as data URIs or (for `.gltf`) in files beside it | one mesh, one primitive per material, `POSITION` with its bounds, `NORMAL`, `TEXCOORD_0`, `COLOR_0`, 32-bit indices, materials with their base colour, metallic, roughness and emission; GLB with its binary chunk, `.gltf` with the buffer as a data URI |
 | STL | `.stl` | binary and ASCII, vertices welded | binary, or ASCII |
 
-Textures are not read or written yet: texture coordinates are kept, image references are not.
+## Textures
+
+A material's `baseColorTexture` is a `Texture(name, image)`: the image (PNG or JPEG when read) and the file name it is stored under. Each format keeps it its own way:
+
+| Format | Read | Written |
+|---|---|---|
+| OBJ and MTL | `map_Kd` (options before the file name skipped), the image read from beside the file; `Kd` is set aside, as most viewers do | `map_Kd NAME.png`, the image written beside the file |
+| PLY | trimesh's `comment TextureFile NAME`, the image read from beside the file, under a white base colour | the same comment for the first material's texture, the image beside the file |
+| glTF, GLB | `baseColorTexture` through `textures` and `images`: an image in a buffer view, a data URI, or a file beside the document | the image as PNG in the buffer (GLB's binary chunk, the `.gltf` data URI), so the file stands alone |
+
+Texture coordinates have their origin at the image's bottom-left corner, as in OBJ and PLY and as trimesh keeps them; glTF counts v from the top, so its readers and writers flip it. Writers store textures under plain names ending in `.png` and unique within the mesh (`withTextureFiles(mesh)` gives the names they will use). A reader that cannot reach an image keeps the texture's name with no image, and a renderer then draws the base colour alone. Files with textures written by Dovy-3D were read back by trimesh with their images and texture coordinates, and trimesh's files by Dovy-3D.
 
 ## Checked against trimesh
 

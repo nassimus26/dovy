@@ -117,7 +117,9 @@
 <tr><td><code>fun radians(degrees): f64</code></td><td></td></tr>
 <tr><td><code>value Rgba(r, g, b, a = 255)</code></td><td><code>WHITE</code>, <code>BLACK</code>, <code>GREY</code>; <code>of(r, g, b, a)</code> from 0–1 components; <code>unitComponents(): Vec4</code>, <code>hex()</code></td></tr>
 <tr><td><code>value Face(a, b, c)</code></td><td>Vertex indices, counter-clockwise from the front</td></tr>
-<tr><td><code>value Material(name, baseColor, metallic, roughness, emissive)</code></td><td>glTF's PBR metallic-roughness</td></tr>
+<tr><td><code>value Material(name, baseColor, metallic, roughness, emissive, baseColorTexture: Texture? = null)</code></td><td>glTF's PBR metallic-roughness</td></tr>
+<tr><td><code>value Texture(name, image: image.Image? = null)</code></td><td><code>sample(uv): Vec4</code> (linear, bilinear, repeated; origin bottom left), <code>digest()</code></td></tr>
+<tr><td><code>fun withTextureFiles(mesh): Mesh</code></td><td>Textures renamed to the unique <code>.png</code> file names the writers use</td></tr>
 <tr><td><code>value Box3(min, max)</code></td><td><code>EMPTY</code>; <code>isEmpty</code>, <code>center</code>, <code>size</code>, <code>diagonal</code>; <code>including(p)</code>, <code>union(b)</code>, <code>contains(p)</code>, <code>corners()</code>, <code>transformed(m)</code></td></tr>
 <tr><td><code>value Sphere(center, radius)</code></td><td><code>contains(p, eps)</code></td></tr>
 <tr><td><code>value MeshError(detail) : Error</code></td><td><code>message</code> is <code>dovy3d: DETAIL</code></td></tr>

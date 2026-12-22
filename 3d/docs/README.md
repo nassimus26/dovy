@@ -8,7 +8,7 @@ Dovy-3D is its own dependency, not part of the standard library: a program adds 
 |---|---|---|
 | [Getting started](getting-started.md) | Adding the packages, loading a file, rendering a picture, a viewer window | Works |
 | [Meshes](meshes.md) | Vertices, faces, colours, normals, texture coordinates, materials, transforms, bounds, simplification | Works |
-| [Formats](formats.md) | PLY, OBJ with MTL, glTF 2.0 and GLB, STL: what is read and written | Works |
+| [Formats](formats.md) | PLY, OBJ with MTL, glTF 2.0 and GLB, STL: what is read and written, textures included | Works |
 | [Rendering](rendering.md) | Cameras, lights, shading, draw modes, golden images | Works |
 | [The viewport](viewport.md) | `Viewport3D` in a Dovy-UI window, its input and its GPU and CPU paths | Works |
 | [API reference](api-reference.md) | Every public type and function of `dovy3d` and `dovy3dui` | Works |

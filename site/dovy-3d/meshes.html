@@ -112,13 +112,13 @@
 <tr><td><code>faces</code></td><td><code>List&lt;Face&gt;</code></td><td>Triangles, three vertex indices each, counter-clockwise seen from the front</td></tr>
 <tr><td><code>colors</code></td><td><code>List&lt;Rgba&gt;</code></td><td>One colour per vertex, or empty</td></tr>
 <tr><td><code>normals</code></td><td><code>List&lt;Vec3&gt;</code></td><td>One unit normal per vertex, or empty</td></tr>
-<tr><td><code>uvs</code></td><td><code>List&lt;Vec2&gt;</code></td><td>One texture coordinate per vertex, or empty</td></tr>
+<tr><td><code>uvs</code></td><td><code>List&lt;Vec2&gt;</code></td><td>One texture coordinate per vertex, or empty; (0, 0) is the image's bottom-left corner</td></tr>
 <tr><td><code>materials</code></td><td><code>List&lt;Material&gt;</code></td><td>At least one; the first is the mesh's own</td></tr>
 <tr><td><code>faceMaterials</code></td><td><code>List&lt;Int&gt;</code></td><td>The material of each face, or empty for the first</td></tr>
 <tr><td><code>name</code></td><td><code>String</code></td><td>Set from the file name by <code>load</code></td></tr>
 </table></div>
 <p>Optional attributes are either empty or exactly as long as <code>positions</code>; <code>hasColors</code>, <code>hasNormals</code> and <code>hasUvs</code> say which. <code>validate()</code> checks the lengths, that every face names existing vertices and that no position is NaN.</p>
-<p>A <code>Material</code> has a <code>baseColor</code> (sRGB, with alpha), <code>metallic</code> and <code>roughness</code> between 0 and 1, and an <code>emissive</code> colour: glTF's PBR metallic-roughness model, which the OBJ and PLY readers fill as closely as their files allow.</p>
+<p>A <code>Material</code> has a <code>baseColor</code> (sRGB, with alpha), <code>metallic</code> and <code>roughness</code> between 0 and 1, an <code>emissive</code> colour and an optional <code>baseColorTexture</code>: glTF's PBR metallic-roughness model, which the OBJ and PLY readers fill as closely as their files allow. A <code>Texture(name, image)</code> holds an <code>image.Image</code> and the file name it is stored under; it multiplies the base colour, read at the mesh's texture coordinates, bilinear and repeated (<code>texture.sample(uv)</code> gives the linear colour). See <a href="formats.html#textures">Textures</a> for how each format stores it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{Mesh, Face, Vec3, Rgba, Material}
 
 let triangle = Mesh(
