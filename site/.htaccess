@@ -10,6 +10,8 @@
   RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
   # Keep the original request URI for canonical discussion redirects.
   RewriteRule ^community(?:/[0-9]+(?:-[^/]+)?)?/?$ community.php [L]
+  # The GENTA page moved from /dovy-genta.html to /genta.html; old links keep working.
+  RewriteRule ^dovy-genta\.html$ /genta.html [R=301,L]
 </IfModule>
 
 # Browsers that have seen the site over HTTPS keep using it for a year.
@@ -30,4 +32,9 @@
   <FilesMatch "\.html$">
     Header set Cache-Control "no-cache"
   </FilesMatch>
+</IfModule>
+
+# The GENTA page moved; mod_alias redirect as well, for hosts where the rewrite rule above is skipped.
+<IfModule mod_alias.c>
+  Redirect 301 /dovy-genta.html https://dovy.cc/genta.html
 </IfModule>

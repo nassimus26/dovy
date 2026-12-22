@@ -555,6 +555,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         };
         add_script_dependencies(&mut unit, &path, triple, deps)?;
         crate::cimport::add_bindings(&mut unit)?;
+        crate::cppbridge::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
         crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
@@ -685,6 +686,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         unit.java_lib = Some(crate::java::add_glue(&mut unit, config, &version)?);
     }
     crate::cimport::add_bindings(&mut unit)?;
+    crate::cppbridge::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
     crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;

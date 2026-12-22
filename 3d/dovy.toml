@@ -12,3 +12,4 @@ version = "0.1.0"
 description = "Dovy-3D: meshes, PLY/OBJ/glTF/STL, transforms and a CPU rasterizer"
 keywords = ["3d", "mesh", "ply", "gltf", "rendering"]
 license = "MIT OR Apache-2.0"
+repository = "github.com/nassimus26/dovy"

@@ -146,6 +146,14 @@ pub value Environment(
         return (a + (b - a) * t) * intensity
     }
 
+    /// What the surroundings show in world direction `d` (linear, times
+    /// the intensity): the sharpest level, as a background.
+    pub fun background(d: Vec3): Vec3 {
+        let u = 0.5 + d.x.atan2(-d.z) / (2 * π)
+        let v = clamp(d.y, -1.0, 1.0).acos() / π
+        return self.level(0, u, v) * intensity
+    }
+
     internal fun level(level: Int, u: f64, v: f64): Vec3 {
         let w = levels.width
         let h = levels.height / max(levelCount, 1)

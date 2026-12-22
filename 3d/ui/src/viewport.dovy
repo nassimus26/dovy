@@ -497,7 +497,7 @@ internal fun scene3d(meshes: List<SceneMesh>, cam: OrbitCamera, options: RenderO
     return Scene3D(
         meshes, floats(c.projection(w / h)), lights = lights, ambient = f32(options.ambient), shading = shading,
         background = Color(bg.r, bg.g, bg.b, bg.a), orthographic = c.orthographic, samples = 2, cullBackFaces = options.cullBackFaces,
-        environment = environment,
+        environment = environment, showEnvironment = options.showEnvironment,
     )
 }
 

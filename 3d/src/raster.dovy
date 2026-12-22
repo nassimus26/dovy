@@ -63,6 +63,9 @@ pub value RenderOptions(
     /// Light from the surroundings (`Environment.of(picture)`), in place
     /// of `ambient`.
     pub environment: Environment? = null,
+    /// Draw the environment behind the mesh, where it covers nothing, in
+    /// place of `background` (at the environment's own resolution).
+    pub showEnvironment: Bool = false,
 ) {}
 
 // A light in view space, its colour times its intensity, linear.
@@ -236,6 +239,25 @@ internal class Frame(
         color = List<f64>.generate(w * h * 3) { i -> if i % 3 == 0 then bg.x else if i % 3 == 1 then bg.y else bg.z }
         alpha = List<f64>.generate(w * h) { _ -> f64(opts.background.a) / 255 }
         depth = List<f64>.generate(w * h) { _ -> 1e300 }
+    }
+
+    // Every pixel set to what the environment shows in its direction
+    // (`viewProjection` takes the world to clip space), opaque.
+    internal fun surroundings(env: Environment, viewProjection: Mat4) {
+        let inv = viewProjection.inverse() ?? return
+        for y in 0..<h {
+            let ny = 1 - (f64(y) + 0.5) / f64(h) * 2
+            for x in 0..<w {
+                let nx = (f64(x) + 0.5) / f64(w) * 2 - 1
+                let d = (inv.point(Vec3(nx, ny, 1)) - inv.point(Vec3(nx, ny, -1))).normalized()
+                let c = env.background(d)
+                let i = y * w + x
+                color[i * 3] = c.x
+                color[i * 3 + 1] = c.y
+                color[i * 3 + 2] = c.z
+                alpha[i] = 1
+            }
+        }
     }
 
     // The screen position of a clip-space point: x, y in pixels, z the
@@ -432,6 +454,10 @@ pub fun render(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOption
     let aspect = f64(w) / f64(h)
     let view = camera.view()
     let frame = Frame(w, h, options, lightingOf(options, view), camera.orthographic)
+    let env = options.environment
+    if env != null and options.showEnvironment {
+        frame.surroundings(env, camera.projection(aspect) * view)
+    }
     let verts = pipelineVertices(mesh, camera, options, aspect)
     let solid = options.mode == DrawMode.Solid or options.mode == DrawMode.SolidWireframe
     let flat = not (options.smooth and mesh.hasNormals)

@@ -3123,10 +3123,29 @@ that compares their dumps.
    the glue's `bufferAddress`; `reachabilityFence` after the call.
    The iOS .xcframework and its Swift interface are left for a Mac lane (no
    Swift toolchain or Xcode here).
-   Left (recommended order): C++ bindings (Phase 8 row, `import cpp`, 15.6);
-   a callback calling its library again (untested: the carrier is inside a C
-   call); Maven Central's portal upload (a bundle POST, not PUTs); macOS/Windows
-   runs.
+   (i) C++ bindings, 15.6 (Phase 8 mobile/C++ row 20% -> 35%):
+   `import cpp "x.hpp" as x`, `crates/dovy_cli/src/cppbridge.rs` and
+   `compiler/src/driver/cppbridge.dovy` (same text byte for byte; each its own
+   cache key), helpers in `std/cppbridge` (error slot, length-prefixed
+   strings/lists from malloc). clang++ `-ast-dump=json` of a one-line
+   `#include` file, with `-include-pch` of a PCH made from the header's own
+   `#include <...>` lines (146 MB of JSON for `<string>` becomes 0.5 MB; when
+   the PCH fails, a conditional include, the full dump is read). Only the
+   header's own decls: clang names a node's file only when it changes from the
+   last location printed anywhere, so `track`/`trackRest` follow every loc and
+   range in order. Shims: `extern "C"` per function with a `uint8_t **` error
+   out-param, try/catch -> `what()`; classes as `pub(read) class X(var handle)
+   : Closeable` (delete in close, which runs at the last reference too).
+   Bindings are `unsafe` (spec 15.9). Links the shims' object and -lstdc++
+   (-lc++ on Apple). Tests: conformance `run/cpp_import` and
+   `errors/cpp_import` (header copied beside each), selfhost_unit's `bind/cpp`
+   fixture. Not tested: macOS, Windows, cross builds (the PCH and target flags
+   should work but are unverified).
+   Left (recommended order): C++ `std::shared_ptr`, enums, inheritance,
+   explicit template instances, callbacks (`std::function`); `dovy bind cpp`;
+   a Java callback calling its library again (untested: the carrier is inside
+   a C call); Maven Central's portal upload (a bundle POST, not PUTs);
+   macOS/Windows runs of the Java library (none of either here).
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3595,8 +3614,13 @@ that compares their dumps.
    (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
    records are 160 floats (88 env params, 96 rotation, 112 irradiance),
    env levels placed in the pictures texture. GPU limit 8 lights.
-   Left: the viewport on a Mac (Metal) and Windows; showing the
-   environment as the background.
+   Left: the viewport on a Mac (Metal) and Windows.
+   BACKGROUND (done): `RenderOptions.showEnvironment` /
+   `Scene3D.showEnvironment` draw the environment's level 0 where nothing
+   is covered. Vulkan draws it as a fullscreen triangle first
+   (`BACKGROUND` SceneMesh, mesh record float 48 = 1, depth 1.0, view
+   direction from the projection's p0/p5/p8/p9); Metal/D3D12 get it
+   through `sceneImage`.
    SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
    Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
    poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,
@@ -3612,11 +3636,34 @@ that compares their dumps.
    first; ScenePicker with `posed`). Viewports: `onPick` on tap (moves
    under PICK_SLOP_DP); size comes from the last draw (cache.width/
    height), so tests draw a frame (`screen.image()`) before tapping.
-   REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
-   `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
-   was outside this session's GitHub scope, so it is not published yet.
-   `dovy3dui` cannot be published while it has `path` dependencies (as
-   ui/vulkan and the other ui sub-packages).
+   REGISTRY (item 6): `dovy3d` 0.1.0 is ready and NOT published yet
+   (pushing a tag and writing to dovy-index are outside the standing
+   permission, which covers `main` only). `3d/dovy.toml` has version
+   0.1.0, `repository = "github.com/nassimus26/dovy"`, no dependency
+   but std. Rehearsed end to end in scratch (local clone tagged
+   `3d/v0.1.0`, an index from registry/index-template): `dovy publish`
+   wrote packages/do/dovy3d/0.1.0.toml, `tools/index.py check` passed,
+   and an empty project did `dovy add dovy3d` and built and ran a
+   sample (sphere, BVH cast, GLB scene round trip, render). Exact steps,
+   from a clone of this repo on `main` at the commit to release:
+     1. `git tag 3d/v0.1.0 && git push origin 3d/v0.1.0`
+     2. `git clone https://github.com/nassimus26/dovy-index ../dovy-index`
+        (or `git -C ../dovy-index pull`)
+     3. `cd 3d && dovy publish --index ../../dovy-index`
+        (prints `Wrote .../packages/do/dovy3d/0.1.0.toml`)
+     4. `cd ../../dovy-index && python3 tools/index.py check`
+        (expects `ok  dovy3d 0.1.0 ... 3d/v0.1.0`), then
+        `git add packages/do/dovy3d/0.1.0.toml && git commit -m "dovy3d 0.1.0" && git push`
+        (or open a pull request on dovy-index)
+     5. Check from an empty project: `dovy search mesh` lists dovy3d,
+        `dovy add dovy3d` then `dovy build`.
+     6. Then in this repo: drop "once version 0.1.0 is published there"
+        from 3d/docs/getting-started.md and the "Left: publishing" clause
+        of roadmap row 7.6 (spec/roadmap.md, regenerate the site).
+   `dovy3dui` cannot be published while it has `path` dependencies
+   (dovy3d, ui), as ui/vulkan and the other ui sub-packages: once
+   dovy3d and ui are on the registry, switch them to `version`
+   dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
 
 ## Deploying dovy.cc
 

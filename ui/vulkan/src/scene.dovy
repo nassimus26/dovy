@@ -21,6 +21,10 @@ import ui.{GpuFrame, GpuClip, SceneMesh, SceneShading, SCENE_VERTEX_FLOATS, SCEN
 internal const SCENE_FLOATS: Int = 160
 internal const MESH_FLOATS: Int = 64
 
+// The triangle that covers the whole target, in clip space: the
+// environment's background.
+internal const BACKGROUND: SceneMesh = SceneMesh("scene:background", [-1, -1, 0, 3, -1, 0, -1, 3, 0], [0, 1, 2])
+
 // A mesh's vertices and indices on the GPU, and the last frame that drew it.
 internal class SceneBuffers(internal let vertices: GpuBuffer, internal let indices: GpuBuffer, internal let count: Int) {
     internal var lastFrame: Int = 0
@@ -46,6 +50,8 @@ internal class ScenePipeline {
     internal var sceneAt: List<Int> = []
     internal var meshAt: List<List<Int>> = []
     internal var meshKeys: List<List<String>> = []
+    // For each scene, the record of its environment background, or -1.
+    internal var backgroundAt: List<Int> = []
 }
 
 // The key a mesh's buffers are kept under: its vertices, and its base
@@ -189,6 +195,7 @@ extend Renderer {
         sp.sceneAt = []
         sp.meshAt = []
         sp.meshKeys = []
+        sp.backgroundAt = []
         if f.scenes.isEmpty {
             self.dropOldMeshes(sp)
             return Ok(())
@@ -258,6 +265,22 @@ extend Renderer {
             }
             while data.count < start + SCENE_FLOATS {
                 data.add(0)
+            }
+            // The environment behind the meshes: a triangle over the whole
+            // target, its record flagged at 48.
+            if usable and s.showEnvironment {
+                self.meshBuffers(sp, BACKGROUND.key, BACKGROUND)?
+                let bgStart = data.count
+                sp.backgroundAt.add(bgStart)
+                while data.count < bgStart + 48 {
+                    data.add(0)
+                }
+                data.add(1)
+                while data.count < bgStart + MESH_FLOATS {
+                    data.add(0)
+                }
+            } else {
+                sp.backgroundAt.add(-1)
             }
             var ats: List<Int> = []
             var keys: List<String> = []
@@ -451,7 +474,21 @@ extend Renderer {
             vkCmdSetScissor(gpu.cmd, 0, 1, scissor.at)
             vkCmdBindDescriptorSets(gpu.cmd, 0, sp.layout, 0, 1, sets.at, 0, null)
         }
-        // Opaque meshes first, writing depth; then the translucent ones.
+        // The environment first, at the far plane; then the opaque meshes,
+        // writing depth; then the translucent ones.
+        let bgAt = sp.backgroundAt.getOrNull(index) ?? -1
+        let back = sp.meshes[BACKGROUND.key]
+        if bgAt >= 0 and back != null {
+            push.i32At(0, (sp.sceneAt[index])).i32At(4, bgAt)
+            bufs.u64At(0, back.vertices.buffer)
+            unsafe {
+                vkCmdBindPipeline(gpu.cmd, 0, sp.opaque)
+                vkCmdPushConstants(gpu.cmd, sp.layout, SHADER_VERTEX | SHADER_FRAGMENT, 0, 8, push.at)
+                vkCmdBindVertexBuffers(gpu.cmd, 0, 1, bufs.at, offsets.at)
+                vkCmdBindIndexBuffer(gpu.cmd, back.indices.buffer, 0, INDEX_UINT32)
+                vkCmdDrawIndexed(gpu.cmd, u32(back.count), 1, 0, 0, 0)
+            }
+        }
         for pass in [false, true] {
             unsafe {
                 vkCmdBindPipeline(gpu.cmd, 0, if pass then sp.translucent else sp.opaque)

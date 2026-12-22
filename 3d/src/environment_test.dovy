@@ -77,3 +77,28 @@ test "golden: a metal sphere in the sky" {
     let opts = RenderOptions(width = 128, height = 128, samples = 2, lights = [], environment = env)
     expectGolden(render(s, Camera.of(s), opts), "sphere-environment.png")
 }
+
+test "the environment drawn behind the mesh: sky above the horizon, ground below" {
+    let env = Environment.of(sky())
+    let s = sphere(0.3, 24, 12)
+    // Looking level along -z: the top of the image is sky, the bottom ground.
+    let cam = Camera(eye = Vec3(0, 0, 3), target = Vec3.ZERO)
+    let img = render(s, cam, RenderOptions(width = 64, height = 64, lights = [], environment = env, showEnvironment = true))
+    let px = { x: Int, y: Int -> (Int(img.data[(y * 64 + x) * 4]), Int(img.data[(y * 64 + x) * 4 + 2]), Int(img.data[(y * 64 + x) * 4 + 3])) }
+    let (r0, b0, a0) = px(2, 2)
+    let (r1, b1, a1) = px(2, 61)
+    assert a0 == 255 and a1 == 255
+    assert b0 > r0 + 40, "sky ($r0, $b0)"
+    assert r1 > b1 + 20, "ground ($r1, $b1)"
+    // Without the flag, the background colour as before.
+    let plain = render(s, cam, RenderOptions(width = 64, height = 64, lights = [], environment = env))
+    assert plain.data[0] == u8(250) and plain.data[2] == u8(250)
+}
+
+test "golden: a metal sphere in front of its sky" {
+    let env = Environment.of(sky())
+    let s = sphere(1, 48, 24).withMaterial(Material(baseColor = Rgba(230, 200, 150), metallic = 1, roughness = 0.25))
+    let opts = RenderOptions(width = 128, height = 128, samples = 2, lights = [], environment = env, showEnvironment = true)
+    // A camera near the horizon, so that both sky and ground show.
+    expectGolden(render(s, Camera.of(s, pitch = 0.05).copy(fovY = 1.2), opts), "sphere-environment-background.png")
+}

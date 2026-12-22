@@ -11,6 +11,8 @@ From the package registry, once version 0.1.0 is published there (`dovy3dui` fol
 dovy3d = "0.1"
 ```
 
+`dovy add dovy3d` writes that line and locks the version.
+
 From a clone of the repository, by path:
 
 ```toml

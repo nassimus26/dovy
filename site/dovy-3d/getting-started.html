@@ -110,6 +110,7 @@
 <p>From the package registry, once version 0.1.0 is published there (<code>dovy3dui</code> follows when its own dependencies are published, as Dovy-UI's other sub-packages):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
 dovy3d = "0.1"</code></pre></div>
+<p><code>dovy add dovy3d</code> writes that line and locks the version.</p>
 <p>From a clone of the repository, by path:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
 dovy3d = { path = "../dovy/3d" }
