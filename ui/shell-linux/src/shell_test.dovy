@@ -10,7 +10,7 @@
 // `WLR_BACKENDS=headless WLR_RENDERER=pixman sway`). Without a display they
 // say so and pass.
 
-import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
+import ui.{Theme, Tabs, Checkbox, Scroll, Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
 import fs
 import json
@@ -1249,4 +1249,49 @@ test "unasked, the GPU renderer is used where the machine has a GPU: a DRM rende
     test.env.set("DOVY_UI_RENDERER", "vulkan")
     assert(gpuAsked())
     let _ = fs.removeAll(dir)
+}
+
+fun Themed() {
+    let name = state("Ada")
+    let tab = state(0)
+    let agreed = state(true)
+    Scroll {
+        Column {
+            TextField(name, label = "Name")
+            Button("Save") {}
+            Tabs(tab, ["General", "Privacy"]) { i -> Text("panel $i") }
+            Checkbox(agreed, label = "I agree")
+            for i in 0..<30 {
+                Text("Row $i")
+            }
+        }
+    }
+}
+
+// The pixels of a screenshot (BGRA rows) at least as light as the light
+// theme's paper.
+fun whiteIn(px: List<u8>): Int {
+    var n = 0
+    var i = 0
+    while i + 3 < px.count {
+        if px[i] >= 245 and px[i + 1] >= 245 and px[i + 2] >= 245 {
+            n += 1
+        }
+        i += 4
+    }
+    return n
+}
+
+test "a window given the dark theme shows no white on the screen: text fields, buttons, tabs, checkboxes and its scroll area, on the CPU and on the GPU" {
+    for renderer in ["cpu", "vulkan"] {
+        test.env.set("DOVY_UI_RENDERER", renderer)
+        let app = openWindow("dark", 400, 300, scale = 1, backend = Backend.X11) { Themed() }?
+        assert(until(app) { whiteIn(app.screenshot()) > 1000 })
+        app.window.setTheme(Theme.dark)
+        let cleared = until(app) { whiteIn(app.screenshot()) == 0 }
+        if not cleared {
+            fail("$renderer: ${whiteIn(app.screenshot())} white pixels on the dark theme")
+        }
+        app.close()
+    }
 }
