@@ -292,6 +292,21 @@ struct Writer<'a> {
     /// A tensor parameter: the value a tensor temporary of a branch holds
     /// until its branch assigns it (any tensor of the element type does).
     placeholder: Option<String>,
+    /// The calls to differentiable functions whose pullbacks are kept.
+    calls: Vec<Call>,
+}
+
+/// A call to a differentiable function whose pullback is kept: its
+/// number (`__tN`, `__pbN`, `__gN`), the function, its result's type,
+/// and the positions of its differentiable parameters with their types
+/// and the zeros a branch's pullback gives until the branch runs.
+struct Call {
+    n: usize,
+    path: String,
+    ret: String,
+    positions: Vec<usize>,
+    tys: Vec<Ty>,
+    zeros: Vec<String>,
 }
 
 /// What the body of a loop computed, iteration by iteration.
@@ -628,7 +643,13 @@ impl Writer<'_> {
                 if going.is_empty() {
                     return self.body_rest(rest, stop);
                 }
-                return self.branches_on(s.text_range(), going.join(" and "), Part::Rest(rest.to_vec()), Part::Nothing, stop);
+                return self.branches_on(
+                    s.text_range(),
+                    going.join(" and "),
+                    Part::Rest(rest.to_vec()),
+                    Part::Nothing,
+                    stop,
+                );
             }
             if self.statement(s)?.is_some() {
                 return Err((s.text_range(), "a `return` inside a loop of a @Differentiable function".into()));
@@ -670,7 +691,14 @@ impl Writer<'_> {
     }
 
     /// `branches` with the condition's text worked out.
-    fn branches_on(&mut self, at: TextRange, cond: String, then: Part, other: Part, stop: Option<&str>) -> Result<(), Fail> {
+    fn branches_on(
+        &mut self,
+        at: TextRange,
+        cond: String,
+        then: Part,
+        other: Part,
+        stop: Option<&str>,
+    ) -> Result<(), Fail> {
         if then.has_loop() || other.has_loop() || self.makes_held(&then) || self.makes_held(&other) {
             return self.gated(at, cond, then, other, stop);
         }
@@ -947,8 +975,7 @@ impl Writer<'_> {
         match &body {
             Body::Loop(block, _) => {
                 for a in block.descendants().filter(|n| n.kind() == ASSIGN_STMT) {
-                    let name =
-                        a.children().next().map(|t| t.text().to_string().trim().to_string()).unwrap_or_default();
+                    let name = a.children().next().map(|t| t.text().to_string().trim().to_string()).unwrap_or_default();
                     if self.mutable.contains(&name) && !carried.contains(&name) {
                         carried.push(name);
                     }
@@ -2419,6 +2446,17 @@ impl Writer<'_> {
                 self.forward.push(format!("{t} = {whole}.0"));
                 self.forward.push(format!("{pb} = {whole}.1"));
             }
+            if !recompute && !budgeted {
+                let positions: Vec<usize> = (0..sig.params.len()).filter(|&i| !sig.params[i].constant()).collect();
+                self.calls.push(Call {
+                    n: self.next,
+                    path: path.clone(),
+                    ret: sig.ret.text(),
+                    tys: positions.iter().map(|&i| sig.params[i].clone()).collect(),
+                    zeros: positions.iter().map(|&i| self.initial(sig.params[i].tensor)).collect(),
+                    positions,
+                });
+            }
             if self.frame.is_none() {
                 self.vars.push((t.clone(), sig.ret.tensor));
             }
@@ -2502,7 +2540,8 @@ fn derivatives(
     wrts: &[Vec<usize>],
     stepped: &[(String, Vec<usize>)],
     sizable: &std::collections::HashSet<String>,
-) -> Result<String, Fail> {
+    local: &std::collections::HashSet<String>,
+) -> Result<(String, Vec<(String, Vec<usize>)>), Fail> {
     use SyntaxKind::*;
     let name = name_of(f).unwrap_or_default();
     let range = f.text_range();
@@ -2564,6 +2603,7 @@ fn derivatives(
         name: name.clone(),
         sites: 0,
         placeholder: params.iter().find(|(_, t)| t.tensor && t.mesh.is_none()).map(|(p, _)| p.clone()),
+        calls: Vec::new(),
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {
@@ -2604,6 +2644,7 @@ fn derivatives(
     let tys: Vec<Ty> = params.iter().map(|(_, t)| t.clone()).collect();
     let all: Vec<usize> = (0..params.len()).filter(|&i| !params[i].1.constant()).collect();
     let mut out = String::new();
+    let mut asked = Vec::new();
     // The whole gradient, then one variant for each `wrt` asked for.
     let variants = std::iter::once(None).chain(wrts.iter().map(Some));
     for wrt in variants {
@@ -2612,11 +2653,15 @@ fn derivatives(
         let chosen: Vec<Ty> = wanted.iter().map(|&i| tys[i].clone()).collect();
         let grads_ty = grads_type(&chosen);
         writeln!(out, "\n{vis} fun {name}__vjp{suffix}({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) {{").unwrap();
-        for l in w.hoisted.iter().chain(&w.forward) {
+        let wanted_names: Vec<String> = wanted.iter().map(|&i| params[i].0.clone()).collect();
+        let (shapes, zeros, mut steps) = w.pullback(&params, &result, &wanted_names);
+        let mut forward: Vec<String> = w.hoisted.iter().chain(&w.forward).cloned().collect();
+        if wrt.is_some() {
+            asked.extend(w.narrowed(local, &mut forward, &mut steps));
+        }
+        for l in &forward {
             writeln!(out, "    {l}").unwrap();
         }
-        let wanted_names: Vec<String> = wanted.iter().map(|&i| params[i].0.clone()).collect();
-        let (shapes, zeros, steps) = w.pullback(&params, &result, &wanted_names);
         for l in &shapes {
             writeln!(out, "    {l}").unwrap();
         }
@@ -2680,7 +2725,7 @@ fn derivatives(
         }
         writeln!(out, "        {}\n    }}\n}}", result.text()).unwrap();
     }
-    Ok(out)
+    Ok((out, asked))
 }
 
 impl Writer<'_> {
@@ -2759,6 +2804,97 @@ impl Writer<'_> {
 }
 
 impl Writer<'_> {
+    /// In a variant that gives some of the gradients: each call to a
+    /// differentiable function of the same file (`local`) whose pullback is then
+    /// read for some of its gradients only, not all and not none, calls
+    /// the variant of that function giving those, so its pullback
+    /// computes no other (27.8). `forward` and `steps` are changed so;
+    /// the variants so asked for, by function and positions.
+    fn narrowed(
+        &self,
+        local: &std::collections::HashSet<String>,
+        forward: &mut [String],
+        steps: &mut [String],
+    ) -> Vec<(String, Vec<usize>)> {
+        let mut asked = Vec::new();
+        for c in &self.calls {
+            if !local.contains(&c.path) || c.positions.len() < 2 {
+                continue;
+            }
+            let g = format!("__g{}", c.n);
+            let used: Vec<usize> =
+                (0..c.positions.len()).filter(|i| steps.iter().any(|l| mentions(l, &format!("{g}.{i}")))).collect();
+            if used.is_empty() || used.len() == c.positions.len() {
+                continue;
+            }
+            // `__gN.k` renumbered, in increasing order: each new number is
+            // below the old ones still to replace.
+            for (new, old) in used.iter().enumerate() {
+                let to = if used.len() == 1 { g.clone() } else { format!("{g}.{new}") };
+                for l in steps.iter_mut() {
+                    *l = replace_words(l, &format!("{g}.{old}"), &to);
+                }
+            }
+            let positions: Vec<usize> = used.iter().map(|&i| c.positions[i]).collect();
+            let suffix = wrt_suffix(&positions);
+            let old_ty = grads_type(&c.tys);
+            let new_ty = grads_type(&used.iter().map(|&i| c.tys[i].clone()).collect::<Vec<_>>());
+            let tuple = |z: Vec<&String>| {
+                if z.len() == 1 {
+                    z[0].clone()
+                } else {
+                    format!("({})", z.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                }
+            };
+            let old_zero = tuple(c.zeros.iter().collect());
+            let new_zero = tuple(used.iter().map(|&i| &c.zeros[i]).collect());
+            let (path, n, ret) = (&c.path, c.n, &c.ret);
+            let calls = [format!("let (__t{n}, __pb{n}) = {path}__vjp("), format!("let __r{n} = {path}__vjp(")];
+            for entry in forward.iter_mut() {
+                let lines: Vec<String> = entry
+                    .split('\n')
+                    .map(|l| {
+                        let mut l = l.to_string();
+                        for call in &calls {
+                            l = l.replace(call, &call.replace("__vjp(", &format!("__vjp{suffix}(")));
+                        }
+                        if declares_pullback(&l, n) {
+                            l = l.replacen(&format!("({ret}) -> {old_ty}"), &format!("({ret}) -> {new_ty}"), 1);
+                            l = l.replacen(&format!("-> {old_zero} }}"), &format!("-> {new_zero} }}"), 1);
+                        }
+                        l
+                    })
+                    .collect();
+                *entry = lines.join("\n");
+            }
+            asked.push((path.clone(), positions));
+        }
+        asked
+    }
+}
+
+/// Whether `line` declares the pullback of call `n`, or a list of them
+/// (`var __pbN: ...`, `var __lpbN: ...`, `var __llpbN: ...`).
+fn declares_pullback(line: &str, n: usize) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix("var __") else { return false };
+    let Some((name, _)) = rest.split_once(':') else { return false };
+    name.trim_start_matches('l') == format!("pb{n}")
+}
+
+/// `text` with each whole-identifier `from` replaced by `to`.
+fn replace_words(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = word_at(rest, from) {
+        out.push_str(&rest[..at]);
+        out.push_str(to);
+        rest = &rest[at + from.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+impl Writer<'_> {
     /// The pullback giving the gradients of `wanted`: the `let`s of the
     /// shapes it keeps, written at the end of the forward pass, the
     /// adjoints that start at zeros, and its statements in the order they
@@ -2812,7 +2948,8 @@ impl Part {
 
     /// Whether it holds a loop.
     fn has_loop(&self) -> bool {
-        let looping = |n: &SyntaxNode| n.descendants().any(|d| matches!(d.kind(), SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT));
+        let looping =
+            |n: &SyntaxNode| n.descendants().any(|d| matches!(d.kind(), SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT));
         match self {
             Part::Block(n) | Part::Elif(n) | Part::JumpIf(n) => looping(n),
             Part::Rest(stmts) => stmts.iter().any(looping),
@@ -2883,12 +3020,15 @@ fn wrt_suffix(wrt: &[usize]) -> String {
 /// in the order they run: a statement adding to an adjoint no wanted
 /// gradient reads is left out, so frozen parameters and inputs cost
 /// nothing in the backward pass (27.8). A statement of several lines (a
-/// loop's pullback) is kept whole, and so is every adjoint it names.
+/// loop's or a branch's pullback) keeps its lines but those that only
+/// add to what nothing reads (see `pruned`), and every adjoint it still
+/// names is needed.
 fn needed_steps(adjoints: &[(String, bool)], wanted: &[String], steps: Vec<String>) -> Vec<String> {
     let names: Vec<String> = adjoints.iter().map(|(v, _)| Writer::adj(v)).collect();
     let mut needed: std::collections::HashSet<String> = wanted.iter().map(|p| Writer::adj(p)).collect();
-    let mut kept = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
     for step in steps.into_iter().rev() {
+        let step = if step.contains('\n') { pruned(&step, &names, &needed, &kept) } else { step };
         let target = (!step.contains('\n')).then(|| assigned(&step)).flatten();
         match target {
             Some((d, amount)) if names.contains(&d) => {
@@ -2913,6 +3053,60 @@ fn needed_steps(adjoints: &[(String, bool)], wanted: &[String], steps: Vec<Strin
     }
     kept.reverse();
     kept
+}
+
+/// A statement of several lines without the lines that only give a
+/// value nothing reads: those assigning, adding to or declaring an
+/// adjoint of `names` that is not `needed`, or a variable the statement
+/// declares, when none of its other lines (in a loop, an iteration reads
+/// what the one before wrote) and none of the `later` statements reads
+/// it. Only whole lines, their brackets balanced, are left out, until no
+/// other can be.
+fn pruned(step: &str, names: &[String], needed: &std::collections::HashSet<String>, later: &[String]) -> String {
+    let mut lines: Vec<&str> = step.split('\n').collect();
+    let declared: Vec<String> = lines.iter().filter_map(|l| declared_in(l.trim_start())).collect();
+    loop {
+        let targets: Vec<Option<String>> = lines.iter().map(|l| line_target(l.trim_start())).collect();
+        let unread = |i: usize| {
+            let Some(x) = &targets[i] else { return false };
+            (names.contains(x) || declared.contains(x))
+                && !needed.contains(x)
+                && !later.iter().any(|s| mentions(s, x))
+                && !lines.iter().enumerate().any(|(j, l)| targets[j].as_ref() != Some(x) && mentions(l, x))
+        };
+        let gone: Vec<usize> = (0..lines.len()).filter(|&i| unread(i)).collect();
+        if gone.is_empty() {
+            return lines.join("\n");
+        }
+        lines = lines.iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, l)| *l).collect();
+    }
+}
+
+/// The variable `var x...` or `let x...` declares.
+fn declared_in(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("var ").or_else(|| line.strip_prefix("let "))?;
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+    (end > 0).then(|| rest[..end].to_string())
+}
+
+/// The variable a whole line gives a value to: `var x: T = v`, `let x =
+/// v`, `x += v`, `x -= v`, `x = v`, `x.accumulate(v)` or `x[i] = v`.
+fn line_target(line: &str) -> Option<String> {
+    let count = |c: char| line.chars().filter(|&k| k == c).count();
+    if count('{') != count('}') || count('(') != count(')') || count('[') != count(']') {
+        return None;
+    }
+    if let Some(rest) = line.strip_prefix("var ").or_else(|| line.strip_prefix("let ")) {
+        let x = declared_in(line)?;
+        let after = &rest[x.len()..];
+        return (after.starts_with(':') || after.starts_with(" = ")).then_some(x);
+    }
+    let end = line.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    let (x, rest) = line.split_at(end);
+    let gives = assigned(line).is_some()
+        || rest.starts_with(".accumulate(")
+        || (rest.starts_with('[') && rest.contains("] = "));
+    (end > 0 && gives).then(|| x.to_string())
 }
 
 /// `d += amount`, `d -= amount` or `d = amount`: the variable assigned
@@ -3261,8 +3455,7 @@ fn call_sites(
                 ));
                 continue;
             }
-            let steppable =
-                |t: &Ty| (t.tensor && t.mesh.is_none()) || (t.is_value() && all_tensors.contains(&t.elem));
+            let steppable = |t: &Ty| (t.tensor && t.mesh.is_none()) || (t.is_value() && all_tensors.contains(&t.elem));
             if let Some(&i) = wanted.iter().find(|&&i| !steppable(&sig.params[i])) {
                 errors.push((
                     call.text_range(),
@@ -3359,7 +3552,10 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             } else {
                 let mut all = HashMap::new();
                 for (k, v) in sigs.iter().chain(site_sigs.iter()) {
-                    all.insert(k.clone(), Signature { params: v.params.clone(), ret: v.ret.clone(), checkpoint: v.checkpoint });
+                    all.insert(
+                        k.clone(),
+                        Signature { params: v.params.clone(), ret: v.ret.clone(), checkpoint: v.checkpoint },
+                    );
                 }
                 call_sites(p, &all, &no_jvp, &callable, &all_tensors, &mut wrts, &mut stepped, &mut wrong)
             };
@@ -3410,21 +3606,62 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             todo.extend(callees(f));
         }
     }
+    // Each function's derivatives. A variant that gives some gradients
+    // asks for the variants of the functions of its file it calls that
+    // give the gradients it reads (27.8): the functions asked for new ones are
+    // written again, until none is asked for.
+    let mut made: Vec<Option<Result<String, Fail>>> = vec![None; differentiables.len()];
+    loop {
+        let mut asked: Vec<(String, Vec<usize>)> = Vec::new();
+        for (k, (i, f)) in differentiables.iter().enumerate() {
+            if made[k].is_some() {
+                continue;
+            }
+            let name = name_of(f).unwrap_or_default();
+            // The functions of the same file: one of another package is
+            // imported, and its variants are not.
+            let local: std::collections::HashSet<String> =
+                differentiables.iter().filter(|(j, _)| j == i).filter_map(|(_, g)| name_of(g)).collect();
+            let r = derivatives(
+                f,
+                &sigs,
+                &returns,
+                wrts.get(&name).map_or(&[][..], Vec::as_slice),
+                stepped.get(&name).map_or(&[][..], Vec::as_slice),
+                &sizable,
+                &local,
+            );
+            made[k] = Some(r.map(|(text, more)| {
+                asked.extend(more);
+                text
+            }));
+        }
+        let mut again = false;
+        for (callee, positions) in asked {
+            let known = wrts.entry(callee.clone()).or_default();
+            if known.contains(&positions) {
+                continue;
+            }
+            known.push(positions);
+            again = true;
+            for (k, (_, f)) in differentiables.iter().enumerate() {
+                if name_of(f).as_deref() == Some(callee.as_str()) {
+                    made[k] = None;
+                }
+            }
+        }
+        if !again {
+            break;
+        }
+    }
     let out = files
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let sites = &all_sites[i];
             let mut extra = String::new();
-            for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)) {
-                match derivatives(
-                    &f,
-                    &sigs,
-                    &returns,
-                    wrts.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
-                    stepped.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
-                    &sizable,
-                ) {
+            for (k, _) in differentiables.iter().enumerate().filter(|(_, (fi, _))| *fi == i) {
+                match made[k].clone().expect("written") {
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),
                 }
@@ -3508,7 +3745,10 @@ fun main() {
         }
         let twin = written(source, "loss__flat");
         assert!(twin.contains("fun loss__flat(p__w: Tensor<f32>, p__inner__a: f32, p__inner__t: Tensor<f32>, x: Tensor<f32>, n: Int): f32"), "{twin}");
-        assert!(twin.contains("part__flat(p__inner__a, p__inner__t, x @ p__w) + part__flat(p__inner__a, p__w, x)"), "{twin}");
+        assert!(
+            twin.contains("part__flat(p__inner__a, p__inner__t, x @ p__w) + part__flat(p__inner__a, p__w, x)"),
+            "{twin}"
+        );
         let grad = written(source, "loss__grad");
         assert!(grad.contains("loss__flat__grad(p.w, p.inner.a, p.inner.t, x, n)"), "{grad}");
         assert!(grad.contains("Params(__d.0, Inner(__d.1, __d.2))"), "{grad}");
@@ -3550,6 +3790,49 @@ fun main() {
         assert!(f.contains("(__dw, __db)"), "{f}");
         let whole = written(LAYER, "layer__vjp");
         assert!(whole.contains("__dx") && whole.contains("__dy"), "{whole}");
+    }
+
+    /// With `wrt`, a call to another @Differentiable function calls its
+    /// variant giving only the gradients read, in a loop too, and that
+    /// variant is written.
+    #[test]
+    fn calls_compute_only_the_gradients_read() {
+        let source = "
+import math.diff.{grad}
+import tensor.{Tensor}
+
+@Differentiable
+fun inner(x: Tensor<f64>, w: Tensor<f64>, m: Tensor<f64>, s: f64): Tensor<f64> = (x @ w * s + m).tanh()
+
+@Differentiable
+fun outer(w: Tensor<f64>, x: Tensor<f64>, m: Tensor<f64>, s: f64, steps: Int): f64 {
+    var h = x
+    for i in 0..<steps {
+        h = inner(h, w, m, s)
+    }
+    return h.sum().item()
+}
+
+fun main(w: Tensor<f64>, x: Tensor<f64>, m: Tensor<f64>) {
+    print(grad(outer, wrt = 0)(w, x, m, 2.0, 3))
+}
+";
+        // The whole function: its loop's `}` starts a line.
+        let (files, _) = super::with_derivatives(&[dovy_syntax::parse(source)]).expect("derivatives");
+        let text = files[0].syntax().text().to_string();
+        let whole_of = |name: &str| {
+            let start = text.find(&format!("fun {name}(")).expect("the function is written");
+            let end = text[start..].find("\n    })\n}\n").map_or(text.len(), |e| start + e);
+            text[start..end].to_string()
+        };
+        let f = whole_of("outer__vjp_0");
+        assert!(f.contains("= inner__vjp_0_1(__s"), "{f}");
+        assert!(f.contains("List<(Tensor<f64>) -> (Tensor<f64>, Tensor<f64>)>"), "{f}");
+        assert!(!f.contains("__dm") && !f.contains("__ds ") && !f.contains(".2") && !f.contains(".3"), "{f}");
+        let g = written(source, "inner__vjp_0_1");
+        assert!(!g.contains("__dm") && !g.contains("__ds"), "{g}");
+        let whole = whole_of("outer__vjp");
+        assert!(whole.contains("= inner__vjp(__s") && whole.contains("__dm"), "{whole}");
     }
 
     /// `valueAndStep`: each gradient goes to the optimizer right after

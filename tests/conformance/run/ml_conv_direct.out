@@ -26,3 +26,8 @@ n 1 c 6 f 9 40x37 k 5 stride 1 padding 2: [1, 9, 40, 37] layer true function tru
 n 2 c 3 f 4 9x8 k 3 stride 2 padding 1: [2, 4, 5, 4] layer true function true
 n 2 c 3 f 4 9x8 k 2 stride 3 padding 0: [2, 4, 3, 3] layer true function true
 n 2 c 3 f 4 6x5 k 2 stride 1 padding 2: [2, 4, 9, 8] layer true function true
+n 2 c 3 f 10 37x35 k 3 stride 2 padding 1: [2, 10, 19, 18] layer true function true
+n 3 c 9 f 12 40x41 k 4 stride 2 padding 1: [3, 12, 20, 20] layer true function true
+n 2 c 5 f 6 34x33 k 3 stride 3 padding 2: [2, 6, 12, 12] layer true function true
+n 2 c 4 f 5 20x21 k 1 stride 2 padding 0: [2, 5, 10, 11] layer true function true
+n 5 c 8 f 12 33x34 k 3 stride 2 padding 1: [5, 12, 17, 17] layer true function true

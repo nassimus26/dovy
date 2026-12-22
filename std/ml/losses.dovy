@@ -382,7 +382,7 @@ pub fun dice(input: Tensor<f32>, target: Tensor<f32>, smooth: f32 = f32(1)): Los
 // --- Over rows ---
 
 // The rows of a `[N, C]` tensor (or one row of a `[C]` one).
-fun rowsOf(t: Tensor<f32>): Int = if t.shape.count == 1 { 1 } else { t.shape[0] }
+fun rowCountOf(t: Tensor<f32>): Int = if t.shape.count == 1 { 1 } else { t.shape[0] }
 
 // The negative log likelihood of `labels` under `input`, log probabilities
 // of shape `[N, C]` (PyTorch's `NLLLoss`). `weight` (one per class)
@@ -395,7 +395,7 @@ pub fun nll(
     ignoreIndex: Int = -100,
     reduction: Reduction = Reduction.Mean,
 ): Loss {
-    let rows = rowsOf(input)
+    let rows = rowCountOf(input)
     let classes = input.shape[input.shape.count - 1]
     if labels.count != rows {
         fail("nll: ${labels.count} labels for ${rows} rows")
@@ -437,7 +437,7 @@ internal fun smoothedCrossEntropy(
     ignoreIndex: Int,
     labelSmoothing: f32,
 ): Loss {
-    let rows = rowsOf(logits)
+    let rows = rowCountOf(logits)
     let classes = logits.shape[logits.shape.count - 1]
     if labels.count != rows {
         fail("crossEntropy: ${labels.count} labels for ${rows} rows")
@@ -502,7 +502,7 @@ pub fun multiLabelSoftMargin(
     let classes = input.shape[input.shape.count - 1]
     let w = spread("multiLabelSoftMargin", weight, z.count, input.shape)
     let c = f64(classes)
-    let rows = rowsOf(input)
+    let rows = rowCountOf(input)
     let d = c * divisorOf(reduction, rows, rows)
     var total = 0.0
     var slopes: List<f64> = []
@@ -562,7 +562,7 @@ pub fun cosineEmbedding(
     let a = numbers(input1)
     let b = numbers(input2)
     let y = numbers(target)
-    let rows = rowsOf(input1)
+    let rows = rowCountOf(input1)
     if y.count != rows {
         fail("cosineEmbedding: ${y.count} targets for ${rows} rows")
     }
@@ -649,7 +649,7 @@ pub fun tripletMargin(
     let a = numbers(anchor)
     let po = numbers(positive)
     let ne = numbers(negative)
-    let rows = rowsOf(anchor)
+    let rows = rowCountOf(anchor)
     let width = a.count / rows
     let (dp, gp) = distances(a, po, width, f64(p), f64(eps))
     let (dn, gn) = distances(a, ne, width, f64(p), f64(eps))

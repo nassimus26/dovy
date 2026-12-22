@@ -351,6 +351,25 @@ internal unsafe fun vkDestroyPipelineLayout(device: u64, layout: u64, alloc: Ptr
     unsafe { f(device, layout, alloc) }
 }
 
+internal type FnCreatePipelineCache = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pCreatePipelineCache: FnCreatePipelineCache? = unsafe { vulkanSymbol("vkCreatePipelineCache").cast<FnCreatePipelineCache?>().read() }
+internal unsafe fun vkCreatePipelineCache(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
+    let f = pCreatePipelineCache ?? fail("no vkCreatePipelineCache in the Vulkan library")
+    return unsafe { f(device, info, alloc, out) }
+}
+internal type FnGetPipelineCacheData = @Convention(C) (u64, u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+internal lazy let pGetPipelineCacheData: FnGetPipelineCacheData? = unsafe { vulkanSymbol("vkGetPipelineCacheData").cast<FnGetPipelineCacheData?>().read() }
+internal unsafe fun vkGetPipelineCacheData(device: u64, cache: u64, size: Ptr<u8>?, data: Ptr<u8>?): c.Int {
+    let f = pGetPipelineCacheData ?? fail("no vkGetPipelineCacheData in the Vulkan library")
+    return unsafe { f(device, cache, size, data) }
+}
+internal type FnDestroyPipelineCache = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+internal lazy let pDestroyPipelineCache: FnDestroyPipelineCache? = unsafe { vulkanSymbol("vkDestroyPipelineCache").cast<FnDestroyPipelineCache?>().read() }
+internal unsafe fun vkDestroyPipelineCache(device: u64, cache: u64, alloc: Ptr<u8>?) {
+    let f = pDestroyPipelineCache ?? fail("no vkDestroyPipelineCache in the Vulkan library")
+    unsafe { f(device, cache, alloc) }
+}
+
 internal type FnCreateGraphicsPipelines = @Convention(C) (u64, u64, u32, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
 internal lazy let pCreateGraphicsPipelines: FnCreateGraphicsPipelines? = unsafe { vulkanSymbol("vkCreateGraphicsPipelines").cast<FnCreateGraphicsPipelines?>().read() }
 internal unsafe fun vkCreateGraphicsPipelines(device: u64, cache: u64, count: u32, infos: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int {
@@ -656,6 +675,13 @@ internal unsafe fun vkGetFenceStatus(device: u64, fence: u64): c.Int {
     return unsafe { f(device, fence) }
 }
 
+internal type FnCmdCopyImage = @Convention(C) (u64, u64, u32, u64, u32, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdCopyImage: FnCmdCopyImage? = unsafe { vulkanSymbol("vkCmdCopyImage").cast<FnCmdCopyImage?>().read() }
+internal unsafe fun vkCmdCopyImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?) {
+    let f = pCmdCopyImage ?? fail("no vkCmdCopyImage in the Vulkan library")
+    unsafe { f(cmd, src, srcLayout, dst, dstLayout, count, regions) }
+}
+
 internal type FnCmdBlitImage = @Convention(C) (u64, u64, u32, u64, u32, u32, Ptr<u8>?, u32) -> Unit
 internal lazy let pCmdBlitImage: FnCmdBlitImage? = unsafe { vulkanSymbol("vkCmdBlitImage").cast<FnCmdBlitImage?>().read() }
 internal unsafe fun vkCmdBlitImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?, filter: u32) {
@@ -702,6 +728,7 @@ internal const ST_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO: u32 = 24
 internal const ST_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO: u32 = 26
 internal const ST_PIPELINE_DYNAMIC_STATE_CREATE_INFO: u32 = 27
 internal const ST_GRAPHICS_PIPELINE_CREATE_INFO: u32 = 28
+internal const ST_PIPELINE_CACHE_CREATE_INFO: u32 = 17
 internal const ST_PIPELINE_LAYOUT_CREATE_INFO: u32 = 30
 internal const ST_SAMPLER_CREATE_INFO: u32 = 31
 internal const ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO: u32 = 32

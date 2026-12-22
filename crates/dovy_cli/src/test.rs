@@ -661,12 +661,14 @@ fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> String
             out.push_str("  no `measure` ran\n");
             return;
         }
-        let head: Vec<String> =
-            ["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"].map(str::to_string).into();
+        let head: Vec<String> = ["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]
+            .map(str::to_string)
+            .into();
         let mut table = vec![head];
         table.append(rows);
-        let widths: Vec<usize> =
-            (0..8).map(|c| table.iter().map(|r| r.get(c).map_or(0, |v| v.chars().count())).max().unwrap_or(0)).collect();
+        let widths: Vec<usize> = (0..8)
+            .map(|c| table.iter().map(|r| r.get(c).map_or(0, |v| v.chars().count())).max().unwrap_or(0))
+            .collect();
         for r in &table {
             let mut line = String::from(" ");
             for (c, w) in widths.iter().enumerate() {
@@ -720,7 +722,13 @@ fn duration_text(nanos: i64) -> String {
     } else {
         (n / 1e9, "s")
     };
-    let digits = if v >= 100.0 { 0 } else if v >= 10.0 { 1 } else { 2 };
+    let digits = if v >= 100.0 {
+        0
+    } else if v >= 10.0 {
+        1
+    } else {
+        2
+    };
     if unit == "ns" { format!("{nanos} ns") } else { format!("{v:.digits$} {unit}") }
 }
 

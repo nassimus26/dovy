@@ -122,17 +122,16 @@ pub(crate) fn check(cx: &mut crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
     for (i, def) in hir.funcs.iter().enumerate() {
         let Some(body) = &def.body else { continue };
         let Some(root) = body.root else { continue };
-        let mut w =
-            Walk {
-                hir,
-                reflect: &cx.reflect,
-                m: &m,
-                body,
-                roots: Vec::new(),
-                out: &mut out,
-                stack: Vec::new(),
-                axes: Vec::new(),
-            };
+        let mut w = Walk {
+            hir,
+            reflect: &cx.reflect,
+            m: &m,
+            body,
+            roots: Vec::new(),
+            out: &mut out,
+            stack: Vec::new(),
+            axes: Vec::new(),
+        };
         let mut own = Needs::default();
         w.walk(root, &mut own, &mut Vec::new());
         needs[i] = own;

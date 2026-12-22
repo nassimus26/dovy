@@ -1063,9 +1063,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
         }
         if symbol == "dovy_rt_prefetch" {
-            // A read prefetch into every level of cache, inline.
-            m.declare("@llvm.prefetch.p0", "declare void @llvm.prefetch.p0(ptr, i32, i32, i32)")
-            emit("call void @llvm.prefetch.p0(ptr ${vals[0].text}, i32 0, i32 3, i32 1)")
+            // Inline: a read prefetch into every level of cache.
+            let name = "@llvm.prefetch.p0"
+            m.declare(name, "declare void $name(ptr, i32, i32, i32)")
+            emit("call void $name(ptr ${vals[0].text}, i32 0, i32 3, i32 1)")
             return
         }
         let sr = sig.ret

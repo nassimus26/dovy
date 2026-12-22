@@ -141,3 +141,42 @@ test "frames that keep changing over most of the window stop being compared for 
     assert(d.x0 >= 380)
 }
 
+
+@View
+fun Header(n: Int) {
+    Column {
+        Text("rows")
+        LazyColumn((0..<n).toList(), key = { it }) { i ->
+            Text("row $i")
+        }
+    }
+}
+
+test "a list scrolled by whole pixels moves its pixels, and only the strip that came into view is drawn; a back end that cannot move pixels draws it again" {
+    let screen = render(width = 300, height = 400) { Header(1000) }
+    let win = screen.window
+    let list = screen.find(byRole(Role.List)).first() ?? fail("no list")
+    for can in [true, false] {
+        let f = GpuFrame()
+        f.canShift = can
+        f.build(win.displayList(), 300, 400, 1, win)
+        list.scrollBy(6)
+        f.build(win.displayList(), 300, 400, 1, win)
+        if can {
+            let s = f.shift ?? fail("no move")
+            assert(s.dx == 0 and s.dy == -6)
+            assert(f.shifted == 1)
+            var drawn = 0
+            for b in f.boxes {
+                drawn += (b.x1 - b.x0) * (b.y1 - b.y0)
+            }
+            assert(drawn * 4 < 300 * 400)
+        } else {
+            assert(f.shift == null and f.shifted == 0)
+        }
+        // By a fraction of a pixel: drawn again, not moved.
+        list.scrollBy(0.5)
+        f.build(win.displayList(), 300, 400, 1, win)
+        assert(f.shift == null)
+    }
+}

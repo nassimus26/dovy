@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `Conv2d` and `conv2d` of stride 1 run directly on the images (no
-// unfolded copy); other strides unfold. Both are checked here against
+// `Conv2d` and `conv2d` run directly on the images (no unfolded copy),
+// strides above 1 on the images split in phases; a padding past the
+// kernel unfolds. All are checked here against
 // the textbook loops: outputs, the input's, filters' and bias's
 // gradients, for kernels of 1 to 5, every padding up to the kernel,
 // odd sizes, filters and channels not multiples of four, single images
@@ -225,4 +226,12 @@ fun main() {
     check(2, 3, 4, 9, 8, 3, 2, 1)
     check(2, 3, 4, 9, 8, 2, 3, 0)
     check(2, 3, 4, 6, 5, 2, 1, 2)
+    // Strided, directly on the images split in phases: odd sizes, rows
+    // long enough for whole vectors, more than eight filters, a kernel
+    // smaller than the stride, and enough work to share over the cores.
+    check(2, 3, 10, 37, 35, 3, 2, 1)
+    check(3, 9, 12, 40, 41, 4, 2, 1)
+    check(2, 5, 6, 34, 33, 3, 3, 2)
+    check(2, 4, 5, 20, 21, 1, 2, 0)
+    check(5, 8, 12, 33, 34, 3, 2, 1)
 }

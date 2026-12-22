@@ -142,7 +142,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [From PyTorch and Python](https://dovy.cc/dovy-ai/from-pytorch-and-python.md): Most models and most data work start in Python.
 - [GPU](https://dovy.cc/dovy-ai/gpu.md): Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.
 - [API reference](https://dovy.cc/dovy-ai/api-reference.md): The packages of Dovy-AI that work today, with their main declarations.
-- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 78% done (checked on 2026-12-20).
+- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 76% done (checked on 2026-12-22).
 
 ## Dovy-UI documentation
 

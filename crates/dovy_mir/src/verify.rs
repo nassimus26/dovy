@@ -1034,8 +1034,11 @@ impl<'a> Prover<'a> {
         let mut guard: Option<Vec<(Av, Cond)>> = None;
         let mut alts: Vec<Vec<(Av, Cond)>> = Vec::new();
         for slot in slots {
-            let g: Vec<(Av, Cond)> =
-                slot.guards.iter().map(|g| (self.read(st, Region::Local(l), g.offset, g.ty, born), g.test.into())).collect();
+            let g: Vec<(Av, Cond)> = slot
+                .guards
+                .iter()
+                .map(|g| (self.read(st, Region::Local(l), g.offset, g.ty, born), g.test.into()))
+                .collect();
             guard = Some(match guard {
                 None => g,
                 Some(prev) => match either(&prev, &g) {

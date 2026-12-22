@@ -569,6 +569,87 @@ own per frame, checking the fence), within this machine's swings on most
 rows; to be watched in the next steps. The shell's test now
 checks one submission per frame through the swapchain. Kept.
 
+## 2026-12-21: Dovy-UI on the GPU: scrolling as a layer
+
+Step 5 of the GPU plan. A scrolling container paints its content between
+a clip and its end; the window now notes each such run of operations
+(`ScrollRun`). When the next frame paints the same content moved by
+whole pixels (the move most of its operations agree on), the GPU front
+end (`ui/core` `layer.dovy`, `GpuFrame.shift`) has the back end move the
+pixels it kept (two `vkCmdCopyImage` through a scratch image, as a copy
+inside one image must not overlap itself) and draws again only what the
+move cannot give: the strip that came into view, what is new or gone in
+the content, and what of the rest of the frame reaches into the
+container (drawn where it is and where the move put it, unless it paints
+the container's box evenly, as a background does). When those are apart,
+each box is drawn on its own. A move by a fraction of a pixel (a step of
+3 dp at density 1.5) is drawn again as before; a back end that cannot
+move pixels does not set `canShift`; `DOVY_UI_GPU_LAYERS=0` turns it off.
+The pixels are the reference rasterizer's (checked over scrolls up and
+down at densities 1, 1.5 and 2 in `vulkan_test.dovy`).
+
+`ui/bench`, the list scrolled by 3 dp a frame (frame time, median /
+thread CPU / process CPU, ms; KiB copied up a frame; before is the same
+build with `DOVY_UI_GPU_LAYERS=0`, run minutes apart):
+
+| Screen | Size | Way | Before | After | KiB up, before / after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 3.27 / 3.24 / 13.19 | 2.17 / 2.18 / 3.75 | 161 / 3.5 |
+| list | 1080p | gpu at 60 Hz | 3.59 / 3.56 / 3.56 | 2.43 / 2.39 / 2.38 | 166 / 3.5 |
+| list | 4K | gpu | 10.64 / 3.32 / 36.72 | 4.39 / 2.27 / 8.8 | 161 / 3.5 |
+| list | 4K | gpu at 60 Hz | 3.53 / 3.47 / 3.47 | 2.35 / 2.36 / 2.36 | 166 / 3.5 |
+
+A scrolled frame of the list now copies 3.5 KiB up instead of 161, costs
+the interface thread 2.2 ms instead of 3.2 to 3.6 (the frame is no longer
+recorded whole, though both display lists are still compared), and the
+GPU's work (lavapipe, on the CPU: the process column) falls to a quarter
+at 4K (8.8 ms against 36.7). The form and the dashboard do not scroll
+and are unchanged. Animations get no layer: no modifier moves a subtree
+or fades it as a whole (they change sizes and colours), and the damage
+boxes of step 3 already keep their work to the box that changes; a
+moving layer waits for such a modifier. Tests: `uivulkan` 11, `ui/core`
+205, the Linux shell 22 on the four display setups, `validate.sh` with no
+message. Kept.
+
+## 2026-12-21: Dovy-UI on the GPU: pictures kept on the GPU, bulk copies, a pipeline cache
+
+Step 6 of the GPU plan. Pictures stay in the GPU's texture from frame to
+frame: the renderer remembers which picture each place of the texture
+holds (`HeldPicture`, by its fingerprint) and copies only a new picture,
+or one over which another was copied; before, every picture of the frame
+was copied up every frame. The vertices, lines, glyph atlas and pictures
+are written into the mapped buffers with one bulk copy each
+(`copyInto`, through `__bufferHold` and `memcpy`) instead of a loop over
+bytes. And the pipeline goes through a `VkPipelineCache` kept on disk
+(`$XDG_CACHE_HOME/dovy-ui/vulkan-pipelines.bin`, `DOVY_UI_CACHE_DIR`): a
+damaged or foreign cache is dropped and the pipeline made without it.
+
+`ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
+up a frame; before is main, run minutes apart on the same machine):
+
+| Screen | Size | Way | Before | After | KiB up, before / after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 3.28 / 3.29 / 13.4 | 3.34 / 3.39 / 14.37 | 161 / 161 |
+| form | 1080p | gpu | 0.35 / 0.3 / 2.59 | 0.34 / 0.32 / 2.62 | 3.7 / 3.7 |
+| dashboard | 1080p | gpu | 20.11 / 3.73 / 69.78 | 15.8 / 0.38 / 61.49 | 4214 / 13.8 |
+| dashboard | 1080p | gpu at 60 Hz | 7.98 / 3.54 / 44.12 | 0.35 / 0.36 / 0.39 | 4265 / 65 |
+| list | 4K | gpu | 10 / 3.75 / 38.86 | 9.95 / 3.68 / 37.82 | 161 / 161 |
+| form | 4K | gpu | 1.29 / 0.39 / 10.98 | 1.03 / 0.35 / 8.64 | 3.7 / 3.7 |
+| dashboard | 4K | gpu | 75.69 / 3.91 / 316.93 | 70.42 / 0.43 / 284.55 | 4214 / 13.8 |
+| dashboard | 4K | gpu at 60 Hz | 77.61 / 3.85 / 300.26 | 74.1 / 0.46 / 292.9 | 4214 / 13.8 |
+
+The dashboard's three pictures were 4.2 MB copied up every frame; now
+13.8 KiB are (its instances), and its interface thread spends 0.4 ms on
+a frame instead of 3.7 to 3.9. At 1080p and 60 Hz the dashboard's frame
+falls from 8 ms to 0.35: the GPU (lavapipe, on the same cores) no longer
+converts the pictures again. The list and the form copy no pictures and
+are unchanged, within this machine's swings. On lavapipe the pipeline
+cache holds only its 32-byte header, so it saves nothing here; it is
+kept for drivers that compile pipelines (it costs one small file read at
+start). Tests: `uivulkan` 10 (pictures kept, the cache kept and a
+damaged one ignored), `ui/core` 202, the Linux shell 22 on the four
+display setups, `validate.sh` with no message. Kept.
+
 ## 2026-12-21: Dovy-UI on the GPU: one instance a quad, rounded rectangles and shadows from their box
 
 Two changes to what the GPU front end (`ui/core` `GpuFrame`) hands the
@@ -1050,3 +1131,356 @@ bad_certificate".
 peer still sends until the peer closes (64 reads or one second at most), and
 only then closes. 80 runs of 80 pass under load (40 on four carriers, 40 on
 one); the network conformance programs pass.
+
+## 21 December, night: a report of "4 to 5 times slower", two new benchmarks
+
+The lane porting a multi-task model reported Dovy 4 to 5 times slower than
+PyTorch per update (30 s against 7.6 s, 70 s against 14.6 s; 2.2 to 2.5
+times less memory). Its compiler was from 21 December 01:27, before the
+day's changes, built without `--cpu native` (no 16-lane or shared-loop
+paths), threads at defaults (2.4 of 4 cores busy). Two benchmarks now hold
+that model's shapes, on random data:
+
+- `bench/ai/seq`: a GRU over a prompt of 160 tokens, four transformer
+  decoder blocks (width 104, 4 heads) over 96 tokens attending to the
+  GRU's states, 700 classes, batch 24.
+- `bench/ai/image`: 3x3 convolutions, group normalization, SiLU, a strided
+  convolution and a transposed one, batch 8 of 3x64x64, width 32.
+
+Measured while other builds were running (to be redone on a quiet machine):
+
+| ms a step, one thread | Dovy | PyTorch |
+|---|---|---|
+| seq | 366 | 293 |
+| image, before | 194 to 257 | 82 to 97 |
+| image, after | 120 to 137 | |
+
+`seq` on four threads: 194 ms. Its profile on one thread: the product's
+tile 40%, softmax 8%, packing 7%: nothing but the products stands out, so
+the 4 to 5 times is not in the layers on today's compiler.
+
+**Group normalization and SiLU in one pass.** `GroupNorm` was fifteen
+whole-tensor operations forward and twelve backward, `SiLU` five and nine
+(two `tanh`); together a third of the image model's step (`spreadAt` 12%,
+`combineAt` 9%, lanes 5%). `GroupNorm` now goes through layer
+normalization's row kernels (`layerNormRows`, `layerNormBackRows`), which
+take `period` sets of weights (row `r` uses set `r % period`: the groups)
+and, backward, sum the weight's and the bias's gradients per run of
+`positions` elements (a channel). `SiLU` is two lane functions
+(`Tensor.silu`, `siluBackward`). Same loss on the image model (1.035351
+after 12 steps, and now the same on one and four threads; before, 1.0353512
+on four). Gradients checked against central differences in
+`ml_layers_more` (rows of whole vectors, one group, one group per channel).
+
+**Called functions skip the gradients `wrt` excludes.** In a `wrt`
+variant, a call to a `@Differentiable` function of the same file whose
+pullback is read for only some gradients calls that function's own variant
+(`g__vjp_<positions>`), and lines of a loop's or a branch's pullback that
+only feed an adjoint nobody reads are dropped. On the larger transformer
+the loss's variant calls `selfAttention__vjp_0_1_2_3_4`: the gradients of
+the mask and of the scale are no longer computed or summed. Peak memory
+882 MB to 821 MB, the same loss (3.0666866). Functions imported from
+another file are not narrowed (the import mapping knows only the exact
+`__vjp` names). New conformance program `autodiff_wrt_calls`.
+
+Tests: `dovy_hir --lib` 30 passed; the self-hosted compiler writes the
+same text; dev conformance `autodiff,ml_,learn,tensor` passed; release
+`autodiff,ml_norm,ml_transformer,ml_attention,ml_layers` passed. No
+expected output re-recorded (four lines added to `ml_layers_more`).
+
+## 21 December, late: the reporting lane's new measure; GRU and LSTM
+
+The lane that reported 4 to 5 times measured again on main with
+`--release --cpu native`: its model now takes 6.33 s an update against
+PyTorch's 7.63 s on one task and 14.76 s against 14.60 s on the other
+(30.4 s and 69.8 s before), with 1.56 GB against 3.29 GB and 2.11 GB
+against 4.81 GB. `--cpu native` alone was 2.3 times. Its standalone
+benchmark is now `bench/ai/seq/seq_train` (decoder and GRU, its figures on
+a quiet machine: decoder 165 to 201 ms against PyTorch 124 to 129, GRU 48
+to 57 against 38 to 41).
+
+**GRU and LSTM over a sequence.** Each step made two products (input and
+state), and going back four more (two weight gradients, the input's and
+the state's gradients), each on 24 rows, each packing the weight again,
+each weight gradient added to a full-size parameter: 160 steps of that.
+Now the input's part of every step's gates is one product over the whole
+sequence (`stepRows`, steps one under the other), and so are the two
+weight gradients and the input's gradient; only the state's product stays
+in the loop, one forward and one back. Also found in the profile:
+`f32(1) - x` (`subtractedFrom`) and `k / x` went element by element
+through a closure (4.8% plus most of an 8% `dovy_rt_release`), now through
+the vector kernel that already took a scalar on the left; `concatenated`
+added element by element, now one copy of memory for each run.
+
+| ms a step, four threads, other builds running | before | after |
+|---|---|---|
+| GRU [24, 160, 104] | 42.8 to 46.4 | 29.3 to 31.1 |
+| GRU, one thread | 43.2 to 45.9 | 34.0 to 38.6 |
+| LSTM, two layers, [24, 160, 104] | 260 to 317 | 183 to 235 |
+
+The same losses to every digit printed (0.07885496; 0.002267374). The
+weight gradients are now summed by one product instead of step by step,
+so their last bits can differ; no expected output changed.
+
+Tests: dev conformance `ml_,tensor,learn` passed, release
+`ml_layers` and the recurrent programs passed. The full dev suite on main
+before this change (546 programs, `tls.dovy` included): all passed, 1214 s.
+
+## 2026-12-21: small transformer, batch inference
+
+Four changes, each with the same bits as before on 1, 3 and 4 threads
+(digests of every kernel touched, on many shapes, and the loss lines
+of the three AI benchmarks), no expected output re-recorded:
+
+- **GELU and erf lane loops.** `lanesAt` called `laneFunction` once
+  per 16-lane vector (a jump table, the vector through memory); it now
+  runs one loop per function with the function inlined. `erfLanes`
+  takes |x| from its bits, at most 4 (the formula gives 1 in `f32`
+  from 3.92), and its `exp` skips `expLanes`'s range checks; softmax's
+  `exp` skips the overflow ones (its inputs are at most 0). Exact GELU
+  of [2048, 256] on one thread 718-890 us to 497-548; causal softmax
+  of [32, 4, 64, 64] 682-689 to 631-659.
+- **Bias in the tiles.** `matmulAdd` filled `c` with the bias (a
+  memmove of the whole result, 4% of the samples) before the tiles
+  loaded it back; the tiles now start their sums from the bias row.
+  Linear 64->256 on [32, 64, 64], 4 threads 236-262 us to 189-200.
+- **Heads merged by their products.** `Tensor.matmulHeads` writes each
+  head's product where its rows go in `[b, t, size]` (per-product
+  offsets in the batched product's table, rows `heads * n` apart);
+  attention's context, dq, dk and dv are no longer copied out of
+  `[b, heads, t, d]`. 113-128 us to 78-88 for the context.
+- **GELU in the product.** `Sequential.forward` runs a Linear followed
+  by a GELU as one product whose parts apply the GELU to each row of
+  tiles as soon as it is summed (`matmulAddGelu`); the GELU keeps the
+  product for its backward pass. Linear+GELU on [32, 64, 64], 4
+  threads 443-448 us to 411-418.
+
+Tried and dropped: the three projections of attention as one product
+(weights side by side, views of the result): no measurable change,
+the copy of the weights costing what the two loops saved. The tail of
+a causal softmax row as one masked vector: slower, and it changed the
+order of the sum.
+
+Alternated with main and PyTorch, loaded machine (load 5 to 8), ms,
+min-median:
+
+| | main | now | PyTorch |
+|---|---|---|---|
+| step, 4 threads | 6.42-8.90 | 5.71-8.70 | 8.87-19.4 |
+| batch of 32, 4 threads | 3.82-5.50 | 3.38-5.54 | 3.02-3.50 |
+| one, 4 threads | 0.359-0.417 | 0.285-0.322 | 0.380-0.513 |
+| step, 1 thread | 13.6-14.7 | 11.6-11.8 | 16.3-18.4 |
+| batch of 32, 1 thread | 10.8-11.8 | 8.50-8.93 | 7.31-10.3 |
+| one, 1 thread | 0.345-0.358 | 0.282-0.316 | 0.440-0.533 |
+
+The perceptron and classifier steps did not move (mlp 1.86-1.95 to
+1.51-1.81, cnn 4.52-4.80 to 4.19-4.55 under the same load). Peak
+memory: the heap (RssAnon) of lm is the same, 34.0 MB; the binary's
+mapped pages grew 0.8 MB (more code inlined), which is what
+`ru_maxrss` shows. What is left behind PyTorch is batch inference on
+four threads: on a loaded machine the carriers' spinning loses most
+(one thread is ahead of PyTorch), and softmax rows still cost about
+80 ns each (a scalar tail and a lane-by-lane horizontal sum whose
+order fixes the bits).
+
+Checks: dev conformance `tensor,ml_,autodiff,simd,learn,parallel_loop`
+passed; release `ml_norm,ml_transformer,ml_attention,tensor_matmul,
+autodiff_tensor` passed.
+## 22 December: the whole AI suite on a quiet machine
+
+Main at 13f3ac68, every program built once with `dovy build --release
+--cpu native`, nothing else running on the 4-core machine. For each model
+and thread count, Dovy and its PyTorch original ran in turn five times
+(`DOVY_THREADS` and `AI_THREADS` both 4, then both 1; `seq_train` with
+`BENCH_STEPS=20`); median, then the range, of what each prints, and the
+peak resident memory from `os.wait4`. Below 1 in the last column, Dovy is
+faster. The suite of `bench/ai/run.py` (perceptron, classifier, small
+transformer, with JAX) was run again and published as
+`bench/results/2026-12-22-ai-cpu-linux-x64.*` with its charts.
+
+| Model | Threads | Measure | Dovy | PyTorch | Dovy / PyTorch |
+|---|---|---|---|---|---|
+| Perceptron | 4 | step, ms | 0.930 (0.900-0.999) | 1.60 (1.47-1.70) | 0.58 |
+| Perceptron | 4 | batch inference, ms | 2.92 (2.48-3.15) | 3.47 (2.75-4.62) | 0.84 |
+| Perceptron | 4 | one example, ms | 0.022 (0.022-0.034) | 0.029 (0.026-0.033) | 0.76 |
+| Perceptron | 4 | peak memory, MB | 60.1 (59.9-60.3) | 786 (786-786) | 0.08 |
+| Perceptron | 1 | step, ms | 1.61 (1.59-2.21) | 2.45 (2.12-2.94) | 0.66 |
+| Perceptron | 1 | batch inference, ms | 10.9 (7.3-11.9) | 9.66 (7.59-11.24) | 1.13 |
+| Perceptron | 1 | one example, ms | 0.038 (0.022-0.042) | 0.039 (0.024-0.041) | 0.97 |
+| Perceptron | 1 | peak memory, MB | 59.8 (59.3-60.0) | 783 (782-783) | 0.08 |
+| Convolutional classifier | 4 | step, ms | 2.65 (2.13-3.53) | 4.25 (3.40-4.97) | 0.62 |
+| Convolutional classifier | 4 | batch inference, ms | 10.9 (9.8-11.4) | 34.9 (33.3-36.9) | 0.31 |
+| Convolutional classifier | 4 | one example, ms | 0.029 (0.027-0.047) | 0.085 (0.080-0.134) | 0.34 |
+| Convolutional classifier | 4 | peak memory, MB | 158 (155-159) | 787 (787-789) | 0.20 |
+| Convolutional classifier | 1 | step, ms | 3.89 (3.77-3.95) | 8.86 (7.40-10.59) | 0.44 |
+| Convolutional classifier | 1 | batch inference, ms | 28.6 (27.8-30.5) | 111 (102-115) | 0.26 |
+| Convolutional classifier | 1 | one example, ms | 0.028 (0.027-0.031) | 0.114 (0.096-0.152) | 0.24 |
+| Convolutional classifier | 1 | peak memory, MB | 126 (125-126) | 787 (787-788) | 0.16 |
+| Small transformer | 4 | step, ms | 6.26 (5.86-8.08) | 8.22 (7.84-12.21) | 0.76 |
+| Small transformer | 4 | batch inference, ms | 3.89 (3.14-4.05) | 2.53 (2.45-3.18) | 1.54 |
+| Small transformer | 4 | one example, ms | 0.381 (0.353-0.559) | 0.452 (0.431-0.516) | 0.84 |
+| Small transformer | 4 | peak memory, MB | 39.2 (38.7-39.6) | 792 (788-792) | 0.05 |
+| Small transformer | 1 | step, ms | 14.3 (11.1-16.7) | 15.0 (13.8-21.6) | 0.95 |
+| Small transformer | 1 | batch inference, ms | 9.62 (8.98-14.21) | 9.46 (7.36-10.11) | 1.02 |
+| Small transformer | 1 | one example, ms | 0.498 (0.322-0.549) | 0.527 (0.485-0.852) | 0.94 |
+| Small transformer | 1 | peak memory, MB | 39.4 (39.1-39.6) | 792 (786-797) | 0.05 |
+| Image model (bench/ai/image) | 4 | step, ms | 56.7 (52.1-61.9) | 35.5 (30.8-38.2) | 1.60 |
+| Image model (bench/ai/image) | 4 | peak memory, MB | 148 (143-150) | 815 (804-830) | 0.18 |
+| Image model (bench/ai/image) | 1 | step, ms | 140 (104-150) | 98.8 (80.1-109.2) | 1.42 |
+| Image model (bench/ai/image) | 1 | peak memory, MB | 108 (105-109) | 808 (808-834) | 0.13 |
+| Sequence inference (bench/ai/seq) | 4 | step, ms | 172 (160-190) | 162 (144-175) | 1.06 |
+| Sequence inference (bench/ai/seq) | 4 | peak memory, MB | 214 (214-214) | 929 (920-935) | 0.23 |
+| Sequence inference (bench/ai/seq) | 1 | step, ms | 339 (306-433) | 279 (263-371) | 1.22 |
+| Sequence inference (bench/ai/seq) | 1 | peak memory, MB | 214 (214-214) | 913 (894-921) | 0.23 |
+| Decoder training (seq_train, BENCH=decoder) | 4 | step, ms | 159 (154-168) | 124 (118-126) | 1.28 |
+| Decoder training (seq_train, BENCH=decoder) | 4 | peak memory, MB | 260 (259-260) | 915 (910-940) | 0.28 |
+| Decoder training (seq_train, BENCH=decoder) | 1 | step, ms | 372 (352-397) | 302 (261-355) | 1.23 |
+| Decoder training (seq_train, BENCH=decoder) | 1 | peak memory, MB | 266 (265-266) | 934 (922-939) | 0.28 |
+| GRU training (seq_train, BENCH=gru) | 4 | step, ms | 30.4 (28.7-34.1) | 38.6 (36.7-50.9) | 0.79 |
+| GRU training (seq_train, BENCH=gru) | 4 | peak memory, MB | 51.0 (50.9-51.3) | 808 (800-816) | 0.06 |
+| GRU training (seq_train, BENCH=gru) | 1 | step, ms | 35.3 (33.9-41.5) | 39.6 (39.1-47.6) | 0.89 |
+| GRU training (seq_train, BENCH=gru) | 1 | peak memory, MB | 50.9 (50.3-51.0) | 807 (804-820) | 0.06 |
+| Larger transformer (bench/ai/large) | 4 | step, ms | 548 (528-566) | 496 (425-506) | 1.10 |
+| Larger transformer (bench/ai/large) | 4 | peak memory, MB | 821 (821-822) | 1549 (1509-1581) | 0.53 |
+| Larger transformer (bench/ai/large) | 1 | step, ms | 1644 (1608-2006) | 1550 (1438-1636) | 1.06 |
+| Larger transformer (bench/ai/large) | 1 | peak memory, MB | 827 (827-828) | 1533 (1514-1565) | 0.54 |
+
+Dovy is ahead on the perceptron, the classifier (2.5 to 4 times faster in
+batch inference), the small transformer's training step and one-example
+inference, and GRU training; it uses 2 to 15 times less memory everywhere.
+It is behind on the image model (1.60 on four threads, 1.42 on one), the
+decoder's training (1.28), the small transformer's batch inference (1.54,
+the parallel loop's scheduling, being worked on in `tensor.dovy`), the
+larger transformer (1.10) and sequence inference (1.06 to 1.22). The image
+model, stride-1 convolutions, is the furthest behind outside the areas
+other agents hold: next.
+
+## 22 December: strided and transposed convolutions run directly
+
+`directFits` took only stride 1, so the strided `Conv2d` and the
+`ConvTranspose2d` of `bench/ai/image` went through unfold, a matrix
+product and fold: about half of the step for two layers of five (quiet
+machine, four threads: 56.7 ms against PyTorch's 35.5). Now:
+
+- a strided convolution (forward, both gradients, `conv2dVjp`) splits the
+  image into its phases and runs the direct kernels on them (`tapTile`,
+  `gradTile9`, `phaseInto`); the weight gradient splits the images once,
+  in parallel, for all its filter tasks; the input gradient computes only
+  the rows and columns each phase has;
+- `ConvTranspose2d` uses the same kernels with the roles swapped (padding
+  up to kernel - 1);
+- the stride-1 tiles read and write through held addresses (a retain, a
+  release and a checked `List.store` went at every kernel call);
+- a `GroupNorm` followed by a `SiLU` in a `Sequential` is one layer, as
+  `Conv2d` with `ReLU`: the normalization pass writes the SiLU, and going
+  back each row's gradient goes through the SiLU's slope inside the
+  normalization's pass.
+
+| image, ms a step (shared machine, minimum of alternated runs) | before | after | PyTorch |
+|---|---|---|---|
+| one thread | 105 to 131 | 77 to 78 | 71 to 76 |
+| four threads | 44 to 49 | 24.6 to 27.5 | 26.5 to 34 |
+
+The image classifier: step 3.07 to 2.44 ms on four threads, 3.57 to 3.38
+on one; batch inference on one thread 28.7 to 25.9. The same losses
+(1.035351 on one, three and four threads; 0.005131863). Profile after,
+one thread: `convTile` 16.5%, `tapTile` 14.7%, `gradTile9` 12.4%, the two
+normalization passes 22% (with the SiLU), `gradTile3` 8.9%, `copyRows`
+5.4%. Left: the gradient tiles reach about half of the FMA peak; Conv1d
+and padding above kernel - 1 still unfold.
+
+Tests: dev conformance `ml_,tensor,autodiff_tensor,learn,fused` and
+release `ml_conv,ml_layers,ml_cnn,ml_transformer,fused` passed on the
+merge with main; new checks in `ml_conv_direct` (strided, layer against
+function) and `ml_layers_more` (four transposed convolutions; the fused
+GroupNorm with SiLU equal to the two layers, gradients included). No
+expected output re-recorded.
+
+The port's model on main at 3e7b208 (before this entry's change), measured
+by its lane: 5.88 s an update against PyTorch's 7.63 s, 14.02 s against
+14.60 s; 1.56 GB against 3.29 GB, 2.12 GB against 4.81 GB.
+## 22 December: stride-1 weight gradients in even bands
+
+Profiles of the slowest models of the quiet-machine table, for whatever
+lies outside the products, attention and the strided and transposed
+convolutions (other agents hold those):
+
+- `Simd.min`, `max`, `abs` and `Mask.select` on 16 lanes are no longer
+  slow: since `Simd` members are always inlined, a 16-lane `max` over a
+  list costs about what an add does (0.105 against 0.093 ns an element),
+  `abs` and `select` 1.5 and 1.8 times as much, all as vector code. The
+  note above saying they are 4 to 6 times slower is out of date.
+- Image model, layer by layer at four threads (best of 12, ms): the
+  strided convolution 2.7 forward and 5.4 backward, the transposed one
+  8.7 and 13.1, of 44 ms of layers; the three stride-1 convolutions 10,
+  GroupNorm and SiLU about 5 together. The direct path for strides is
+  what closes this model's gap.
+- The strided convolution's weight and bias gradients differ with the
+  number of carriers: its unfolded path splits the batch into parts that
+  depend on the worker count and adds their gradients part by part. The
+  image model's loss was 1.322285 on one carrier, 1.3222852 on two to
+  four. The direct path for strides, merged meanwhile, fixes it: every
+  layer of the image model now gives the same sums on 1, 3 and 4
+  carriers.
+- Sequence inference and the decoder's training: products and the
+  parallel loop's scheduling, then softmax (6 to 7.5%) and page faults on
+  fresh large buffers (about 7% in the kernel).
+
+The one fix here: the weight gradient of a stride-1 convolution cut each
+plane into bands of 1024 positions and a remainder, so a 32x32 plane
+(1088 positions in padded rows) took a band of 1024 and one of 64, which
+paid a call and 27 sums for four runs. Bands are now of equal length, at
+most 2048. Weight gradient alone, alternating, ms:
+
+| Convolution, batch 8 | Before | After |
+|---|---|---|
+| 64 to 64, 32x32, one thread | 7.22 | 5.98 |
+| 64 to 64, 32x32, four threads | 2.06 to 3.06 | 1.94 to 2.02 |
+| 32 to 3, 64x64, four threads | 0.49 to 0.50 | 0.35 to 0.40 |
+| 64 to 64, 128x128, four threads | 30.8 to 38.2 | 28.4 to 36.9 |
+| 128 to 128, 64x64, four threads | 26.9 to 27.3 | 24.8 to 25.5 |
+
+Results do not depend on the carrier count (the bands follow the shapes
+only); conformance `ml_`, `tensor`, `autodiff`, `cluster_mesh` pass with
+their expected outputs unchanged.
+
+## 22 December, evening: the quiet table again, after the direct strided convolutions
+
+Same method as the morning table (five alternating runs per thread count,
+nothing else running), at main 04b9d93b. Full table:
+`bench/results/2026-12-22-evening-ai-suite-linux-x64.md` (and `.json`);
+`bench/ai/run.py`'s suite: `bench/results/2026-12-22-evening-ai-cpu-linux-x64.*`
+with its charts. Medians, ms, Dovy / PyTorch:
+
+| Model | 4 threads | 1 thread |
+|---|---|---|
+| Perceptron, step | 1.03 / 1.49 | 2.15 / 2.81 |
+| Convolutional classifier, step | 2.70 / 5.40 | 3.72 / 9.38 |
+| Convolutional classifier, batch inference | 10.0 / 43.2 | 22.6 / 109 |
+| Small transformer, step | 5.92 / 8.85 | 10.2 / 13.9 |
+| Small transformer, batch inference | 3.89 / 3.58 | 8.51 / 7.51 |
+| Image model, step | 31.2 / 31.5 | 74.0 / 78.5 |
+| Sequence inference | 146 / 123 | 294 / 276 |
+| Decoder training, step | 134 / 96 | 345 / 278 |
+| GRU training, step | 28.8 / 39.0 | 38.8 / 42.2 |
+| Larger transformer, step | 532 / 501 | 1767 / 1669 |
+
+The image model went from 1.60 times PyTorch's time to level (1.42 to 0.94
+on one thread). Still behind: the decoder's training (1.39), sequence
+inference (1.07 to 1.19), the small transformer's batch inference (1.09 to
+1.13), the larger transformer (1.06): products, the parallel loop's
+scheduling and softmax, held by the other performance agent. Peak memory
+stays 2 to 15 times below PyTorch's.
+
+On the convolution kernels themselves (asked: the weight-gradient tiles at
+about half of the fused multiply-add limit): `gradTile3` alone, its data in
+the first-level cache, runs at 55 to 75 billion multiply-adds a second on
+one thread for runs of 14 to 1024 vectors, which is the limit (about 67 at
+this clock). On a whole 64-to-64 convolution of 32x32 images its weight
+gradient reaches about 50 on one thread: the rest is the padded copies of
+the input and the gradient and the second-level cache between channels, not
+the tile, so a tile taking more filters per input load would save loads the
+tile is not limited by. Removing a store and a load of every element from
+GroupNorm's forward pass (computing `x - mean` again instead) gave the same
+bits and no measurable time on [8, 32, 64, 64] (about 1 ms either way): not
+kept.

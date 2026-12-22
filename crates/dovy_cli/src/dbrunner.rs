@@ -47,7 +47,11 @@ pub fn drivers_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(d));
     }
     if let Ok(exe) = std::env::current_exe() {
-        for up in [&["..", "share", "dovy", "db-drivers"][..], &["..", "..", "db-drivers"][..], &["..", "..", "..", "db-drivers"][..]] {
+        for up in [
+            &["..", "share", "dovy", "db-drivers"][..],
+            &["..", "..", "db-drivers"][..],
+            &["..", "..", "..", "db-drivers"][..],
+        ] {
             let mut p = exe.parent().map(Path::to_path_buf).unwrap_or_default();
             for part in up {
                 p.push(part);
@@ -76,7 +80,9 @@ fn dependency(root: &Path, package: &str, drivers: Option<&Path>) -> String {
         return format!("{package} = {dep}\n");
     }
     match drivers {
-        Some(d) => format!("{package} = {{ path = \"{}\" }}\n", d.join(package).display().to_string().replace('\\', "/")),
+        Some(d) => {
+            format!("{package} = {{ path = \"{}\" }}\n", d.join(package).display().to_string().replace('\\', "/"))
+        }
         None => format!("{package} = \"0.1\"\n"),
     }
 }
@@ -84,7 +90,8 @@ fn dependency(root: &Path, package: &str, drivers: Option<&Path>) -> String {
 /// `0007_backfill.dovy` -> `m_0007_backfill`.
 fn ident(name: &str) -> String {
     let stem = name.trim_end_matches(".dovy");
-    let clean: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    let clean: String =
+        stem.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
     format!("m_{clean}")
 }
 
@@ -106,7 +113,12 @@ pub fn code_migrations(root: &Path, dialect: &str) -> Vec<(String, String)> {
 
 /// The runner's files: its manifest, `src/main.dovy`, and one file per code
 /// migration, by path under the runner's directory.
-pub fn runner_files(driver: &str, migrate_dep: &str, driver_dep: &str, code: &[(String, String)]) -> Vec<(String, String)> {
+pub fn runner_files(
+    driver: &str,
+    migrate_dep: &str,
+    driver_dep: &str,
+    code: &[(String, String)],
+) -> Vec<(String, String)> {
     let open = match driver {
         "postgres" => "postgres.connect(postgres.Config.url(url)?)",
         "mysql" => "mysql.connect(mysql.Config.url(url)?)",

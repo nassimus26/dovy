@@ -2930,7 +2930,12 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         // counters; it says what it was built as, and one carrier.
         80 => (
             0,
-            format!("build.version {}\nbuild.target {}\nscheduler.carriers 1", env!("CARGO_PKG_VERSION"), host_target()).into_bytes(),
+            format!(
+                "build.version {}\nbuild.target {}\nscheduler.carriers 1",
+                env!("CARGO_PKG_VERSION"),
+                host_target()
+            )
+            .into_bytes(),
         ),
         // `perf.measure`'s costs: the interpreter keeps no allocator
         // counters, so every count is 0.

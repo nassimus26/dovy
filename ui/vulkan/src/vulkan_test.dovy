@@ -5,7 +5,8 @@
 // Vulkan device there is (lavapipe in the cloud). Without one the tests
 // say so and pass.
 
-import ui.{Color, Op, Rect, Image, Icons, Weight, Window}
+import fs
+import ui.{Color, Op, Rect, Image, Icons, Weight, Window, Screen, Column, Row, Text, Avatar, LazyColumn, Modifier, View, byRole, Role, displayList, dp}
 
 // The device, or null with a note when there is none.
 fun gpuOrSkip(): Gpu? {
@@ -273,3 +274,117 @@ test "a driver on the deny-list, or named by DOVY_UI_GPU_DENY, is not used" {
     assert(driverDenied("NVIDIA GeForce GTX 1070", 0x10de, 0x1b81, 1, "10de:1c82") == null)
 }
 
+
+test "pictures stay in the GPU's texture from frame to frame: only new ones, or ones over which another was copied, are copied again" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let a = checker(100, 60)
+    let b = checker(80, 60)
+    let c = checker(150, 40)
+    let white = Op.Fill(Rect(0, 0, 400, 200), Color(255, 255, 255, 255))
+    let both = [white, Op.Picture(Rect(10, 10, 100, 60), a), Op.Picture(Rect(150, 10, 80, 60), b)]
+    let t = Target.open(gpu, 400, 200).ok() ?? fail("no target")
+    r.draw(t, both, 1).ok() ?? fail("draw failed")
+    let first = gpu.bytesUp
+    // The same pictures again: nothing of theirs is copied.
+    let before = gpu.bytesUp
+    r.draw(t, both, 1).ok() ?? fail("draw failed")
+    let again = gpu.bytesUp - before
+    assert(again < 100 * 60 * 4)
+    assert(compare(t.read().ok() ?? fail("read failed"), Image.drawing(400, 200, both, 1)).pixels == 0)
+    // A wider picture packed where both were: copied, over part of `b`.
+    let wide = [white, Op.Picture(Rect(10, 100, 150, 40), c)]
+    r.draw(t, wide, 1).ok() ?? fail("draw failed")
+    // Both back: `a` was overwritten, and `b` in part, so both are copied
+    // again, and the frame is the reference rasterizer's.
+    let back = gpu.bytesUp
+    r.draw(t, both, 1).ok() ?? fail("draw failed")
+    assert(gpu.bytesUp - back >= (100 * 60 + 80 * 60) * 4)
+    assert(compare(t.read().ok() ?? fail("read failed"), Image.drawing(400, 200, both, 1)).pixels == 0)
+    assert(first > 0)
+    t.close()
+    r.close()
+    gpu.close()
+}
+
+test "the pipeline cache is kept on disk, and a damaged one never stops the renderer" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let _ = fs.createDir(pipelineCacheDir(), parents = true)
+    fs.writeBytes(pipelineCachePath(), Bytes([u8(7), u8(0), u8(0), u8(0), u8(1), u8(2)])).ok() ?? fail("cannot write the cache")
+    let r = Renderer.open(gpu).ok() ?? fail("a damaged cache stopped the renderer")
+    let ops = [Op.Round(Rect(10, 10, 60, 30), 8, Color(66, 133, 244, 255))]
+    let g = gpuDrawing(gpu, r, ops, 100, 50, 1)
+    assert(compare(g, Image.drawing(g.width, g.height, ops, 1)).pixels == 0)
+    r.close()
+    // What the driver gave back replaced it: a header of its own, which
+    // starts with its length (32 bytes, Vulkan 1.0's).
+    let saved = (fs.readBytes(pipelineCachePath()).ok() ?? fail("no cache saved")).toList()
+    assert(saved.count >= 32 and saved[0] == u8(32))
+    let again = Renderer.open(gpu).ok() ?? fail("no renderer")
+    assert(again.pipelinesCached)
+    again.close()
+    gpu.close()
+}
+
+class Item(pub id: Int, pub name: String) {}
+
+@View
+fun ScrollingList(items: List<Item>) {
+    Column {
+        Text("A list that scrolls")
+        LazyColumn(items, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { it ->
+            Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+                Avatar(it.name, size = 32.dp)
+                Text(it.name)
+            }
+        }
+    }
+}
+
+test "a list that scrolls by whole pixels is moved on the GPU, only the strip that comes into view drawn, the reference rasterizer's pixels" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    var items: List<Item> = []
+    for i in 0..<200 {
+        items.add(Item(i, "Item number $i"))
+    }
+    for scale in [f32(1), f32(2), f32(1.5)] {
+        let win = Window("scroll") { ScrollingList(items) }
+        win.width = 320
+        win.height = 240
+        win.settle()
+        let list = Screen(win).find(byRole(Role.List)).first() ?? fail("no list")
+        let t = Target.open(gpu, Int((320 * scale).ceil()), Int((240 * scale).ceil())).ok() ?? fail("no target")
+        r.draw(t, win.displayList(), scale, win).ok() ?? fail("draw failed")
+        let before = r.frame.shifted
+        var moves = 0
+        for by in [f32(3), f32(3), f32(40), f32(-7), f32(2)] {
+            list.scrollBy(by)
+            win.settle()
+            let ops = win.displayList()
+            r.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            if r.frame.shift != null {
+                moves += 1
+                // The strip that came into view, and little else.
+                var drawn = 0
+                for b in r.frame.boxes {
+                    drawn += (b.x1 - b.x0) * (b.y1 - b.y0)
+                }
+                assert(drawn * 4 < t.width * t.height)
+            }
+            let g = t.read().ok() ?? fail("read failed")
+            let diff = compare(g, Image.drawing(g.width, g.height, ops, scale))
+            print("scrolled by $by at $scale: ${diff.pixels} pixels differ, by up to ${diff.most}, moved ${r.frame.shift?.show() ?? "no"}")
+            assert(diff.most <= 1 and diff.pixels * 1000 < g.width * g.height)
+        }
+        assert(r.frame.shifted - before == moves)
+        // Whole pixels: every step at density 1 and 2; at 1.5 a step of 3
+        // dp is 4.5 pixels, drawn again instead.
+        if scale != 1.5 {
+            assert(moves == 5)
+        }
+        t.close()
+    }
+    r.close()
+    gpu.close()
+}

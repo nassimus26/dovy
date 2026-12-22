@@ -1293,7 +1293,9 @@ impl<'a> BodyCk<'a> {
                     format!(
                         "an `async` block can use only what is safe to share between fibers, and `{v}` is a `{shown}`"
                     ),
-                    self.cx.hir.share_help(ty, "make the class a `shared class`, or give the task a value with what it needs"),
+                    self.cx
+                        .hir
+                        .share_help(ty, "make the class a `shared class`, or give the task a value with what it needs"),
                 );
             }
             let vars: Vec<String> = captures
@@ -1378,7 +1380,10 @@ impl<'a> BodyCk<'a> {
                             "a `seq` block can use only what is safe to share between fibers, and `{}` is a `{shown}`",
                             local.name
                         ),
-                        self.cx.hir.share_help(local.ty, "make the class a `shared class`, or pass the block a value with what it needs"),
+                        self.cx.hir.share_help(
+                            local.ty,
+                            "make the class a `shared class`, or pass the block a value with what it needs",
+                        ),
                     );
                 }
             }

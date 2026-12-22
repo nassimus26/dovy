@@ -113,7 +113,12 @@ pub fn objects(unit: &Unit) -> Result<Vec<String>, String> {
                     ),
                 )?;
                 let mut cmd = Command::new(&clang);
-                cmd.args(crate::toolchain::current()?.target_flags()).args(["-O2", "-c"]).args(pic).arg(&c).arg("-o").arg(&object);
+                cmd.args(crate::toolchain::current()?.target_flags())
+                    .args(["-O2", "-c"])
+                    .args(pic)
+                    .arg(&c)
+                    .arg("-o")
+                    .arg(&object);
                 run(&mut cmd, "clang")?;
             }
         }

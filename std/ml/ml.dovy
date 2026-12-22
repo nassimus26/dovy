@@ -11,7 +11,7 @@
 // same layers and losses as `@Differentiable` functions, whose backward
 // passes the compiler writes (27.8); the tests check both agree.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy, siluLanes, siluSlopeLanes}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -133,6 +133,24 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input, shape)
 
+    // `forward(x)` and the GELU of it (`GELU(exact)`'s), as a pair:
+    // in `f32` from one pass over the product (`matmulAddGelu`).
+    internal fun forwardGelu(x: Tensor<f32>, exact: Bool): (Tensor<f32>, Tensor<f32>) {
+        if precision != Precision.F32 {
+            let y = forward(x)
+            return (y, if exact { y.geluExact() } else { y.gelu() })
+        }
+        shape = x.shape
+        input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
+        let (y, g) = input.matmulAddGelu(weight.value.t, bias.value, exact)
+        if x.rank == 2 {
+            return (y, g)
+        }
+        var out = shape
+        out[out.count - 1] = outputs
+        return (y.reshaped(out), g.reshaped(out))
+    }
+
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
         let y = forward(x)
         let (seen, was) = (input, shape)
@@ -204,7 +222,7 @@ pub class Tanh() : Layer {
 // `approximate="tanh"` use: `x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`;
 // with `exact = true`, PyTorch's default `x/2 (1 + erf(x / sqrt(2)))`.
 pub class GELU(pub exact: Bool = false) : Layer {
-    var input: Tensor<f32> = zeros([0])
+    internal var input: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         input = x
@@ -227,15 +245,35 @@ pub class Sequential(layers: List<any Layer>) : Layer {
     // applied as the convolution stores its sums, and its gradient read
     // through the ReLU's output as the convolution's backward pass copies
     // it, so neither pass of the ReLU reads and writes a tensor of its own.
+    // So does a `Linear` followed by a `GELU` in the forward pass.
+    // A `GroupNorm` followed by a `SiLU` runs as one layer the same way.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         var y = x
         var i = 0
         while i < layers.count {
             let conv = layers[i] as? Conv2d
             let relu = if i + 1 < layers.count { layers[i + 1] as? ReLU } else { null }
+            let linear = layers[i] as? Linear
+            let gelu = if i + 1 < layers.count { layers[i + 1] as? GELU } else { null }
+            let norm = layers[i] as? GroupNorm
+            let act = if i + 1 < layers.count { layers[i + 1] as? SiLU } else { null }
             if conv != null and relu != null {
                 y = conv.forwardRelu(y)
                 relu.output = y
+                i += 2
+            } else if linear != null and gelu != null {
+                // A linear layer and a GELU: the GELU applied by the
+                // product's parts as they finish their rows. The GELU's
+                // last input is let go first: the pair is made at once.
+                gelu.input = zeros([0])
+                let (pre, post) = linear.forwardGelu(y, gelu.exact)
+                gelu.input = pre
+                y = post
+                i += 2
+            } else if norm != null and act != null {
+                let (activated, pre) = norm.forwardSilu(y)
+                act.input = pre
+                y = activated
                 i += 2
             } else {
                 y = layers[i].forward(y)
@@ -255,8 +293,13 @@ pub class Sequential(layers: List<any Layer>) : Layer {
         while i >= last {
             let relu = layers[i] as? ReLU
             let conv = if i >= 1 { layers[i - 1] as? Conv2d } else { null }
+            let act = layers[i] as? SiLU
+            let norm = if i >= 1 { layers[i - 1] as? GroupNorm } else { null }
             if relu != null and conv != null and i - 1 >= last - 1 {
                 g = conv.backwardRelu(g, relu.output, i - 1 >= last)
+                i -= 2
+            } else if act != null and norm != null and i - 1 >= last {
+                g = norm.backwardSilu(g, act.input)
                 i -= 2
             } else {
                 g = layers[i].backward(g)
@@ -514,7 +557,8 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
         out.__addUnset(c.count, f32(0))
         let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
         let b = if bias.value.isContiguous { bias.value } else { bias.value.contiguous() }
-        layerNormRows(c.storage, c.storageStart, rows, size, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, &normals, &inverses, &out)
+        var none: List<f32> = []
+        layerNormRows(c.storage, c.storageStart, rows, size, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, 1, &normals, &inverses, &out, false, &none)
         normal = tensor(normals, x.shape)
         inverse = tensor(inverses, [rows])
         return tensor(out, x.shape)
@@ -542,7 +586,7 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
         var gb: List<f32> = []
         gb.__addCopies(f32(0), size)
         let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
-        layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, size, w.storage, w.storageStart, &gw, &gb, &out)
+        layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, size, w.storage, w.storageStart, 1, 0, &gw, &gb, &out, false, g.storage, g.storageStart)
         weight.accumulate(tensor(gw, [size]))
         bias.accumulate(tensor(gb, [size]))
         return tensor(out, grad.shape)
@@ -573,8 +617,11 @@ fun groupRows(n: Int): Int = if n >= GROUP { 1 } else { (GROUP + n - 1) / n }
 // `normal` gets each row minus its mean, over its standard deviation
 // (the root of the mean square plus `epsilon`), `inverse` one over that
 // deviation for each row, and `out` gets `normal * w + b`. Groups of
-// rows run on every carrier that has nothing else to run.
-fun layerNormRows(
+// rows run on every carrier that has nothing else to run. Row `r` takes
+// its `n` weights and shifts from `(r % period) * n` on (`period` is 1
+// for one set, the groups of a group normalization). With `silu`, `act`
+// also gets the SiLU of `out`, in the same pass.
+internal fun layerNormRows(
     x: List<f32>,
     from: Int,
     rows: Int,
@@ -584,14 +631,18 @@ fun layerNormRows(
     b: List<f32>,
     bo: Int,
     epsilon: f32,
+    period: Int,
     normal: inout List<f32>,
     inverse: inout List<f32>,
     out: inout List<f32>,
+    silu: Bool,
+    act: inout List<f32>,
 ) {
     if rows <= 0 or n <= 0 {
         return
     }
-    require(from >= 0 and from + rows * n <= x.count and wo >= 0 and wo + n <= w.count and bo >= 0 and bo + n <= b.count, "layer normalization reads past its input")
+    require(not silu or act.count >= rows * n, "layer normalization writes past its result")
+    require(from >= 0 and from + rows * n <= x.count and period >= 1 and wo >= 0 and wo + period * n <= w.count and bo >= 0 and bo + period * n <= b.count, "layer normalization reads past its input")
     require(normal.count >= rows * n and out.count >= rows * n and inverse.count >= rows, "layer normalization writes past its result")
     let per = groupRows(n)
     let groups = (rows + per - 1) / per
@@ -602,13 +653,17 @@ fun layerNormRows(
         let nh = __bufferHold(normal) ?? fail("an empty result")
         let ih = __bufferHold(inverse) ?? fail("an empty result")
         let oh = __bufferHold(out) ?? fail("an empty result")
+        let ah = if silu { __bufferHold(act) ?? fail("an empty result") } else { oh }
         let xp = xh.offset(from * 4).cast<f32>()
         let wp = wh.offset(wo * 4).cast<f32>()
         let bp = bh.offset(bo * 4).cast<f32>()
         if groups < 2 {
-            layerNormGroup(xp, rows, n, wp, bp, epsilon, nh.cast<f32>(), ih.cast<f32>(), oh.cast<f32>())
+            layerNormGroup(xp, rows, n, wp, bp, epsilon, nh.cast<f32>(), ih.cast<f32>(), oh.cast<f32>(), 0, period, silu, ah.cast<f32>())
         } else {
-            let block = malloc(u64(80)) ?? fail("out of memory")
+            let block = malloc(u64(104)) ?? fail("out of memory")
+            block.offset(80).cast<i64>().write(period)
+            block.offset(88).cast<i64>().write(if silu { 1 } else { 0 })
+            block.offset(96).cast<Ptr<f32>>().write(ah.cast<f32>())
             block.cast<Ptr<f32>>().write(xp)
             block.offset(8).cast<Ptr<f32>>().write(wp)
             block.offset(16).cast<Ptr<f32>>().write(bp)
@@ -628,6 +683,9 @@ fun layerNormRows(
         __bufferRelease(nh)
         __bufferRelease(ih)
         __bufferRelease(oh)
+        if silu {
+            __bufferRelease(ah)
+        }
     }
 }
 
@@ -653,19 +711,27 @@ fun layerNormPart(arg: Ptr<Unit>?, group: Int) {
             a.offset(24).cast<Ptr<f32>>().read().offset(r0 * n),
             a.offset(32).cast<Ptr<f32>>().read().offset(r0),
             a.offset(40).cast<Ptr<f32>>().read().offset(r0 * n),
+            r0,
+            a.offset(80).cast<i64>().read(),
+            a.offset(88).cast<i64>().read() != 0,
+            a.offset(96).cast<Ptr<f32>>().read().offset(r0 * n),
         )
     }
 }
 
 // `rows` rows of `n` elements at `x`, normalized into `normal` and `out`
 // as `layerNormRows` says, through their addresses.
-unsafe fun layerNormGroup(x: Ptr<f32>, rows: Int, n: Int, w: Ptr<f32>, b: Ptr<f32>, epsilon: f32, normal: Ptr<f32>, inverse: Ptr<f32>, out: Ptr<f32>) {
+unsafe fun layerNormGroup(x: Ptr<f32>, rows: Int, n: Int, w0: Ptr<f32>, b0: Ptr<f32>, epsilon: f32, normal: Ptr<f32>, inverse: Ptr<f32>, out: Ptr<f32>, first: Int, period: Int, silu: Bool, act: Ptr<f32>) {
     let count = f32(n)
     unsafe {
         for r in 0..<rows {
+            let set = if period == 1 { 0 } else { (first + r) % period * n }
+            let w = w0.offset(set)
+            let b = b0.offset(set)
             let xr = x.offset(r * n)
             let zr = normal.offset(r * n)
             let dst = out.offset(r * n)
+            let ar = act.offset(r * n)
             var sums: Simd<f32, 16> = Simd.splat(f32(0))
             var i = 0
             while i + 16 <= n {
@@ -706,13 +772,22 @@ unsafe fun layerNormGroup(x: Ptr<f32>, rows: Int, n: Int, w: Ptr<f32>, b: Ptr<f3
                 z.storePtr(zr.offset(i))
                 let ws: Simd<f32, 16> = Simd.loadPtr(w.offset(i))
                 let bs: Simd<f32, 16> = Simd.loadPtr(b.offset(i))
-                (z * ws + bs).storePtr(dst.offset(i))
+                let y = z * ws + bs
+                y.storePtr(dst.offset(i))
+                if silu {
+                    siluLanes<16>(y).storePtr(ar.offset(i))
+                }
                 i += 16
             }
             while i < n {
                 let z = zr.offset(i).read() * inv
                 zr.offset(i).write(z)
-                dst.offset(i).write(z * w.offset(i).read() + b.offset(i).read())
+                let y = z * w.offset(i).read() + b.offset(i).read()
+                dst.offset(i).write(y)
+                if silu {
+                    let v: Simd<f32, 16> = Simd.splat(y)
+                    ar.offset(i).write(siluLanes<16>(v).get(0))
+                }
                 i += 1
             }
         }
@@ -724,8 +799,14 @@ unsafe fun layerNormGroup(x: Ptr<f32>, rows: Int, n: Int, w: Ptr<f32>, b: Ptr<f3
 // `(n * d - sum(d) - normal * sum(d * normal)) * inverse / n` with
 // `d = g * w`; `gw` grows by the sum over rows of `g * normal` and `gb`
 // by the sum of `g`. Each group of rows sums its own share of `gw` and
-// `gb`, and the shares are added in the groups' order.
-fun layerNormBackRows(
+// `gb`, and the shares are added in the groups' order. With `period`
+// sets of weights (`layerNormRows`), each weight is repeated over
+// `positions` elements in a row (group normalization): `gw` and `gb`
+// then get, for each row, one sum per `positions` elements
+// (`rows * n / positions` each), written and not added. With `silu`, `g`
+// is the gradient of the SiLU of the output, whose input (the output)
+// `pre` holds from `po`: each row's gradient goes through the SiLU first.
+internal fun layerNormBackRows(
     g: List<f32>,
     go: Int,
     normal: List<f32>,
@@ -736,20 +817,28 @@ fun layerNormBackRows(
     n: Int,
     w: List<f32>,
     wo: Int,
+    period: Int,
+    positions: Int,
     gw: inout List<f32>,
     gb: inout List<f32>,
     out: inout List<f32>,
+    silu: Bool,
+    pre: List<f32>,
+    po: Int,
 ) {
     if rows <= 0 or n <= 0 {
         return
     }
+    require(not silu or (po >= 0 and po + rows * n <= pre.count), "layer normalization reads past its input")
     require(go >= 0 and go + rows * n <= g.count and no >= 0 and no + rows * n <= normal.count and io >= 0 and io + rows <= inverse.count, "layer normalization reads past its gradient")
-    require(wo >= 0 and wo + n <= w.count and gw.count >= n and gb.count >= n and out.count >= rows * n, "layer normalization writes past its result")
+    let sums = if positions > 0 { rows * (n / positions) } else { n }
+    require(period >= 1 and (positions > 0 or period == 1) and wo >= 0 and wo + period * n <= w.count and gw.count >= sums and gb.count >= sums and out.count >= rows * n, "layer normalization writes past its result")
     let per = groupRows(n)
     let groups = (rows + per - 1) / per
-    // Each group's sums of `g * normal` and of `g`: `2 * n` numbers.
+    // Each group's sums of `g * normal` and of `g`: `2 * m` numbers.
+    let m = if positions > 0 { 0 } else { n }
     var shares: List<f32> = []
-    shares.__addCopies(f32(0), groups * 2 * n)
+    shares.__addCopies(f32(0), if positions > 0 { 1 } else { groups * 2 * m })
     unsafe {
         let gh = __bufferHold(g) ?? fail("an empty gradient")
         let nh = __bufferHold(normal) ?? fail("an empty input")
@@ -757,7 +846,16 @@ fun layerNormBackRows(
         let wh = __bufferHold(w) ?? fail("an empty weight")
         let sh = __bufferHold(shares) ?? fail("an empty result")
         let oh = __bufferHold(out) ?? fail("an empty result")
-        let block = malloc(u64(72)) ?? fail("out of memory")
+        let wsh = __bufferHold(gw) ?? fail("an empty result")
+        let bsh = __bufferHold(gb) ?? fail("an empty result")
+        let ph = __bufferHold(pre) ?? fail("an empty input")
+        let block = malloc(u64(120)) ?? fail("out of memory")
+        block.offset(104).cast<i64>().write(if silu { 1 } else { 0 })
+        block.offset(112).cast<Ptr<f32>>().write(ph.offset(po * 4).cast<f32>())
+        block.offset(72).cast<i64>().write(period)
+        block.offset(80).cast<i64>().write(positions)
+        block.offset(88).cast<Ptr<f32>>().write(wsh.cast<f32>())
+        block.offset(96).cast<Ptr<f32>>().write(bsh.cast<f32>())
         block.cast<Ptr<f32>>().write(gh.offset(go * 4).cast<f32>())
         block.offset(8).cast<Ptr<f32>>().write(nh.offset(no * 4).cast<f32>())
         block.offset(16).cast<Ptr<f32>>().write(ih.offset(io * 4).cast<f32>())
@@ -779,22 +877,28 @@ fun layerNormBackRows(
         __bufferRelease(wh)
         __bufferRelease(sh)
         __bufferRelease(oh)
+        __bufferRelease(wsh)
+        __bufferRelease(bsh)
+        __bufferRelease(ph)
+    }
+    if positions > 0 {
+        return
     }
     for group in 0..<groups {
-        let at = group * 2 * n
+        let at = group * 2 * m
         var i = 0
-        while i + 16 <= n {
+        while i + 16 <= m {
             let a: Simd<f32, 16> = Simd.load(gw, i)
             let da: Simd<f32, 16> = Simd.load(shares, at + i)
             gw.store(i, a + da)
             let c: Simd<f32, 16> = Simd.load(gb, i)
-            let dc: Simd<f32, 16> = Simd.load(shares, at + n + i)
+            let dc: Simd<f32, 16> = Simd.load(shares, at + m + i)
             gb.store(i, c + dc)
             i += 16
         }
-        while i < n {
+        while i < m {
             gw[i] = gw[i] + shares[at + i]
-            gb[i] = gb[i] + shares[at + n + i]
+            gb[i] = gb[i] + shares[at + m + i]
             i += 1
         }
     }
@@ -813,7 +917,12 @@ fun layerNormBackPart(arg: Ptr<Unit>?, group: Int) {
         let per = a.offset(64).cast<i64>().read()
         let r0 = group * per
         let count = if rows - r0 < per { rows - r0 } else { per }
+        let period = a.offset(72).cast<i64>().read()
+        let positions = a.offset(80).cast<i64>().read()
+        // Per element sums go to this group's share; per row sums
+        // straight to their rows of `gw` and `gb`.
         let share = a.offset(32).cast<Ptr<f32>>().read().offset(group * 2 * n)
+        let each = if positions > 0 { n / positions } else { 0 }
         layerNormBackGroup(
             a.cast<Ptr<f32>>().read().offset(r0 * n),
             a.offset(8).cast<Ptr<f32>>().read().offset(r0 * n),
@@ -821,25 +930,86 @@ fun layerNormBackPart(arg: Ptr<Unit>?, group: Int) {
             count,
             n,
             a.offset(24).cast<Ptr<f32>>().read(),
-            share,
-            share.offset(n),
+            if positions > 0 { a.offset(88).cast<Ptr<f32>>().read().offset(r0 * each) } else { share },
+            if positions > 0 { a.offset(96).cast<Ptr<f32>>().read().offset(r0 * each) } else { share.offset(n) },
             a.offset(40).cast<Ptr<f32>>().read().offset(r0 * n),
+            r0,
+            period,
+            positions,
+            a.offset(104).cast<i64>().read() != 0,
+            a.offset(112).cast<Ptr<f32>>().read().offset(r0 * n),
         )
     }
 }
 
 // `rows` rows of the backward pass, through their addresses; `gw` and
 // `gb` are this group's own sums.
-unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, rows: Int, n: Int, w: Ptr<f32>, gw: Ptr<f32>, gb: Ptr<f32>, out: Ptr<f32>) {
+unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, rows: Int, n: Int, w0: Ptr<f32>, gw: Ptr<f32>, gb: Ptr<f32>, out: Ptr<f32>, first: Int, period: Int, positions: Int, silu: Bool, pre: Ptr<f32>) {
     let count = f32(n)
     unsafe {
         for r in 0..<rows {
-            let gr = g.offset(r * n)
+            let set = if period == 1 { 0 } else { (first + r) % period * n }
+            let w = w0.offset(set)
             let zr = normal.offset(r * n)
             let dst = out.offset(r * n)
+            // Through the SiLU: its slope at its input times its output's
+            // gradient, into this row of `out`, which the last pass below
+            // reads before it writes each element.
+            if silu {
+                let gs0 = g.offset(r * n)
+                let pr = pre.offset(r * n)
+                var j = 0
+                while j + 16 <= n {
+                    let v: Simd<f32, 16> = Simd.loadPtr(pr.offset(j))
+                    let gv: Simd<f32, 16> = Simd.loadPtr(gs0.offset(j))
+                    (siluSlopeLanes<16>(v) * gv).storePtr(dst.offset(j))
+                    j += 16
+                }
+                while j < n {
+                    let v: Simd<f32, 16> = Simd.splat(pr.offset(j).read())
+                    dst.offset(j).write(siluSlopeLanes<16>(v).get(0) * gs0.offset(j).read())
+                    j += 1
+                }
+            }
+            let gr = if silu { dst } else { g.offset(r * n) }
             var sumsD: Simd<f32, 16> = Simd.splat(f32(0))
             var sumsDX: Simd<f32, 16> = Simd.splat(f32(0))
             var i = 0
+            var sumD = f32(0)
+            var sumDX = f32(0)
+            if positions > 0 {
+                // One weight over each run of `positions` elements: the
+                // run's sums of `g` and of `g * normal` are its shares of
+                // `gb` and `gw`, and times the weight they are `d`'s.
+                let each = n / positions
+                for c in 0..<each {
+                    var gSums: Simd<f32, 16> = Simd.splat(f32(0))
+                    var zSums: Simd<f32, 16> = Simd.splat(f32(0))
+                    let from = c * positions
+                    var j = 0
+                    while j + 16 <= positions {
+                        let gs: Simd<f32, 16> = Simd.loadPtr(gr.offset(from + j))
+                        let z: Simd<f32, 16> = Simd.loadPtr(zr.offset(from + j))
+                        gSums = gSums + gs
+                        zSums = zSums + gs * z
+                        j += 16
+                    }
+                    var gSum = gSums.sum()
+                    var zSum = zSums.sum()
+                    while j < positions {
+                        let gv = gr.offset(from + j).read()
+                        gSum += gv
+                        zSum += gv * zr.offset(from + j).read()
+                        j += 1
+                    }
+                    gb.offset(r * each + c).write(gSum)
+                    gw.offset(r * each + c).write(zSum)
+                    let wv = w.offset(from).read()
+                    sumD += wv * gSum
+                    sumDX += wv * zSum
+                }
+                i = n
+            }
             while i + 16 <= n {
                 let gs: Simd<f32, 16> = Simd.loadPtr(gr.offset(i))
                 let z: Simd<f32, 16> = Simd.loadPtr(zr.offset(i))
@@ -847,14 +1017,16 @@ unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, 
                 let d = gs * ws
                 sumsD = sumsD + d
                 sumsDX = sumsDX + d * z
-                let w0: Simd<f32, 16> = Simd.loadPtr(gw.offset(i))
-                (w0 + gs * z).storePtr(gw.offset(i))
-                let b0: Simd<f32, 16> = Simd.loadPtr(gb.offset(i))
-                (b0 + gs).storePtr(gb.offset(i))
+                let wSum: Simd<f32, 16> = Simd.loadPtr(gw.offset(i))
+                (wSum + gs * z).storePtr(gw.offset(i))
+                let bSum: Simd<f32, 16> = Simd.loadPtr(gb.offset(i))
+                (bSum + gs).storePtr(gb.offset(i))
                 i += 16
             }
-            var sumD = sumsD.sum()
-            var sumDX = sumsDX.sum()
+            if positions == 0 {
+                sumD = sumsD.sum()
+                sumDX = sumsDX.sum()
+            }
             while i < n {
                 let gv = gr.offset(i).read()
                 let zv = zr.offset(i).read()

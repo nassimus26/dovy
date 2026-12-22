@@ -1740,23 +1740,91 @@ that compares their dumps.
      DOVY_UI_RENDERER=cpu. Suite checked: default (GPU), =cpu,
      --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
      hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
-     one note a window). Tests of the CPU path call onCpu(app). Next:
-     step 5 layers, step 6 persistent buffers + VkPipelineCache.
-     PAUSED 21 Dec (owner's order) in step 6, work in progress on branch
-     claude/friendly-wozniak-5xw0d6 (not main): bulk memcpy copies
-     (copyInto, __bufferHold), pictures kept in the texture between
-     frames (Renderer.held, HeldPicture; Image.fingerprint now pub), a
-     VkPipelineCache on disk (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR;
-     lavapipe saves only the 32-byte header). Tests pass (uivulkan 10,
-     ui/core 202, shell 22 on 4 setups, validate.sh); left: the bench run
-     and PERF.md entry, docs, merge. Then step 5 (layers).
-     Self-host tests failing ON MAIN too (not from any lane's merge, as of
-     21 Dec): selfhost signatures (quote_methods.dovy: dovyc drops the
-     closing quote of `"tagged"`), selfhost_llvm (autodiff_branch_calls IR
-     declaration order; ml_loader object size), selfhost_test (bench
-     bytes/run 3856 vs 3904), selfhost_unit (rtparts.dovy out of date: run
-     python3 compiler/tools/components.py; ui/shell-linux signatures: the
-     @When(feature) GpuFrames methods differ between the compilers). Was: one renderer interface (front: batching,
+     one note a window). Tests of the CPU path call onCpu(app).
+     Step 6 DONE (21 Dec, merged): pictures kept in the texture between
+     frames (Renderer.held, HeldPicture; Image.fingerprint pub), bulk
+     memcpy copies (copyInto, __bufferHold), a VkPipelineCache on disk
+     (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR; lavapipe saves only the
+     32-byte header, kept for real drivers). Dashboard: 4214 -> 13.8 KiB
+     up a frame, thread 3.7 -> 0.4 ms (bench/PERF.md).
+     Step 5 DONE (21 Dec, merged): scrolling as a layer. Window.scrollRuns
+     (render.dovy paint: Clip..Unclip of K_SCROLL/K_LAZY), ui/core
+     layer.dovy (moveOf votes the move from ops' anchors; scrollDamage:
+     exposed strip + unmatched content + rest-of-frame ops reaching the
+     container, where they are and moved, unless `even`), GpuFrame.canShift
+     (set by the Vulkan renderer; DOVY_UI_GPU_LAYERS=0 off), .shift,
+     .boxes (up to two boxes drawn apart), .shifted; renderer moveLayer
+     (vkCmdCopyImage twice through `scratch`). Whole pixels only. List
+     scroll: 161 -> 3.5 KiB up, 4K GPU work 36.7 -> 8.8 ms. No layer for
+     animations: no translate/opacity modifier exists; add one with a
+     moving layer if a modifier comes. Metal (Mac lane) does not use
+     GpuFrame, so it is untouched. GPU PLAN complete except WebGPU (D3D12 done 22 Dec).
+     Self-host (21 Dec): fixed the shell-linux signatures (dovyc's
+     layoutOf now sets the root package's features), Ptr.prefetch inline
+     in dovyc's codegen (selfhost_llvm IR order and ml_loader object),
+     rtparts regenerated, selfhost_test's bench bytes/run updated to what
+     both compilers count (3856 / 26728); quote_methods was already fixed
+     on main (2aa2a65a). Fixed on main 22 Dec (13f3ac68): selfhost_unit
+     bill of materials (the test's util function and app helper are
+     @NoInline, so a release build keeps them and both compilers report
+     `package util` / `program app`); conformance fused_kernels (MLIR's
+     kernel uses libm tanh, Dovy's f32 lanes its own: within 2 ulp, so
+     the test prints those f32 results rounded to 4 decimals, 80 ulp of
+     margin). main's CI had failed at cargo fmt: formatted (ba739ecf).
+     D3D12 DONE (22 Dec, ui/d3d12 package uid3d12): GpuBackend on
+     Direct3D 12. d3d.dovy: LoadLibraryA/GetProcAddress (address written
+     to a calloc'ed slot, read back as the @Convention(C) type, as
+     vulkanSymbol does), COM calls `unsafe { let m =
+     method(obj, SLOT).cast<FnX>().read()\n m(obj, ...) }` (a C fn value
+     is callable only from a local; a generic reader is refused), slots
+     and struct offsets printed by a mingw C program against the SDK
+     headers. Methods returning a struct (GetCPU/GPUDescriptorHandle-
+     ForHeapStart) take a hidden out pointer first. shaders/ui.hlsl is
+     written by shaders/port.py from ui/vulkan/shaders/ui.frag +
+     head.hlsl.in: rerun it after changing ui.frag. Wine's vkd3d HLSL
+     compiler reads no StructuredBuffer/Buffer and asserts on const int
+     arrays, so lines are an R32G32B32A32 texture 4096 wide and the
+     corners come from SV_VertexID tests. One submission in flight (begin
+     waits the fence); Target = default-heap RT texture + RTV heap +
+     readback buffer (rows 256-aligned); swapchain FLIP_DISCARD RGBA8,
+     the target copied into the back buffer. canShift via a scratch
+     texture. d3d12_test.dovy = vulkan_test minus deny-list and
+     pipeline cache: 9/9 under Wine, same bounds. Not done: two frames
+     in flight, a pipeline library on disk, incremental present
+     (Present1 dirty rects). Shell: ui/shell-windows/src/gpu.dovy
+     (feature uid3d12 default, DOVY_UI_RENDERER=cpu|d3d12,
+     DOVY_UI_PRESENT=readback), AppWindow.gpu/renderer, screenshot gives
+     presentedPixels() after a swapchain frame; shell tests 10, all pass
+     but test 9 (UI Automation walk: "no button in the tree" under Wine
+     9, never run before; Wine's UIA client side may not support it,
+     not investigated). WINE WORKS HERE: Wine 9 from apt aborts at
+     start ("free(): invalid pointer") whenever TMPDIR is set, to any
+     value. Run `env -u TMPDIR DISPLAY=:99 WINEPREFIX=<scratch>/wpfx
+     WINEDEBUG=-all /usr/lib/wine/wine64 x.exe` (wine64 directly; the
+     `wine` wrapper looks for wine32). The test runner's exit code is 0
+     even when a test fails: grep its output for `fail N`. Windows
+     dovy: DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu
+     CARGO_TARGET_DIR=/tmp/tx cargo build --release -p dovy_cli. Every
+     Windows test noted elsewhere as "built, never run (Wine aborts)"
+     can be run now.
+     SHARED RENDERER CHANGES (22 Dec): an Android lane is starting
+     (ui/shell-android, the Gradle plugin, touch, safe areas) and owns the
+     mobile row's Android part. Changes to ui/core gpuframe.dovy,
+     GpuBackend or the instance layout (GPU_INSTANCE_FLOATS=16) are kept
+     small and announced here first; the D3D12 back end changed none of
+     them.
+     WEB TARGET (asked 22 Dec, not started; D3D12 done first): blocked on
+     Phase 7's WebAssembly step. dovyc has no wasm codegen (only target
+     names in targets.rs), the runtime layouts are fixed 64-bit
+     (LIST_LEN=16, LIST_ELEMS=32: wasm32 needs pointer-size-aware
+     layouts; wasm64/memory64 runs in Chromium but not Safari, and Rust
+     has no std for wasm64), and ui/core needs 95 dovy_rt_* functions
+     (alloc, strings, fibers, monitors, once, timeouts, cycles) plus
+     ceil/expf/floor/pow/round/memmove from a wasm runtime, which is the
+     performance lane's crates/dovy_runtime. Order: wasm32 layouts in
+     dovyc, a wasm runtime, then the canvas back end (GpuBackend on
+     WebGPU, WebGL 2 fallback) and the semantic DOM layer within the
+     1.5 MB budget. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
@@ -3140,6 +3208,31 @@ that compares their dumps.
    show 20 December. JSON does not read a `u64`. Old branches
    `claude/peaceful-lovelace-nbwtw0-layernorm`, `-json`, `-cmap` on
    origin are merged in substance and can be deleted.
+
+   **State 21 Dec 23:45 UTC (resumed after a pause).** On main: the
+   `tls.dovy` race fixed; `GroupNorm`/`SiLU` in one pass; called functions
+   skip the gradients `wrt` excludes (same-file callees; imports need the
+   import mapping to know `__vjp_<n>` names); GELU/erf lane loops inlined;
+   GRU and LSTM with one input product per sequence; `subtractedFrom`,
+   `dividing`, `concatenated` in vectors; the roadmap's PyTorch figures.
+   Full dev conformance on main at 3d3007a5: 546 programs, all passed.
+   New benchmarks: `bench/ai/image` (conv encoder/decoder), `bench/ai/seq`
+   (`seq`, and `seq_train` from the lane porting a multi-task model). That
+   lane's "4 to 5 times slower" was an old compiler without `--cpu native`;
+   measured again on main its updates take 6.33 s against PyTorch's 7.63 s
+   and 14.76 s against 14.60 s, half the memory. What is still behind
+   PyTorch: the small decoder at four threads (1.3 to 1.6 times: carriers
+   parking between many short parallel loops, passes around the products;
+   the product kernel itself is at parity on one thread), convolution
+   models (`image`: 1.4 times on one thread; strided and transposed
+   convolutions go through unfold/fold), batch inference of the small
+   transformer. In progress in the cloud container (local branches, lost
+   with it unless merged): `perf-inf` in `/home/user/dovy-ops` (bias inside
+   the product, attention heads without the copy, fewer parallel loops)
+   and `perf-conv` in `/home/user/dovy-merge` (strided and transposed
+   convolutions on the direct path). Not done: the self-host tests and the
+   release conformance suite in full after today's changes; the published
+   tables and charts (`bench/results`, README) still show 20 December.
 
 ## Deploying dovy.cc
 

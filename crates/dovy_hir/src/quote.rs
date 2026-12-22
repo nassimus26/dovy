@@ -235,9 +235,8 @@ impl Filler<'_> {
                 .map(|t| t.text().to_string().trim().to_string())
                 .unwrap_or_default()
         };
-        let var = |n: &SyntaxNode| {
-            n.descendants_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == VAR_KW)
-        };
+        let var =
+            |n: &SyntaxNode| n.descendants_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == VAR_KW);
         let header: Vec<SyntaxNode> =
             child(&node, HEADER).map(|h| h.children().filter(|n| n.kind() == FIELD).collect()).unwrap_or_default();
         let body: Vec<SyntaxNode> = child(&node, BODY).map(|b| b.children().collect()).unwrap_or_default();
@@ -253,11 +252,7 @@ impl Filler<'_> {
         };
         match what {
             "params" => header.iter().filter_map(field).collect(),
-            "fields" => header
-                .iter()
-                .chain(body.iter().filter(|n| n.kind() == BODY_FIELD))
-                .filter_map(field)
-                .collect(),
+            "fields" => header.iter().chain(body.iter().filter(|n| n.kind() == BODY_FIELD)).filter_map(field).collect(),
             _ => body
                 .iter()
                 .filter(|n| n.kind() == FUN_DECL)
@@ -298,10 +293,12 @@ impl Filler<'_> {
                 let name = child(e, NAME_REF)?.text().to_string();
                 self.member(base, &name, e.text_range())
             }
-            PREFIX_EXPR if e.children_with_tokens().any(|t| t.kind() == NOT_KW) => match self.eval(&e.children().next()?)? {
-                Val::Bool(b) => Some(Val::Bool(!b)),
-                _ => None,
-            },
+            PREFIX_EXPR if e.children_with_tokens().any(|t| t.kind() == NOT_KW) => {
+                match self.eval(&e.children().next()?)? {
+                    Val::Bool(b) => Some(Val::Bool(!b)),
+                    _ => None,
+                }
+            }
             BIN_EXPR => {
                 let parts: Vec<SyntaxNode> = e.children().collect();
                 let op = e
@@ -323,7 +320,10 @@ impl Filler<'_> {
                     (NEQ, _, _) => Some(Val::Bool(text(&a)? != text(&b)?)),
                     (PLUS, Val::Int(x), Val::Int(y)) => Some(Val::Int(x + y)),
                     _ => {
-                        self.fail(e.text_range(), "this operation is not known while the annotation generates code".into());
+                        self.fail(
+                            e.text_range(),
+                            "this operation is not known while the annotation generates code".into(),
+                        );
                         None
                     }
                 }
@@ -633,12 +633,8 @@ fn dedent(text: &str) -> String {
     if lines.len() == 1 {
         return lines[0].trim().to_string();
     }
-    let indent = lines
-        .iter()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() - l.trim_start().len())
-        .min()
-        .unwrap_or(0);
+    let indent =
+        lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
     let body: Vec<&str> = lines.iter().map(|l| l.get(indent..).unwrap_or(l.trim_start()).trim_end()).collect();
     body.join("\n")
 }
