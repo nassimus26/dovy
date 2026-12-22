@@ -1,0 +1,8 @@
+error: `t` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+  --> must_consume_use.dovy:35:13
+   |
+35 |     use t = Tx("c")
+   |             ^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: could not compile `must_consume_use`: 1 error

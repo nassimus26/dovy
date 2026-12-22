@@ -142,3 +142,32 @@ fn the_android_shell_runs_in_a_jvm_on_the_host() {
     assert!(out.contains("done 0"), "{out}");
     assert!(out.contains("dovy-ui-test: passed"), "{out}");
 }
+
+/// Every Java class of the shell compiles against Android's framework
+/// classes: the SDK's android.jar named by `DOVY_ANDROID_JAR`, or the
+/// android-all jar `java-check.sh` keeps in `~/.cache/dovy` once it has
+/// fetched it (about 200 MB, so the test never fetches it itself).
+#[test]
+fn the_android_shell_compiles_against_the_framework() {
+    if !have("javac", "-version") {
+        eprintln!("skipped: no javac");
+        return;
+    }
+    let named = std::env::var("DOVY_ANDROID_JAR").ok().filter(|j| !j.is_empty());
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cached = Path::new(&home).join(".cache/dovy/android-all-16-robolectric-13921718-2.jar");
+    if named.is_none() && !cached.is_file() {
+        eprintln!("skipped: no android.jar (set DOVY_ANDROID_JAR, or run ui/shell-android/java-check.sh once)");
+        return;
+    }
+    let script = repo().join("ui/shell-android/java-check.sh");
+    let mut cmd = Command::new("sh");
+    cmd.arg(&script);
+    if let Some(j) = &named {
+        cmd.arg(j);
+    }
+    let o = cmd.output().expect("java-check.sh runs");
+    let out = text(&o.stdout);
+    assert!(o.status.success(), "java-check.sh failed:\n{out}\n{}", text(&o.stderr));
+    assert!(out.contains("the shell's classes compile against"), "{out}");
+}

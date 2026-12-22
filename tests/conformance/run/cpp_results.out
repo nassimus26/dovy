@@ -1,0 +1,26 @@
+42
+std::invalid_argument: stoi
+8
+std::out_of_range: index -1 is below zero
+an exception that is not a std::exception
+true
+2
+6
+hello
+4
+true
+default
+given
+High
+true
+0.25
+true
+[pen x3, ink x1]
+4
+ink x1
+true
+pen x3
+nothing
+9
+[pen x13, ink x11, cap x15]
+pen x13

@@ -71,6 +71,17 @@ impl Walk<'_> {
         self.hir.has_builtin(Annotated::Adt(adt), "MustConsume").then(|| self.hir.adts[adt.0 as usize].name.clone())
     }
 
+    /// Whether `close` is one of the `@Consumes` methods of `ty`.
+    fn consumes_by_close(&self, ty: Ty) -> bool {
+        let Some((adt, _)) = self.hir.adt_of(ty) else { return false };
+        (0..self.hir.funcs.len()).map(|i| FuncId(i as u32)).any(|f| {
+            let d = &self.hir.funcs[f.0 as usize];
+            matches!(d.kind, crate::FuncKind::Method { adt: a, .. } if a == adt)
+                && d.name.rsplit('.').next() == Some("close")
+                && self.hir.has_builtin(Annotated::Func(f), "Consumes")
+        })
+    }
+
     /// The `@Consumes` methods of `ty`, for the help.
     fn consumers(&self, ty: Ty) -> String {
         let Some((adt, _)) = self.hir.adt_of(ty) else { return String::new() };
@@ -294,7 +305,22 @@ impl Walk<'_> {
                     }
                     next
                 }
-                Stmt::Use { init, .. } => self.expr(*init, cur),
+                // A `use` binding is held as a `let` is (10.14): its `close`
+                // covers the failure paths, not the normal ones, unless
+                // `close` is itself `@Consumes`.
+                Stmt::Use { local, init, close } => {
+                    let mut next = self.expr(*init, cur);
+                    let _ = close;
+                    let ty = self.body.local(*local).ty;
+                    if !self.consumes_by_close(ty) && self.must(self.body.local(*local).ty).is_some() {
+                        self.scope.push(*local);
+                        if let Some(n) = next.as_mut() {
+                            n.push(*local);
+                            self.origin.push((*local, *init));
+                        }
+                    }
+                    next
+                }
                 Stmt::Expr(x) => {
                     let next = self.expr(*x, cur);
                     let ex = self.body.expr(*x);

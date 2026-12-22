@@ -94,7 +94,7 @@ javac -nowarn -source 11 -target 11 -Xlint:-options -cp "$platform/android.jar" 
 "$tools/d8" --min-api 26 --lib "$platform/android.jar" --output "$work/dex" $(find "$work/classes" -name '*.class')
 cp "$work/dex/classes.dex" "$work/apk/"
 
-sed -e "s|<manifest |<manifest package=\"$app\" |" -e "s|android:value=\"main\"|android:value=\"$name\"|" \
+sed -e "s|<manifest |<manifest package=\"$app\" |" -e "s|android:targetPackage=\"[^\"]*\"|android:targetPackage=\"$app\"|" -e "s|android:value=\"main\"|android:value=\"$name\"|" \
     "$here/AndroidManifest.xml" > "$work/AndroidManifest.xml"
 manifest_flags="--manifest $work/AndroidManifest.xml -I $platform/android.jar --min-sdk-version 26 --target-sdk-version $api --version-code 1 --version-name 0.1.0"
 mkdir -p "$(dirname "$out")"

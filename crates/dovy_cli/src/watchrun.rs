@@ -223,9 +223,7 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
         None => std::process::Command::new(&live),
     };
     // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
-    if std::env::var_os("DOVY_PROFILE").is_none() {
-        command.env("DOVY_PROFILE", "dev");
-    }
+    command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     // Live reload (30.8): a Dovy-UI window saves its state to this file
     // after each change and the next build reads it back, so state lives
     // across restarts of one watch, never from one watch to the next.

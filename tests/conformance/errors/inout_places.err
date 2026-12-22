@@ -1,0 +1,22 @@
+error: an element of `xs` is already passed `inout` to this call
+  --> inout_places.dovy:22:20
+   |
+22 |     twice(&xs[0], &xs[1])
+   |                    ^^^^^
+   |
+help: pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`
+error: `fixed` is not a `var` field of `Box`, so it cannot be passed `inout`
+  --> inout_places.dovy:24:11
+   |
+24 |     bump(&b.fixed)
+   |           ^^^^^^^
+   |
+help: declare it `var fixed`
+error: `set` changes `ys`, which is not a `var`
+  --> inout_places.dovy:26:11
+   |
+26 |     bump(&ys[0])
+   |           ^^^^^
+   |
+help: declare it with `var ys`
+error: could not compile `inout_places`: 3 errors

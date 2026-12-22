@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `inout` elements and class fields (3.4): two elements of one collection
+// cannot be passed to one call, which `list.swap(i, j)` is for; the
+// collection must be held in a `var`, and the field must be a `var`.
+
+class Box() {
+    pub let fixed = 3
+}
+
+fun twice(a: inout Int, b: inout Int) {
+    a *= 2
+}
+
+fun bump(x: inout Int) {
+    x += 1
+}
+
+fun main() {
+    var xs = [1, 2, 3]
+    twice(&xs[0], &xs[1])
+    let b = Box()
+    bump(&b.fixed)
+    let ys = [1]
+    bump(&ys[0])
+}

@@ -325,6 +325,24 @@ enum Command {
     /// every wrapped function with the annotations around it, outermost
     /// first (13.6).
     Explain { what: String, file: PathBuf },
+    /// Write the bindings of a C++ header to disk (chapter 15.6): the Dovy
+    /// package `import cpp` would make and the C++ shims it calls, to read
+    /// them or to start a curated wrapper from. Only `cpp` for now.
+    Bind {
+        /// The language of the library: `cpp`.
+        lang: String,
+        /// The header.
+        header: PathBuf,
+        /// The package's name (the header's stem by default).
+        #[arg(long = "as")]
+        name: Option<String>,
+        /// The directory to write to (`bindings/<name>` by default).
+        #[arg(short = 'o', long = "out")]
+        out: Option<PathBuf>,
+        /// A directory to search for the headers it includes.
+        #[arg(short = 'I')]
+        include: Vec<PathBuf>,
+    },
     /// Print a file with the classes and derivatives the compiler writes
     /// into it before checking.
     #[command(hide = true)]
@@ -535,6 +553,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let _ = OFFLINE.set(cli.offline);
     dovy_hir::inject::set_profile(cli.profile.clone());
+    // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
+    // (24.3).
+    if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
+        dovy_hir::inject::set_command_profile(Some("dev".into()));
+    }
     dovy_hir::facts::ask(cli.features.clone(), cli.no_default_features);
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
@@ -657,6 +680,18 @@ fn command(cli: Cli) -> ExitCode {
         }
         Command::Expand { file } => expand(&file),
         Command::Explain { what, file } => explain(&what, &file),
+        Command::Bind { lang, header, name, out, include } => {
+            if lang != "cpp" {
+                Err(Failure::Message(format!("`dovy bind {lang}` is not there yet: `dovy bind cpp HEADER` is")))
+            } else {
+                cppbridge::bind(&header, name.as_deref(), out.as_deref(), &include).map_err(Failure::Message).map(
+                    |done| {
+                        println!("{done}");
+                        ExitCode::SUCCESS
+                    },
+                )
+            }
+        }
         Command::Expanded { file } => {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
@@ -2251,10 +2286,9 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
     let mut command = std::process::Command::new(exe);
-    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
-    if std::env::var_os("DOVY_PROFILE").is_none() {
-        command.env("DOVY_PROFILE", "dev");
-    }
+    // The program's configuration reads the profiles the build was for
+    // (24.3): `--profile`, `DOVY_PROFILE`, the manifest's, else `dev`.
+    command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     Ok(match status.code() {
         Some(code) => ExitCode::from(code as u8),

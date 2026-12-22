@@ -1873,6 +1873,29 @@ that compares their dumps.
      Fixed on the way: watchrun's run copy on Windows was named hot.exe
      itself (set_extension replaced .runN), so a restart deleted the
      new build. DOVY_HOT=0 turns it off.
+     WAYLAND FRACTIONAL SCALE + OWN TITLE BAR (22 Dec): wayland.dovy binds
+     wp_fractional_scale_manager_v1 + wp_viewporter; preferred_scale/120
+     sets app.scale unless fixed (scale arg or DOVY_UI_SCALE); present
+     sets the viewport destination (sizeSurface) instead of
+     buffer_scale. Pointer coordinates are no longer divided by scale
+     (surface-local = dp; the old division was wrong at scale 2). No
+     zxdg_decoration_manager -> ui.drawTitleBar (core titlebar.dovy,
+     WindowAction, Icons.Maximize added) and Wayland.windowAction;
+     Backend.Auto no longer falls back to XWayland for that. Tests:
+     sway headless (`WLR_BACKENDS=headless WLR_RENDERER=pixman sway`,
+     scale set by swaymsg in the test) and weston --backend=headless.
+     X11 EMBEDDING (22 Dec, shell-linux embed.dovy): openWindow(parent=)
+     / DOVY_UI_PARENT creates the X window under that parent (Wayland
+     skipped then); AppWindow.embedNative(xid, id) reparents a foreign
+     window and placeNatives() (after present in pump) moves/maps it over
+     byId(id)'s bounds, unmaps when gone. Not done: XEmbed protocol
+     messages (focus handoff), Windows/macOS embedding.
+     BOOK GAPS QUEUE (22 Dec, from the Dovy books vs 0.4.0): (1) done in
+     dovy: inject::profile() = --profile, DOVY_PROFILE, [inject] profile,
+     then `dev` for run/test (set_command_profile); the fingerprint
+     includes it; run/watch pass it to the program as DOVY_PROFILE
+     (tests/cache.rs a_change_of_profile_builds_again). dovyc still builds
+     its graph with no profile (hir/inject.dovy bindings(null)).
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
@@ -3167,9 +3190,8 @@ that compares their dumps.
    `errors/cpp_import` (header copied beside each), selfhost_unit's `bind/cpp`
    fixture. Not tested: macOS, Windows, cross builds (the PCH and target flags
    should work but are unverified).
-   Left (recommended order): C++ `std::shared_ptr`, enums, inheritance,
-   explicit template instances, callbacks (`std::function`); `dovy bind cpp`;
-   a Java callback calling its library again (untested: the carrier is inside
+   Left (recommended order; the C++ items but callbacks done in (k)):
+   callbacks (`std::function`); a Java callback calling its library again (untested: the carrier is inside
    a C call); Maven Central's portal upload (a bundle POST, not PUTs);
    macOS/Windows runs of the Java library.
    (j) Windows and Kotlin (22 Dec): `[lib.java] targets = ["windows-x64-gnu"]`
@@ -3186,6 +3208,71 @@ that compares their dumps.
    the Mac lane with the .xcframework. Kotlin runs: the Gradle plugin's
    KotlinInterfaceTest (needs DOVY=<path to dovy>, else 2 of 4 skip) calls the
    library from Kotlin, callbacks included; all 10 plugin tests pass.
+   (k) C++ bindings, second part (22 Dec; mobile/C++ row 35% -> 50%, Phase 8
+   14% -> 16%, overall +0.3 units: 99.5 on top of main's 99.2), both compilers, same text:
+   every handle is now a heap `std::shared_ptr<T>*` (`dovy_cpp_hold`, which
+   reports a null pointer given back; a message the shim reports itself
+   starts with U+0001 and `cppbridge.__check` gives it without "the C++ code
+   threw"). Enums: `@Layout(C) pub enum X: c.Int`, crossing as `Int(x.raw)`
+   and back through `X.fromRaw(i32(r)) ?? fail(...)`. `std::shared_ptr` taken
+   by value or const ref, and given back. Explicit template instances
+   (`ClassTemplateSpecializationDecl` at the top level, `FunctionDecl` with
+   `TemplateArgument` inside a `FunctionTemplateDecl`) named by an alias or
+   `BoxInt`/`twiceDouble` (`instance_name`; clang spells `std::string` as
+   `std::basic_string<char>`, normalized). Inheritance: a class that others
+   derive from has `pub trait XLike { fun asX(): X }`; derived classes
+   implement every ancestor's trait, get `asX()` (an upcast shim
+   `dovy_cpp_<pkg>_up<i>_<j>` making a new shared_ptr of the base) and the
+   ancestors' methods not hidden, forwarding to `asX().m(...)`, so C++'s
+   virtual dispatch runs; parameters of such a class take `any XLike`. Each
+   class has `internal static fun __of(h)` (`pub(read)` keeps even sibling
+   classes from the constructor). `dovy bind cpp HEADER [--as N] [-o DIR]
+   [-I DIR]` writes `<N>.dovy` and `<N>.shims.cpp` (default
+   `bindings/<stem>/`) through a temporary cache. Tests: conformance
+   `run/cpp_types`, `errors/cpp_types`, the selfhost_unit fixture
+   `bind/cpptypes` and `dovyc_binds_a_cpp_header_as_dovy_does`. Left:
+   callbacks (`std::function`), downcasts, write-through references and
+   pointers, a diamond base (an ambiguous upcast would not compile in the
+   shim), cross builds and macOS/Windows runs.
+   (l) C++ callbacks, overriding, downcasts (22 Dec; row 50% -> 58%, Phase 8
+   16% -> 18%, overall 99.5 -> 99.6; cache keys "dovy-cppbridge 4" and
+   "dovyc-cppbridge 4"), both compilers, same text: a `std::function<R(A..)>`
+   parameter (by value or const ref) is `shared (A..) -> R`; the package gets
+   per callback type k (`Found.sigs`, in first-use order) a `shared class
+   __Callbacks<k>` in a `lazy let` (add/get/drop by number) and trampolines
+   `__call<k>(id, ...)` / `__drop<k>(id)` passed as `@Convention(C)`; the shim
+   wraps them in `dovy_cpp_<pkg>_fn<k>(id, call, drop)`, a lambda holding a
+   `shared_ptr<dovy_cpp_keep>` whose destructor calls drop. Callback types:
+   Int/Bool/f64/String (strings out of Dovy via `cppbridge.__giveString`,
+   freed by `dovy_cpp_unstr`)/bound enums/Unit result. `implement`: for a
+   class with virtual functions (own and inherited, nearest first, pure ones
+   required, `final` ones skipped), a shim subclass `dovy_cpp_<pkg>_sub<i>`
+   (`using Base::Base;`, a `std::function` slot per method, the override
+   falls back to `Base::m` when the slot is empty) and one
+   `implement`/`implement2` per public constructor (an implicit default one
+   counts). Downcasts: `D.fromB(v: any BLike): D?` for polymorphic D and B,
+   via `std::dynamic_pointer_cast`. Tests: `run/cpp_callbacks`,
+   `errors/cpp_callbacks` (a `var` captured, a pure function missing, a
+   wrong result type), and `dovyc_binds_a_cpp_header_as_dovy_does` compares
+   the callbacks header too. Left: callbacks over bound classes, a failure
+   inside a callback aborts (it cannot cross into C++).
+   (m) C++ results, optionals, vectors of classes (22 Dec; row 58% -> 64%,
+   Phase 8 18% -> 19%, overall 99.6 -> 99.7), both compilers, same text: a
+   function whose qualType does not end in `noexcept` has `throws` and its
+   binding gives `Result<T, cppbridge.CppError>` (`CppError(text, type)`,
+   `__thrown(cppE)`; the shim's catch writes `type NUL what()` through
+   `dovy_cpp_threw_typed`, the type demangled by `abi::__cxa_demangle`, or
+   MSVC's name without `class `); the implicit constructor and `implement`
+   always give a `Result`. `Ty::Opt` (CT_OPT): a `_has` flag plus the inner
+   value in, a length-prefixed one-element buffer (or a handle) out, null
+   when empty; the C++ type inside is rebuilt from the bound type
+   (`opt_inner`), since clang spells it relative to its namespace.
+   `Ty::Objs` (CT_OBJS): a `std::vector` of a bound class (copies, via
+   `dovy_cpp_objs`) or of `shared_ptr`s (`dovy_cpp_shareds`), handles
+   through `cppbridge.__holdHandles`/`__takeHandles`, results via
+   `dovy_cpp_hold_all`. Tests: `run/cpp_results`, `errors/cpp_results`; the
+   older cpp tests use `?`. Note: `dovyc_migrates_python_as_dovy_does`
+   failed once under the parallel selfhost_unit run and passed alone.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3586,6 +3673,25 @@ that compares their dumps.
    (hostcheck/test_aab_check.py, 6 tests). bundletool and aapt2 come from
    dl.google.com too (maven.google.com redirects there), so apk.sh -b is
    untried here.
+   INSTRUMENTED-TEST HARNESS (22 Dec): `cc.dovy.ui.DovyInstrumentation`
+   (plain android.app.Instrumentation: androidx.test comes from Google's
+   Maven, whose downloads redirect to the blocked dl.google.com) in every
+   app's manifest (`<instrumentation>`, targetPackage set by apk.sh, or
+   `${applicationId}` in the Gradle sample; the plugin copies the class).
+   `am instrument -w [-e renderer cpu] [-e timeout N] <pkg>/cc.dovy.ui.DovyInstrumentation`
+   starts DovyActivity with DOVY_UI_TEST=1, sends the app home and back on
+   "waiting for the background", and finishes on "passed"/"failed" (result
+   key `dovy-ui-test`; RESULT_OK only when passed). It reads the lines
+   through `DovyActivity.lineListener`, called by the log copier, because
+   the check's exitNow ends the process 300 ms after its verdict.
+   `DOVY_UI_INSTRUMENT=1 emulator-check.sh` uses it. Never run (no device
+   here). `java-check.sh [android.jar]` compiles all the shell's Java
+   against android.jar, or against Robolectric's android-all 16 from Maven
+   Central (200 MB, cached in ~/.cache/dovy, SHA-1 checked; it includes
+   hidden APIs); test `the_android_shell_compiles_against_the_framework`
+   (skips unless DOVY_ANDROID_JAR or the cached jar). Emulator: still
+   impossible here (no /dev/kvm; the emulator and system images come from
+   dl.google.com).
    Also left: the iOS toolchain in the Dovy compiler (it never got one
    either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test

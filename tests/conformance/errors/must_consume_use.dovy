@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@MustConsume` (10.14) holds for a `use` binding as for a `let`: `close`
+// covers the paths that leave by a failure, and a normal path must still
+// consume the value, unless `close` is itself `@Consumes`.
+
+@MustConsume
+class Tx(pub name: String) : Closeable {
+    @Consumes
+    pub fun commit() {
+        print("$name committed")
+    }
+
+    pub fun close() {
+        print("$name closed")
+    }
+}
+
+@MustConsume
+class Reply(pub text: String) : Closeable {
+    @Consumes
+    pub fun close() {
+        print("sent $text")
+    }
+}
+
+fun fine() {
+    use t = Tx("a")
+    t.commit()
+    use r = Reply("b")
+}
+
+fun forgets(flag: Bool) {
+    use t = Tx("c")
+    if flag {
+        t.commit()
+    }
+}
+
+fun main() {
+    fine()
+    forgets(true)
+}

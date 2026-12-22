@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `import cpp` makes of templates, abstract classes and the classes
+// that derive from others is checked like any Dovy code (chapter 15.6).
+
+import cpp "cpp_types.hpp" as zoo
+
+fun main(): Result<Unit> {
+    unsafe {
+        print(zoo.never(1))
+        let a = zoo.Animal.create()
+        print(zoo.hear(zoo.BoxInt.create(1)?))
+        let c: zoo.Cat = zoo.Lion.create()?
+    }
+    return Ok(Unit)
+}
