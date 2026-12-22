@@ -61,4 +61,12 @@ let again = s.at(0, 2.5, looping = true)  // wrapped round the animation's durat
 
 ## In a window
 
-`SceneViewport3D(scene, camera)` takes the same parameters as `Viewport3D` (see [the viewport](viewport.md)); `OrbitCamera.framingScene(scene)` frames it and Home frames it again. To play an animation, give the viewport the scene posed at the moment to show, `scene.at(0, seconds, looping = true)`, from the application's own clock.
+`SceneViewport3D(scene, camera)` takes the same parameters as `Viewport3D` (see [the viewport](viewport.md)); `OrbitCamera.framingScene(scene)` frames it and Home frames it again. To play an animation, give the viewport the scene posed at the moment to show, `scene.at(0, seconds, looping = true)`, with the seconds from Dovy-UI's `frameClock(playing)` in a small component of its own, as the [model viewer](../examples/viewer/src/main.dovy) does with its Play switch:
+
+```dovy
+@View
+fun Player(scene: Scene, playing: Bool, camera: State<OrbitCamera>) {
+    let t = frameClock(playing)
+    SceneViewport3D(scene.at(0, f64(t.nanos) / 1e9, looping = true), camera, modifier = Modifier.fill())
+}
+```

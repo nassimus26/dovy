@@ -5,7 +5,7 @@
 // its name, its size and a choice of how it is drawn. glTF and GLB files
 // keep their node tree; a mesh shown by several nodes is drawn at each.
 
-import ui.{View, State, state, Column, Row, Text, Select, Modifier, Align, Spacer, Type, dp}
+import ui.{View, State, state, Column, Row, Text, Select, Switch, Modifier, Align, Spacer, Type, dp, frameClock}
 import uishell
 import dovy3d.{Scene, loadScene, sphere, Material, Rgba, RenderOptions, DrawMode}
 import dovy3dui.{SceneViewport3D, OrbitCamera}
@@ -22,6 +22,7 @@ pub fun modeOf(i: Int): DrawMode = match i {
 @View
 pub fun ModelViewer(scene: Scene, name: String, camera: State<OrbitCamera>) {
     let mode = state(0)
+    let playing = state(true)
     let inst = scene.instances()
     var vertices = 0
     var faces = 0
@@ -35,10 +36,22 @@ pub fun ModelViewer(scene: Scene, name: String, camera: State<OrbitCamera>) {
             Text(name, style = Type.Title)
             Text("$vertices vertices, $faces faces$nodes")
             Spacer()
+            if not scene.animations.isEmpty {
+                Switch(playing, "Play")
+            }
             Select(mode, MODES, label = "Draw")
         }
-        SceneViewport3D(scene, camera, label = name, options = RenderOptions(mode = modeOf(mode.value), samples = 2), modifier = Modifier.fill())
+        Player(scene, name, camera, playing.value and not scene.animations.isEmpty, RenderOptions(mode = modeOf(mode.value), samples = 2))
     }
+}
+
+// The viewport, the scene posed by its first animation at the frame
+// clock's time; only this component runs again on each frame.
+@View
+pub fun Player(scene: Scene, name: String, camera: State<OrbitCamera>, playing: Bool, options: RenderOptions) {
+    let t = frameClock(playing)
+    let posed = if scene.animations.isEmpty then scene else scene.at(0, f64(t.nanos) / 1e9, looping = true)
+    SceneViewport3D(posed, camera, label = name, options = options, modifier = Modifier.fill())
 }
 
 fun main(args: List<String>): Result<Unit> {

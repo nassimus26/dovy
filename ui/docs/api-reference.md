@@ -57,7 +57,7 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 
 ## Styling
 
-`Theme` (`colors`, `type`, `shapes`, spacing, motion), `Tokens`, `Type`, `Color`, `Shapes`, `ui.theme.cupertino`, `ui.theme.material`, `animate(value, spec)`, `Spring`.
+`Theme` (`colors`, `type`, `shapes`, spacing, motion), `Tokens`, `Type`, `Color`, `Shapes`, `ui.theme.cupertino`, `ui.theme.material`, `animate(value, spec)`, `Spring`, `frameClock(running = true): Duration`.
 
 ## Testing
 

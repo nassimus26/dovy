@@ -118,3 +118,40 @@ extend Window {
 }
 
 internal const FRAME_NANOS: Int = 16000000
+
+// A frame clock's state: the time it had when last paused, and the
+// window's clock when it last started.
+internal class FrameClock(internal var held: Int, internal var since: Int, internal var running: Bool) : Slot {}
+
+/// The time that has run while `running` since the component first asked
+/// for it: the window's clock, moving frame by frame. While it runs, the
+/// component runs again on every frame (the shells keep drawing); paused,
+/// it holds its time and costs nothing. For what plays rather than
+/// settles: a 3D animation, a video's position, a simulation. Tests move
+/// it with `screen.advance(...)`, like `animate`.
+pub fun frameClock(running: Bool = true): Duration {
+    let w = currentWindow.get() ?? fail("`frameClock` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    var c: FrameClock? = null
+    if old != null {
+        c = old as? FrameClock
+    }
+    if c == null {
+        let made = FrameClock(0, w.clock, running)
+        w.putSlot(at, made)
+        c = made
+    }
+    let fc = c ?? fail("lost")
+    if fc.running and not running {
+        fc.held += w.clock - fc.since
+    } else if running and not fc.running {
+        fc.since = w.clock
+    }
+    fc.running = running
+    if not running {
+        return Duration(fc.held)
+    }
+    w.animating.add(w.composing)
+    return Duration(fc.held + w.clock - fc.since)
+}
