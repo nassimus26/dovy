@@ -1875,3 +1875,31 @@ built by `dovyc` in dev and release.
 runtime (`Poll`) and is refused as a GPU kernel, and the test stops there, so
 no program after it is compared. The 31 `simd`, `tensor`, `ml_conv`,
 `ml_norm` and `parallel` programs after it were compared by hand: the same.
+
+## 22 December (night): the AI suite at 38d61d29, on a slow host
+
+`bench/results/2026-12-22-night-ai-suite-linux-x64.md` (and `.json`), and
+`bench/ai/run.py`'s suite in `2026-12-22-night-ai-cpu-linux-x64.*`. The host
+ran two to four times slower than in the evening, for PyTorch and for the evening's
+own binaries too, so only the ratios inside the table count. The evening
+binaries run in turn with the new ones on the same host, 4 threads, 3 runs:
+decoder step 345 to 261 ms, small transformer batch inference 9.92 to
+6.69 ms, the larger transformer, GRU and small transformer steps level or a
+little better. That covers everything merged
+since 04b9d93b, not only the Simd work.
+
+Not ahead of PyTorch in this table: decoder training on one thread (1.17)
+and the larger transformer (1.06 and 1.12), all with overlapping ranges.
+
+`seq_train` release native build: 73 to 77 s, 6.2 MB (10.1 MB in the evening).
+
+Choice taken: the charts in `assets/bench` stay those of the evening. Drawn
+from this run they would show Dovy further ahead for a reason that may be the
+host's. To redraw on a host at its usual speed.
+
+Regression found, not fixed here: the convolutional classifier's batch
+inference went from 24.7 to 44.8 ms on 4 threads and 53.4 to 92.9 on one
+(medians of 5, same host, in turn) with c3f7de58 alone (mappings from 1 MiB,
+`pool.rs`): 248 260 page faults a run against 32 410. Its training step is
+unchanged. Inference outside a training loop seems to give its blocks back
+on every batch; the fix belongs to the runtime's allocator.
