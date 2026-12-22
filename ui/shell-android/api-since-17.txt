@@ -1,0 +1,30 @@
+# The framework API the shell uses that Android 4.1 (API 16) did not have,
+# each with the API level that added it, as the reference documentation at
+# developer.android.com gives it. PublicApiCheck.java checks that each one
+# is in the framework jar, public, and neither @SystemApi nor @TestApi,
+# and that the shell uses nothing else outside the API 16 stubs. A class
+# alone covers the members it declares (a class added whole at that level).
+# Calls of a later level than the shell's minimum (26) are guarded by
+# Build.VERSION.SDK_INT in the shell.
+#
+# owner or owner#name:descriptor                                                 level
+android/view/accessibility/AccessibilityNodeInfo#setEditable:(Z)V                    18
+android/view/accessibility/AccessibilityNodeInfo#setMultiLine:(Z)V                   19
+android/view/accessibility/AccessibilityNodeInfo#setRangeInfo:(Landroid/view/accessibility/AccessibilityNodeInfo$RangeInfo;)V 19
+android/view/accessibility/AccessibilityNodeInfo$RangeInfo                           19
+android/view/accessibility/AccessibilityNodeInfo#setHintText:(Ljava/lang/CharSequence;)V 26
+android/view/accessibility/AccessibilityNodeInfo#setHeading:(Z)V                     28
+android/view/WindowInsets                                                            20
+android/view/WindowInsets#getStableInsetLeft:()I                                     21
+android/view/WindowInsets#getStableInsetTop:()I                                      21
+android/view/WindowInsets#getStableInsetRight:()I                                    21
+android/view/WindowInsets#getStableInsetBottom:()I                                   21
+android/view/WindowInsets#getDisplayCutout:()Landroid/view/DisplayCutout;            28
+android/view/WindowInsets#getInsets:(I)Landroid/graphics/Insets;                     30
+android/view/WindowInsets$Type                                                       30
+android/view/Window#setStatusBarColor:(I)V                                           21
+android/view/Window#setNavigationBarColor:(I)V                                       21
+android/view/Window#setDecorFitsSystemWindows:(Z)V                                   30
+android/view/WindowManager$LayoutParams#layoutInDisplayCutoutMode:I                  28
+android/view/DisplayCutout                                                           28
+android/graphics/Insets                                                              29

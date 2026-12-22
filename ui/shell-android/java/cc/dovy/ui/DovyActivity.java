@@ -4,6 +4,7 @@
 package cc.dovy.ui;
 
 import android.app.Activity;
+import android.content.ComponentCallbacks2;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -25,6 +26,12 @@ import java.io.InputStreamReader;
  * ({@code libdovyjni.so}) and started once per process. The
  * Dovy window outlives the activity: a new activity (after a configuration
  * change the manifest does not take, or coming back) shows the same window.
+ *
+ * <p>The window runs (frames, and {@code resume} for the library) while the
+ * activity is visible, from {@code onStart} to {@code onStop}, so that it
+ * keeps drawing beside another app in split screen, where only one activity
+ * is resumed. The keyboard comes back when the window gets the focus back
+ * with a field still focused, and memory warnings reach the library.
  */
 public class DovyActivity extends Activity {
     static final String TAG = "dovy";
@@ -81,8 +88,7 @@ public class DovyActivity extends Activity {
         }
         started = true;
         String lib = libraryName();
-        System.loadLibrary(lib);
-        System.loadLibrary("dovyjni");
+        DovyNative.load(lib);
         // Variables for the Dovy program, from the intent: `--es dovy.env "DOVY_UI_TEST=1;DOVY_UI_RENDERER=cpu"`.
         String env = getIntent() == null ? null : getIntent().getStringExtra("dovy.env");
         String text = lib + "\n" + getCacheDir().getAbsolutePath() + "\n" + getFilesDir().getAbsolutePath()
@@ -123,23 +129,43 @@ public class DovyActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
+    protected void onStart() {
+        super.onStart();
         DovyNative.resume();
         view.startBeats();
     }
 
     @Override
-    protected void onPause() {
+    protected void onStop() {
         view.stopBeats();
         DovyNative.pause();
-        super.onPause();
+        super.onStop();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            view.windowFocused();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        view.release();
+        super.onDestroy();
     }
 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         DovyNative.trim(level);
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        DovyNative.trim(ComponentCallbacks2.TRIM_MEMORY_COMPLETE);
     }
 
     @Override
