@@ -3602,7 +3602,21 @@ that compares their dumps.
    `DOVY_CONFORMANCE_SHARD=i/n`); README tables. The self-host test takes
    28 minutes here; `selfhost_lower` one. `selfhost_mir` fails on main at
    `gpu_kernels.dovy` (the GPU lane's: `saxpy` is refused as a kernel
-   under `DOVY_MIR_RAW=1`), so the programs after it are not compared.
+   under `DOVY_MIR_RAW=1`), so the programs after it are not compared;
+   `selfhost_lower` fails on the same program (12 functions differ), and
+   `selfhost`'s compile-time comparison fails on `inout_places.dovy`
+   since 7ca0120a (the Dovy evaluator answers "unported (an element
+   passed `inout`)"); `dovy_mir`'s `every_conformance_program_is_proven`
+   stops at `cpp_import`. None are this lane's; whoever owns each should
+   fix it, they hide later programs from the checks.
+
+   **22 Dec 12:30 UTC.** Failure handlers are a chain in both compilers
+   (`lower/unwind.rs`, `compiler/src/lower/function.dovy`): they were one
+   written-out handler per set of owned values, quadratic in a function's
+   length, and LLVM's back end is worse than linear in function size
+   (`ml_functional.dovy` in release: 9 min 42 s to 24 s). If a release
+   build is slow again, keep the IR (`DOVY_KEEP_LLVM=1`), count lines per
+   function and calls to `dovy.rc.release` in the largest.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
