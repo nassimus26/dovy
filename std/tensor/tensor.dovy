@@ -4152,6 +4152,11 @@ const PANELS_L2 = 1048576
 const AHEAD = 8
 // Panels of `c` from which the rows of `a` are packed (`blocks`).
 const PACK_A_PANELS = 12
+// Tiles whose rows of a transposed `a` are packed in one pass.
+const PACK_TOGETHER = 4
+// Steps ahead from which that pass fetches: each is on a page of its
+// own, too far apart for the processor to guess.
+const PACK_AHEAD = 8
 // Rows of the tile of products that go to the dot-product kernels.
 const MR = 6
 // The fewest multiply-adds worth a task of their own.
@@ -4886,7 +4891,11 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     let packA = j1 - j0 >= PACK_A_PANELS
     unsafe {
         let ep = scratch
-        let ap = scratch.offset(edgeBytes(N, R, size))
+        let packs = scratch.offset(edgeBytes(N, R, size))
+        // The rows of a transposed `a` lie side by side in memory, a step
+        // of `k` a whole row further: several tiles are packed in one
+        // pass, so that each line is read once and whole.
+        let together = if packA and ars == 1 { PACK_TOGETHER } else { 1 }
         var pk = 0
         while pk < k {
             let kn = if k - pk < KC { k - pk } else { KC }
@@ -4905,7 +4914,15 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                 while i < i1 {
                     let rows = if i1 - i < R { i1 - i } else { R }
                     let ai = ao + i * ars + pk * acs
-                    if packA {
+                    // Where this tile's packed rows are: the only ones,
+                    // or among those of `together` tiles.
+                    let slotAt = if together > 1 { (i - i0) / R % together } else { 0 }
+                    let ap = packs.offset(slotAt * R * kn * size)
+                    if together > 1 {
+                        if slotAt == 0 {
+                            packTogether<T, R>(a, ai, acs, i1 - i, kn, ap, size)
+                        }
+                    } else if packA {
                         // The size by the type where it says it: the
                         // other sizes are then not compiled for it.
                         if __sameType<T, f32>() {
@@ -5008,8 +5025,9 @@ unsafe fun edgeTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
 fun edgeBytes(nr: Int, rows: Int, size: Int): Int = (rows * nr * size + 63) / 64 * 64
 
 // The bytes of scratch space `blocks` works in, from a 64-byte
-// boundary: its edge tile, then the rows of `a` it packs.
-fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, rows, size) + rows * (if k < KC { k } else { KC }) * size
+// boundary: its edge tile, then the rows of `a` it packs, those of
+// `PACK_TOGETHER` tiles at most.
+fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, rows, size) + PACK_TOGETHER * rows * (if k < KC { k } else { KC }) * size
 
 // `tileA` for the size of a `T`, known to it as a constant.
 unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, src: Ptr<u8>, srcLd: Int, next: Ptr<u8>, fetch: Bool, zero: T, size: Int) {
@@ -5027,6 +5045,61 @@ unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows
         } else {
             tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
         }
+    }
+}
+
+// `packRows` for the next `PACK_TOGETHER` tiles, or those in the `left`
+// rows left, of an `a` whose rows are one element apart (a transposed
+// matrix): tile `t`'s rows go to `to` plus `t * R * kn` elements. The
+// steps are `acs` elements apart, often a power of two, where the lines
+// of all of them share a few sets of the caches: a tile at a time, a
+// line would be gone before the next tile reads the rest of it.
+unsafe fun packTogether<T, R: Int>(a: Ptr<u8>, ai: Int, acs: Int, left: Int, kn: Int, to: Ptr<u8>, size: Int) {
+    let whole = if left / R < PACK_TOGETHER { left / R } else { PACK_TOGETHER }
+    let tile = R * kn * size
+    unsafe {
+        for p in 0..<kn {
+            var x = a.offset((ai + p * acs) * size)
+            var q = to.offset(p * R * size)
+            let ahead = x.offset(PACK_AHEAD * acs * size)
+            for line in 0..<(whole * R * size + 63) / 64 {
+                ahead.offset(line * 64).prefetch()
+            }
+            for _ in 0..<whole {
+                if R == 24 {
+                    copyLanes<T, 16>(x, q)
+                    copyLanes<T, 8>(x.offset(16 * size), q.offset(16 * size))
+                } else if R == 12 {
+                    copyLanes<T, 8>(x, q)
+                    copyLanes<T, 4>(x.offset(8 * size), q.offset(8 * size))
+                } else {
+                    copyLanes<T, 4>(x, q)
+                    copyLanes<T, 2>(x.offset(4 * size), q.offset(4 * size))
+                }
+                x = x.offset(R * size)
+                q = q.offset(tile)
+            }
+        }
+        let rest = left - whole * R
+        if whole < PACK_TOGETHER and rest > 0 {
+            // The last tile, short of rows: its last one repeated.
+            for p in 0..<kn {
+                let x = a.offset((ai + p * acs + whole * R) * size)
+                let q = to.offset(whole * tile + p * R * size)
+                for r in 0..<R {
+                    copyLanes<T, 1>(x.offset((if r < rest { r } else { rest - 1 }) * size), q.offset(r * size))
+                }
+            }
+        }
+    }
+}
+
+// `L` elements from one address to another.
+@Inline
+unsafe fun copyLanes<T, L: Int>(from: Ptr<u8>, to: Ptr<u8>) {
+    unsafe {
+        let v: Simd<T, L> = Simd.loadPtr(from.cast<T>())
+        v.storePtr(to.cast<T>())
     }
 }
 

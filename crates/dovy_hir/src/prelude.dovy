@@ -4066,6 +4066,58 @@ pub fun List<Result<T, E>>.allOk<T, E: Error>(): Result<List<T>, Errors<E>> {
     return Ok(values)
 }
 
+/// A type made from a `T`: `?` converts an error of type `T` to one of
+/// this type through it (9.4).
+pub trait From<T> {
+    static fun from(value: T): Self
+}
+
+/// What `r?` returns where the function's error type `F` implements
+/// `From<E>`: the error converted.
+pub fun __errFrom<T, E, F: From<E>>(r: Result<T, E>): Result<T, F> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(F.from(e))
+}
+
+/// The result with its value transformed; an error stays as it is (9.3).
+pub fun Result<T, E>.map<T, E, U>(transform: (T) -> U): Result<U, E> = match self {
+    Ok(v) -> Result.Ok(transform(v))
+    Err(e) -> Result.Err(e)
+}
+
+/// The result with its error transformed; a value stays as it is.
+pub fun Result<T, E>.mapErr<T, E, F>(transform: (E) -> F): Result<T, F> = match self {
+    Ok(v) -> Result.Ok(v)
+    Err(e) -> Result.Err(transform(e))
+}
+
+/// The result of `next` on the value; an error stays as it is.
+pub fun Result<T, E>.andThen<T, E, U>(next: (T) -> Result<U, E>): Result<U, E> = match self {
+    Ok(v) -> next(v)
+    Err(e) -> Result.Err(e)
+}
+
+/// The error, or null for a value.
+pub fun Result<T, E>.err<T, E>(): E? = match self {
+    Ok(_) -> null
+    Err(e) -> e
+}
+
+/// The same result, its error wrapped in one whose message is `message`
+/// and whose cause is the original (9.3, 9.5).
+pub fun Result<T, E>.context<T, E: Error>(message: String): Result<T, any Error> = match self {
+    Ok(v) -> Result.Ok(v)
+    Err(e) -> Result.Err(ContextError(message, e))
+}
+
+/// An error with a message added by `context`, the original its cause.
+pub value ContextError(pub context: String, pub original: any Error) : Error {
+    pub get message: String = context
+    override get cause: any Error? = original
+    override get isTransient: Bool = original.isTransient
+    override get kindName: String = original.kindName
+}
+
 /// The values of the `Ok` results, in order (partial results).
 pub fun List<Result<T, E>>.oks<T, E>(): List<T> {
     var out: List<T> = []
