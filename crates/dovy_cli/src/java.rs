@@ -32,6 +32,12 @@ enum Ty {
     /// A list of numbers as Java's primitive array, in the array form of
     /// a function; the same wire as the `List`.
     Array(&'static str),
+    /// A function Java passes as a callback, as a parameter only: its
+    /// parameters, its result and the name of its Java interface.
+    Fn(Vec<Ty>, Box<Ty>, String),
+    /// `Bytes` as Java's `ByteBuffer`, in the buffer form of a function: a
+    /// direct buffer is read in place; the same wire as `Bytes`.
+    Buffer,
     Unit,
 }
 
@@ -44,12 +50,13 @@ impl Ty {
         match self {
             Ty::Prim(p) => p.to_string(),
             Ty::Str => "String".into(),
-            Ty::Bytes => "Bytes".into(),
+            Ty::Bytes | Ty::Buffer => "Bytes".into(),
             Ty::Nullable(t) => format!("{}?", t.dovy()),
             Ty::List(t) => format!("List<{}>", t.dovy()),
             Ty::Map(k, v) => format!("Map<{}, {}>", k.dovy(), v.dovy()),
             Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => n.clone(),
             Ty::Array(p) => format!("List<{p}>"),
+            Ty::Fn(a, r, _) => format!("({}) -> {}", a.iter().map(Ty::dovy).collect::<Vec<_>>().join(", "), r.dovy()),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -59,7 +66,7 @@ impl Ty {
         match self {
             Ty::Prim(p) => p.replace('.', "_"),
             Ty::Str => "String".into(),
-            Ty::Bytes => "Bytes".into(),
+            Ty::Bytes | Ty::Buffer => "Bytes".into(),
             Ty::Nullable(t) => format!("N{}", t.mangle()),
             Ty::List(t) => format!("L{}", t.mangle()),
             Ty::Map(k, v) => format!("M{}_{}", k.mangle(), v.mangle()),
@@ -67,6 +74,9 @@ impl Ty {
             Ty::Enum(n) => format!("E{n}"),
             Ty::Class(n) => format!("C{n}"),
             Ty::Array(p) => format!("A{p}"),
+            Ty::Fn(a, r, _) => {
+                format!("F{}_{}_R{}", a.len(), a.iter().map(Ty::mangle).collect::<Vec<_>>().join("_"), r.mangle())
+            }
             Ty::Unit => "Unit".into(),
         }
     }
@@ -106,6 +116,7 @@ impl Ty {
             },
             Ty::Str => "String".into(),
             Ty::Bytes => "ByteArray".into(),
+            Ty::Buffer => "java.nio.ByteBuffer".into(),
             Ty::Nullable(t) => format!("{}?", t.kotlin()),
             Ty::List(t) => format!("List<{}>", t.kotlin()),
             Ty::Map(k, v) => format!("Map<{}, {}>", k.kotlin(), v.kotlin()),
@@ -117,6 +128,7 @@ impl Ty {
                 "double" => "DoubleArray".into(),
                 _ => "FloatArray".into(),
             },
+            Ty::Fn(a, r, _) => format!("({}) -> {}", a.iter().map(Ty::kotlin).collect::<Vec<_>>().join(", "), r.kotlin()),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -135,10 +147,11 @@ impl Ty {
             },
             Ty::Str => return "String".into(),
             Ty::Bytes => return "byte[]".into(),
+            Ty::Buffer => return "java.nio.ByteBuffer".into(),
             Ty::Nullable(t) => return t.java(true),
             Ty::List(t) => return format!("java.util.List<{}>", t.java(true)),
             Ty::Map(k, v) => return format!("java.util.Map<{}, {}>", k.java(true), v.java(true)),
-            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => return n.clone(),
+            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) | Ty::Fn(_, _, n) => return n.clone(),
             Ty::Array(p) => return format!("{}[]", Ty::Prim(p).java(false)),
             Ty::Unit => return "void".into(),
         };
@@ -188,6 +201,36 @@ fn ty_of(node: &dovy_syntax::SyntaxNode, names: &Names) -> Result<Ty, String> {
             }
         }
         _ => Err(format!("`{}` does not cross to Java yet", node.text())),
+    }
+}
+
+/// The type of a parameter: what [`ty_of`] reads, or a function type,
+/// which Java passes as a callback through the interface `iface`.
+fn param_ty_of(node: &dovy_syntax::SyntaxNode, names: &Names, iface: &str) -> Result<Ty, String> {
+    if node.kind() != dovy_syntax::SyntaxKind::FUN_TYPE {
+        return ty_of(node, names);
+    }
+    let mut types = Vec::new();
+    for c in node.children() {
+        if c.kind() == dovy_syntax::SyntaxKind::FUN_TYPE {
+            return Err(format!("`{}`: a callback does not take or give functions", node.text()));
+        }
+        types.push(ty_of(&c, names)?);
+    }
+    let ret = types.pop().ok_or_else(|| format!("`{}` has no result type", node.text()))?;
+    if types.iter().any(|t| *t == Ty::Unit) {
+        return Err(format!("`{}`: a callback's parameter cannot be `Unit`", node.text()));
+    }
+    Ok(Ty::Fn(types, Box::new(ret), iface.to_string()))
+}
+
+/// `name` with its first letter in capitals, for the name of a callback's
+/// interface.
+fn capitalized(name: &str) -> String {
+    let mut c = name.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
@@ -336,15 +379,18 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
         Some((pname, ty))
     };
     // The parameters and result of a function declaration.
+    // A callback parameter's interface is named `<prefix><Param>`.
     let signature = |decl: &dovy_syntax::SyntaxNode,
-                     wrap: &dyn Fn(String) -> String|
+                     wrap: &dyn Fn(String) -> String,
+                     prefix: &str|
      -> Result<(Vec<(String, Ty)>, Ty, bool), String> {
         let mut params = Vec::new();
         if let Some(list) = decl.children().find(|n| n.kind() == PARAM_LIST) {
             for p in list.children().filter(|n| n.kind() == PARAM) {
                 let (pname, ty) = typed(&p)
                     .ok_or_else(|| wrap("an exported function needs a written type for each parameter".into()))?;
-                params.push((pname, ty_of(&ty, &names).map_err(wrap)?));
+                let iface = format!("{prefix}{}", capitalized(&java_name(&pname)));
+                params.push((pname, param_ty_of(&ty, &names, &iface).map_err(wrap)?));
             }
         }
         let ret = decl.children().find(|n| n.kind() == RET_TYPE).and_then(|r| r.children().next());
@@ -383,7 +429,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                         .find(|t| t.kind() == STR_TEXT)
                         .map(|t| t.to_string())
                         .unwrap_or_else(|| name.clone());
-                    let (params, ret, result) = signature(&decl, &wrap)?;
+                    let (params, ret, result) = signature(&decl, &wrap, &capitalized(&java_name(&java)))?;
                     funs.push(Fun { name, java: java_name(&java), params, ret, result, kind: Kind::Static });
                 }
                 CLASS_DECL => {
@@ -436,7 +482,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                                 "the Java class of an exported class has its own `{java}`; name the method otherwise"
                             )));
                         }
-                        let (mut params, ret, result) = signature(&m, &wrap_m)?;
+                        let (mut params, ret, result) = signature(&m, &wrap_m, &format!("{name}{}", capitalized(&java)))?;
                         let kind = if is_static {
                             Kind::StaticOf(name.clone())
                         } else {
@@ -581,9 +627,15 @@ fn collect(t: &Ty, out: &mut Vec<Ty>) {
             collect(k, out);
             collect(v, out);
         }
+        Ty::Fn(a, r, _) => {
+            for x in a {
+                collect(x, out);
+            }
+            collect(r, out);
+        }
         _ => {}
     }
-    if matches!(t, Ty::Nullable(_) | Ty::List(_) | Ty::Map(..)) && !out.contains(t) {
+    if matches!(t, Ty::Nullable(_) | Ty::List(_) | Ty::Map(..) | Ty::Fn(..)) && !out.contains(t) {
         out.push(t.clone());
     }
 }
@@ -694,6 +746,23 @@ fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum], classes: &[St
                     dovy_write(v, "x")
                 ));
             }
+            Ty::Fn(a, r, _) => {
+                // A callback: a Dovy function that calls Java's through its id.
+                let ps: Vec<String> = (0..a.len()).map(|k| format!("a{k}")).collect();
+                let head = if ps.is_empty() { "{ ->".to_string() } else { format!("{{ {} ->", ps.join(", ")) };
+                let mut body = String::from("        let __w = Writer()\n");
+                for (k, x) in a.iter().enumerate() {
+                    body.push_str(&format!("        {}\n", dovy_write(x, &format!("a{k}"))));
+                }
+                out.push_str(&format!(
+                    "fun __javaRead{m}(__r: Reader): {d} {{\n    let __id = __r.getInt()\n    return {head}\n{body}        __javaAnswer{m}(javalib.__callback(__id, __w))\n    }}\n}}\n\n"
+                ));
+                if **r == Ty::Unit {
+                    out.push_str(&format!("fun __javaAnswer{m}(__r: Reader) {{\n    _ = __r\n}}\n\n"));
+                } else {
+                    out.push_str(&format!("fun __javaAnswer{m}(__r: Reader): {} = {}\n\n", r.dovy(), dovy_read(r)));
+                }
+            }
             _ => {}
         }
     }
@@ -728,7 +797,7 @@ fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum], classes: &[St
         ));
     }
     out.push_str(&format!(
-        "@Export(\"dovy_java_{c}_free\")\nfun __javaFree(p: Ptr<u8>?) {{\n    javalib.__free(p)\n}}\n"
+        "@Export(\"dovy_java_{c}_free\")\nfun __javaFree(p: Ptr<u8>?) {{\n    javalib.__free(p)\n}}\n\n@Export(\"dovy_java_{c}_dispatch\")\nfun __javaDispatch(f: @Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?) {{\n    javalib.__setDispatch(f)\n}}\n"
     ));
     out
 }
@@ -780,8 +849,13 @@ fn java_read(t: &Ty, native: &str) -> String {
 /// A Java statement that writes `e`, a `t`, with the writer `w`.
 fn java_write(t: &Ty, e: &str, native: &str) -> String {
     match t {
+        Ty::Buffer => format!("__w.putBuffer({e});"),
         Ty::Array(p) => format!("__w.put{}s({e});", array_word(p)),
         Ty::Value(_) | Ty::Enum(_) | Ty::Class(_) => format!("{e}.write(__w);"),
+        Ty::Fn(_, _, n) => {
+            let class = native.strip_suffix("Native").unwrap_or(native);
+            format!("__w.putInt(__callbacks.add(java.util.Objects.requireNonNull({e}, \"{e}\"), {class}::__run{n}));")
+        }
         _ => match t.method() {
             Some(m) => format!("__w.put{m}({e});"),
             None => format!("{native}.write{}(__w, {e});", t.mangle()),
@@ -816,6 +890,43 @@ fn java_sources(
     );
     for (i, f) in funs.iter().enumerate().filter(|(_, f)| f.kind == Kind::Static) {
         s.push_str(&java_methods(f, i, &class, &native, "public static"));
+    }
+    // The callbacks: an interface each, and here what runs one on the
+    // arguments Dovy passed.
+    let mut seen = Vec::new();
+    for f in funs {
+        for (p, t) in &f.params {
+            let Ty::Fn(args, ret, n) = t else { continue };
+            if seen.contains(n) {
+                continue;
+            }
+            seen.push(n.clone());
+            let names: Vec<String> = (0..args.len()).map(|k| format!("a{k}")).collect();
+            let decl: Vec<String> = args.iter().zip(&names).map(|(t, a)| format!("{} {a}", t.java(false))).collect();
+            let owner = match &f.kind {
+                Kind::Static => format!("`{}`", f.name),
+                Kind::Method(c) | Kind::StaticOf(c) | Kind::Constructor(c) | Kind::Drop(c) => format!("`{c}.{}`", f.name),
+            };
+            out.push((
+                format!("{dir}/{n}.java"),
+                format!(
+                    "{head}/** The callback `{p}` of {owner}: Dovy calls it, on a thread of its own, while that call runs. */\n@FunctionalInterface\npublic interface {n} {{\n    {} call({});\n}}\n",
+                    ret.java(false),
+                    decl.join(", ")
+                ),
+            ));
+            s.push_str(&format!("\n    static void __run{n}({n} __f, {native}.In __r, {native}.Out __w) {{\n"));
+            for (t, a) in args.iter().zip(&names) {
+                s.push_str(&format!("        {} {a} = {};\n", t.java(false), java_read(t, &native)));
+            }
+            if **ret == Ty::Unit {
+                s.push_str(&format!("        __f.call({});\n", names.join(", ")));
+            } else {
+                s.push_str(&format!("        {} __v = __f.call({});\n", ret.java(false), names.join(", ")));
+                s.push_str(&format!("        {}\n", java_write(ret, "__v", &native)));
+            }
+            s.push_str("    }\n");
+        }
     }
     s.push_str("}\n");
     out.push((format!("{dir}/{class}.java"), s));
@@ -1017,7 +1128,25 @@ fn java_methods(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) -
     if changed {
         s.push_str(&java_method(&a, i, class, native, modifiers));
     }
+    if let Some(b) = buffer_form(f) {
+        s.push_str(&java_method(&b, i, class, native, modifiers));
+    }
     s
+}
+
+/// The buffer form of a function that takes `Bytes`: the same function
+/// with `ByteBuffer` for each, read in place when the buffer is direct.
+fn buffer_form(f: &Fun) -> Option<Fun> {
+    if !f.params.iter().any(|(_, t)| *t == Ty::Bytes) {
+        return None;
+    }
+    let mut b = f.clone();
+    for (_, t) in b.params.iter_mut() {
+        if *t == Ty::Bytes {
+            *t = Ty::Buffer;
+        }
+    }
+    Some(b)
 }
 
 /// A Java method calling wire function `i`; for a method of an exported
@@ -1028,19 +1157,47 @@ fn java_method(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) ->
     let params: Vec<String> = own.iter().map(|(p, t)| format!("{} {}", t.java(false), java_name(p))).collect();
     let throws = if f.result { format!(" throws {class}Exception") } else { String::new() };
     let mut s = format!("\n    {modifiers} {} {}({}){throws} {{\n", f.ret.java(false), f.java, params.join(", "));
-    s.push_str(&format!("        {native}.Out __w = new {native}.Out();\n"));
+    // A call that passes callbacks keeps them while it runs, and throws
+    // again what one of them threw.
+    let callbacks = own.iter().any(|(_, t)| matches!(t, Ty::Fn(..)));
+    let mut lines = vec![format!("{native}.Out __w = new {native}.Out();")];
     if receiver {
-        s.push_str("        write(__w);\n");
+        lines.push("write(__w);".into());
     }
     for (p, t) in own {
-        s.push_str(&format!("        {}\n", java_write(t, &java_name(p), native)));
+        lines.push(java_write(t, &java_name(p), native));
     }
-    s.push_str(&format!("        {native}.In __r = {native}.call({i}, __w);\n"));
+    if callbacks {
+        lines.push(format!("{native}.In __r;"));
+        lines.push(format!(
+            "try {{\n    __r = {native}.call({i}, __w);\n}} catch ({class}Failure __e) {{\n    throw __callbacks.rethrow(__e);\n}}"
+        ));
+    } else {
+        lines.push(format!("{native}.In __r = {native}.call({i}, __w);"));
+    }
+    // A direct buffer is read in place: it stays reachable until then.
+    for (p, t) in own {
+        if *t == Ty::Buffer {
+            lines.push(format!("java.lang.ref.Reference.reachabilityFence({});", java_name(p)));
+        }
+    }
     if f.result {
-        s.push_str(&format!("        if (__r.status == 1) {{\n            throw new {class}Exception(__r.getString());\n        }}\n"));
+        lines.push(format!("if (__r.status == 1) {{\n    throw new {class}Exception(__r.getString());\n}}"));
     }
     if f.ret != Ty::Unit {
-        s.push_str(&format!("        return {};\n", java_read(&f.ret, native)));
+        lines.push(format!("return {};", java_read(&f.ret, native)));
+    }
+    let indent = if callbacks { "            " } else { "        " };
+    if callbacks {
+        s.push_str(&format!("        try ({native}.Callbacks __callbacks = new {native}.Callbacks()) {{\n"));
+    }
+    for l in lines {
+        for part in l.lines() {
+            s.push_str(&format!("{indent}{part}\n"));
+        }
+    }
+    if callbacks {
+        s.push_str("        }\n");
     }
     s.push_str("    }\n");
     s
@@ -1075,9 +1232,26 @@ fn kotlin_interface(lib: &str, pkg: &str, class: &str, funs: &[Fun]) -> String {
         if let Some(arrayed) = array_form(f) {
             forms.push(arrayed);
         }
+        if let Some(b) = buffer_form(f) {
+            forms.push((b.params, b.ret, b.java));
+        }
         for (params, ret, java) in forms {
             let sig: Vec<String> = params.iter().map(|(p, t)| format!("{}: {}", kotlin_name(p), t.kotlin())).collect();
-            let args: Vec<String> = params.iter().map(|(p, _)| kotlin_name(p)).collect();
+            // A callback: the Kotlin function, in its Java interface.
+            let args: Vec<String> = params
+                .iter()
+                .map(|(p, t)| match t {
+                    Ty::Fn(a, _, n) => {
+                        let xs: Vec<String> = (0..a.len()).map(|k| format!("a{k}")).collect();
+                        if xs.is_empty() {
+                            format!("{n} {{ {}() }}", kotlin_name(p))
+                        } else {
+                            format!("{n} {{ {} -> {}({}) }}", xs.join(", "), kotlin_name(p), xs.join(", "))
+                        }
+                    }
+                    _ => kotlin_name(p),
+                })
+                .collect();
             if !seen.insert(format!("{java}({})", params.iter().map(|(_, t)| t.kotlin()).collect::<Vec<_>>().join(","))) {
                 continue;
             }
@@ -1141,12 +1315,25 @@ fn jni_glue(lib: &str, group: &str, artifact: &str, count: usize) -> String {
     for i in 0..count {
         c.push_str(&format!("extern uint8_t *dovy_java_{lib_c}_{i}(uint8_t *input, int64_t length);\n"));
     }
-    c.push_str(&format!("extern void dovy_java_{lib_c}_free(uint8_t *answer);\n\n"));
+    c.push_str(&format!("extern void dovy_java_{lib_c}_free(uint8_t *answer);\n"));
+    c.push_str(&format!(
+        "extern void dovy_java_{lib_c}_dispatch(uint8_t *(*f)(int64_t, uint8_t *, int64_t));\n\n"
+    ));
+    // Callbacks: Dovy calls `dispatch_c` on a thread of its own, attached
+    // to the JVM for the call (as a daemon, and left attached), which calls
+    // the static `dispatch(long, byte[])` of the class.
+    c.push_str(
+        "static JavaVM *VM;\nstatic jclass CLASS;\nstatic jmethodID DISPATCH;\n\nstatic uint8_t *dispatch_c(int64_t id, uint8_t *input, int64_t length) {\n    JNIEnv *env = NULL;\n    if ((*VM)->GetEnv(VM, (void *)&env, JNI_VERSION_1_6) != JNI_OK) {\n        if ((*VM)->AttachCurrentThreadAsDaemon(VM, (void *)&env, NULL) != JNI_OK) {\n            return NULL;\n        }\n    }\n    jbyteArray args = (*env)->NewByteArray(env, (jsize)length);\n    if (args == NULL) {\n        (*env)->ExceptionClear(env);\n        return NULL;\n    }\n    (*env)->SetByteArrayRegion(env, args, 0, (jsize)length, (const jbyte *)input);\n    jbyteArray got = (jbyteArray)(*env)->CallStaticObjectMethod(env, CLASS, DISPATCH, (jlong)id, args);\n    (*env)->DeleteLocalRef(env, args);\n    if ((*env)->ExceptionCheck(env) || got == NULL) {\n        (*env)->ExceptionClear(env);\n        return NULL;\n    }\n    jsize n = (*env)->GetArrayLength(env, got);\n    uint8_t *out = malloc(n > 0 ? (size_t)n : 1);\n    if (out != NULL) {\n        (*env)->GetByteArrayRegion(env, got, 0, n, (jbyte *)out);\n    }\n    (*env)->DeleteLocalRef(env, got);\n    return out;\n}\n\n",
+    );
     c.push_str("typedef uint8_t *(*Function)(uint8_t *, int64_t);\n\n");
     let fns: Vec<String> = (0..count).map(|i| format!("dovy_java_{lib_c}_{i}")).collect();
     c.push_str(&format!("static const Function FUNCTIONS[] = {{{}}};\n\n", if fns.is_empty() { "0".to_string() } else { fns.join(", ") }));
+    let address = format!("Java_{}_{}_bufferAddress", mangle(&pkg).replace('.', "_"), mangle(&class));
     c.push_str(&format!(
-        "JNIEXPORT jbyteArray JNICALL {name}(JNIEnv *env, jclass cls, jint index, jbyteArray args, jint size) {{\n    (void)cls;\n    if (index < 0 || index >= {count} || size < 0) {{\n        return NULL;\n    }}\n    uint8_t *input = malloc(size > 0 ? (size_t)size : 1);\n    if (input == NULL) {{\n        return NULL;\n    }}\n    (*env)->GetByteArrayRegion(env, args, 0, size, (jbyte *)input);\n    uint8_t *answer = FUNCTIONS[index](input, size);\n    free(input);\n    if (answer == NULL) {{\n        return NULL;\n    }}\n    int64_t n;\n    memcpy(&n, answer, 8);\n    jbyteArray out = (*env)->NewByteArray(env, (jsize)n);\n    if (out != NULL) {{\n        (*env)->SetByteArrayRegion(env, out, 0, (jsize)n, (const jbyte *)answer);\n    }}\n    dovy_java_{lib_c}_free(answer);\n    return out;\n}}\n"
+        "JNIEXPORT jlong JNICALL {address}(JNIEnv *env, jclass cls, jobject buffer) {{\n    (void)cls;\n    return (jlong)(intptr_t)(*env)->GetDirectBufferAddress(env, buffer);\n}}\n\n"
+    ));
+    c.push_str(&format!(
+        "JNIEXPORT jbyteArray JNICALL {name}(JNIEnv *env, jclass cls, jint index, jbyteArray args, jint size) {{\n    if (index < 0 || index >= {count} || size < 0) {{\n        return NULL;\n    }}\n    if (DISPATCH == NULL) {{\n        (*env)->GetJavaVM(env, &VM);\n        CLASS = (jclass)(*env)->NewGlobalRef(env, cls);\n        DISPATCH = (*env)->GetStaticMethodID(env, cls, \"dispatch\", \"(J[B)[B\");\n        dovy_java_{lib_c}_dispatch(dispatch_c);\n    }}\n    uint8_t *input = malloc(size > 0 ? (size_t)size : 1);\n    if (input == NULL) {{\n        return NULL;\n    }}\n    (*env)->GetByteArrayRegion(env, args, 0, size, (jbyte *)input);\n    uint8_t *answer = FUNCTIONS[index](input, size);\n    free(input);\n    if (answer == NULL) {{\n        return NULL;\n    }}\n    int64_t n;\n    memcpy(&n, answer, 8);\n    jbyteArray out = (*env)->NewByteArray(env, (jsize)n);\n    if (out != NULL) {{\n        (*env)->SetByteArrayRegion(env, out, 0, (jsize)n, (const jbyte *)answer);\n    }}\n    dovy_java_{lib_c}_free(answer);\n    return out;\n}}\n"
     ));
     c
 }
@@ -1186,6 +1373,14 @@ final class %NATIVE% {
             System.load(dir.resolve(System.mapLibraryName("%LIB%")).toString());
             System.load(dir.resolve(System.mapLibraryName("%LIB%_jni")).toString());
         }
+    }
+
+    /** The glue: the address of the direct buffer `b`, from its start. */
+    private static native long bufferAddress(ByteBuffer b);
+
+    /** The address of the next byte of the direct buffer `b`. */
+    static long address(ByteBuffer b) {
+        return bufferAddress(b) + b.position();
     }
 
     /** The system and processor, as Dovy names its targets: `linux-x64`. */
@@ -1307,10 +1502,42 @@ final class %NATIVE% {
             HANDLES[i] = linker.downcallHandle(find(lib, SYMBOLS[i]), call);
         }
         FREE = linker.downcallHandle(find(lib, "dovy_java_%LIBC%_free"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        // Callbacks: Dovy calls them through an upcall stub of `upcall`, and the answer is a buffer of `malloc`.
+        MALLOC = linker.downcallHandle(linker.defaultLookup().find("malloc").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        try {
+            MethodHandle up = java.lang.invoke.MethodHandles.lookup().findStatic(%NATIVE%.class, "upcall",
+                    java.lang.invoke.MethodType.methodType(MemorySegment.class, long.class, MemorySegment.class, long.class));
+            MemorySegment stub = linker.upcallStub(up,
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG), Arena.global());
+            MethodHandle install = linker.downcallHandle(find(lib, "dovy_java_%LIBC%_dispatch"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+            install.invokeExact(stub);
+        } catch (Throwable t) {
+            throw new ExceptionInInitializerError(t);
+        }
+    }
+
+    private static final MethodHandle MALLOC;
+
+    /** The upcall Dovy calls a callback through: `dispatch`, its answer copied to a buffer of `malloc`. */
+    private static MemorySegment upcall(long id, MemorySegment input, long length) {
+        try {
+            byte[] answer = dispatch(id, input.reinterpret(length).toArray(ValueLayout.JAVA_BYTE));
+            MemorySegment out = ((MemorySegment) MALLOC.invokeExact((long) answer.length)).reinterpret(answer.length);
+            MemorySegment.copy(answer, 0, out, ValueLayout.JAVA_BYTE, 0, answer.length);
+            return out;
+        } catch (Throwable t) {
+            return MemorySegment.NULL;
+        }
     }
 
     private static MemorySegment find(SymbolLookup lib, String name) {
         return lib.find(name).orElseThrow(() -> new UnsatisfiedLinkError("the native library of %LIB% has no " + name));
+    }
+
+    /** The address of the next byte of the direct buffer `b`. */
+    static long address(ByteBuffer b) {
+        return MemorySegment.ofBuffer(b).address();
     }
 
     /** The system and processor, as Dovy names its targets: `linux-x64`. */
@@ -1494,11 +1721,103 @@ final class %NATIVE% {
             putBytes(v.getBytes(StandardCharsets.UTF_8));
         }
 
+        /** `Bytes` from a buffer, its remaining bytes: a direct one by its address, read in place. */
+        void putBuffer(ByteBuffer v) {
+            if (v.isDirect()) {
+                putI32(-1);
+                putInt(address(v));
+                putInt(v.remaining());
+            } else {
+                byte[] a = new byte[v.remaining()];
+                v.duplicate().get(a);
+                putBytes(a);
+            }
+        }
+
         void putLongs(long[] v) { count(v.length); room(v.length * 8).asLongBuffer().put(v); }
         void putInts(int[] v) { count(v.length); room(v.length * 4).asIntBuffer().put(v); }
         void putShorts(short[] v) { count(v.length); room(v.length * 2).asShortBuffer().put(v); }
         void putDoubles(double[] v) { count(v.length); room(v.length * 8).asDoubleBuffer().put(v); }
         void putFloats(float[] v) { count(v.length); room(v.length * 4).asFloatBuffer().put(v); }
+    }
+
+    /** What runs a callback of a call on its arguments, writing its result. */
+    interface Adapter<T> {
+        void run(T f, In r, Out w);
+    }
+
+    /** A callback Java passed, with the call that passed it. */
+    private static final class Entry {
+        final Callbacks owner;
+        final java.util.function.BiConsumer<In, Out> run;
+
+        Entry(Callbacks owner, java.util.function.BiConsumer<In, Out> run) {
+            this.owner = owner;
+            this.run = run;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Entry> CALLBACKS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_CALLBACK = new java.util.concurrent.atomic.AtomicLong(1);
+
+    /** The callbacks one call passed, by their ids, forgotten when it returns; what one of them threw. */
+    static final class Callbacks implements AutoCloseable {
+        private final java.util.ArrayList<Long> ids = new java.util.ArrayList<>();
+        private volatile Throwable thrown;
+
+        <T> long add(T f, Adapter<T> adapter) {
+            long id = NEXT_CALLBACK.getAndIncrement();
+            CALLBACKS.put(id, new Entry(this, (r, w) -> adapter.run(f, r, w)));
+            ids.add(id);
+            return id;
+        }
+
+        /** What to throw for the call's failure `e`: what a callback threw, else `e`. */
+        RuntimeException rethrow(%CLASS%Failure e) {
+            Throwable t = thrown;
+            if (t instanceof RuntimeException) {
+                return (RuntimeException) t;
+            }
+            if (t instanceof Error) {
+                throw (Error) t;
+            }
+            return t != null ? new %CLASS%Failure("a callback threw " + t, t) : e;
+        }
+
+        @Override
+        public void close() {
+            for (Long id : ids) {
+                CALLBACKS.remove(id);
+            }
+        }
+    }
+
+    /**
+     * Runs callback `id` on `args`, for the Dovy side: the answer starts with its length (8 bytes) and a status, 0
+     * then the result, or 1 then the text of what the callback threw, or of why it cannot run.
+     */
+    static byte[] dispatch(long id, byte[] args) {
+        Out w = new Out();
+        w.putInt(0);
+        w.putU8((short) 0);
+        Entry e = CALLBACKS.get(id);
+        try {
+            if (e == null) {
+                throw new IllegalStateException("this callback's call has returned");
+            }
+            e.run.accept(new In(args), w);
+        } catch (Throwable t) {
+            if (e != null) {
+                e.owner.thrown = t;
+            }
+            w = new Out();
+            w.putInt(0);
+            w.putU8((short) 1);
+            w.putString(String.valueOf(t));
+        }
+        byte[] out = java.util.Arrays.copyOf(w.buf, w.size);
+        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putLong(0, w.size);
+        return out;
     }
 
 %HELPERS%}

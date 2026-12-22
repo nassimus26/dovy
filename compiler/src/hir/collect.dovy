@@ -4290,7 +4290,8 @@ internal fun Collector.shareable(ty: Type, provider: Int, seen: List<Type>): Boo
     var now = seen
     now.add(ty)
     let id = program.types.adtOf(ty)
-    if id == provider {
+    // A C function pointer is the address of code: safe to share (15.3).
+    if id == provider or id == preludeAdt("CFunction") {
         return true
     }
     let def = program.adts[id]
