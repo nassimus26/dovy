@@ -20,7 +20,7 @@ Dovy-UI was designed against what makes Flutter hard: a framework with many laye
 | Navigator 1.0, Router 2.0, go_router | One typed router; routes are an `enum` or data classes |
 | `Form`, `GlobalKey<FormState>` | A form bound to a data class with `@Range`, `@Length`, `@Pattern` |
 | Slivers and `NestedScrollView` | `Scroll` with nested scrolls handing over by default and collapsing headers as a parameter |
-| `AnimationController`, `Tween`, `Ticker` mixins | `animate(value, spec)` and `Timeline` |
+| `AnimationController`, `Tween`, `Ticker` mixins | `animate(value, spec)`, and `frameClock(running)` for a ticker |
 | Method channels and Pigeon | Typed direct calls to C, Swift, Objective-C, Java and Kotlin |
 | `build_runner`, `json_serializable`, `freezed` | Compile-time annotations of the language |
 | Isolates and `compute()` copying data | `task { }` fibers sharing memory, checked for races |

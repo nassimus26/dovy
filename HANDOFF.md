@@ -3585,6 +3585,21 @@ that compares their dumps.
    records are 160 floats (88 env params, 96 rotation, 112 irradiance),
    env levels placed in the pictures texture. GPU limit 8 lights.
    Left: the viewport on a Mac (Metal) and Windows.
+   METAL / D3D12 SCENE PIPELINE (not started: needs a Mac, then a Windows
+   machine; no machine was attached to the cloud session, and an untested
+   GPU pipeline was not put on main). Today both draw `sceneImage(...)`
+   as a picture (GpuFrame.canDrawScenes false), which is correct but CPU
+   bound. Plan, mirroring ui/vulkan/src/scene.dovy: port
+   shaders/scene.vert|frag to MSL (then HLSL) unchanged in maths; same
+   per-frame records (scene 160 floats, mesh 64; float 48 of a mesh =
+   the environment background triangle); vertex buffers cached by
+   `buffersKey`; an offscreen RGBA8 + Depth32Float target at 2x, opaque
+   pipeline (depth write, LESS_EQUAL) then translucent (no write), CCW
+   front faces, no culling (fragment discards back faces when asked);
+   blit linear into box ∩ clip, then resume the main pass. Test as
+   ui/vulkan/src/scene_test.dovy does: the crossing scene, textures and
+   environment against `Image.drawing` (<=0.1% channels off by >3),
+   then set canDrawScenes true for that back end.
    BACKGROUND (done): `RenderOptions.showEnvironment` /
    `Scene3D.showEnvironment` draw the environment's level 0 where nothing
    is covered. Vulkan draws it as a fullscreen triangle first
@@ -3598,8 +3613,10 @@ that compares their dumps.
    `loadScene`/`saveScene` (non-glTF flattened). dovy3dui
    `SceneViewport3D`: per-mesh scene meshes cached by key
    (`graphParts`), one copy per instance with its own modelView, so
-   Vulkan shares buffers. No frame clock in ui for playback: apps pass
-   `scene.at(...)`. trimesh interop checked both ways (scratch).
+   Vulkan shares buffers. Playback: ui/core `frameClock(running)`
+   (animate.dovy; a FrameClock slot, adds the component to `animating`
+   while running so `moving` keeps shells drawing); the viewer's
+   `Player` poses the scene with it (Play switch). trimesh interop checked both ways (scratch).
    PICKING (item 5, done): dovy3d `pick.dovy` (Ray.through via inverse
    projection*view, slab box test, sphere, Möller-Trumbore; Bvh: midpoint
    split on longest centroid axis, 4 faces a leaf, flat arrays, depth
