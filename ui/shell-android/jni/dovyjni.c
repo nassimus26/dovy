@@ -38,6 +38,7 @@ typedef uint8_t (*ImeFn)(int32_t, int32_t, int32_t, int32_t);
 typedef int32_t (*CountFn)(void);
 typedef void (*FlagFn)(uint8_t);
 typedef uint8_t (*ActionFn)(int32_t, int32_t, int32_t);
+typedef uint8_t (*IdleFn)(int32_t);
 
 static struct {
     StartFn start;
@@ -57,6 +58,7 @@ static struct {
     FlagFn accessibility;
     CountFn a11yNodes;
     ActionFn a11yAction;
+    IdleFn idle;
 } shell;
 
 static int ready;
@@ -99,6 +101,7 @@ static int bind(const char *name, const char *path) {
     FIND(accessibility, "dovy_shell_accessibility", FlagFn);
     FIND(a11yNodes, "dovy_shell_a11yNodes", CountFn);
     FIND(a11yAction, "dovy_shell_a11yAction", ActionFn);
+    FIND(idle, "dovy_shell_idle", IdleFn);
     return !missing;
 }
 
@@ -177,6 +180,12 @@ JNIEXPORT jint JNICALL Java_cc_dovy_ui_DovyNative_beat(JNIEnv *env, jclass cls, 
     (void)env;
     (void)cls;
     return ready ? shell.beat(nanos) : 0;
+}
+
+JNIEXPORT jboolean JNICALL Java_cc_dovy_ui_DovyNative_idle(JNIEnv *env, jclass cls, jint limitMs) {
+    (void)env;
+    (void)cls;
+    return ready && shell.idle(limitMs) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_cc_dovy_ui_DovyNative_pause(JNIEnv *env, jclass cls) {
