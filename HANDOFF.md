@@ -1866,7 +1866,9 @@ that compares their dumps.
      TEST: needs a Mac (ui/metal is the Mac lane's), not done here.
      PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
      (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
-     13/15 met. Linux shell: first frame on the CPU, GPU opens at the next
+     13/15 met on the first VM; 11/15 on a slower one later the same day
+     (the scrolling p99 rows, machine-bound: the earlier commit gives 15-18
+     ms there too). Linux shell: first frame on the CPU, GPU opens at the next
      pump (AppWindow.gpuLater); no /dev/dri/renderD* and no /dev/nvidiactl
      -> CPU renderer unless DOVY_UI_RENDERER=vulkan (DOVY_UI_GPU_NODES for
      tests). NOT MET, owners outside this lane: the runtime's pool refill
