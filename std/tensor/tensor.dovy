@@ -1841,9 +1841,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
                         let block = xh.offset((start + o * n * inner) * 4)
                         let row = oh.offset(o * inner * 4)
                         _ = memcpy(row, block, u64(inner * 4))
-                        for i in 1..<n {
-                            combineAt(0, row.cast<f32>(), row.cast<f32>(), block.offset(i * inner * 4).cast<f32>(), inner)
-                        }
+                        addRowsAt(row.cast<f32>(), block.offset(inner * 4).cast<f32>(), inner, n - 1, inner)
                     }
                     __bufferRelease(oh)
                     __bufferRelease(xh)
@@ -3071,15 +3069,23 @@ fun runPart(arg: Ptr<Unit>?, i: Int) {
             let out = c.offset(o * inner + at)
             let x = b.offset(o * rows * inner + at)
             _ = memcpy(out.cast<u8>(), x.cast<u8>(), u64(w * 4))
-            var r = 1
-            while r + 4 <= rows {
-                addFourAt(out, x.offset(r * inner), inner, w)
-                r += 4
-            }
-            while r < rows {
-                combineAt(0, out, out, x.offset(r * inner), w)
-                r += 1
-            }
+            addRowsAt(out, x.offset(inner), inner, rows - 1, w)
+        }
+    }
+}
+
+// `rows` rows of `n` elements, `step` apart from `x`, added to `out` one
+// after the other.
+unsafe fun addRowsAt(out: Ptr<f32>, x: Ptr<f32>, step: Int, rows: Int, n: Int) {
+    var r = 0
+    unsafe {
+        while r + 4 <= rows {
+            addFourAt(out, x.offset(r * step), step, n)
+            r += 4
+        }
+        while r < rows {
+            combineAt(0, out, out, x.offset(r * step), n)
+            r += 1
         }
     }
 }
