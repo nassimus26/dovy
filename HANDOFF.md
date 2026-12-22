@@ -3134,7 +3134,21 @@ that compares their dumps.
    explicit template instances, callbacks (`std::function`); `dovy bind cpp`;
    a Java callback calling its library again (untested: the carrier is inside
    a C call); Maven Central's portal upload (a bundle POST, not PUTs);
-   macOS/Windows runs of the Java library (none of either here).
+   macOS/Windows runs of the Java library.
+   (j) Windows and Kotlin (22 Dec): `[lib.java] targets = ["windows-x64-gnu"]`
+   cross-builds `mt.dll` and `mt_jni.dll` from Linux (mingw-w64, rustup target
+   x86_64-pc-windows-gnu, a dovy built with
+   DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu). Two fixes, both compilers: the
+   glue is compiled against a `jni_md.h` written for the target when the JDK
+   has no `include/<os>/jni_md.h` (a Linux JDK has only `linux`); the loader
+   tries `META-INF/native/<os>-<arch>-gnu/` after `<os>-<arch>/`, since Java's
+   `os.name` gives `windows-x64`. Test `a_java_library_jar_carries_windows_natives`
+   (skips without that runtime). Not run: wine 9 aborts in this container
+   ("free(): invalid pointer", even a mingw C hello), and api.adoptium.net is
+   blocked, so no Windows JDK. macOS: no SDK here (Apple's licence), left for
+   the Mac lane with the .xcframework. Kotlin runs: the Gradle plugin's
+   KotlinInterfaceTest (needs DOVY=<path to dovy>, else 2 of 4 skip) calls the
+   library from Kotlin, callbacks included; all 10 plugin tests pass.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

@@ -1394,6 +1394,10 @@ final class %NATIVE% {
 
     private static byte[] resource(String file) {
         String resource = "/META-INF/native/" + target() + "/" + file;
+        if (%NATIVE%.class.getResource(resource) == null) {
+            // A build for windows-x64-gnu, under its own name.
+            resource = "/META-INF/native/" + target() + "-gnu/" + file;
+        }
         try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
             if (in == null) {
                 throw new UnsatisfiedLinkError("%ARTIFACT% %VERSION% has no native library for " + target());
@@ -1560,6 +1564,10 @@ final class %NATIVE% {
         }
         String file = System.mapLibraryName("%LIB%");
         String resource = "/META-INF/native/" + target() + "/" + file;
+        if (%NATIVE%.class.getResource(resource) == null) {
+            // A build for windows-x64-gnu, under its own name.
+            resource = "/META-INF/native/" + target() + "-gnu/" + file;
+        }
         byte[] bytes;
         try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
             if (in == null) {
@@ -2069,6 +2077,16 @@ pub fn cross_natives(root: &Path, target: &str, release: bool, name: &str) -> Re
     Ok(out)
 }
 
+/// The `jni_md.h` of Windows (`windows`) or of the other systems: the
+/// calling convention and the integer types JNI's own header builds on.
+pub fn jni_md(windows: bool) -> &'static str {
+    if windows {
+        "#ifndef _JAVASOFT_JNI_MD_H_\n#define _JAVASOFT_JNI_MD_H_\n#define JNIEXPORT __declspec(dllexport)\n#define JNIIMPORT __declspec(dllimport)\n#define JNICALL __stdcall\ntypedef int jint;\ntypedef long long jlong;\ntypedef signed char jbyte;\n#endif\n"
+    } else {
+        "#ifndef _JAVASOFT_JNI_MD_H_\n#define _JAVASOFT_JNI_MD_H_\n#define JNIEXPORT __attribute__((visibility(\"default\")))\n#define JNIIMPORT __attribute__((visibility(\"default\")))\n#define JNICALL\ntypedef int jint;\n#ifdef _LP64\ntypedef long jlong;\n#else\ntypedef long long jlong;\n#endif\ntypedef signed char jbyte;\n#endif\n"
+    }
+}
+
 /// The JNI glue `c` built into `lib<name>_jni` beside the library
 /// `native`, which it links to and finds in its own directory, with the
 /// target's C compiler and the JDK's headers (the NDK's own for Android).
@@ -2099,6 +2117,15 @@ pub fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -
             "linux"
         };
         cmd.arg(format!("-I{}", include.display())).arg(format!("-I{}", include.join(os).display()));
+        // A JDK has only its own system's `jni_md.h`: for another system's
+        // glue (a Linux JDK building for Windows), the target's is written.
+        if !include.join(os).join("jni_md.h").is_file() {
+            let own = dir.join(format!("jni-{os}"));
+            std::fs::create_dir_all(&own).map_err(|e| format!("cannot create {}: {e}", own.display()))?;
+            std::fs::write(own.join("jni_md.h"), jni_md(windows))
+                .map_err(|e| format!("cannot write {}: {e}", own.display()))?;
+            cmd.arg(format!("-I{}", own.display()));
+        }
     }
     if apple {
         cmd.arg("-dynamiclib").arg(format!("-Wl,-install_name,@rpath/{file}")).arg("-Wl,-rpath,@loader_path");
