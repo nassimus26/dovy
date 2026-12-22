@@ -1672,3 +1672,43 @@ have not: about half a part a loop.
 Tests: the whole dev conformance suite passed (942 s). A program of
 eight tasks allocating at once and the channel benchmark use no more
 processor time than before.
+
+## 22 December: the larger transformer, what was looked at and not kept
+
+The larger transformer is the furthest behind (quiet machine: 1445 ms
+against PyTorch's 1291 on one thread, 427 against 381 on four).
+
+- Where the time goes, one thread: products 69% (the packed tile 52%,
+  the unpacked one 8.5%, packing rows of `a` 6%, panels of `b` 3%),
+  elementwise 5%, GELU 3.5%, softmax 3%. PyTorch's own profile of the
+  same model: `mm` 65% and `bmm` 8%, so the same split: it is ahead by
+  about the same tenth in the products and in the rest.
+- The products of the model alone, one thread, against PyTorch's (ms):
+  2048x512 @ 512x512 6.59 / 6.38; 2048x512 @ 512x2048 26.5 / 27.1;
+  2048x2048 @ 2048x512 27.6 / 25.7; with `a` transposed (the weight
+  gradients) 7.18 / 6.56, 30.5 / 25.9 and 31.4 / 26.6; the heads'
+  batches 4.04 / 3.86 and 3.88 / 3.34. So level where `k` is 512, and
+  7% to 18% behind where `k` is 2048 or the batch is of small products.
+  By kind in the model: the forward products 22.1% of the step, the
+  gradients for the left operand 22.2%, those for the right one 26.6%,
+  where packing the rows of a transposed `a` takes 3.4% against 1.3%.
+- Tried, not kept: fetching the next tile's lines of a transposed `a`
+  while a tile's rows are packed (1%, inside the noise).
+- Tried, not kept: huge pages for the heap (`madvise` as the heap grows
+  with blocks of 64 KiB or more, or glibc's `hugetlb` tunable). Page
+  faults 209,000 to 75,000 (to none with the tunable), 0.1 s less
+  system time in a run of 9 s, no change in user time that could be
+  told from the noise of this machine (7.9 to 8.9 s from run to run),
+  and the same peak. A first step is faster (1911 to 1631 ms on one
+  thread with the tunable); the later ones by 1% to 3% at most. Not
+  worth a runtime that asks the system for huge pages behind the
+  program's back; `GLIBC_TUNABLES=glibc.malloc.hugetlb=1` does it for
+  who wants it (the runtime's own settings are then left alone, so add
+  `glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=134217728`).
+- The 128 MiB trim threshold is not what its page faults come from: with
+  512 MiB or 2 GiB the same 210,000, which are the first touch of its
+  peak of 820 MB.
+
+Left for the products: `k` above 512 (eight blocks of `k`, each loading
+and storing `c`), the pack of a transposed `a` (a tile's 256 steps are
+256 lines 2 KiB apart), batches of small products.
