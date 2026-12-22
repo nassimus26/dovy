@@ -1,0 +1,24 @@
+attend 1x1 causal false: true true true
+attend 1x1 causal true: true true true
+function 1x1 causal false: true true
+function 1x1 causal true: true true
+attend 5x5 causal false: true true true
+attend 5x5 causal true: true true true
+function 5x5 causal false: true true
+function 5x5 causal true: true true
+attend 20x20 causal false: true true true
+attend 20x20 causal true: true true true
+function 20x20 causal false: true true
+function 20x20 causal true: true true
+attend 33x33 causal false: true true true
+attend 33x33 causal true: true true true
+function 33x33 causal false: true true
+function 33x33 causal true: true true
+attend 20x7 causal false: true true true
+attend 20x7 causal true: true true true
+function 20x7 causal false: true true
+function 20x7 causal true: true true
+attend 6x40 causal false: true true true
+attend 6x40 causal true: true true true
+function 6x40 causal false: true true
+function 6x40 causal true: true true
