@@ -398,11 +398,13 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     var i = 0
     for p in taken.graph.packages {
         var found = sourcesIn(joinPath(p.root, "src"), p.name, i == 0 and dev)?
-        // Integration tests: every file under `tests/`, in the root
-        // package (chapter 19.1).
+        // Integration tests and benchmarks: every file under `tests/`
+        // and `benches/`, in the root package (chapter 19.1).
         if i == 0 and dev {
-            for f in sourcesIn(joinPath(p.root, "tests"), p.name, true)? {
-                found.add(SourceFile(f.path, f.text, p.name))
+            for dir in ["tests", "benches"] {
+                for f in sourcesIn(joinPath(p.root, dir), p.name, true)? {
+                    found.add(SourceFile(f.path, f.text, p.name))
+                }
             }
         }
         for f in found {

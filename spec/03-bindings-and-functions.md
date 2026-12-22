@@ -122,6 +122,7 @@ connect(host = "db", tls = false)
 - Any parameter may be passed by name.
 - Positional arguments come first. After the first named argument, the rest are named.
 - A default value is an expression evaluated at each call. It may refer to earlier parameters.
+- Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it (`run/default_earlier.dovy`); the compiler written in Dovy leaves such calls unported. A default does not yet read the fields of `self`.
 
 This replaces builders and most overloads.
 
@@ -282,7 +283,7 @@ fun main(args: List<String>): Result<Unit> {
 
 A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error with its error return trace ([9.4](09-errors.md#error-return-traces)) and exits with status 1.
 
-- The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error.
+- The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error; an error of a built-in type, such as `Result<Unit, String>`, is printed as its text (`run/main_result_string.dovy`).
 - `main` writes its result type when it returns a value, since that value becomes the exit status: `fun main() = 3` is an error.
 - `Unit` is also the name of the one value of the type `Unit`, as `()` is: `Ok(Unit)`.
 - Status: implemented.

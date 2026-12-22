@@ -485,6 +485,11 @@ test "a compile error is shown" {
 /// A project with tests and benchmarks (19.11, 19.14).
 const BENCH: &[(&str, &str)] = &[
     ("dovy.toml", "[package]\nname = \"bp\"\nversion = \"0.1.0\"\n"),
+    // A file under `benches/` is test code too (19.1).
+    (
+        "benches/sums.dovy",
+        "import perf.{measure, consume}\n\nbench \"sums from benches\" {\n    let xs = squares(10)\n    measure { consume(total(xs)) }\n}\n",
+    ),
     (
         "src/main.dovy",
         r#"pub fun total(xs: List<Int>): Int {
@@ -729,7 +734,12 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let tested = sides.same("bench", &[]);
     assert!(tested.contains("1 passed, 0 failed;"), "{tested}");
     let tables = sides.bench("bench", &["--dev"]);
-    for expected in ["bench \"making lists\" (src/main_test.dovy)", "  100 squares    200", "#1   100"] {
+    for expected in [
+        "bench \"making lists\" (src/main_test.dovy)",
+        "bench \"sums from benches\" (benches/sums.dovy)",
+        "  100 squares    200",
+        "#1   100",
+    ] {
         assert!(tables.contains(expected), "`{expected}` is not in the tables:\n{tables}");
     }
     let shape = bench_shape(&tables);

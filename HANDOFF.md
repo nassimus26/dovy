@@ -1896,6 +1896,30 @@ that compares their dumps.
      includes it; run/watch pass it to the program as DOVY_PROFILE
      (tests/cache.rs a_change_of_profile_builds_again). dovyc still builds
      its graph with no profile (hir/inject.dovy bindings(null)).
+     (2) Signal glitch: seq.dovy readers/roots, SignalHub, run/signal_glitch.
+     (3) `use` of @MustConsume checked like `let` unless the type's close
+     is @Consumes (consume.rs + check/consume.dovy). (4) List.swap; `&xs[i]`
+     and `&obj.field` inout via check.rs inout_copy (temps + store-back);
+     dovyc reports the same errors, then leaves the body unported. (5)
+     Result.map/mapErr/andThen/err/context, trait From + __errFrom for `?`,
+     lambda hint with the known part of a Result (Infer::known_part). (6)
+     groupBy/partition/distinct(By)/chunked/windowed/associate(By/With),
+     Map.mapValues in prelude. (7) help texts say `.ok()?`; orFail via
+     __orFailError/__orFailShown (message: error; causes). (8) warning for
+     "$user.name" when user has a field name (check.rs
+     member_after_interp, checker.dovy memberAfterInterp; test also in
+     tests/warnings). (9) defaults reading earlier params: the $default
+     fn takes the earlier params (collect.rs earlier_params), calls give
+     them via check.rs dependent_defaults (dovyc: unported). Lambda as
+     trait: derive.rs lambda_impl_decl / derive.dovy lambdaImplText make a
+     hidden `class __Lambda_T` per single-method trait outside the prelude
+     (both compilers, signatures must match); check.rs lambda_as_trait
+     wraps the lambda (dovyc: unported). TRAITS WITH FIELDS NOT DONE (big:
+     layout, header args, init, both compilers). (10) benches/ is test code
+     (project.rs, test.rs, doc.rs, fmt.rs + dovyc project/test/unit);
+     main(): Result<Unit, String> prints e not e.message (collect.rs
+     entry_of + hir/collect.dovy); memory SQL: aggregates inside
+     expressions (coalesce(sum(n), 0)) via hasAggregate/aggregatesComputed.
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
