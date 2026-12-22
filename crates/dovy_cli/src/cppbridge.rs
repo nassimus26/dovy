@@ -10,9 +10,13 @@
 //! free functions; numbers, `bool`, `std::string`, `const char*`,
 //! `std::vector` of numbers or strings, the bound classes (by value, by
 //! reference or by pointer as parameters; by value or `std::unique_ptr` as
-//! results). A namespace's names are bound without it. Each binding is an
-//! `unsafe` function, as a C function is: the compiler cannot check what
-//! the C++ code does. What it throws fails the call with its `what()`. Anything else is listed, with
+//! results; a `std::unique_ptr` parameter takes the object from Dovy),
+//! operators as the methods of Dovy's operator traits, `std::map` and
+//! `std::unordered_map` as `Map`s. A namespace's names are bound without
+//! it, and `import cpp "x.hpp::ns"` is a package of one namespace's names.
+//! Each binding is an `unsafe` function, as a C function is: the compiler
+//! cannot check what the C++ code does. What it throws is an `Err`
+//! (`CppError`). Anything else is listed, with
 //! why, at the end of the package. The bindings are kept in
 //! `target/<profile>/cpp/` and made again only when the header or a file
 //! it includes changes. compiler/src/driver/cppbridge.dovy does the same.
@@ -27,7 +31,7 @@ use dovy_syntax::ast::ForeignImport;
 use crate::project::{File, Unit};
 
 /// Changing how bindings are written makes every cached one stale.
-const GENERATOR: &str = concat!("dovy-cppbridge 4 ", env!("CARGO_PKG_VERSION"));
+const GENERATOR: &str = concat!("dovy-cppbridge 5 ", env!("CARGO_PKG_VERSION"));
 
 /// What a C++ type is to the bindings.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +61,9 @@ enum Ty {
     /// `std::vector` of a bound class, or (`true`) of `std::shared_ptr`s of
     /// one.
     Objs(String, bool),
+    /// `std::map` or `std::unordered_map` of a number, a `Bool`, a string or
+    /// an enum to one of those or a bound class.
+    Map(Box<Ty>, Box<Ty>),
 }
 
 /// The type of a callback: its parameters' and its result's types, each
@@ -99,8 +106,43 @@ impl Ty {
             Ty::Func(s) => s.dovy(),
             Ty::Opt(t) => format!("{}?", t.dovy()),
             Ty::Objs(c, _) => format!("List<{c}>"),
+            Ty::Map(k, v) => format!("Map<{}, {}>", k.dovy(), v.dovy()),
         }
     }
+}
+
+/// The list a map's keys or values cross as.
+fn list_ty(t: &Ty) -> Ty {
+    match t {
+        Ty::Float => Ty::Floats,
+        Ty::Str => Ty::Strs,
+        Ty::Class(c, Pass::Shared) => Ty::Objs(c.clone(), true),
+        Ty::Class(c, _) => Ty::Objs(c.clone(), false),
+        _ => Ty::Ints,
+    }
+}
+
+/// A template's arguments, split at the commas outside brackets.
+fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, c) in s.bytes().enumerate() {
+        match c {
+            b'<' | b'(' => depth += 1,
+            b'>' | b')' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(s[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = s[start..].trim();
+    if !last.is_empty() {
+        out.push(last.to_string());
+    }
+    out
 }
 
 const INTS: [&str; 30] = [
@@ -145,16 +187,43 @@ const STRINGS: [&str; 5] =
 struct Index {
     classes: Vec<(String, String)>,
     enums: Vec<(String, String)>,
+    /// The namespace of the declaration being read, `geo::inner::`: a name
+    /// is looked up in it and the namespaces around it first, as C++ does.
+    ns: String,
 }
 
 impl Index {
+    /// The spellings `n` may stand for, the innermost namespace first.
+    fn candidates(&self, n: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut ns = self.ns.as_str();
+        while !ns.is_empty() {
+            out.push(format!("{ns}{n}"));
+            let inner = &ns[..ns.len() - 2];
+            ns = inner.rfind("::").map_or("", |i| &inner[..i + 2]);
+        }
+        out.push(n.to_string());
+        out
+    }
+
     fn class(&self, n: &str) -> Option<String> {
-        self.classes.iter().find(|(s, _)| s == n).map(|(_, d)| d.clone())
+        self.candidates(n).iter().find_map(|c| self.classes.iter().find(|(s, _)| s == c).map(|(_, d)| d.clone()))
     }
 
     fn enumeration(&self, n: &str) -> Option<String> {
-        self.enums.iter().find(|(s, _)| s == n).map(|(_, d)| d.clone())
+        self.candidates(n).iter().find_map(|c| self.enums.iter().find(|(s, _)| s == c).map(|(_, d)| d.clone()))
     }
+
+    /// This index, reading a declaration of the namespace `ns`.
+    fn within(&self, ns: &str) -> Index {
+        Index { classes: self.classes.clone(), enums: self.enums.clone(), ns: ns.to_string() }
+    }
+}
+
+/// The namespace of a full name, `geo::` for `geo::Box<int>`.
+fn namespace_of(full: &str) -> String {
+    let bare = full.split('<').next().unwrap_or(full);
+    bare.rfind("::").map_or(String::new(), |i| bare[..i + 2].to_string())
 }
 
 /// The type a qualType names, for a parameter (`param`) or a result.
@@ -166,7 +235,11 @@ fn ty_of(q: &str, idx: &Index, param: bool) -> Result<Ty, String> {
     }
     let mut pass = Pass::Value;
     if let Some(s) = t.strip_suffix("&&") {
-        return Err(format!("`{q}`: an rvalue reference ({s}&&) is not bound yet"));
+        // `std::unique_ptr<T> &&` takes the object as by value.
+        if !(param && s.trim().starts_with("std::unique_ptr<")) {
+            return Err(format!("`{q}`: an rvalue reference ({s}&&) is not bound yet"));
+        }
+        t = s.trim().to_string();
     } else if let Some(s) = t.strip_suffix('&') {
         t = s.trim().to_string();
         pass = Pass::Ref;
@@ -188,8 +261,8 @@ fn ty_of(q: &str, idx: &Index, param: bool) -> Result<Ty, String> {
     let read_only = pass == Pass::Value || (pass == Pass::Ref && constant);
     if let Some(inner) = base.strip_prefix("std::unique_ptr<").and_then(|r| r.strip_suffix('>')) {
         return match idx.class(inner.trim()) {
-            Some(c) if !param && pass == Pass::Value => Ok(Ty::Class(c, Pass::Unique)),
-            _ => Err(format!("`{q}`: only a `std::unique_ptr` of a bound class, as a result, is bound")),
+            Some(c) if pass == Pass::Value => Ok(Ty::Class(c, Pass::Unique)),
+            _ => Err(format!("`{q}`: a `std::unique_ptr` of a bound class is bound, by value")),
         };
     }
     if let Some(inner) = base.strip_prefix("std::shared_ptr<").and_then(|r| r.strip_suffix('>')) {
@@ -216,6 +289,33 @@ fn ty_of(q: &str, idx: &Index, param: bool) -> Result<Ty, String> {
                 "`{q}`: a `std::optional` of a number, a `bool`, a string, an enum or a bound class is bound"
             )),
         };
+    }
+    for what in ["std::map", "std::unordered_map"] {
+        let Some(inner) = base.strip_prefix(what).and_then(|r| r.strip_prefix('<')).and_then(|r| r.strip_suffix('>'))
+        else {
+            continue;
+        };
+        let bad = || {
+            format!(
+                "`{q}`: a `{what}` of numbers, `bool`s, strings or enums to those or to bound classes is bound, by value or constant reference"
+            )
+        };
+        let args = split_args(inner);
+        if !read_only || args.len() < 2 {
+            return Err(bad());
+        }
+        let plain = |a: &str| !a.contains("char") && !a.contains("string_view");
+        let k = match ty_of(&args[0], idx, true) {
+            Ok(t @ (Ty::Int | Ty::Bool | Ty::Enum(_))) => t,
+            Ok(Ty::Str) if plain(&args[0]) => Ty::Str,
+            _ => return Err(bad()),
+        };
+        let v = match ty_of(&args[1], idx, true) {
+            Ok(t @ (Ty::Int | Ty::Bool | Ty::Float | Ty::Enum(_) | Ty::Class(_, Pass::Value | Pass::Shared))) => t,
+            Ok(Ty::Str) if plain(&args[1]) => Ty::Str,
+            _ => return Err(bad()),
+        };
+        return Ok(Ty::Map(Box::new(k), Box::new(v)));
     }
     if let Some(c) = idx.class(base) {
         if !param && pass != Pass::Value {
@@ -421,6 +521,58 @@ struct Func {
     /// Whether it may throw (it is not `noexcept`): its binding gives a
     /// `Result`.
     throws: bool,
+    /// For an operator: how C++ writes it, and the trait it implements.
+    op: Option<Op>,
+    /// Its name in its namespace's package, for a free function.
+    local: String,
+}
+
+/// A C++ operator bound as a method of its left operand's class.
+#[derive(Clone)]
+struct Op {
+    /// `+`, `[]`, `()`.
+    sym: String,
+    /// Whether C++ declares it outside the class (or as a friend).
+    free: bool,
+    /// The Dovy trait it implements: `Add`, `Neg`, `Ord`.
+    tr: Option<&'static str>,
+}
+
+/// The Dovy method and trait of the C++ operator `sym` with `arity`
+/// operands, or why it is not bound.
+fn op_method(sym: &str, arity: usize) -> Result<(&'static str, Option<&'static str>), String> {
+    Ok(match (sym, arity) {
+        ("+", 2) => ("add", Some("Add")),
+        ("-", 2) => ("sub", Some("Sub")),
+        ("*", 2) => ("mul", Some("Mul")),
+        ("/", 2) => ("div", Some("Div")),
+        ("%", 2) => ("rem", Some("Rem")),
+        ("&", 2) => ("bitAnd", Some("BitAnd")),
+        ("|", 2) => ("bitOr", Some("BitOr")),
+        ("^", 2) => ("bitXor", Some("BitXor")),
+        ("<<", 2) => ("shl", Some("Shl")),
+        (">>", 2) => ("shr", Some("Shr")),
+        ("-", 1) => ("neg", Some("Neg")),
+        ("~", 1) => ("bitNot", Some("BitNot")),
+        ("<", 2) => ("__less", Some("Ord")),
+        ("==", 2) => ("equals", None),
+        ("[]", 2) => ("get", None),
+        ("()", _) => ("call", None),
+        ("+", 1) => return Err("unary `+`: Dovy has none".into()),
+        ("!=", 2) => return Err("Dovy's `!=` is `not` of `==` (`equals`)".into()),
+        (">" | "<=" | ">=", 2) => return Err("Dovy derives `>`, `<=` and `>=` from `<` (`Ord`)".into()),
+        ("<=>", 2) => return Err("`<=>` is not bound: `<` is, as `Ord`".into()),
+        ("++" | "--", _) => return Err("Dovy has no `++` or `--`".into()),
+        ("&&" | "||" | "!" | ",", _) => return Err("Dovy's `and`, `or`, `not` and `,` are its own".into()),
+        ("->" | "->*" | "*" | "&", _) => return Err("a pointer operator".into()),
+        _ if sym.ends_with('=') => return Err("an assignment: Dovy's `=` and `+=` are its own".into()),
+        _ if sym.starts_with("new") || sym.starts_with("delete") => return Err("memory is C++'s own".into()),
+        _ if sym.starts_with('"') => return Err("a user-defined literal".into()),
+        _ if sym.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') => {
+            return Err("a conversion".into());
+        }
+        _ => return Err("this operator is not bound".into()),
+    })
 }
 
 /// Whether a function's qualType says it throws nothing.
@@ -484,6 +636,8 @@ struct Class {
     /// when it has one, and its Dovy name.
     implement: Option<Vec<VMethod>>,
     implement_names: Vec<String>,
+    /// Its name in its namespace's package.
+    local: String,
 }
 
 /// A bound enum and its constants.
@@ -491,6 +645,7 @@ struct EnumDef {
     full: String,
     name: String,
     variants: Vec<(String, i64)>,
+    local: String,
 }
 
 /// The classes, enums and functions of the header, with what is not bound.
@@ -709,6 +864,9 @@ struct Record<'a> {
     name: String,
     spellings: Vec<String>,
     node: &'a serde_json::Value,
+    /// Its name in its namespace, before one of another namespace made
+    /// `name` unique.
+    local: String,
 }
 
 fn find(tree: &serde_json::Value, header: &str) -> Found {
@@ -735,6 +893,7 @@ fn find(tree: &serde_json::Value, header: &str) -> Found {
                 name: name(d).to_string(),
                 spellings: vec![full.clone(), name(d).to_string()],
                 node: d,
+                local: name(d).to_string(),
             },
             "ClassTemplateSpecializationDecl" => {
                 let args = template_args(d);
@@ -750,12 +909,21 @@ fn find(tree: &serde_json::Value, header: &str) -> Found {
                     }
                     None => instance_name(name(d), &args),
                 };
-                Record { full: whole, name: dovy, spellings, node: d }
+                Record { full: whole, name: dovy.clone(), spellings, node: d, local: dovy }
             }
             _ => continue,
         };
-        if records.iter().any(|r| r.name == record.name) {
+        if records.iter().any(|r| r.full == record.full) {
             continue;
+        }
+        let mut record = record;
+        // The same name in two namespaces: the later one gets a number.
+        if records.iter().any(|r| r.name == record.name) {
+            let mut k = 2;
+            while records.iter().any(|r| r.name == format!("{}{k}", record.local)) {
+                k += 1;
+            }
+            record.name = format!("{}{k}", record.local);
         }
         records.push(record);
     }
@@ -797,12 +965,19 @@ fn find(tree: &serde_json::Value, header: &str) -> Found {
             found.skipped.push((short, "two of its constants have one value".into()));
             continue;
         }
-        found.index.enums.push((full.clone(), short.clone()));
-        found.index.enums.push((short.clone(), short.clone()));
-        found.enums.push(EnumDef { full: full.clone(), name: short, variants });
+        let mut dovy = short.clone();
+        let mut k = 2;
+        while found.enums.iter().any(|e| e.name == dovy) || records.iter().any(|r| r.name == dovy) {
+            dovy = format!("{short}{k}");
+            k += 1;
+        }
+        found.index.enums.push((full.clone(), dovy.clone()));
+        found.index.enums.push((short.clone(), dovy.clone()));
+        found.enums.push(EnumDef { full: full.clone(), name: dovy, variants, local: short });
     }
     let idx = found.index.clone();
     for r in &records {
+        let idx = idx.within(&namespace_of(&r.full));
         let mut bases = Vec::new();
         for b in r.node.get("bases").and_then(|b| b.as_array()).into_iter().flatten() {
             if b.get("access").and_then(|a| a.as_str()) != Some("public") {
@@ -825,11 +1000,14 @@ fn find(tree: &serde_json::Value, header: &str) -> Found {
             virtuals: Vec::new(),
             implement: None,
             implement_names: Vec::new(),
+            local: r.local.clone(),
         });
     }
     let mut names = Names::default();
+    let mut ns_names = Names::default();
     for (full, d) in &decls {
         let short = full.rsplit("::").next().unwrap_or(full).to_string();
+        let idx = idx.within(&namespace_of(full));
         match kind(d) {
             "ClassTemplateDecl" => {
                 if !records.iter().any(|r| r.full.starts_with(&format!("{full}<"))) {
@@ -842,25 +1020,30 @@ fn find(tree: &serde_json::Value, header: &str) -> Found {
                     .filter(|f| kind(f) == "FunctionDecl" && inner(f).iter().any(|a| kind(a) == "TemplateArgument"))
                     .collect();
                 if instances.is_empty() {
-                    found.skipped.push((short, "a template: instantiate it explicitly in the header".into()));
+                    found.skipped.push((short.clone(), "a template: instantiate it explicitly in the header".into()));
                 }
                 for f in instances {
+                    if name(f).starts_with("operator") {
+                        found.skipped.push((short.clone(), "an operator template".into()));
+                        continue;
+                    }
                     let args = template_args(f);
                     let cpp = format!("{full}<{}>", args.join(", "));
-                    free_function(&mut found, &mut names, &idx, f, &cpp, &instance_name(&dovy_name(name(f)), &args));
+                    let base = instance_name(&dovy_name(name(f)), &args);
+                    free_function(&mut found, &mut names, &mut ns_names, &idx, f, &cpp, &base);
                 }
             }
             "FunctionDecl" => {
                 let n = name(d);
                 if n.starts_with("operator") {
-                    found.skipped.push((short, "an operator".into()));
+                    free_operator(&mut found, &mut names, &idx, d, full);
                     continue;
                 }
                 if flag(d, "variadic") {
                     found.skipped.push((short, "variadic".into()));
                     continue;
                 }
-                free_function(&mut found, &mut names, &idx, d, full, &dovy_name(n));
+                free_function(&mut found, &mut names, &mut ns_names, &idx, d, full, &dovy_name(n));
             }
             _ => {}
         }
@@ -1008,12 +1191,21 @@ fn vmethod(m: &serde_json::Value, idx: &Index, n: String) -> VMethod {
 }
 
 /// The free function `d`, called `cpp` in C++ and `base` in Dovy.
-fn free_function(found: &mut Found, names: &mut Names, idx: &Index, d: &serde_json::Value, cpp: &str, base: &str) {
+fn free_function(
+    found: &mut Found,
+    names: &mut Names,
+    ns_names: &mut Names,
+    idx: &Index,
+    d: &serde_json::Value,
+    cpp: &str,
+    base: &str,
+) {
     let short = cpp.rsplit("::").next().unwrap_or(cpp).to_string();
     let sig = params_of(d, idx).and_then(|p| Ok((p, ty_of(result_of(qual(d)), idx, false)?)));
     match sig {
         Ok(((params, cpp_types), ret)) => {
             let name = names.unique(&None, base);
+            let local = ns_names.unique(&Some(namespace_of(cpp)), base);
             found.funcs.push(Func {
                 class: None,
                 cpp: cpp.to_string(),
@@ -1023,10 +1215,104 @@ fn free_function(found: &mut Found, names: &mut Names, idx: &Index, d: &serde_js
                 ret,
                 kind: Kind::Free,
                 throws: !nothrow(qual(d)),
+                op: None,
+                local,
             });
         }
         Err(e) => found.skipped.push((short, e)),
     }
+}
+
+/// The result of the operator `d`: what `[]` and `()` give by reference is
+/// copied.
+fn op_result(d: &serde_json::Value, sym: &str, idx: &Index) -> Result<Ty, String> {
+    let rq = result_of(qual(d)).trim();
+    match ty_of(rq, idx, false) {
+        Err(e) if (sym == "[]" || sym == "()") && rq.ends_with('&') && !rq.ends_with("&&") => {
+            let v = rq.trim_end_matches('&').trim();
+            let v = v.strip_prefix("const ").unwrap_or(v).trim();
+            let v = v.strip_suffix(" const").unwrap_or(v).trim();
+            ty_of(v, idx, false).map_err(|_| e)
+        }
+        t => t,
+    }
+}
+
+/// The operator `op` of the class `class`, as its method `method`.
+#[allow(clippy::too_many_arguments)]
+fn push_op(
+    found: &mut Found,
+    names: &mut Names,
+    class: &str,
+    what: String,
+    cpp: String,
+    op: Op,
+    method: &str,
+    sig: (Params, Ty),
+) {
+    let ((params, cpp_types), ret) = sig;
+    if op.tr == Some("Ord") {
+        let same = matches!(params.first(), Some((_, Ty::Class(c, Pass::Value | Pass::Ref))) if c == class);
+        if !same {
+            found.skipped.push((what, "`<` with another type on its right: `Ord` compares a class with itself".into()));
+            return;
+        }
+        if found.funcs.iter().any(|f| f.class.as_deref() == Some(class) && f.op.as_ref().is_some_and(|o| o.tr == op.tr)) {
+            found.skipped.push((what, "a second `<`: `Ord` is the first".into()));
+            return;
+        }
+    }
+    let n = names.unique(&Some(class.to_string()), method);
+    found.funcs.push(Func {
+        class: Some(class.to_string()),
+        cpp,
+        name: n,
+        params,
+        cpp_types,
+        ret,
+        kind: Kind::Method,
+        // An operator cannot give a `Result`: what C++ throws fails it.
+        throws: false,
+        op: Some(op),
+        local: String::new(),
+    });
+}
+
+/// The operator `d` C++ declares outside a class (or as a friend), named
+/// `full`: a method of its left operand's class.
+fn free_operator(found: &mut Found, names: &mut Names, idx: &Index, d: &serde_json::Value, full: &str) {
+    let short = full.rsplit("::").next().unwrap_or(full).to_string();
+    let sym = name(d)["operator".len()..].trim().to_string();
+    let count = inner(d).iter().filter(|p| kind(p) == "ParmVarDecl").count();
+    let (method, tr) = match op_method(&sym, count) {
+        Ok(m) => m,
+        Err(e) => {
+            found.skipped.push((short, e));
+            return;
+        }
+    };
+    let sig = params_of(d, idx).and_then(|p| Ok((p, op_result(d, &sym, idx)?)));
+    let ((mut params, mut cpp_types), ret) = match sig {
+        Ok(s) => s,
+        Err(e) => {
+            found.skipped.push((short, e));
+            return;
+        }
+    };
+    let class = match params.first() {
+        Some((_, Ty::Class(c, Pass::Value | Pass::Ref))) => c.clone(),
+        _ => {
+            found.skipped.push((
+                short,
+                "its left operand is not a bound class: a Dovy operator belongs to its left operand's type".into(),
+            ));
+            return;
+        }
+    };
+    params.remove(0);
+    cpp_types.remove(0);
+    let what = format!("{class}.{}", name(d));
+    push_op(found, names, &class, what, full.to_string(), Op { sym, free: true, tr }, method, ((params, cpp_types), ret));
 }
 
 /// The public constructors, methods and static functions of the record
@@ -1041,6 +1327,12 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
     let mut ctors: Vec<Params> = Vec::new();
     let mut virtuals: Vec<VMethod> = Vec::new();
     for m in inner(d) {
+        if kind(m) == "FriendDecl" {
+            for f in inner(m).iter().filter(|f| kind(f) == "FunctionDecl" && name(f).starts_with("operator")) {
+                free_operator(found, names, idx, f, &format!("{}{}", idx.ns, name(f)));
+            }
+            continue;
+        }
         if kind(m) == "AccessSpecDecl" {
             public = m.get("access").and_then(|a| a.as_str()) == Some("public");
             continue;
@@ -1061,7 +1353,28 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
             _ => continue,
         };
         if mname.starts_with("operator") {
-            found.skipped.push((what, "an operator".into()));
+            if k != Kind::Method {
+                found.skipped.push((what, "a static operator".into()));
+                continue;
+            }
+            let sym = mname["operator".len()..].trim().to_string();
+            let sig = params_of(m, idx).and_then(|p| {
+                let (method, tr) = op_method(&sym, p.0.len() + 1)?;
+                Ok((p, op_result(m, &sym, idx)?, method, tr))
+            });
+            match sig {
+                Ok((p, ret, method, tr)) => push_op(
+                    found,
+                    names,
+                    &class,
+                    what,
+                    mname.to_string(),
+                    Op { sym, free: false, tr },
+                    method,
+                    (p, ret),
+                ),
+                Err(e) => found.skipped.push((what, e)),
+            }
             continue;
         }
         if k == Kind::Ctor {
@@ -1121,6 +1434,8 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
             ret,
             kind: k,
             throws: !nothrow(qual(m)),
+            op: None,
+            local: String::new(),
         });
     }
     // A class with no constructor of its own is made with the one C++
@@ -1147,6 +1462,8 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
             ret: Ty::Class(class.clone(), Pass::Value),
             kind: Kind::Ctor,
             throws: true,
+            op: None,
+            local: String::new(),
         });
     }
 }
@@ -1172,7 +1489,66 @@ fn c_params(n: &str, t: &Ty, found: &Found, ident: &str) -> Vec<String> {
             v
         }
         Ty::Objs(..) => vec![format!("void *const *{n}_p"), format!("int64_t {n}_n")],
+        Ty::Map(k, v) => {
+            let mut out = c_params(&format!("{n}_k"), &list_ty(k), found, ident);
+            out.extend(c_params(&format!("{n}_v"), &list_ty(v), found, ident));
+            out
+        }
         Ty::Unit => vec![],
+    }
+}
+
+/// The C++ type of a map as C++ wrote it (`cpp_type`), spelled for the
+/// shim, outside the header's namespaces.
+fn map_cpp(cpp_type: &str, k: &Ty, v: &Ty, found: &Found) -> String {
+    let w = cpp_type.trim().trim_start_matches("const ").trim_end_matches('&').trim();
+    let (tmpl, inner) = w.split_once('<').unwrap_or(("std::map", ""));
+    let args = split_args(inner.strip_suffix('>').unwrap_or(inner));
+    let spell = |t: &Ty, written: Option<&String>| match t {
+        Ty::Str => "std::string".to_string(),
+        Ty::Bool => "bool".to_string(),
+        Ty::Enum(e) => found.enum_full(e),
+        Ty::Class(c, Pass::Shared) => format!("std::shared_ptr<{}>", found.full(c)),
+        Ty::Class(c, _) => found.full(c),
+        _ => written.map_or("int64_t".to_string(), |x| x.trim_start_matches("const ").trim().to_string()),
+    };
+    format!("{}<{}, {}>", tmpl.trim(), spell(k, args.first()), spell(v, args.get(1)))
+}
+
+/// The C++ vector of a map's keys or values, from their C parameters `n`.
+fn map_part(n: &str, t: &Ty, found: &Found) -> String {
+    match t {
+        Ty::Float => format!("std::vector<double>({n}_p, {n}_p + {n}_n)"),
+        Ty::Str => format!("dovy_cpp_unstrings({n}_p)"),
+        Ty::Class(c, Pass::Shared) => format!("dovy_cpp_shareds<{}>({n}_p, {n}_n)", found.full(c)),
+        Ty::Class(c, _) => format!("dovy_cpp_objs<{}>({n}_p, {n}_n)", found.full(c)),
+        _ => format!("std::vector<int64_t>({n}_p, {n}_p + {n}_n)"),
+    }
+}
+
+/// A map's keys or values on their way out: the vector's element type,
+/// one element `x` converted, and what makes the buffer of the vector.
+fn map_out(t: &Ty, x: &str, found: &Found) -> (String, String, &'static str) {
+    match t {
+        Ty::Float => ("double".into(), format!("(double){x}"), "dovy_cpp_floats"),
+        Ty::Str => ("std::string".into(), format!("std::string({x})"), "dovy_cpp_strings"),
+        Ty::Class(c, Pass::Shared) => (format!("std::shared_ptr<{}>", found.full(c)), x.to_string(), "dovy_cpp_hold_all"),
+        Ty::Class(c, _) => (found.full(c), x.to_string(), "dovy_cpp_hold_all"),
+        _ => ("int64_t".into(), format!("(int64_t){x}"), "dovy_cpp_ints"),
+    }
+}
+
+/// The Dovy list of a map's keys or values from the buffer `p`.
+fn map_take(t: &Ty, p: &str) -> String {
+    match t {
+        Ty::Float => format!("cppbridge.__takeFloats({p})"),
+        Ty::Str => format!("cppbridge.__takeStrings({p})"),
+        Ty::Bool => format!("cppbridge.__takeInts({p}).map {{ it != 0 }}"),
+        Ty::Enum(e) => format!(
+            "cppbridge.__takeInts({p}).map {{ {e}.fromRaw(i32(it)) ?? fail(\"the C++ code gave the {e} value ${{it}}, which none of its constants has\") }}"
+        ),
+        Ty::Class(c, _) => format!("cppbridge.__takeHandles({p}).map {{ {c}.__of(it) }}"),
+        _ => format!("cppbridge.__takeInts({p})"),
     }
 }
 
@@ -1229,6 +1605,7 @@ fn cpp_arg(n: &str, t: &Ty, cpp_type: &str, found: &Found, ident: &str) -> Strin
             format!("static_cast<{full}>({n})")
         }
         Ty::Class(c, Pass::Ptr) => format!("{}->get()", handle(&found.full(c), n)),
+        Ty::Class(c, Pass::Unique) => format!("dovy_cpp_take<{}>({n})", found.full(c)),
         Ty::Class(c, Pass::Shared) => format!("*{}", handle(&found.full(c), n)),
         Ty::Class(c, _) => format!("**{}", handle(&found.full(c), n)),
         Ty::Opt(t) => {
@@ -1241,6 +1618,14 @@ fn cpp_arg(n: &str, t: &Ty, cpp_type: &str, found: &Found, ident: &str) -> Strin
         }
         Ty::Objs(c, false) => format!("dovy_cpp_objs<{}>({n}_p, {n}_n)", found.full(c)),
         Ty::Objs(c, true) => format!("dovy_cpp_shareds<{}>({n}_p, {n}_n)", found.full(c)),
+        Ty::Map(k, v) => {
+            let m = map_cpp(cpp_type, k, v, found);
+            format!(
+                "dovy_cpp_map<{m}>({}, {})",
+                map_part(&format!("{n}_k"), k, found),
+                map_part(&format!("{n}_v"), v, found)
+            )
+        }
         Ty::Unit => String::new(),
     }
 }
@@ -1256,12 +1641,13 @@ fn c_result(t: &Ty, found: &Found) -> (&'static str, String) {
         Ty::Ints => ("uint8_t *", "return dovy_cpp_ints(%);".into()),
         Ty::Floats => ("uint8_t *", "return dovy_cpp_floats(%);".into()),
         Ty::Strs => ("uint8_t *", "return dovy_cpp_strings(%);".into()),
-        Ty::Class(c, Pass::Unique | Pass::Shared) => {
+        Ty::Class(_, Pass::Unique) => ("void *", "return dovy_cpp_hold(dovy_cpp_own(%), dovy_error);".into()),
+        Ty::Class(c, Pass::Shared) => {
             ("void *", format!("return dovy_cpp_hold(std::shared_ptr<{}>(%), dovy_error);", found.full(c)))
         }
         Ty::Class(c, _) => {
             let full = found.full(c);
-            ("void *", format!("return dovy_cpp_hold(std::shared_ptr<{full}>(new {full}(%)), dovy_error);"))
+            ("void *", format!("return dovy_cpp_hold(dovy_cpp_own(new {full}(%)), dovy_error);"))
         }
         Ty::Opt(t) => match &**t {
             Ty::Float => (
@@ -1275,7 +1661,7 @@ fn c_result(t: &Ty, found: &Found) -> (&'static str, String) {
                 (
                     "void *",
                     format!(
-                        "auto dovy_o = %; return dovy_o ? new std::shared_ptr<{full}>(std::make_shared<{full}>(std::move(*dovy_o))) : nullptr;"
+                        "auto dovy_o = %; return dovy_o ? new std::shared_ptr<{full}>(dovy_cpp_own(new {full}(std::move(*dovy_o)))) : nullptr;"
                     ),
                 )
             }
@@ -1286,6 +1672,16 @@ fn c_result(t: &Ty, found: &Found) -> (&'static str, String) {
             ),
         },
         Ty::Objs(..) => ("uint8_t *", "return dovy_cpp_hold_all(%);".into()),
+        Ty::Map(k, v) => {
+            let (kt, kc, ke) = map_out(k, "dovy_e.first", found);
+            let (vt, vc, ve) = map_out(v, "dovy_e.second", found);
+            (
+                "uint8_t *",
+                format!(
+                    "auto dovy_m = %; std::vector<{kt}> dovy_k; std::vector<{vt}> dovy_v; for (auto &dovy_e : dovy_m) {{ dovy_k.push_back({kc}); dovy_v.push_back({vc}); }} return dovy_cpp_pair({ke}(dovy_k), {ve}(dovy_v));"
+                ),
+            )
+        }
     }
 }
 
@@ -1295,6 +1691,7 @@ const SHIM_HEAD: &str = r#"#include <cstdint>
 #include <exception>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <typeinfo>
@@ -1438,10 +1835,48 @@ static uint8_t *dovy_cpp_handles(const std::vector<void *> &hs) {
     return b;
 }
 
+/// The deleter of the objects Dovy makes: `released` once C++ took one
+/// (`std::unique_ptr`), so that its last handle going does not delete it.
+struct dovy_cpp_owner {
+    bool released = false;
+    template <class T> void operator()(T *p) const {
+        if (!released) {
+            delete p;
+        }
+    }
+};
+
+template <class T> static std::shared_ptr<T> dovy_cpp_own(T *p) { return std::shared_ptr<T>(p, dovy_cpp_owner()); }
+
+template <class T> static std::shared_ptr<T> dovy_cpp_own(std::unique_ptr<T> p) {
+    return std::shared_ptr<T>(p.release(), dovy_cpp_owner());
+}
+
+/// The object behind a handle, for C++ to own: only when Dovy made it and
+/// no other handle of it is open.
+template <class T> static std::unique_ptr<T> dovy_cpp_take(void *h) {
+    auto *sp = static_cast<std::shared_ptr<T> *>(h);
+    auto *d = std::get_deleter<dovy_cpp_owner>(*sp);
+    if (!d || d->released) {
+        throw std::logic_error("this object cannot be given to C++: C++ shares it (std::shared_ptr)");
+    }
+    if (sp->use_count() != 1) {
+        throw std::logic_error("this object cannot be given to C++: another handle of it is open (a view of it as another class, or one C++ keeps)");
+    }
+    d->released = true;
+    return std::unique_ptr<T>(sp->get());
+}
+
+/// Whether C++ took the object behind a handle.
+template <class T> static int64_t dovy_cpp_given(void *h) {
+    auto *d = std::get_deleter<dovy_cpp_owner>(*static_cast<std::shared_ptr<T> *>(h));
+    return d && d->released ? 1 : 0;
+}
+
 template <class T> static uint8_t *dovy_cpp_hold_all(std::vector<T> v) {
     std::vector<void *> hs;
     for (T &x : v) {
-        hs.push_back(new std::shared_ptr<T>(std::make_shared<T>(std::move(x))));
+        hs.push_back(new std::shared_ptr<T>(dovy_cpp_own(new T(std::move(x)))));
     }
     return dovy_cpp_handles(hs);
 }
@@ -1452,6 +1887,23 @@ template <class T> static uint8_t *dovy_cpp_hold_all(std::vector<std::shared_ptr
         hs.push_back(new std::shared_ptr<T>(std::move(x)));
     }
     return dovy_cpp_handles(hs);
+}
+
+/// A map of `ks[i]` to `vs[i]`.
+template <class M, class K, class V> static M dovy_cpp_map(const std::vector<K> &ks, const std::vector<V> &vs) {
+    M m;
+    for (size_t i = 0; i < ks.size() && i < vs.size(); i++) {
+        m.emplace(typename M::key_type(ks[i]), typename M::mapped_type(vs[i]));
+    }
+    return m;
+}
+
+/// A map's keys and values: their two buffers, in one of `malloc`.
+static uint8_t *dovy_cpp_pair(uint8_t *keys, uint8_t *values) {
+    uint8_t **p = static_cast<uint8_t **>(std::malloc(2 * sizeof(uint8_t *)));
+    p[0] = keys;
+    p[1] = values;
+    return reinterpret_cast<uint8_t *>(p);
 }
 
 #include <functional>
@@ -1600,8 +2052,19 @@ fn sig_dovy(k: usize, s: &Sig) -> String {
 /// its trait, so that they can be passed too.
 fn param_type(t: &Ty, found: &Found) -> String {
     match t {
+        Ty::Class(c, Pass::Unique) => c.clone(),
         Ty::Class(c, _) if found.derived_from(c) => format!("any {c}Like"),
         _ => t.dovy(),
+    }
+}
+
+/// How the shim calls the operator `sym` on the object `obj` with `args`.
+fn op_call(sym: &str, obj: &str, args: &str, unary: bool) -> String {
+    match sym {
+        "[]" => format!("{obj}[{args}]"),
+        "()" => format!("{obj}({args})"),
+        _ if unary => format!("{sym}{obj}"),
+        _ => format!("{obj} {sym} ({args})"),
     }
 }
 
@@ -1651,6 +2114,12 @@ fn cross(
             let _ = writeln!(post, "    __bufferRelease({n}P)");
             cargs.push(format!("{n}P"));
         }
+        Ty::Class(_, Pass::Unique) => {
+            // C++ owns it after the call: the Dovy object is closed then.
+            fps.push(format!("{n}: Ptr<u8>?"));
+            cargs.push(format!("{n}.__handle()"));
+            let _ = writeln!(post, "    {n}.__taken()");
+        }
         Ty::Class(c, _) => {
             fps.push(format!("{n}: Ptr<u8>?"));
             if found.derived_from(c) {
@@ -1686,6 +2155,17 @@ fn cross(
             let _ = writeln!(prelude, "    let {n}P = cppbridge.__holdHandles({n}.map {{ it.__handle() }})");
             let _ = writeln!(post, "    cppbridge.__freeHandles({n}P)");
             cargs.push(format!("{n}P, {n}.count"));
+        }
+        Ty::Map(k, v) => {
+            for (part, t, side) in [("Keys", k, "keys"), ("Vals", v, "values")] {
+                let src = match &**t {
+                    Ty::Enum(_) => format!("{n}.{side}.map {{ Int(it.raw) }}"),
+                    Ty::Bool => format!("{n}.{side}.map {{ if it then 1 else 0 }}"),
+                    _ => format!("{n}.{side}"),
+                };
+                let _ = writeln!(prelude, "    let {n}{part} = {src}");
+                cross(&format!("{n}{part}"), &list_ty(t), found, fps, cargs, prelude, post);
+            }
         }
         Ty::Func(sg) => {
             let k = found.sig(sg);
@@ -1726,6 +2206,11 @@ fn taken(t: &Ty) -> Option<String> {
             format!("if cppR == null then null else {v}")
         }
         Ty::Objs(c, _) => format!("cppbridge.__takeHandles(cppR).map {{ {c}.__of(it) }}"),
+        Ty::Map(k, v) => format!(
+            "cppbridge.__zip({}, {}, cppR)",
+            map_take(k, "cppbridge.__part(cppR, 0)"),
+            map_take(v, "cppbridge.__part(cppR, 1)")
+        ),
     })
 }
 
@@ -1820,8 +2305,14 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
         let args = cpp_args.join(", ");
         let stmt = match f.kind {
             Kind::Free => ret_stmt.replace('%', &format!("{}({args})", f.cpp)),
-            Kind::Ctor => format!("return dovy_cpp_hold(std::make_shared<{class_full}>({args}), dovy_error);"),
-            Kind::Method => ret_stmt.replace('%', &format!("(*{})->{}({args})", handle(&class_full, "obj"), f.cpp)),
+            Kind::Ctor => format!("return dovy_cpp_hold(dovy_cpp_own(new {class_full}({args})), dovy_error);"),
+            Kind::Method => match &f.op {
+                Some(o) => ret_stmt.replace(
+                    '%',
+                    &op_call(&o.sym, &format!("(**{})", handle(&class_full, "obj")), &args, f.params.is_empty()),
+                ),
+                None => ret_stmt.replace('%', &format!("(*{})->{}({args})", handle(&class_full, "obj"), f.cpp)),
+            },
             Kind::Static => ret_stmt.replace('%', &format!("{class_full}::{}({args})", f.cpp)),
         };
         let _ = writeln!(cpp, "        {stmt}");
@@ -1868,17 +2359,24 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
             format!("    let cppR = {sym}({})\n", cargs.join(", "))
         };
         let body = format!("    let cppE = cppbridge.__errors()\n{prelude}{call_line}{post}{take}");
-        let what = match &f.class {
-            Some(_) => format!("`{class_full}::{}`", f.cpp),
-            None => format!("`{}`", f.cpp),
+        let what = match (&f.class, &f.op) {
+            (Some(_), Some(o)) if o.free => format!("`{}` in C++, its left operand this object", f.cpp),
+            (Some(_), Some(_)) => format!("`{class_full}::{}` in C++", f.cpp),
+            (Some(_), None) => format!("`{class_full}::{}` in C++", f.cpp),
+            (None, _) => format!("`{}` in C++", f.cpp),
         };
         let head = format!("{}({}): {} = unsafe {{\n", f.name, dps.join(", "), f.ret_dovy());
         let text = match f.kind {
-            Kind::Free => format!("/// {what} in C++.\npub unsafe fun {head}{body}}}\n\n"),
+            Kind::Free => format!("/// {what}.\npub unsafe fun {head}{body}}}\n\n"),
             Kind::Ctor | Kind::Static => {
-                format!("    /// {what} in C++.\n    pub unsafe static fun {head}{}    }}\n\n", indent(&body))
+                format!("    /// {what}.\n    pub unsafe static fun {head}{}    }}\n\n", indent(&body))
             }
-            Kind::Method => format!("    /// {what} in C++.\n    pub unsafe fun {head}{}    }}\n\n", indent(&body)),
+            // An operator is a safe method: a trait's method cannot be
+            // `unsafe`, and it stands for a Dovy operator.
+            Kind::Method if f.op.is_some() => {
+                format!("    /// {what}; what it throws fails the call.\n    pub fun {head}{}    }}\n\n", indent(&body))
+            }
+            Kind::Method => format!("    /// {what}.\n    pub unsafe fun {head}{}    }}\n\n", indent(&body)),
         };
         match &f.class {
             Some(c) => members.entry(c.clone()).or_default().push_str(&text),
@@ -2032,7 +2530,7 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
                 let args: Vec<String> = ps.iter().zip(ts).map(|((n, t), ct)| cpp_arg(n, t, ct, found, ident)).collect();
                 let _ = write!(
                     cpp,
-                    "void *{sym}({}) {{\n    try {{\n        auto obj = std::make_shared<dovy_cpp_{ident}_sub{i}>({});\n{sets}        return dovy_cpp_hold(std::shared_ptr<{fullname}>(obj), dovy_error);\n    }} catch (const std::exception &e) {{\n        dovy_cpp_threw_typed(dovy_error, dovy_cpp_type(e), e.what());\n    }} catch (...) {{\n        dovy_cpp_threw_typed(dovy_error, \"\", \"an exception that is not a std::exception\");\n    }}\n    return nullptr;\n}}\n\n",
+                    "void *{sym}({}) {{\n    try {{\n        auto obj = dovy_cpp_own(new dovy_cpp_{ident}_sub{i}({}));\n{sets}        return dovy_cpp_hold(std::shared_ptr<{fullname}>(obj), dovy_error);\n    }} catch (const std::exception &e) {{\n        dovy_cpp_threw_typed(dovy_error, dovy_cpp_type(e), e.what());\n    }} catch (...) {{\n        dovy_cpp_threw_typed(dovy_error, \"\", \"an exception that is not a std::exception\");\n    }}\n    return nullptr;\n}}\n\n",
                     cps.join(", "),
                     args.join(", ")
                 );
@@ -2051,6 +2549,46 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
                 );
             }
         }
+        // Its operators' traits: the first operator of each.
+        for f in found.funcs.iter().filter(|f| f.class.as_deref() == Some(name.as_str())) {
+            let Some(o) = &f.op else { continue };
+            let Some(tr) = o.tr else { continue };
+            let method = op_method(&o.sym, f.params.len() + 1).map_or("", |m| m.0);
+            if f.name != method {
+                continue;
+            }
+            match (tr, f.params.first()) {
+                ("Ord", _) => {
+                    let _ = write!(traits, "Ord, ");
+                    let _ = write!(
+                        extra,
+                        "    /// C++'s `<`, both ways.\n    pub override fun compare(other: {name}): Int = if {method}(other) then -1 else if other.{method}(self) then 1 else 0\n\n"
+                    );
+                }
+                (_, None) => {
+                    let _ = write!(traits, "{tr}<{}>, ", f.ret.dovy());
+                }
+                (_, Some((_, t))) if param_type(t, found) == t.dovy() => {
+                    let _ = write!(traits, "{tr}<{}, {}>, ", t.dovy(), f.ret.dovy());
+                }
+                _ => {}
+            }
+        }
+        // A class C++ may take (`std::unique_ptr`): closed once it did.
+        let taken_by_cpp = found.funcs.iter().any(|f| f.params.iter().any(|(_, t)| *t == Ty::Class(name.clone(), Pass::Unique)))
+            || found.classes.iter().any(|k| {
+                k.implement.is_some()
+                    && k.ctors.iter().any(|(ps, _)| ps.iter().any(|(_, t)| *t == Ty::Class(name.clone(), Pass::Unique)))
+            });
+        if taken_by_cpp {
+            let given = format!("dovy_cpp_{ident}_given{i}");
+            let _ = write!(cpp, "int64_t {given}(void *obj) {{\n    return dovy_cpp_given<{fullname}>(obj);\n}}\n\n");
+            let _ = writeln!(dovy, "@Foreign\nunsafe fun {given}(obj: Ptr<u8>?): Int\n");
+            let _ = write!(
+                extra,
+                "    // After a call that gave this object to C++ (`std::unique_ptr`): closed if C++ took it.\n    internal fun __taken() {{\n        if handle != null and unsafe {{ {given}(handle) }} != 0 {{\n            close()\n        }}\n    }}\n\n"
+            );
+        }
         let _ = write!(
             dovy,
             "/// The C++ class `{fullname}`: an object of it, released when it is closed or no longer reached.\npub(read) class {name}(var handle: Ptr<u8>?) : {traits}Closeable {{\n{}{extra}    internal static fun __of(h: Ptr<u8>?): {name} = {name}(h)\n\n    internal fun __handle(): Ptr<u8>? = handle ?? fail(\"this {name} is closed\")\n\n    /// Release the C++ object now.\n    pub fun close() {{\n        if handle != null {{\n            unsafe {{ {del}(handle) }}\n            handle = null\n        }}\n    }}\n}}\n\n",
@@ -2059,6 +2597,7 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
     }
     cpp.push_str("}\n");
     dovy.push_str(&free);
+    dovy.push_str(&namespaces(found));
     if !found.skipped.is_empty() {
         dovy.push_str("// Not bound:\n");
         for (n, why) in &found.skipped {
@@ -2066,6 +2605,44 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
         }
     }
     (cpp, dovy)
+}
+
+/// The names of each namespace, for the packages `import cpp
+/// "x.hpp::ns"` makes: `// namespace geo: Box, Point2 as Point, area`.
+fn namespaces(found: &Found) -> String {
+    let mut order: Vec<String> = Vec::new();
+    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut add = |ns: String, flat: &str, local: &str| {
+        if ns.is_empty() {
+            return;
+        }
+        let ns = ns.trim_end_matches(':').to_string();
+        if !order.contains(&ns) {
+            order.push(ns.clone());
+        }
+        let entry = if flat == local { flat.to_string() } else { format!("{flat} as {local}") };
+        names.entry(ns).or_default().push(entry);
+    };
+    for e in &found.enums {
+        add(namespace_of(&e.full), &e.name, &e.local);
+    }
+    for c in &found.classes {
+        if found.derived_from(&c.name) {
+            add(namespace_of(&c.full), &format!("{}Like", c.name), &format!("{}Like", c.local));
+        }
+        add(namespace_of(&c.full), &c.name, &c.local);
+    }
+    for f in found.funcs.iter().filter(|f| f.kind == Kind::Free) {
+        add(namespace_of(&f.cpp), &f.name, &f.local);
+    }
+    let mut out = String::new();
+    for ns in &order {
+        let _ = writeln!(out, "// namespace {ns}: {}", names[ns].join(", "));
+    }
+    if !out.is_empty() {
+        out.insert_str(0, "\n// The names of each C++ namespace, for `import cpp \"header::namespace\"`.\n");
+    }
+    out
 }
 
 fn indent(s: &str) -> String {
@@ -2239,6 +2816,34 @@ pub fn bind(header: &Path, name: Option<&str>, out: Option<&Path>, include: &[Pa
     made
 }
 
+/// The package of the C++ namespace `ns` of a header: what its bindings
+/// (`text`, the package `package`) list for it, re-exported under its C++
+/// names.
+fn namespace_package(text: &str, package: &str, header: &str, ns: &str) -> Result<String, String> {
+    let head = format!("// namespace {ns}: ");
+    let Some(line) = text.lines().find(|l| l.starts_with(&head)) else {
+        return Err(format!("the header binds nothing in the namespace `{ns}`"));
+    };
+    let mut plain = Vec::new();
+    let mut out = format!(
+        "// The C++ namespace `{ns}` of \"{header}\" (chapter 15.6), generated by `dovy`: its names in the header's bindings.\n\n"
+    );
+    let mut renamed = String::new();
+    for entry in line[head.len()..].split(", ") {
+        match entry.split_once(" as ") {
+            Some((flat, local)) => {
+                let _ = writeln!(renamed, "pub import {package}.{flat} as {local}");
+            }
+            None => plain.push(entry),
+        }
+    }
+    if !plain.is_empty() {
+        let _ = writeln!(out, "pub import {package}.{{{}}}", plain.join(", "));
+    }
+    out.push_str(&renamed);
+    Ok(out)
+}
+
 pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let mut wanted: Vec<(Option<usize>, String, usize)> = Vec::new();
     for (i, f) in unit.files.iter().enumerate() {
@@ -2260,10 +2865,49 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let dir = unit.out_dir.join("cpp");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let mut made: HashMap<String, (PathBuf, String)> = HashMap::new();
-    for (scope, header, first) in wanted {
+    let mut pushed: Vec<(Option<usize>, String)> = Vec::new();
+    // `"shapes.hpp::geo"`: the namespace `geo` of the header's bindings.
+    let mut all: Vec<(Option<usize>, String, usize, Option<String>)> = Vec::new();
+    for (scope, target, first) in wanted {
+        match target.split_once("::") {
+            Some((h, ns)) => {
+                all.push((scope, h.to_string(), first, None));
+                all.push((scope, h.to_string(), first, Some(ns.to_string())));
+            }
+            None => all.push((scope, target, first, None)),
+        }
+    }
+    for (scope, header, first, ns) in all {
         let package =
             ForeignImport { lang: "cpp".into(), target: header.clone(), alias: None, target_range: Default::default() }
                 .package();
+        let prefix = match scope.and_then(|s| unit.scopes.get(s)) {
+            Some(s) if !s.prefix.is_empty() => format!("{}.", s.prefix),
+            _ => String::new(),
+        };
+        if let Some(ns) = ns {
+            let target = format!("{header}::{ns}");
+            let sub = ForeignImport { lang: "cpp".into(), target: target.clone(), alias: None, target_range: Default::default() }
+                .package();
+            let text = namespace_package(&made[&header].1, &format!("{prefix}{package}"), &header, &ns)
+                .map_err(|e| format!("{}: `import cpp \"{target}\"`: {e}", unit.files[first].display))?;
+            unit.files.push(File {
+                display: format!("<cpp \"{target}\">"),
+                path: dir.join(format!("{sub}.dovy")),
+                text,
+                package: format!("{prefix}{sub}"),
+                generated: true,
+                script: false,
+            });
+            if let Some(s) = scope {
+                unit.file_scope.push(s);
+            }
+            continue;
+        }
+        if pushed.contains(&(scope, header.clone())) {
+            continue;
+        }
+        pushed.push((scope, header.clone()));
         if !made.contains_key(&header) {
             let mut flags = crate::toolchain::current()?.target_flags();
             flags.extend(unit.c_libs.cflags.iter().cloned());
@@ -2279,10 +2923,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             made.insert(header.clone(), (dir.join(format!("{package}.dovy")), text));
         }
         let (path, text) = made[&header].clone();
-        let full = match scope.and_then(|s| unit.scopes.get(s)) {
-            Some(s) if !s.prefix.is_empty() => format!("{}.{package}", s.prefix),
-            _ => package,
-        };
+        let full = format!("{prefix}{package}");
         unit.files.push(File {
             display: format!("<cpp \"{header}\">"),
             path,
@@ -2328,6 +2969,7 @@ mod tests {
         let idx = Index {
             classes: vec![("geo::Rect".to_string(), "Rect".to_string()), ("Rect".to_string(), "Rect".to_string())],
             enums: vec![("geo::Color".to_string(), "Color".to_string())],
+            ns: String::new(),
         };
         assert_eq!(ty_of("const std::string &", &idx, true), Ok(Ty::Str));
         assert_eq!(ty_of("std::vector<int>", &idx, false), Ok(Ty::Ints));
@@ -2340,6 +2982,18 @@ mod tests {
         assert!(ty_of("Rect &", &idx, false).is_err());
         assert!(ty_of("int &", &idx, true).is_err());
         assert_eq!(ty_of("const char *", &idx, true), Ok(Ty::CStr));
+        assert_eq!(ty_of("std::unique_ptr<Rect>", &idx, true), Ok(Ty::Class("Rect".into(), Pass::Unique)));
+        assert_eq!(ty_of("std::unique_ptr<Rect> &&", &idx, true), Ok(Ty::Class("Rect".into(), Pass::Unique)));
+        assert_eq!(
+            ty_of("const std::map<std::string, Rect> &", &idx, true),
+            Ok(Ty::Map(Box::new(Ty::Str), Box::new(Ty::Class("Rect".into(), Pass::Value))))
+        );
+        assert!(ty_of("std::map<Rect, int>", &idx, true).is_err());
+        assert_eq!(Index { ns: "geo::".into(), ..idx.clone() }.class("Rect"), Some("Rect".into()));
+        assert_eq!(namespace_of("geo::inner::Box<a::B>"), "geo::inner::");
+        assert_eq!(op_method("+", 2), Ok(("add", Some("Add"))));
+        assert_eq!(op_method("-", 1), Ok(("neg", Some("Neg"))));
+        assert!(op_method("+=", 2).is_err() && op_method("bool", 1).is_err());
         assert_eq!(instance_name("Box", &["int".into()]), "BoxInt");
         assert_eq!(instance_name("Pair", &["std::string".into(), "double".into()]), "PairStringDouble");
     }

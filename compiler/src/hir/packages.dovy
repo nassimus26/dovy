@@ -715,8 +715,9 @@ extend Collector {
             bind = tree.textOf(aliasName)
         } else if lang == "go" {
             bind = goPackageName(target)
-        } else if lang == "rust" {
-            // `geo` for `"textkit::geo"`.
+        } else if lang == "rust" or (lang == "cpp" and target.contains("::")) {
+            // `geo` for `"textkit::geo"`, and a C++ header's namespace,
+            // `geo` for `"shapes.hpp::geo"`.
             let parts = target.split("::")
             bind = parts[parts.count - 1]
         } else {

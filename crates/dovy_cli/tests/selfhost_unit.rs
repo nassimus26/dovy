@@ -4777,9 +4777,10 @@ fn dovyc_binds_a_cpp_header_as_dovy_does() {
     {
         assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
     }
-    // Callbacks, `implement` and `dynamic_cast` too, and results,
-    // optionals and vectors of classes.
-    for stem in ["cpp_callbacks", "cpp_results"] {
+    // Callbacks, `implement` and `dynamic_cast` too, results, optionals
+    // and vectors of classes, operators, `std::unique_ptr` given to C++,
+    // namespaces and maps.
+    for stem in ["cpp_callbacks", "cpp_results", "cpp_more"] {
         let header = root().join(format!("tests/conformance/run/{stem}.hpp"));
         for (who, bin) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", exe.clone())] {
             let out = Command::new(&bin)
@@ -4808,6 +4809,15 @@ fn dovyc_binds_a_cpp_header_as_dovy_does() {
         "pub unsafe fun parse(s: String): Result<Int, cppbridge.CppError>",
         "pub unsafe fun half(n: Int): Int?",
         "pub unsafe fun total(items: List<Item>): Int",
+    ] {
+        assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
+    }
+    let package = std::fs::read_to_string(base.join("cpp_more-dovy/cpp_more.dovy")).unwrap();
+    for wanted in [
+        ": Add<Vec, Vec>, Neg<Vec>, Mul<f64, Vec>, Ord,",
+        "pub unsafe fun put(s: Shape): Result<Unit, cppbridge.CppError>",
+        "pub unsafe fun counts(words: List<String>): Result<Map<String, Int>, cppbridge.CppError>",
+        "// namespace geo::detail: Point2 as Point, area2 as area",
     ] {
         assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
     }
