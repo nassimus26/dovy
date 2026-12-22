@@ -264,6 +264,35 @@ test "frames drawn again only where they changed are a whole frame's pixels, and
     gpu.close()
 }
 
+test "frames are recorded while the GPU draws the one before, each in upload buffers of its own, and the last is the reference rasterizer's pixels" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let win = Window("in flight") {}
+    let t = Target.open(gpu, 300, 160).ok() ?? fail("no target")
+    var ops: List<Op> = []
+    var slots: Set<Int> = []
+    // Each frame moves the box, changes the label and its glyphs (new
+    // instances, lines and atlas rows), with no wait between frames.
+    for i in 0..<12 {
+        ops = [
+            Op.Fill(Rect(0, 0, 300, 160), Color(255, 255, 255, 255)),
+            Op.Fill(Rect(f32(10 + i * 7), 20, 60, 30), Color(30, 90, 200, 255)),
+            Op.Round(Rect(f32(200 - i * 3), 60, 80, 40), 10, Color(200, 40, 40, 200)),
+            Op.Glyphs(20, 120, "frame ${i * 37} of ${i * 1000 + 7}", 14, Color(20, 20, 20, 255)),
+        ]
+        r.draw(t, ops, 1, win).ok() ?? fail("draw failed")
+        slots.add(gpu.slot)
+    }
+    assert(slots.count == FRAMES_IN_FLIGHT)
+    let g = t.read().ok() ?? fail("read failed")
+    let d = compare(g, Image.drawing(300, 160, ops, 1))
+    print("in flight: ${d.pixels} pixels differ, at most ${d.most}, ${gpu.waits} waits")
+    assert(d.most <= 1)
+    t.close()
+    r.close()
+    gpu.close()
+}
+
 test "pictures stay in the GPU's texture from frame to frame: only new ones, or ones over which another was copied, are copied again" {
     let gpu = gpuOrSkip() ?? return Ok(())
     let r = Renderer.open(gpu).ok() ?? fail("no renderer")

@@ -27,6 +27,8 @@ mod imp {
         #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), link_name = "malloc_usable_size")]
         fn c_usable_size(p: *const c_void) -> usize;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        fn mallopt(param: c_int, value: c_int) -> c_int;
         fn setenv(name: *const core::ffi::c_char, value: *const core::ffi::c_char, overwrite: c_int) -> c_int;
         fn access(path: *const core::ffi::c_char, mode: c_int) -> c_int;
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -90,6 +92,34 @@ mod imp {
         crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { c_exit(code) }
+    }
+
+    /// Sets the system's allocator for programs that free and take large
+    /// blocks over and over, as every training step does. On glibc a
+    /// block above a threshold is its own mapping: giving it back unmaps
+    /// it and the next one of that size takes a page fault for each page.
+    /// The threshold adapts, but only up, one freed block at a time, and
+    /// free memory at the end of the heap goes back above twice that. So:
+    /// blocks up to 32 MiB (the most glibc allows) come from the heap, and
+    /// the heap gives memory back to the system only above 128 MiB free
+    /// at its end. Measured on the AI benchmarks: 12% to 79% fewer page
+    /// faults. The number of arenas is left alone: with a single one the
+    /// page faults and the peak were lower still, but tasks that allocate
+    /// at the same time ran 3.6 times slower on four carriers.
+    /// Left alone when `GLIBC_TUNABLES` is set: the person running the
+    /// program chose.
+    pub fn tune_allocator() {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        // SAFETY: `mallopt` takes any values and `getenv` a C string.
+        unsafe {
+            if !getenv(c"GLIBC_TUNABLES".as_ptr()).is_null() {
+                return;
+            }
+            const M_TRIM_THRESHOLD: c_int = -1;
+            const M_MMAP_THRESHOLD: c_int = -3;
+            mallopt(M_MMAP_THRESHOLD, 32 << 20);
+            mallopt(M_TRIM_THRESHOLD, 128 << 20);
+        }
     }
 
     pub fn alloc(size: usize) -> *mut u8 {
@@ -1122,6 +1152,9 @@ mod imp {
             timeBeginPeriod(1);
         }
     }
+
+    /// Nothing to set here.
+    pub fn tune_allocator() {}
 
     pub fn alloc(size: usize) -> *mut u8 {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on

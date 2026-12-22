@@ -452,16 +452,16 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         let c = contiguous()
         let size = if dims[0] == 0 { 0 } else { count / dims[0] }
-        var out: List<T> = []
-        out.reserve(indices.count * size)
+        // Written whole below, a copy of memory a row.
+        var out = unset(kind.zero, indices.count * size)
+        var o = 0
         for i in indices {
             if i < 0 or i >= dims[0] {
                 fail("row ${i} is outside a tensor of shape ${dims}")
             }
             let from = c.start + i * size
-            for k in 0..<size {
-                out.add(c.data[from + k])
-            }
+            copyRun(&out, o, c.data, from, size)
+            o += size
         }
         var d = dims
         d[0] = indices.count
@@ -3136,7 +3136,9 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
             let n = slot(p, 6)
             let scale = p.offset(56).cast<f32>().read()
             let causal = slot(p, 8) != 0
-            if WIDE {
+            if WIDE and op != ELEMENT_SOFTMAX_BACK and n >= 16 {
+                softmaxRows16(out, x, from, len, n, if op == ELEMENT_SOFTMAX_SCALED { scale } else { f32(1) }, op == ELEMENT_SOFTMAX_SCALED and causal)
+            } else if WIDE {
                 softmaxAt<16>(op, out, x, y, from, len, n, scale, causal)
             } else {
                 softmaxAt<8>(op, out, x, y, from, len, n, scale, causal)
@@ -3388,6 +3390,152 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     o.offset(i).write(f32(0))
                     i += 1
                 }
+            }
+        }
+    }
+}
+
+// `expAtMostZero` with fused multiply-adds, for the 16-lane softmax: the
+// same polynomial in about half the operations, so the last bit of a
+// value may differ from it. From -87.3 down it gives zero, and a NaN stays
+// one: `small.max(x)` is `x` unless `small` is greater, which it never is
+// than a NaN.
+@Inline
+fun expFused(x: Simd<f32, 16>): Simd<f32, 16> {
+    let small: Simd<f32, 16> = Simd.splat(f32(-87.3365447505531))
+    let magic: Simd<f32, 16> = Simd.splat(f32(12582912))
+    let one: Simd<f32, 16> = Simd.splat(f32(1))
+    let nothing: Simd<i32, 16> = Simd.splat(i32(0))
+    let c = small.max(x)
+    let t = c.fma(Simd.splat(f32(1.44269504088896341)), magic)
+    let n = t - magic
+    let r = n.fma(Simd.splat(f32(2.12194440e-4)), n.fma(Simd.splat(f32(-0.693359375)), c))
+    var p: Simd<f32, 16> = Simd.splat(f32(1.9875691500e-4))
+    p = p.fma(r, Simd.splat(f32(1.3981999507e-3)))
+    p = p.fma(r, Simd.splat(f32(8.3334519073e-3)))
+    p = p.fma(r, Simd.splat(f32(4.1665795894e-2)))
+    p = p.fma(r, Simd.splat(f32(1.6666665459e-1)))
+    p = p.fma(r, Simd.splat(f32(5.0000001201e-1)))
+    let y = (p * r).fma(r, r) + one
+    let scale: Simd<f32, 16> = t.bits<i32>().wrappingSub(Simd.splat(i32(1262485504 - 127))).shl(23).bits<f32>()
+    // Zero where `c` is `small` itself: all ones elsewhere, from the bits
+    // that differ. (`Mask.select` is compiled lane by lane in some loops.)
+    let d = c.bits<i32>().bitXor(small.bits<i32>())
+    let kept = d.bitOr(nothing.wrappingSub(d)) >> 31
+    return (y * scale).bits<i32>().bitAnd(kept).bits<f32>()
+}
+
+// The sum of the lanes, by halves: four additions one after the other
+// where the lane order of `sum()` takes sixteen. The halves are read back
+// from `at`, room for 16 elements that it overwrites: `shuffle` moves its
+// lanes one at a time, which costs more than the additions saved.
+@Inline
+unsafe fun sumByHalves(v: Simd<f32, 16>, at: Ptr<f32>): f32 {
+    unsafe {
+        v.storePtr(at)
+        let a: Simd<f32, 8> = Simd.loadPtr(at)
+        let b: Simd<f32, 8> = Simd.loadPtr(at.offset(8))
+        (a + b).storePtr(at)
+        let c: Simd<f32, 4> = Simd.loadPtr(at)
+        let d: Simd<f32, 4> = Simd.loadPtr(at.offset(4))
+        (c + d).storePtr(at)
+        return (at.read() + at.offset(2).read()) + (at.offset(1).read() + at.offset(3).read())
+    }
+}
+
+// The largest lane, as `sumByHalves`.
+@Inline
+unsafe fun maxByHalves(v: Simd<f32, 16>, at: Ptr<f32>): f32 {
+    unsafe {
+        v.storePtr(at)
+        let a: Simd<f32, 8> = Simd.loadPtr(at)
+        let b: Simd<f32, 8> = Simd.loadPtr(at.offset(8))
+        a.max(b).storePtr(at)
+        let c: Simd<f32, 4> = Simd.loadPtr(at)
+        let d: Simd<f32, 4> = Simd.loadPtr(at.offset(4))
+        c.max(d).storePtr(at)
+        return max(max(at.read(), at.offset(2).read()), max(at.offset(1).read(), at.offset(3).read()))
+    }
+}
+
+// `softmaxAt`'s forward operations on 16 lanes, for rows of 16 elements
+// or more. A causal row sees 1 to `n` of them, so most rows end in part
+// of a vector: that part is worked out as a whole vector under a mask,
+// never an element at a time. The mask covers the vector at the row's
+// last whole or partial position, or the last vector of the `n` when
+// that one would pass the row's end. `out` is not `x`: a row of it holds
+// the halves of a sum or a maximum while they are added.
+unsafe fun softmaxRows16(out: Ptr<f32>, x: Ptr<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
+    let k: Simd<f32, 16> = Simd.splat(scale)
+    let none: Simd<f32, 16> = Simd.splat(f32(0))
+    let lowest: Simd<f32, 16> = Simd.splat(f32(-3.4028234663852886e38))
+    let lane: Simd<i32, 16> = Simd.of([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    for row in from..<from + rows {
+        unsafe {
+            let xr = x.offset(row * n)
+            let o = out.offset(row * n)
+            let len = if causal { row % n + 1 } else { n }
+            let full = len / 16 * 16
+            // The partial vector: where it is, and its lanes `full..<len`.
+            let w = min(full, n - 16)
+            let below: Simd<i32, 16> = lane.wrappingSub(Simd.splat(i32(len - w))) >> 31
+            let before: Simd<i32, 16> = lane.wrappingSub(Simd.splat(i32(full - w))) >> 31
+            let part = below.bitXor(before)
+            var m = lowest
+            var i = 0
+            while i < full {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(i))
+                m = (v * k).max(m)
+                i += 16
+            }
+            if full < len {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(w))
+                m = blend(part, v * k, lowest).max(m)
+            }
+            let shift: Simd<f32, 16> = Simd.splat(maxByHalves(m, o))
+            var sums = none
+            i = 0
+            while i < full {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(i))
+                let e = expFused(v * k - shift)
+                e.storePtr(o.offset(i))
+                sums = sums + e
+                i += 16
+            }
+            var last = none
+            if full < len {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(w))
+                // Lanes past the row are taken as its largest, whose
+                // `exp` is 1, then dropped.
+                last = blend(part, expFused(blend(part, v * k - shift, none)), none)
+                sums = sums + last
+            }
+            // The row's first vector is read before the sum's halves go
+            // over it.
+            let head: Simd<f32, 16> = Simd.loadPtr(o)
+            let inverse: Simd<f32, 16> = Simd.splat(f32(1) / sumByHalves(sums, o))
+            i = 0
+            if full > 0 {
+                (head * inverse).storePtr(o)
+                i = 16
+            }
+            while i < full {
+                let v: Simd<f32, 16> = Simd.loadPtr(o.offset(i))
+                (v * inverse).storePtr(o.offset(i))
+                i += 16
+            }
+            // The keys a causal row does not see: no weight.
+            while i + 16 <= n {
+                none.storePtr(o.offset(i))
+                i += 16
+            }
+            while i < n {
+                o.offset(i).write(f32(0))
+                i += 1
+            }
+            if full < len {
+                let kept: Simd<f32, 16> = Simd.loadPtr(o.offset(w))
+                blend(part, last * inverse, kept).storePtr(o.offset(w))
             }
         }
     }
@@ -4763,10 +4911,19 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                             if ld {
                                 copyTile(src, srcLd, ep, nr * size, rows, cols, zero, size)
                             }
-                            if packA {
-                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, ep, nr * size, ld, ep, nr * size, next, false, zero, size)
+                            // The last panel when `c` has few columns
+                            // left: a tile half or a quarter as wide
+                            // sums the same products in the same order
+                            // in half or a quarter of the lanes.
+                            let lanes = if cols * 4 <= nr { nr / 4 } else if cols * 2 <= nr { nr / 2 } else { nr }
+                            if N == 32 and lanes == 16 {
+                                edgeTile<T, 16, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                            } else if N >= 16 and lanes == 8 {
+                                edgeTile<T, 8, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
+                            } else if N == 16 and lanes == 4 {
+                                edgeTile<T, 4, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
                             } else {
-                                tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, ep, nr * size, next, false, zero, size)
+                                edgeTile<T, N, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size)
                             }
                             copyTile(ep, nr * size, at, rowBytes, rows, cols, zero, size)
                         }
@@ -4786,6 +4943,35 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                 jc = je
             }
             pk += KC
+        }
+    }
+}
+
+// The tile of `blocks` past the last full panel, summed in place in the
+// edge tile at `e` (rows `eLd` bytes apart) in registers of `N` lanes:
+// from the packed rows at `ap` when `packA`, from `a` otherwise.
+unsafe fun edgeTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
+    packA: Bool,
+    ap: Ptr<u8>,
+    a: Ptr<u8>,
+    ai: Int,
+    ars: Int,
+    acs: Int,
+    rows: Int,
+    b: Ptr<u8>,
+    brs: Int,
+    kn: Int,
+    e: Ptr<u8>,
+    eLd: Int,
+    load: Bool,
+    zero: T,
+    size: Int,
+) {
+    unsafe {
+        if packA {
+            packedTile<T, N, R>(ap, rows, b, brs, kn, e, eLd, load, e, eLd, e, false, zero, size)
+        } else {
+            tile<T, N, R>(a, ai, ars, acs, rows, b, brs, kn, e, eLd, load, e, eLd, e, false, zero, size)
         }
     }
 }

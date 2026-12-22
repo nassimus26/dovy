@@ -1410,6 +1410,8 @@ convolutions (other agents hold those):
   list costs about what an add does (0.105 against 0.093 ns an element),
   `abs` and `select` 1.5 and 1.8 times as much, all as vector code. The
   note above saying they are 4 to 6 times slower is out of date.
+  (Not always: see the softmax entry further down, where one `select`
+  was compiled lane by lane.)
 - Image model, layer by layer at four threads (best of 12, ms): the
   strided convolution 2.7 forward and 5.4 backward, the transposed one
   8.7 and 13.1, of 44 ms of layers; the three stride-1 convolutions 10,
@@ -1443,3 +1445,230 @@ most 2048. Weight gradient alone, alternating, ms:
 Results do not depend on the carrier count (the bands follow the shapes
 only); conformance `ml_`, `tensor`, `autodiff`, `cluster_mesh` pass with
 their expected outputs unchanged.
+
+## 22 December, evening: the quiet table again, after the direct strided convolutions
+
+Same method as the morning table (five alternating runs per thread count,
+nothing else running), at main 04b9d93b. Full table:
+`bench/results/2026-12-22-evening-ai-suite-linux-x64.md` (and `.json`);
+`bench/ai/run.py`'s suite: `bench/results/2026-12-22-evening-ai-cpu-linux-x64.*`
+with its charts. Medians, ms, Dovy / PyTorch:
+
+| Model | 4 threads | 1 thread |
+|---|---|---|
+| Perceptron, step | 1.03 / 1.49 | 2.15 / 2.81 |
+| Convolutional classifier, step | 2.70 / 5.40 | 3.72 / 9.38 |
+| Convolutional classifier, batch inference | 10.0 / 43.2 | 22.6 / 109 |
+| Small transformer, step | 5.92 / 8.85 | 10.2 / 13.9 |
+| Small transformer, batch inference | 3.89 / 3.58 | 8.51 / 7.51 |
+| Image model, step | 31.2 / 31.5 | 74.0 / 78.5 |
+| Sequence inference | 146 / 123 | 294 / 276 |
+| Decoder training, step | 134 / 96 | 345 / 278 |
+| GRU training, step | 28.8 / 39.0 | 38.8 / 42.2 |
+| Larger transformer, step | 532 / 501 | 1767 / 1669 |
+
+The image model went from 1.60 times PyTorch's time to level (1.42 to 0.94
+on one thread). Still behind: the decoder's training (1.39), sequence
+inference (1.07 to 1.19), the small transformer's batch inference (1.09 to
+1.13), the larger transformer (1.06): products, the parallel loop's
+scheduling and softmax, held by the other performance agent. Peak memory
+stays 2 to 15 times below PyTorch's.
+
+On the convolution kernels themselves (asked: the weight-gradient tiles at
+about half of the fused multiply-add limit): `gradTile3` alone, its data in
+the first-level cache, runs at 55 to 75 billion multiply-adds a second on
+one thread for runs of 14 to 1024 vectors, which is the limit (about 67 at
+this clock). On a whole 64-to-64 convolution of 32x32 images its weight
+gradient reaches about 50 on one thread: the rest is the padded copies of
+the input and the gradient and the second-level cache between channels, not
+the tile, so a tile taking more filters per input load would save loads the
+tile is not limited by. Removing a store and a load of every element from
+GroupNorm's forward pass (computing `x - mean` again instead) gave the same
+bits and no measurable time on [8, 32, 64, 64] (about 1 ms either way): not
+kept.
+
+## 22 December: large blocks come back without page faults
+
+The lane porting a multi-task model reported about 7% of its time in
+the kernel's page faults and memory accounting; the small decoder of
+`bench/ai/seq/seq_train` took 300,000 page faults in ten steps (0.65 s
+of system time). A block above 256 bytes comes from `malloc`, and on
+glibc one above the mapping threshold (128 KiB at first) is its own
+mapping: freed, it is unmapped, and the next tensor of that size faults
+every page in again. The threshold adapts, but only up and one freed
+block at a time, and a model's tensors come in many sizes; the runtime's
+own list of kept blocks holds 8 MiB or an eighth of the peak.
+
+Tried first, and dropped: keeping more blocks in the runtime's list (a
+quarter or half of the peak, 256 slots). Fewer faults on the decoder
+(300k to 176k, to 83k) but more on the image classifier and the larger
+transformer, and a higher peak.
+
+Kept: at the start of `dovy_rt_main`, on glibc, `mallopt` sets the
+mapping threshold to 32 MiB (the most it takes) and the trim threshold
+to 128 MiB, unless `GLIBC_TUNABLES` is set. Freed blocks then stay in
+the heap, mapped, and are found again by size.
+
+Not kept: a single arena (`M_ARENA_MAX` 1). It lowered the faults and
+the peak a little more (the classifier 162 to 143 MB), but a program of
+eight tasks making lists of 2 to 130 KiB at the same time went from
+2.2 s to 7.7 s on four carriers: every allocation above the thread
+cache took the one lock. With the two thresholds alone that program
+runs in 2.0 s.
+
+| page faults, thousands (peak MB) | before | after |
+|---|---|---|
+| decoder and GRU (`seq_train`, 10 steps) | 300 (254) | 63 (252) |
+| image (GroupNorm, strided convolutions) | 35 (98) | 23 (97) |
+| small transformer | 25 (39) | 10 (46) |
+| perceptron | 32 (60) | 23 (72) |
+| image classifier | 51 (157) | 40 (162) |
+| larger transformer, 6 steps | 238 (837) | 211 (831) |
+
+The price is in the second column of the small ones: 7 and 12 MB more
+at the peak on the small transformer and the perceptron (their workers'
+arenas keep what they freed).
+
+| ms a step, minimum of alternated runs | before | after |
+|---|---|---|
+| decoder, four threads (first step, then the rest) | 139.3, 127.3 | 129.3, 104.3 |
+| decoder, one thread | 385.9, 338.6 | 364.1, 306.4 |
+| GRU, four threads | 25.0 | 24.8 |
+| image, one thread | 79.1 | 77.2 |
+| the others | within the noise | |
+
+Tests: the whole dev conformance suite passed on the build kept. On the
+build with the single arena one program (`seq_inferred`) failed once in
+the full run with status 70; alone it passed 240 times under either
+setting (one and four carriers) and it passed in the second full run.
+Not explained: to watch.
+
+## 22 December: the last panel of a product in narrower registers
+
+The decoder of `bench/ai/seq/seq_train` is 104 wide: most of its
+products have 104 columns, and the tile of the product is 32 columns
+wide (two registers of 16), so the fourth panel summed 32 columns to
+keep 8. `blocks` now sums the panel past the last full one in registers
+of half or a quarter of the lanes when the columns left fit (16 or 8 of
+32; 8 or 4 of 16): the same products in the same order, so the same
+bits. Binary of the benchmark: 10.1 to 11.1 MB (the narrower tiles).
+
+| ms a step, minimum of alternated runs | before | after | PyTorch, same hour |
+|---|---|---|---|
+| decoder, one thread | 303.4 | 292.0 | |
+| decoder, one thread, plain runs | | 329.6, 348.9 | 334.9, 353.5 |
+| decoder, four threads | 117.9 to 142.2 | 110.1 to 124.8 | 106.7, 123.3 |
+| GRU, four threads | 30.4 | 27.2 | |
+| larger transformer | 547.2 | 516.6 | |
+| small transformer, perceptron | 6.4, 0.9 | 6.6, 0.9 | |
+
+Losses unchanged to the last digit (7.4139304, 0.07982194, 3.0666866,
+0.43997815). With the allocator's thresholds above, the decoder on one
+thread is level with PyTorch on this machine; on four threads it is
+about a tenth behind, where the main thread waits in the parallel loop.
+
+Tests: dev conformance `tensor,ml_,autodiff_tensor,learn,fused,simd` and
+release `tensor_matmul,tensor_product,ml_attention,ml_transformer,fused`
+passed.
+
+## 22 December: softmax rows and the embedding lookup
+
+First, main at 23e4f68b (freed blocks kept mapped) on a machine that was
+really quiet (ranges within a few percent), five alternating runs, ms,
+Dovy / PyTorch:
+
+| | 4 threads | 1 thread |
+|---|---|---|
+| Decoder training, step | 94.3 / 86.3 | 272 / 237 |
+| Sequence model (`bench/ai/seq/seq.dovy`), step | 99.7 / 109 | 239 / 241 |
+| Small transformer, batch inference | 2.51 / 2.42 | 6.88 / 6.84 |
+| Small transformer, step | 5.00 / 7.84 | 9.47 / 12.9 |
+| Larger transformer, step | 427 / 381 | 1445 / 1291 |
+
+(`seq.dovy` times a training step; the tables above call it "sequence
+inference", which is wrong.) Binaries of 04b9d93b and 23e4f68b run in turn
+in the same hour: decoder 105 to 91 and 289 to 264, `seq` 110 to 99 and
+254 to 241, small transformer's batch inference 2.92 to 2.31 and 7.36 to
+6.65; the small transformer's step and the larger transformer unchanged.
+
+Then the small transformer's batch inference on one thread: products 53%,
+at about 62 billion multiply-adds a second, so near the limit; softmax
+19%; GELU 12%; the embedding's `rows` 3.7%.
+
+- **Softmax**, on 16 lanes (`softmaxRows16`). Rows are short: a causal row
+  of 64 sees 1 to 64 elements. The time was mostly the exponential, 33
+  vector operations a vector with its multiplies and adds apart and a
+  third of them guarding against NaN and small values; it now has fused
+  multiply-adds and two operations of guard. The part of a vector that ends a
+  row is worked out as one vector under a mask, not an element at a time,
+  and a row's sum and maximum are taken by halves. The last bits differ from
+  before on AVX-512 builds only; 8-lane builds are untouched.
+- **`Tensor.rows`** copies a row at a time instead of an element at a time.
+
+One thread, ns a row:
+
+| | Before | After |
+|---|---|---|
+| causal softmax, rows of 64 | 60 | 44 |
+| softmax, rows of 64 | 63 | 51 |
+| softmax, rows of 96 | 87 | 61 |
+| softmax, rows of 160 | 130 | 87 |
+| `rows`, 64 numbers | 50 | 19 |
+
+Small transformer, batch inference, medians of five alternating runs: 6.50
+to 6.05 on one thread, 2.29 to 2.12 on four; PyTorch in the same minutes
+6.09 and 2.17, so level. `seq` stays within its noise.
+
+Two findings for the compiler. `Simd.shuffle` with constant indices is
+compiled a lane at a time through memory, so a reduction by halves written
+with it costs as much as the lane-order `sum()` it replaces (here the halves
+go through the output row instead). And `Mask.select` is still compiled lane
+by lane in some loops: one in the exponential cost 11 of a causal row's 55
+ns, while the same line in the loop beside it was one instruction.
+
+Tests: new `run/tensor_softmax_rows` (rows of 1 to 100 against the
+definition, NaN, infinities, masks, `rows`); conformance `ml_`, `tensor`,
+`autodiff`, `cluster_mesh`, `learn`, `simd` in dev builds; ten of the
+programs that use softmax built with `--cpu native`, same output on 1, 3
+and 4 threads.
+
+## 22 December: carriers stay awake between parallel loops
+
+The decoder's step on four threads, with counters in `dovy_rt_parallel`
+(not kept): 291 parallel loops and 5,092 parts a step; before about 105
+of the loops the carriers were asleep, and waking them took the main
+thread 4.6 ms a step (a lock and one system call each), after which it
+ran the first parts alone and waited 10 to 20 ms a step for the parts
+the late carriers still held. Two causes in `spin`:
+
+- the burst (the millisecond in which carriers keep looking for work)
+  started when a loop started: after a loop longer than that, the
+  carriers were a 50 µs spin from sleep when it ended;
+- a carrier's budget was counted from the start of its spin, parts of a
+  loop included: a carrier that had run parts for longer than its budget
+  stopped looking as soon as the loop ended.
+
+Now a parallel loop sets the burst again as it ends, a spin counts from
+the last part it ran, and in a burst it looks to the burst's end as it
+is now, one burst's length from there at most (so that tasks started all
+the time do not keep a carrier that gets none of them looking: the
+server case the burst accounting was written for is unchanged). Loops
+that find carriers asleep: 105 to about 20 a step; time waking them 4.6
+to 0.7 ms.
+
+| ms a step, four threads, minimum of alternated runs | before | after |
+|---|---|---|
+| decoder | 131.4 | 124.1 |
+| decoder, with the counters (minimum, median of 6) | 102.9, 128.0 | 96.4, 122.6 |
+| GRU | 29.0 | 28.0 |
+| larger transformer | 562.6 | 508.8 |
+| small transformer, perceptron, classifier, image | 6.4, 0.9, 2.3, 25.6 | 6.2, 0.9, 2.4, 24.8 |
+
+Tried, not kept: four parts a carrier for a product instead of two
+(`PARTS_EACH`): the same times. What is left of the wait is the end of
+each loop, where the main thread has finished its parts and the others
+have not: about half a part a loop.
+
+Tests: the whole dev conformance suite passed (942 s). A program of
+eight tasks allocating at once and the channel benchmark use no more
+processor time than before.
