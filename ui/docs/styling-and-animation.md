@@ -29,6 +29,18 @@ fun Badge(count: Int) {
 }
 ```
 
+## Playing over time
+
+`animate` settles at a target. For what plays instead (a 3D animation, a simulation, a clock on screen), `frameClock(running)` gives the time that has run while `running` since the component first asked, on the window's clock. While it runs, the component runs again on every frame and the shells keep drawing; paused, it holds its time and asks for no frames. Put it in a small component, so that only that component runs each frame, and tests move it with `screen.advance(...)` as they move `animate`.
+
+```dovy
+@View
+fun Player(scene: Scene, playing: Bool, camera: State<OrbitCamera>) {
+    let t = frameClock(playing)
+    SceneViewport3D(scene.at(0, f64(t.nanos) / 1e9, looping = true), camera, modifier = Modifier.fill())
+}
+```
+
 
 ---
 
