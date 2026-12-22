@@ -26,6 +26,39 @@ pub fun __errors(): Ptr<u8>? {
     }
 }
 
+/// What a C++ function threw, as the `Err` of its binding's `Result`:
+/// the exception's `what()` and its C++ type (`std::out_of_range`), which
+/// is empty for an exception that is not a `std::exception`.
+pub value CppError(pub text: String, pub type: String) : Error {
+    pub get message: String = text
+    pub fun show(): String = if type == "" then text else "$type: $text"
+}
+
+// Free the slot `e`, giving what the call threw if it holds it, and
+// failing if the shim reported a bug of its own (U+0001).
+pub fun __thrown(e: Ptr<u8>?): CppError? {
+    var thrown = ""
+    var threw = false
+    unsafe {
+        let slot = e ?? fail("no slot for a C++ call's error")
+        let p = slot.cast<Ptr<u8>>().read()
+        if p.address != 0 {
+            threw = true
+            thrown = __takeString(p)
+        }
+        free(e)
+    }
+    if not threw {
+        return null
+    }
+    if thrown.startsWith("\u{1}") {
+        fail(thrown.drop(1))
+    }
+    // `type`, NUL, `what()`.
+    let at = thrown.indexOf("\u{0}") ?? return CppError(thrown, "")
+    return CppError(thrown.__slice(at.byte + 1, thrown.byteCount), thrown.__slice(0, at.byte))
+}
+
 // Free the slot `e`, failing with what the call threw if it holds it.
 pub fun __check(e: Ptr<u8>?) {
     var thrown = ""
@@ -43,6 +76,12 @@ pub fun __check(e: Ptr<u8>?) {
         // What the shim reports itself, not a throw, starts with U+0001.
         if thrown.startsWith("\u{1}") {
             fail(thrown.drop(1))
+        }
+        let at = thrown.indexOf("\u{0}")
+        if at != null {
+            let type = thrown.__slice(0, at.byte)
+            let what = thrown.__slice(at.byte + 1, thrown.byteCount)
+            fail(if type == "" then "the C++ code threw: $what" else "the C++ code threw $type: $what")
         }
         fail("the C++ code threw: $thrown")
     }
@@ -123,4 +162,54 @@ pub fun __packStrings(xs: List<String>): Bytes {
         _ = out.addBytes(b)
     }
     return out.toBytes()
+}
+
+// `s` in a length-prefixed buffer of `malloc`, which C++ takes and frees:
+// what a Dovy function called from C++ gives back.
+pub fun __giveString(s: String): Ptr<u8>? {
+    let data = s.bytes()
+    let n = data.count
+    unsafe {
+        let p = malloc(u64(8 + n)) ?? fail("out of memory for a string given to C++")
+        p.cast<i64>().write(i64(n))
+        if n > 0 {
+            let src = __bufferHold(data.toList())
+            _ = memcpy(p.offset(8), src, u64(n))
+            __bufferRelease(src)
+        }
+        return p
+    }
+}
+
+// The handles of a buffer the shim made of C++ objects (a count, then a
+// pointer each), which is freed.
+pub fun __takeHandles(p: Ptr<u8>?): List<Ptr<u8>?> {
+    var out: List<Ptr<u8>?> = []
+    unsafe {
+        let b = p ?? fail("no list from C++")
+        let n = Int(b.cast<i64>().read())
+        let hs = b.offset(8).cast<Ptr<u8>>()
+        for i in 0..<n {
+            out.add(hs.offset(i).read())
+        }
+        free(p)
+    }
+    return out
+}
+
+// The handles of `xs` in a buffer of `malloc` (a pointer each) for C++,
+// freed with `__freeHandles`.
+pub fun __holdHandles(xs: List<Ptr<u8>?>): Ptr<u8>? {
+    unsafe {
+        let p = malloc(u64(8 * xs.count + 8)) ?? fail("out of memory for a list given to C++")
+        let hs = p.cast<Ptr<u8>?>()
+        for i in 0..<xs.count {
+            hs.offset(i).write(xs[i])
+        }
+        return p
+    }
+}
+
+pub fun __freeHandles(p: Ptr<u8>?) {
+    unsafe { free(p) }
 }

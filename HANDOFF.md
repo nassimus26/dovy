@@ -3234,6 +3234,45 @@ that compares their dumps.
    callbacks (`std::function`), downcasts, write-through references and
    pointers, a diamond base (an ambiguous upcast would not compile in the
    shim), cross builds and macOS/Windows runs.
+   (l) C++ callbacks, overriding, downcasts (22 Dec; row 50% -> 58%, Phase 8
+   16% -> 18%, overall 99.5 -> 99.6; cache keys "dovy-cppbridge 4" and
+   "dovyc-cppbridge 4"), both compilers, same text: a `std::function<R(A..)>`
+   parameter (by value or const ref) is `shared (A..) -> R`; the package gets
+   per callback type k (`Found.sigs`, in first-use order) a `shared class
+   __Callbacks<k>` in a `lazy let` (add/get/drop by number) and trampolines
+   `__call<k>(id, ...)` / `__drop<k>(id)` passed as `@Convention(C)`; the shim
+   wraps them in `dovy_cpp_<pkg>_fn<k>(id, call, drop)`, a lambda holding a
+   `shared_ptr<dovy_cpp_keep>` whose destructor calls drop. Callback types:
+   Int/Bool/f64/String (strings out of Dovy via `cppbridge.__giveString`,
+   freed by `dovy_cpp_unstr`)/bound enums/Unit result. `implement`: for a
+   class with virtual functions (own and inherited, nearest first, pure ones
+   required, `final` ones skipped), a shim subclass `dovy_cpp_<pkg>_sub<i>`
+   (`using Base::Base;`, a `std::function` slot per method, the override
+   falls back to `Base::m` when the slot is empty) and one
+   `implement`/`implement2` per public constructor (an implicit default one
+   counts). Downcasts: `D.fromB(v: any BLike): D?` for polymorphic D and B,
+   via `std::dynamic_pointer_cast`. Tests: `run/cpp_callbacks`,
+   `errors/cpp_callbacks` (a `var` captured, a pure function missing, a
+   wrong result type), and `dovyc_binds_a_cpp_header_as_dovy_does` compares
+   the callbacks header too. Left: callbacks over bound classes, a failure
+   inside a callback aborts (it cannot cross into C++).
+   (m) C++ results, optionals, vectors of classes (22 Dec; row 58% -> 64%,
+   Phase 8 18% -> 19%, overall 99.6 -> 99.7), both compilers, same text: a
+   function whose qualType does not end in `noexcept` has `throws` and its
+   binding gives `Result<T, cppbridge.CppError>` (`CppError(text, type)`,
+   `__thrown(cppE)`; the shim's catch writes `type NUL what()` through
+   `dovy_cpp_threw_typed`, the type demangled by `abi::__cxa_demangle`, or
+   MSVC's name without `class `); the implicit constructor and `implement`
+   always give a `Result`. `Ty::Opt` (CT_OPT): a `_has` flag plus the inner
+   value in, a length-prefixed one-element buffer (or a handle) out, null
+   when empty; the C++ type inside is rebuilt from the bound type
+   (`opt_inner`), since clang spells it relative to its namespace.
+   `Ty::Objs` (CT_OBJS): a `std::vector` of a bound class (copies, via
+   `dovy_cpp_objs`) or of `shared_ptr`s (`dovy_cpp_shareds`), handles
+   through `cppbridge.__holdHandles`/`__takeHandles`, results via
+   `dovy_cpp_hold_all`. Tests: `run/cpp_results`, `errors/cpp_results`; the
+   older cpp tests use `?`. Note: `dovyc_migrates_python_as_dovy_does`
+   failed once under the parallel selfhost_unit run and passed alone.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

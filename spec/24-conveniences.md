@@ -428,7 +428,7 @@ Every value remembers where it came from, so every message, `Config.explain` and
 | `@RefreshScope` (Spring Cloud) | `Config.watch<T>()` and `Live<T>`, validated before it replaces the last good value, `@Fixed` for settings that need a restart |
 | `@ConditionalOnProperty` | `@Component(whenConfig = ...)`, both graphs checked |
 
-**Status.** The `config` package implements this as `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()`.
+**Status.** The `config` package implements this as `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()`. `dovy run` and `dovy test` build and run in the profile of `--profile`, else `DOVY_PROFILE`, else the manifest's `[inject] profile`, else `dev`, and pass it to the program as `DOVY_PROFILE`; the profile is part of the build's fingerprint, so changing it builds again (`tests/cache.rs`). `dovy build` with no profile chosen builds with none (every `!prod` component), and the built program then defaults to `prod` at run time.
 
 - **Sources:** TOML, YAML, JSON and properties files, `dovy.import`, profiles (`--profile`, `DOVY_PROFILE`, groups and includes), extra files (`DOVY_CONFIG`, `--config`), a secrets directory masked in `explain`, and environment variables with relaxed keys.
 - **Values:** placeholders (`${key:default}`, `${env:...}`, `${file:...}`, `${random.uuid}`...), enums, durations and lists; `@Renamed`, `@ConfigRoot`, `@Prefix` and `@Fixed`.

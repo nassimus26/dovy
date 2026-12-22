@@ -1,0 +1,18 @@
+error: a `shared` function cannot capture the `var` `calls`
+  --> cpp_callbacks.dovy:13:29
+   |
+13 |         print(cb.applyTwice({ x ->
+   |                             ^^^^^^
+   |
+help: copy it to a `let`, or keep it in a `shared class`
+error: missing argument `area` for `Shape.implement`
+  --> cpp_callbacks.dovy:17:17
+   |
+17 |         let s = cb.Shape.implement(name = { "nameless" })
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: expected `Int`, found `String`
+  --> cpp_callbacks.dovy:18:36
+   |
+18 |         print(cb.applyTwice({ x -> "two" }, 1))
+   |                                    ^^^^^
+error: could not compile `cpp_callbacks`: 3 errors

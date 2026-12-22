@@ -157,7 +157,8 @@ extend BodyCk {
             if x.kind == E_FIELD {
                 let adt = self.types.adtOf(self.ty(x.a))
                 if adt >= 0 and program.adts[adt].kind == AdtKind.Class {
-                    self.notYet(body.exprs[e].start, "a field of a class passed `inout`")
+                    // Copied in and out by check.rs's `inout_copy`.
+                    self.notPorted("a field of a class passed `inout`")
                     return null
                 }
                 path.add(x.b)
