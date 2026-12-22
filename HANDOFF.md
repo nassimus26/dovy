@@ -3057,10 +3057,24 @@ that compares their dumps.
    dl.google.com for the NDK and SDK, still blocked here); the iOS .xcframework and
    its Swift interface need a Mac (no Swift toolchain here: download.swift.org is
    blocked too); C++ bindings are not started.
-   Left (recommended order): callbacks (`(String) -> Bool` as generated
-   functional interfaces through FFM upcall stubs);
-   `ByteBuffer` for read-only `Bytes`; the .xcframework on a Mac; Maven Central's
-   portal upload (a bundle POST, not PUTs); macOS/Windows runs.
+   (h) Callbacks and ByteBuffer (row 80% -> 90%): a function-type parameter is
+   `Ty::Fn`/`J_FN` with interface `<Fun><Param>`; Java registers it per call in
+   `<Native>.Callbacks` (id table, `dispatch(long, byte[])`, rethrow of what it
+   threw); Dovy's closure calls `javalib.__callback(id, w)` through one C function
+   installed once by `dovy_java_<lib>_dispatch`: an FFM upcall stub (answer copied
+   to malloc) or the JNI glue's `dispatch_c` (AttachCurrentThreadAsDaemon). Needed
+   a checker fix in both compilers: a shared class field may hold a
+   `@Convention(C)` pointer (cfn looked up before check_shared; dovyc's
+   Collector.shareable). `Bytes` params get a `ByteBuffer` overload: direct ->
+   wire length -1 + address + length, Dovy reads via `pointerAt` (an address read
+   back from memory as a Ptr<u8>, no int->ptr intrinsic exists); JNI's address via
+   the glue's `bufferAddress`; `reachabilityFence` after the call.
+   The iOS .xcframework and its Swift interface are left for a Mac lane (no
+   Swift toolchain or Xcode here).
+   Left (recommended order): C++ bindings (Phase 8 row, `import cpp`, 15.6);
+   a callback calling its library again (untested: the carrier is inside a C
+   call); Maven Central's portal upload (a bundle POST, not PUTs); macOS/Windows
+   runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
