@@ -26,16 +26,36 @@ import script.{Diagnostic}
 // its lines comes from, and the templates it includes.
 pub value TemplateScript(pub code: String, pub lines: List<(String, Int)>, pub includes: List<String> = []) {
     // `script:LINE` in `text` as the template's file and line.
+    // One pass, each place mapped once: the script is named after the
+    // template, so a mapped place reads like another one.
     pub fun mapLines(text: String, script: String): String {
-        var out = text
-        var n = lines.count
-        // From the last line, so `x:1` does not match inside `x:12`.
-        while n > 0 {
-            let (file, l) = lines[n - 1]
-            out = out.replace("$script:$n\n", "$file:$l\n").replace("$script:$n)", "$file:$l)").replace("$script:$n:", "$file:$l:")
-            n -= 1
+        let b = text.bytes()
+        let key = "$script:"
+        var out = StringBuilder()
+        var i = 0
+        var copied = 0
+        while i + key.byteCount <= b.count {
+            if text.__slice(i, i + key.byteCount) != key {
+                i += 1
+                continue
+            }
+            var j = i + key.byteCount
+            var n = 0
+            while j < b.count and Int(b[j]) >= 48 and Int(b[j]) <= 57 {
+                n = n * 10 + Int(b[j]) - 48
+                j += 1
+            }
+            let ends = j == b.count or Int(b[j]) == 10 or Int(b[j]) == 41 or Int(b[j]) == 58
+            if j > i + key.byteCount and ends and n >= 1 and n <= lines.count {
+                let (file, l) = lines[n - 1]
+                out.append(text.__slice(copied, i))
+                out.append("$file:$l")
+                copied = j
+            }
+            i = j
         }
-        return out
+        out.append(text.__slice(copied, text.byteCount))
+        return out.build()
     }
 }
 
@@ -192,8 +212,16 @@ fun translate(src: String, name: String, load: (String) -> String?, stack: List<
                     }
                 }
                 else -> {
-                    // Dovy code, on as many lines as it is written.
+                    // Dovy code, on as many lines as it is written, from
+                    // the line its first word is on (`{%` may end a line).
                     var l = tagLine
+                    var k = i + openLen
+                    while k < j and (at(k) == 32 or at(k) == 9 or at(k) == 13 or at(k) == 10) {
+                        if at(k) == 10 {
+                            l += 1
+                        }
+                        k += 1
+                    }
                     for codeLine in content.lines() {
                         put(codeLine, l)
                         l += 1
@@ -266,7 +294,8 @@ fun literal(s: String): String {
 // the stamp and size of the template and of every file it includes, and
 // is made again when one of them changed.
 const CACHE_DIR: String = ".cache/templates"
-const CACHE_HEAD: String = "dovy-template 1"
+// 2: the lines of code in a `{%` that ends its line start below it.
+const CACHE_HEAD: String = "dovy-template 2"
 
 fun cacheFile(dir: String, path: String): String = fs.join(fs.join(dir, CACHE_DIR), path.replace("%", "%25").replace("/", "%2F") + ".dovy")
 

@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `context` error returned from `main` prints its message and each of
+// its causes, as `orFail` does, then exits with status 1 (9.3, 9.5).
+
+value NotANumber(text: String) : Error {
+    get message: String = "`$text` is not a number"
+}
+
+fun parse(text: String): Result<Int, NotANumber> {
+    let n = text.toInt() ?? return Err(NotANumber(text))
+    return Ok(n)
+}
+
+fun load(text: String): Result<Int, any Error> = parse(text).context("reading the port")
+
+fun main(): Result<Unit, any Error> {
+    print(load("80")?)
+    print(load("x1")?)
+    return Ok(())
+}

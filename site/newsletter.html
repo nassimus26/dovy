@@ -42,7 +42,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261220docsr">
+<link rel="stylesheet" href="style.css?v=20261222tag">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -137,5 +137,20 @@
 <script src="search.js?v=20261220a" defer></script>
 <script src="share.js?v=1" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
+<script>
+(function () {
+  var t = document.querySelector('.side-tagline'), e = document.querySelector('.hero-grid .eyebrow'),
+      side = document.querySelector('.hero-side'), grid = document.querySelector('.hero-grid');
+  if (!t || !e || !side || !grid) return;
+  function place() {
+    if (window.innerWidth <= 960) { t.style.cssText = ''; return; }
+    var g = grid.getBoundingClientRect(), r = e.getBoundingClientRect(), s = side.getBoundingClientRect();
+    t.style.left = (s.left - g.left) + 'px';
+    t.style.width = s.width + 'px';
+    t.style.top = (r.top - g.top + r.height / 2 - t.offsetHeight / 2) + 'px';
+  }
+  place(); window.addEventListener('resize', place); window.addEventListener('load', place);
+})();
+</script>
 </body>
 </html>
