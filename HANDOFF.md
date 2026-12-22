@@ -3344,9 +3344,11 @@ that compares their dumps.
    `selfhost_test`. Next: objects and `extend` blocks, composed
    annotations (`annotation Service = [A, B]` needs grammar), and
    `call.receiver`/`call.proceedWith`/`target.declaringType`.
-   Note: `cargo test -p dovy_syntax` fails `spec_examples` on 11 examples
-   other lanes wrote for syntax not parsed yet (composed annotations,
-   object expressions, validation forms); not this lane's change.
+   Spec examples of syntax designed but not parsed yet (composed
+   annotations, object expressions, `for ... where`, validation forms,
+   multi-key `with`, `bench` with a parameter) are tagged
+   `kotlin dovy design`: `spec_examples` checks that they still fail to
+   parse, and says to drop the tag once one parses (22 Dec).
    Next in the row: `addNestedType` (a type must exist at declaration
    time, as `builder_decl` does, so it needs an early syntactic pass),
    `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),
