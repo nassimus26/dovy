@@ -1994,3 +1994,79 @@ far wider than that).
 
 New test `ml_attention_unmasked`: unmasked against the same mask given, in
 output and gradients; its expected output is the previous compiler's.
+
+## 22 December: failure handlers are a chain, not one per call
+
+A release build of `tests/conformance/run/ml_functional.dovy` (175
+lines) took 9 min 42 s, 99.8% of it in LLVM and almost all of that one
+thread writing machine code for one function. Its `main` was 171,000
+lines of IR before any optimization and 720,000 after, of which 22,000
+were calls that release a reference and 4,300 that release a string.
+
+The cause is in the lowering, in both compilers: a call that can fail
+has a handler that releases everything owned at that point and raises
+the failure again, and there was one such handler, written out in
+full, for each different set of owned values. A function that makes n
+values one after another had n handlers of 1, 2, .. n releases: its
+code grew with the square of its length, and the back end's block
+merging (27% of its time in the earlier measurement) is itself worse
+than linear in the size of a function.
+
+What is owned is a stack (the variables of the open scopes, then the
+temporaries), so the handlers are now a chain: the handler of a stack
+releases its top and goes on to the handler of the rest, shared with
+every call made before; the handler of nothing raises the failure
+again (`crates/dovy_mir/src/lower/unwind.rs`,
+`compiler/src/lower/function.dovy`). The same releases run in the same
+order when a call fails.
+
+Release builds, main and then with the change (wall, this machine
+while a test suite ran on it, so read the ratios):
+
+| program | before | after | binary |
+|---|---|---|---|
+| `ml_functional.dovy` | 9 min 42 s | 24 s | 7.59 to 6.31 MB |
+| `ml_layers_more.dovy` | 88 s | 45 s | 7.71 to 6.95 MB |
+| `bench/ai/dovy/lm.dovy` | 46 s | 24 s | 6.44 to 6.09 MB |
+| `bench/ai/seq/seq_train.dovy` | 45 s | 36 s | 5.41 to 5.09 MB |
+
+## 22 December (night): the rows of a transposed `a`, packed four tiles at a time
+
+The steps of a transposed `a` are a whole row apart (2 or 8 KiB), so their
+lines fall in the same few sets of the caches: packed a tile at a time, a
+line of 16 numbers gave 12 and was gone before the next tile read the rest.
+`packTogether` packs four tiles in one pass with vector copies, fetching 8
+steps ahead. The sums and their order are the same.
+
+One thread, ms, best (median) of 9 alternating runs:
+
+| Product | Before | After | PyTorch |
+|---|---|---|---|
+| (2048x2048).t @ 2048x512 | 44.5 (52.8) | 39.2 (43.9) | 39.0 (43.4) |
+| (2048x512).t @ 2048x512 | 11.3 (13.5) | 10.3 (12.1) | 10.4 (11.2) |
+| (2048x512).t @ 2048x2048 | 46.6 (52.2) | 44.8 (55.0) | 39.0 (47.9) |
+| 2048x2048 @ 2048x512 | 38.6 (47.1) | 39.2 (44.8) | 35.1 (51.9) |
+| 2048x512 @ 512x2048 | 40.6 (47.0) | 39.4 (44.1) | 33.8 (37.4) |
+| 2048x512 @ 512x512 | 9.5 (10.6) | 9.3 (13.3) | 8.7 (13.0) |
+
+The last three do not go through the new pack: their differences are noise.
+On four threads (5 runs) the first one went from 17.7 to 11.8 ms at best,
+the others are level within the noise.
+
+The larger transformer, 7 alternating runs, ms, median (range): one thread
+3612 (2830-3668) to 3480 (2816-3592), PyTorch 2937 (2764-3338); four threads
+1124 (1054-1252) to 1085 (1011-1305), PyTorch 1158 (867-1365). A gain of
+3% to 4% that the noise of this host covers; one thread stays about 18%
+behind.
+
+Tried on the same products, not kept, no gain:
+
+- `KC` of 320 or 512 instead of 256, and of 384 or 512 with `PANELS_L2`
+  halved; `PANELS_L2` halved alone (`KC` 384 alone was not built);
+- the plain rows of `a` packed as turned squares of 4 by 4 (12 stores for
+  48): the pack waits for `a`, not for its stores;
+- fetching the next tile's plain rows while a tile goes along its panels;
+- eight tiles a pass instead of four, and 16 or 32 steps ahead.
+
+New test `tensor_product_transposed`: the same numbers as the operand copied
+row by row first, for `f32`, `f64`, `Int`, `f16` and batches.

@@ -3234,6 +3234,45 @@ that compares their dumps.
    callbacks (`std::function`), downcasts, write-through references and
    pointers, a diamond base (an ambiguous upcast would not compile in the
    shim), cross builds and macOS/Windows runs.
+   (l) C++ callbacks, overriding, downcasts (22 Dec; row 50% -> 58%, Phase 8
+   16% -> 18%, overall 99.5 -> 99.6; cache keys "dovy-cppbridge 4" and
+   "dovyc-cppbridge 4"), both compilers, same text: a `std::function<R(A..)>`
+   parameter (by value or const ref) is `shared (A..) -> R`; the package gets
+   per callback type k (`Found.sigs`, in first-use order) a `shared class
+   __Callbacks<k>` in a `lazy let` (add/get/drop by number) and trampolines
+   `__call<k>(id, ...)` / `__drop<k>(id)` passed as `@Convention(C)`; the shim
+   wraps them in `dovy_cpp_<pkg>_fn<k>(id, call, drop)`, a lambda holding a
+   `shared_ptr<dovy_cpp_keep>` whose destructor calls drop. Callback types:
+   Int/Bool/f64/String (strings out of Dovy via `cppbridge.__giveString`,
+   freed by `dovy_cpp_unstr`)/bound enums/Unit result. `implement`: for a
+   class with virtual functions (own and inherited, nearest first, pure ones
+   required, `final` ones skipped), a shim subclass `dovy_cpp_<pkg>_sub<i>`
+   (`using Base::Base;`, a `std::function` slot per method, the override
+   falls back to `Base::m` when the slot is empty) and one
+   `implement`/`implement2` per public constructor (an implicit default one
+   counts). Downcasts: `D.fromB(v: any BLike): D?` for polymorphic D and B,
+   via `std::dynamic_pointer_cast`. Tests: `run/cpp_callbacks`,
+   `errors/cpp_callbacks` (a `var` captured, a pure function missing, a
+   wrong result type), and `dovyc_binds_a_cpp_header_as_dovy_does` compares
+   the callbacks header too. Left: callbacks over bound classes, a failure
+   inside a callback aborts (it cannot cross into C++).
+   (m) C++ results, optionals, vectors of classes (22 Dec; row 58% -> 64%,
+   Phase 8 18% -> 19%, overall 99.6 -> 99.7), both compilers, same text: a
+   function whose qualType does not end in `noexcept` has `throws` and its
+   binding gives `Result<T, cppbridge.CppError>` (`CppError(text, type)`,
+   `__thrown(cppE)`; the shim's catch writes `type NUL what()` through
+   `dovy_cpp_threw_typed`, the type demangled by `abi::__cxa_demangle`, or
+   MSVC's name without `class `); the implicit constructor and `implement`
+   always give a `Result`. `Ty::Opt` (CT_OPT): a `_has` flag plus the inner
+   value in, a length-prefixed one-element buffer (or a handle) out, null
+   when empty; the C++ type inside is rebuilt from the bound type
+   (`opt_inner`), since clang spells it relative to its namespace.
+   `Ty::Objs` (CT_OBJS): a `std::vector` of a bound class (copies, via
+   `dovy_cpp_objs`) or of `shared_ptr`s (`dovy_cpp_shareds`), handles
+   through `cppbridge.__holdHandles`/`__takeHandles`, results via
+   `dovy_cpp_hold_all`. Tests: `run/cpp_results`, `errors/cpp_results`; the
+   older cpp tests use `?`. Note: `dovyc_migrates_python_as_dovy_does`
+   failed once under the parallel selfhost_unit run and passed alone.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3544,7 +3583,9 @@ that compares their dumps.
    instance is lowered (release builds of ML programs: 38 s to 23 s, half
    the binary), and the allocator settings redone after they cost general
    programs memory: mappings from 1 MiB, freed ones kept by size within
-   the peak, growing ones lengthened by `mremap` (`pool.rs`, `HUGE_FROM`;
+   the peak (sizes a loop takes again are bounded apart, or batch
+   inference refaults every layer), growing ones lengthened by `mremap`
+   (`pool.rs`, `HUGE_FROM`;
    check `bench/manifest.toml` programs' peak against a run with
    `GLIBC_TUNABLES` set before changing it again). Quiet-machine tables are the dated files in
    `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
@@ -3555,8 +3596,13 @@ that compares their dumps.
    products with `k` of 2048, packing a transposed `a`, batches of small
    products) and the small decoder on one thread (about 1.1 times). Every
    entry, kept or not, is in `bench/PERF.md`. Not rerun since: the release
-   conformance suite in full; README tables. The self-host test takes 28
-   minutes here; `selfhost_lower` one.
+   conformance suite in full (tried twice on 22 Dec and given up: the
+   `ml_` and `cluster_` programs take two to three minutes each in a
+   release build, hours in all; run it in shards on a quiet machine with
+   `DOVY_CONFORMANCE_SHARD=i/n`); README tables. The self-host test takes
+   28 minutes here; `selfhost_lower` one. `selfhost_mir` fails on main at
+   `gpu_kernels.dovy` (the GPU lane's: `saxpy` is refused as a kernel
+   under `DOVY_MIR_RAW=1`), so the programs after it are not compared.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
@@ -3646,6 +3692,41 @@ that compares their dumps.
    (skips unless DOVY_ANDROID_JAR or the cached jar). Emulator: still
    impossible here (no /dev/kvm; the emulator and system images come from
    dl.google.com).
+   PUBLIC API, LIFECYCLE, IME (22 Dec, mobile row 88%):
+   `public-api-check.sh [classes-dir]` runs PublicApiCheck.java (its own
+   class-file reader): every android/dalvik/java reference of the shell's
+   classes must be in the public stubs `com.google.android:android:4.1.1.4`
+   (API 16, Maven Central, cached, SHA-1 checked; supertypes walked) or in
+   `api-since-17.txt` (the later API the shell calls, each with its level,
+   verified to exist in android-all 16); @SystemApi/@TestApi members,
+   com.android.internal and framework class names in strings are refused;
+   test `the_android_shell_uses_public_api_only` (a class using
+   ActivityThread fails). Add to api-since-17.txt when the shell calls
+   newer API; min SDK 26 means levels above 26 need an SDK_INT check.
+   Lifecycle: the library runs between onStart and onStop (resume+beats,
+   beats off+pause), onWindowFocusChanged brings the keyboard back,
+   onDestroy releases the a11y listener, onLowMemory trims;
+   DovyNative.load(lib). IME: commitText's newCursorPosition,
+   deleteSurroundingTextInCodePoints, getCursorCapsMode, context menu
+   (select all, cut, copy, paste through ClipboardManager), extracted-text
+   monitoring (token, updateExtractedText), initialCapsMode.
+   ROBOLECTRIC (`gradle -p ui/shell-android/robolectric test`, 11 tests,
+   test `the_android_shell_runs_under_robolectric`): Robolectric 4.18.1
+   from Maven Central (repo1.maven.org: plain mavenCentral() redirects
+   big jars to gcp.mirrors.maven.org, refused here). androidx.test is
+   Google-Maven-only, so androidx-test/ holds a 14-class stand-in of the
+   monitor Robolectric calls; nativeruntime-dist-compat is excluded
+   (legacy graphics/SQLite modes); android-all is also testRuntimeOnly
+   (JUnit reads @Config outside the sandbox). The Choreographer is paused
+   with a 16 ms frame delay, else DovyView's self-posting frames keep
+   ActivityController.setup() idling forever. fake/ replaces DovyNative.
+   HOST CHECK UNDER LOAD (fixed 22 Dec): the library takes one beat at a
+   time and drops the beats sent meanwhile, so when a frame took more than
+   16 ms HostCheck's fixed `beats(5)` read before the tap was handled (it
+   failed every time with 8 busy loops on 4 cores). `DovyNative.idle(ms)`
+   (dovy_shell_idle, Note.Idle through `ask`) waits until the loop handled
+   everything posted before; HostCheck's beats wait for it after each beat
+   (retrying while the loop has not started). Passes 3/3 under that load.
    Also left: the iOS toolchain in the Dovy compiler (it never got one
    either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test

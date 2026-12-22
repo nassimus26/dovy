@@ -15,38 +15,46 @@ fun why<T>(body: () -> T): String {
     }
 }
 
-fun main() {
-    // The calls are into C++, which the compiler cannot check.
+fun main(): Result<Unit> {
+    // The calls are into C++, which the compiler cannot check; each may
+    // throw, so each gives a `Result`.
     unsafe {
-        print(geo.add(2, 40))
-        print(geo.doubled([1, 2, 3]))
-        print(geo.halves([1.0, 5.0]))
-        print(geo.greet("dovy"))
-        print(geo.motto())
-        print(geo.join(["a", "b", "c"], "-"))
-        print(geo.split("one two three"))
+        print(geo.add(2, 40)?)
+        print(geo.doubled([1, 2, 3])?)
+        print(geo.halves([1.0, 5.0])?)
+        print(geo.greet("dovy")?)
+        print(geo.motto()?)
+        print(geo.join(["a", "b", "c"], "-")?)
+        print(geo.split("one two three")?)
         if true {
-            let r = geo.Rect.create(2, 3)
-            print("${r.name()} ${r.area()}")
-            r.scale(2)
-            print(r.area())
-            let s = geo.Rect.square(5)
-            print("${s.bigger(r)} ${r.bigger(s)} ${s.same(s)} ${s.same(r)}")
-            let b = geo.Rect.boxed(7)
-            print(b.area())
+            let r = geo.Rect.create(2, 3)?
+            print("${r.name()?} ${r.area()?}")
+            r.scale(2)?
+            print(r.area()?)
+            let s = geo.Rect.square(5)?
+            print("${s.bigger(r)?} ${r.bigger(s)?} ${s.same(s)?} ${s.same(r)?}")
+            let b = geo.Rect.boxed(7)?
+            print(b.area()?)
         }
-        print("deleted ${geo.deletedCount()}")
-        let w = geo.Words.create()
-        print(w.empty())
-        w.add("x")
-        w.add("y")
-        print("${w.count()} ${w.all()} ${w.empty()}")
-        let r = geo.Rect.create(1, 1)
+        print("deleted ${geo.deletedCount()?}")
+        let w = geo.Words.create()?
+        print(w.empty()?)
+        w.add("x")?
+        w.add("y")?
+        print("${w.count()?} ${w.all()?} ${w.empty()?}")
+        let r = geo.Rect.create(1, 1)?
         r.close()
-        print("deleted ${geo.deletedCount()}")
+        print("deleted ${geo.deletedCount()?}")
         print(why({ r.area() }))
-        print(geo.checked(3))
-        print(why({ geo.checked(-1) }))
-        print(why({ geo.raw() }))
+        print(geo.checked(3)?)
+        match geo.checked(-1) {
+            Ok(n)  -> print(n)
+            Err(e) -> print("${e.type}: ${e.message}")
+        }
+        match geo.raw() {
+            Ok(_)  -> print("no throw")
+            Err(e) -> print("[${e.type}] ${e.message}")
+        }
     }
+    return Ok(Unit)
 }

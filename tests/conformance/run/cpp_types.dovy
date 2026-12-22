@@ -17,30 +17,31 @@ fun why<T>(body: () -> T): String {
     }
 }
 
-fun main() {
+fun main(): Result<Unit> {
     unsafe {
-        let c = zoo.Cat.create()
-        print(c.describe())
-        print("${c.lives()} ${c.diet()} ${zoo.eats(c.diet())}")
-        let l = zoo.Lion.create()
-        print("${l.describe()} ${l.lives()} ${l.size()}")
-        print("${zoo.hear(c)} ${zoo.hear(l)}")
+        let c = zoo.Cat.create()?
+        print(c.describe()?)
+        print("${c.lives()?} ${c.diet()?} ${zoo.eats(c.diet()?)?}")
+        let l = zoo.Lion.create()?
+        print("${l.describe()?} ${l.lives()?} ${l.size()?}")
+        print("${zoo.hear(c)?} ${zoo.hear(l)?}")
         let a: zoo.Animal = l.asAnimal()
-        print("${a.sound()} ${a.diet()}")
+        print("${a.sound()?} ${a.diet()?}")
         let pets: List<any zoo.AnimalLike> = [c, l, l.asCat()]
         for p in pets {
-            print(zoo.hear(p))
+            print(zoo.hear(p)?)
         }
-        let big = zoo.adopt(true)
-        print("${big.describe()} ${zoo.owners(big)}")
+        let big = zoo.adopt(true)?
+        print("${big.describe()?} ${zoo.owners(big)?}")
         print(why({ zoo.nobody() }))
-        print("${zoo.eats(zoo.Diet.Plants)} ${zoo.Diet.Meat.raw} ${zoo.Size.Large.raw}")
+        print("${zoo.eats(zoo.Diet.Plants)?} ${zoo.Diet.Meat.raw} ${zoo.Size.Large.raw}")
         print(why({ zoo.strange() }))
-        let b = zoo.BoxInt.create(4)
-        b.set(b.get() + 1)
-        print(b.get())
-        let label = zoo.Label.create("tag")
-        print(label.get())
-        print("${zoo.twiceInt(21)} ${zoo.twiceDouble(1.25)}")
+        let b = zoo.BoxInt.create(4)?
+        b.set(b.get()? + 1)?
+        print(b.get()?)
+        let label = zoo.Label.create("tag")?
+        print(label.get()?)
+        print("${zoo.twiceInt(21)?} ${zoo.twiceDouble(1.25)?}")
     }
+    return Ok(Unit)
 }

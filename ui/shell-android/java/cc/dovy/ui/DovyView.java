@@ -36,6 +36,10 @@ final class DovyView extends SurfaceView implements SurfaceHolder.Callback, Chor
     private DovyAccessibility a11y;
     private final InputMethodManager imm;
     private final AccessibilityManager am;
+    private final AccessibilityManager.AccessibilityStateChangeListener a11yListener = on -> DovyNative.accessibility(on);
+    /** The input method's request to hear of every change of the text, or -1. */
+    int extractToken = -1;
+    private DovyInputConnection connection;
 
     DovyView(Context context) {
         super(context);
@@ -44,9 +48,31 @@ final class DovyView extends SurfaceView implements SurfaceHolder.Callback, Chor
         setFocusableInTouchMode(true);
         imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
         am = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
-        am.addAccessibilityStateChangeListener(on -> DovyNative.accessibility(on));
+        am.addAccessibilityStateChangeListener(a11yListener);
         DovyNative.accessibility(am.isEnabled());
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+    }
+
+    // ---- The activity's lifecycle ----
+
+    /** The activity is going: it no longer hears accessibility's changes. */
+    void release() {
+        stopBeats();
+        am.removeAccessibilityStateChangeListener(a11yListener);
+    }
+
+    /** The window has the focus back: a focused field gets its keyboard again. */
+    void windowFocused() {
+        if (keyboardShown) {
+            post(() -> {
+                requestFocus();
+                imm.showSoftInput(this, 0);
+            });
+        }
+    }
+
+    boolean keyboardShown() {
+        return keyboardShown;
     }
 
     // ---- The surface ----
@@ -141,6 +167,7 @@ final class DovyView extends SurfaceView implements SurfaceHolder.Callback, Chor
         if (field != fieldVersion) {
             fieldVersion = field;
             textVersion = text;
+            extractToken = -1;
             imm.restartInput(this);
         } else if (text != textVersion) {
             textVersion = text;
@@ -150,6 +177,9 @@ final class DovyView extends SurfaceView implements SurfaceHolder.Callback, Chor
             int cs = DovyNative.buffer.getInt(8);
             int ce = DovyNative.buffer.getInt(12);
             imm.updateSelection(this, s, e, cs, ce);
+            if (extractToken >= 0 && connection != null) {
+                imm.updateExtractedText(this, extractToken, connection.extracted());
+            }
         }
         if (wanted != keyboardShown) {
             keyboardShown = wanted;
@@ -212,14 +242,18 @@ final class DovyView extends SurfaceView implements SurfaceHolder.Callback, Chor
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo out) {
-        DovyNative.textState();
+        int n = DovyNative.textState();
         boolean multiline = DovyNative.buffer.getInt(16) != 0;
         out.inputType = EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT
                 | (multiline ? EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE : 0);
         out.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | (multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE);
         out.initialSelStart = DovyNative.buffer.getInt(0);
         out.initialSelEnd = DovyNative.buffer.getInt(4);
-        return new DovyInputConnection(this);
+        String text = DovyNative.get(20, n);
+        int caret = Math.max(0, Math.min(out.initialSelStart, text.length()));
+        out.initialCapsMode = android.text.TextUtils.getCapsMode(text, caret, out.inputType);
+        connection = new DovyInputConnection(this);
+        return connection;
     }
 
     // ---- Accessibility ----
