@@ -22,7 +22,10 @@ pub const HOST_SCRIPT: String = "/dovy-ui/host.js"
 pub const SOCKET_PATH: String = "/dovy-ui/socket"
 
 /// The page's script, as served at `HOST_SCRIPT`.
-pub fun hostScript(): String = embed("host.js").replace("__DOVY_WGSL__", quoted(embed("gpu.wgsl")))
+pub fun hostScript(): String = embed("host.js")
+    .replace("__DOVY_WGSL__", quoted(embed("gpu.wgsl")))
+    .replace("__DOVY_GL_VERT__", quoted(embed("gl.vert")))
+    .replace("__DOVY_GL_FRAG__", quoted(embed("gl.frag")))
 
 /// One element of the semantic DOM layer: its id (the element's key), its
 /// tag and input type, its attributes as a JSON object, its text, whether

@@ -1824,6 +1824,14 @@ that compares their dumps.
      last 16 GPU frames (hashFrames only); the scroll move on the page is
      browser-tested (WebStats.gpuMoves). The atlas goes whole (1 MB) each
      time it changes: send dirty rows.
+     WEBGL 2 DONE (22 Dec, gl.vert + gl.frag): openGpu() tries WebGPU,
+     then WebGL 2 (`?renderer=webgl` forces it). gl.frag is GENERATED from
+     ui/vulkan/shaders/ui.frag by ui/shell-web/shaders/port_gl.py: rerun
+     it after changing ui.frag (gpu.wgsl is still a hand port). Vulkan
+     clip space in gl.vert, so target row 0 = top; canvas gets a flipped
+     blit. Headless Chromium shows WebGL canvases fine (unlike WebGPU):
+     the tests compare a screenshot of the canvas with readGpu().
+     A pixel frame arriving while a GPU holds the canvas calls lostGpu.
      SHARED CHANGE (22 Dec, ui/core input.dovy): a Wheel over a list or a
      scroll view now does `repaints += 1` after buildNow(), so paintCount
      moves and shells that wait for it (the web Tab) draw the scroll;
@@ -1846,7 +1854,7 @@ that compares their dumps.
      performance lane's crates/dovy_runtime. Order: wasm32 layouts in
      dovyc, a wasm runtime, then the program in the page (the canvas
      back end on WebGPU and the semantic DOM layer exist already, over
-     the WebSocket), within the 1.5 MB budget; WebGL 2 fallback left. Was: one renderer interface (front: batching,
+     the WebSocket, on WebGPU or WebGL 2), within the 1.5 MB budget. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
