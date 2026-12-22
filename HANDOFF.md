@@ -4128,8 +4128,10 @@ kernel's results on that device, and the benchmark says when it did not.
 Metal source is nested loops and branches
 (`crates/dovy_codegen_gpu/src/structure.rs`).
 
-Left: products on CUDA through cuBLAS (or tensor cores); the nested form for
-WGSL, and so for Vulkan; fusing elementwise chains;
+`std/gpu/blas.dovy` binds cuBLAS, found when a product is first asked for.
+`tests/gpu/cuda/standin.c` plays the CUDA driver and cuBLAS.
+
+Left: rocBLAS; the nested form for WGSL, and so for Vulkan; fusing elementwise chains;
 direct convolutions (they unfold now); `bf16`; layers with running
 statistics (`BatchNorm2d`); `onDevice` on the CPU device is 70 times slower
 than the model itself.

@@ -723,8 +723,9 @@ fn a_program_runs_its_kernels_on_metal() {
 }
 
 /// What `exe` prints on CUDA, played by tests/gpu/cuda/standin.c with the
-/// host form of the kernels in `emit`: `None` where there is no clang.
-fn on_cuda(dir: &Path, exe: &Path, emit: &Path, kernels: &[String]) -> Option<(String, String)> {
+/// host form of the kernels in `emit`, with cuBLAS or without: `None` where
+/// there is no clang.
+fn on_cuda(dir: &Path, exe: &Path, emit: &Path, kernels: &[String], blas: bool) -> Option<(String, String)> {
     if !cfg!(target_os = "linux") || !have("clang", "--version") {
         eprintln!("skipped: no clang for the stand-in CUDA");
         return None;
@@ -781,9 +782,12 @@ fn on_cuda(dir: &Path, exe: &Path, emit: &Path, kernels: &[String]) -> Option<(S
     }
     let o = c.args(["-lm", "-o"]).arg(dir.join("libcuda.so.1")).output().unwrap();
     assert!(o.status.success(), "the stand-in CUDA does not build:\n{}", text(&o.stderr));
+    // cuBLAS is the stand-in too, or nothing.
+    let cublas = if blas { dir.join("libcuda.so.1") } else { dir.join("none.so") };
     let run = Command::new(exe)
         .env("DOVY_TEST_DEVICE", "cuda")
         .env("LD_LIBRARY_PATH", dir)
+        .env("DOVY_CUBLAS_LIBRARY", cublas)
         .env("DOVY_CUDA_LOG", "1")
         .output()
         .expect("the program runs");
@@ -833,9 +837,11 @@ fn runs_on_every_device(name: &str) {
         }
     }
     assert!(kernels.len() > 10, "{kernels:?}");
-    if nvptx && let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels) {
-        assert_eq!(got, want, "on CUDA");
-        assert!(log.contains("dtProductTiles over"), "no product in tiles:\n{log}");
+    for (blas, product) in [(false, "dtProductTiles over"), (true, "cublas of")] {
+        if nvptx && let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels, blas) {
+            assert_eq!(got, want, "on CUDA, with cuBLAS {blas}");
+            assert!(log.contains(product), "no `{product}`:\n{log}");
+        }
     }
     if let Some((got, log)) = on_metal(dir.path(), &exe) {
         assert_eq!(got, want, "on Metal");

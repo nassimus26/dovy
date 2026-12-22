@@ -634,6 +634,36 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         return if queueing { Ok(Unit) } else { synchronize() }
     }
 
+    /// Whether `multiply` works here: a CUDA device, with cuBLAS installed.
+    pub get hasBlas: Bool = backend == Backend.Cuda and driver != null and blasOf().here
+
+    internal fun blasOf(): Blas {
+        let known = work.blas
+        if known != null {
+            return known
+        }
+        // cuBLAS takes the context that is current.
+        _ = driverOf().current()
+        let made = Blas.open()
+        work.blas = made
+        return made
+    }
+
+    /// `c = a @ b`, or added to what `c` holds with `keep`, for `count`
+    /// products of `m` by `k` by `n` matrices, through the vendor's library
+    /// (`hasBlas`), in the order of the launches around it.
+    pub fun multiply(a: BlasMatrix, b: BlasMatrix, c: BlasMatrix, m: Int, k: Int, n: Int, keep: Bool = false, count: Int = 1): Result<Unit, GpuError> {
+        if not hasBlas {
+            return Err(GpuError("$name has no library for matrix products"))
+        }
+        if not queueing {
+            settle()?
+        }
+        driverOf().current()?
+        blasOf().gemm(a, b, c, m, k, n, keep, count)?
+        return if queueing { Ok(Unit) } else { synchronize() }
+    }
+
     /// Wait for everything started on the device; `Err` names the first
     /// queued kernel that failed since the last wait, and its thread.
     pub fun synchronize(): Result<Unit, GpuError> {
@@ -794,6 +824,8 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     // failing thread writes.
     internal var names: List<String> = []
     internal var cells: Int = 0
+    // The vendor's matrix products, once asked for.
+    internal var blas: Blas? = null
     // The free blocks of each size: their address, and the count of waits
     // when they were freed.
     var kept: Map<Int, List<(Int, Int)>> = [:]

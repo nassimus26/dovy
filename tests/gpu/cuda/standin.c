@@ -12,7 +12,8 @@
 // would have to have run them: at a wait or a copy. So a program that reads
 // or frees memory too early computes something else. New memory holds
 // anything but zeros. It is not CUDA: that the PTX is right is `ptxas`'s to
-// say, and how fast it runs a GPU's.
+// say, and how fast it runs a GPU's. With DOVY_CUBLAS_LIBRARY naming it, it
+// is cuBLAS too.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,10 +54,29 @@ static void fiber(void) {
     swapcontext(&fibers[current].context, &back);
 }
 
+/* cuBLAS's product, as a launch of its own. */
+typedef struct { int ta, tb, m, n, k, count; float alpha, beta; const float *a, *b; float *c; long lda, ldb, ldc, na, nb, nc; } Gemm;
+
+static void multiply(const Gemm *g) {
+    for (int i = 0; i < g->count; i++) {
+        const float *a = g->a + i * g->na, *b = g->b + i * g->nb;
+        float *c = g->c + i * g->nc;
+        for (int q = 0; q < g->n; q++)
+            for (int r = 0; r < g->m; r++) {
+                float s = 0;
+                for (int k = 0; k < g->k; k++)
+                    s += (g->ta ? a[r * g->lda + k] : a[k * g->lda + r]) * (g->tb ? b[k * g->ldb + q] : b[q * g->ldb + k]);
+                /* A factor of 0 does not read what is there. */
+                c[q * g->ldc + r] = g->alpha * s + (g->beta != 0 ? g->beta * c[q * g->ldc + r] : 0);
+            }
+    }
+}
+
 typedef struct Launch { char name[96]; unsigned blocks, size; void *a[MOST]; struct Launch *next; } Launch;
 static Launch *first, **last = &first;
 
 static void run(Launch *l) {
+    if (!strcmp(l->name, "cublas")) { multiply(l->a[0]); return; }
     for (int a = 0; a < 3; a++) { regs[0][a] = 0; regs[1][a] = 0; regs[2][a] = 1; regs[3][a] = 1; }
     regs[2][0] = (int)l->size;
     regs[3][0] = (int)l->blocks;
@@ -178,5 +198,22 @@ int cuLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, 
     *last = l;
     last = &l->next;
     if (getenv("DOVY_CUDA_LOG")) fprintf(stderr, "stand-in CUDA: %s over %u blocks of %u\n", l->name, gx, bx);
+    return OK;
+}
+
+int cublasCreate_v2(void **handle) { *handle = (void *)2; return OK; }
+
+int cublasSgemmStridedBatched(void *handle, int ta, int tb, int m, int n, int k, const float *alpha, const float *a, int lda,
+                              long long na, const float *b, int ldb, long long nb, const float *beta, float *c, int ldc,
+                              long long nc, int count) {
+    if (handle != (void *)2 || m < 0 || n < 0 || k < 0 || lda < (ta ? k : m) || ldb < (tb ? n : k) || ldc < m) return 7;
+    Gemm *g = malloc(sizeof *g);
+    *g = (Gemm){ta, tb, m, n, k, count, *alpha, *beta, a, b, c, lda, ldb, ldc, na, nb, nc};
+    Launch *l = calloc(1, sizeof *l);
+    strcpy(l->name, "cublas");
+    l->a[0] = g;
+    *last = l;
+    last = &l->next;
+    if (getenv("DOVY_CUDA_LOG")) fprintf(stderr, "stand-in CUDA: cublas of %d x %d x %d\n", n, k, m);
     return OK;
 }

@@ -258,6 +258,17 @@ internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, 
     }
 }
 
+/// What a product by the vendor's library leaves to do: the bias of its
+/// column added to each element of `c`, then `act`.
+@Kernel
+internal fun dtFinish(thread: Thread, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product) {
+    let t = thread.global.x
+    let col = t % s.n
+    let at = t / (s.n * s.m) * s.cBatch + t / s.n % s.m * s.cRow + col
+    let v = if s.biased == 1 then c[at] + bias[col] else c[at]
+    c[at] = mappedOf(s.act, v, 1.0, 0.0)
+}
+
 /// Sums over the middle axis of `x`, of `[outer, n, inner]`, `chunk`
 /// elements at a time: `out`, of `[outer, parts, inner]`, holds the sum of
 /// each run of `chunk`, of `x * y` with `products` 1. With `keep` 1 it is

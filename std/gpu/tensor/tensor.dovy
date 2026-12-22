@@ -20,7 +20,7 @@
 // gaps on the CPU (a transposed matrix) is a copy here, and the products
 // with a transposed operand have their own operations.
 
-import gpu.{AttentionShape, Backend, Device, GpuBuffer, GpuError, GpuSlice, attentionOf, attentionOfBackward}
+import gpu.{AttentionShape, Backend, BlasMatrix, Device, GpuBuffer, GpuError, GpuSlice, attentionOf, attentionOfBackward}
 import tensor.{Tensor, tensor}
 
 /// How many elements one thread of a sum adds.
@@ -383,6 +383,16 @@ internal fun sharesBlocks(on: Device): Bool = match on.backend {
     else -> false
 }
 
+// A matrix of `rows` by `cols`, whose elements lie by the steps `down` and
+// `across`, as a BLAS takes it: `null` when neither its rows nor its
+// columns are in one piece.
+fun lined(x: GpuSlice<f32>, down: Int, across: Int, rows: Int, cols: Int, next: Int): BlasMatrix? {
+    if across == 1 and down >= cols {
+        return BlasMatrix(x, down, true, next)
+    }
+    return if down == 1 and across >= rows { BlasMatrix(x, across, false, next) } else { null }
+}
+
 /// Launches a product of the sizes `s` over `blocks` heads and batches.
 internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device) {
     if blocks == 0 or s.m == 0 or s.n == 0 {
@@ -392,6 +402,17 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     if s.m * s.n >= 64 and fitsSimd(s, on) {
         simdProduct(a, b, c, shift, s, blocks, on)
         return
+    }
+    if s.heads == 1 and s.m * s.n >= 64 and on.hasBlas {
+        let left = lined(a, s.aRow, s.aCol, s.m, s.k, s.aBatch)
+        let right = lined(b, s.bRow, s.bCol, s.k, s.n, s.bBatch)
+        if left != null and right != null {
+            done(on.multiply(left, right, BlasMatrix(c, s.cRow, true, s.cBatch), s.m, s.k, s.n, keep = s.keep == 1, count = blocks))
+            if s.biased == 1 or s.act != AXPB {
+                done(launchDtFinish(c, shift, s, on = on, threads = blocks * s.m * s.n))
+            }
+            return
+        }
     }
     if sharesBlocks(on) and s.m >= TILE / 2 and s.n >= TILE / 2 {
         let tiles = ((s.m + TILE - 1) / TILE) * ((s.n + TILE - 1) / TILE)
