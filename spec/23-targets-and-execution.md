@@ -71,6 +71,7 @@ Native builds for every major operating system, and the WebAssembly build, are r
 | Dovy dynamic library | `[lib] type = "dynamic"` | Sharing code between Dovy programs built together; loading parts of a program on demand (23.9) |
 | Plugin | `[lib] type = "plugin"` | Extensions loaded at run time, built separately, possibly by others (23.9) |
 | Python extension module | `[lib] type = "python"` | Speeding up part of a Python program |
+| Java library: a jar, a Kotlin interface, and an Android AAR when `[lib.java] targets` lists Android | `[lib] type = "java"` | Calling Dovy from Java, Kotlin and Android apps (15.5) |
 | WebAssembly module or component | `--target wasm32-wasi`, `--target wasm32-web` | Browsers, edge platforms, plugins |
 | Container image | `dovy build --image` | A minimal image holding the static binary |
 

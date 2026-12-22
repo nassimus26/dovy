@@ -1771,6 +1771,67 @@ goes back to the system the next time a block is kept or made.
 The same program: 62,000 faults, 0.14 s of system time, 12.7 ms a round
 (2.7 times faster), peak 242 MB before and after.
 
+What the 22 s that remain are, from clang's own report on the program
+as one module (36 s to optimize, 47 s to write machine code): the
+optimizer's time is spread (InstCombine 16%, jump threading 10%, SROA
+7%); in the back end, tail merging of blocks is 27%, instruction
+selection 15%, the analysis of debug values 11%. Tail merging off
+(`-enable-tail-merge=false`) makes the back end 47 s to 30 s and the
+code 19% larger (2.80 to 3.33 MB); bounded to 50 predecessors, 43 s and
+1% larger. Not taken: the size is what tail merging is for here (the
+failure paths of checked code).
+
+## 22 December: the allocator settings cost general programs memory; redone
+
+Checking the language benchmarks (`bench/manifest.toml`, each at its
+comparison size) against the same binaries with the allocator left
+alone showed what the 32 MiB mapping threshold of this morning cost
+programs that are not training loops: a block that would have been a
+mapping, given back when freed and lengthened in place by `realloc`,
+was now in the heap, where growing it copies it and the old one leaves
+a hole. Peak, left alone and with the settings: `dot` 32 and 42 to 52
+MB, `append` 35 and 47, `hashmap` 39 and 48, `sort` 55 and 65, `set` 75
+and 91, `map` 96 and 108, `inventory` 160 and 183, `tasks` 350 and 483.
+
+Redone so that neither kind of program pays (`sys::tune_allocator`,
+`pool.rs`):
+
+- The threshold is fixed at 1 MiB (glibc's own moves up to 32 MiB with
+  what a program frees). A block of 1 MiB or more is a mapping, which
+  goes back to the system when freed.
+- Unless a loop wants it again: freed blocks of 1 MiB or more are kept
+  in lists by size (eight for each power of two), within the most the
+  program has held live at once plus an eighth. A new block that finds
+  none of its size makes kept ones give way; a list idle for ten
+  seconds is given back. This replaces the 32 slots for blocks of 32
+  MiB or more.
+- A block of 1 MiB or more that grows (`List.add`) moves to a mapping
+  of its own, which `mremap` lengthens without copying (Linux; elsewhere
+  as before).
+
+Peak now against the allocator left alone: `dot` 34 / 32 MB, `append`
+34 / 34, `hashmap` 41 / 40, `sort` 57 / 55, `set` 77 / 76, `map` 104 /
+103, `inventory` 176 / 174, `tasks` 349 / 347, `knucleotide` 66 / 73;
+the times are the same.
+
+The training programs keep what the settings gave them (before is main
+d32371bf; same machine, same minute):
+
+| | page faults | peak MB | step ms |
+|---|---|---|---|
+| decoder, before | 63,000 | 251 | 132 to 166 |
+| decoder, now | 80,000 | 254 | 141 to 151 |
+| larger transformer, before | 211,000 | 827 | 873 |
+| larger transformer, now | 207,000 | 801 | 794 |
+| GRU, before | 11,700 | 50 | 43.2 |
+| GRU, now | 11,200 | 48 | 43.1 |
+| 48 MiB temporaries, before | 62,000 | 242 | 12.7 |
+| 48 MiB temporaries, now | 62,000 | 242 | 14.1 |
+
+Without the eighth above the peak the decoder took 454,000 faults and
+200 ms a step: near the top of a step every freed temporary pushed out
+the one kept before it.
+
 ## 22 December: Simd choices and shuffles as whole vectors
 
 The two compiler findings of the softmax entry, fixed in both compilers.

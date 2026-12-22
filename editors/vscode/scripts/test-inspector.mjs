@@ -42,6 +42,9 @@ assert.equal(roots[0].children[1].children[0].entry.key, "4_0");
 assert.equal(details(roots[0].children[0].entry), "\"Clicked 0\"  8,8 120x40  focused");
 assert.equal(details(roots[0].children[1].children[0].entry), "\"Name\"  0,0 400x300  disabled");
 assert.equal(details(roots[0].children[2].entry), "\"Ready\"  0,0 400x300  hidden");
+// A component's runs and states, an element's redraws.
+assert.equal(details(el("6_0", 0, "Column", { component: "Tally", runs: 4, states: ["3", "\"kept\""], redraws: 7 })),
+  "0,0 400x300  runs 4  states 3, \"kept\"  redraws 7");
 // A file half written, or none yet: an empty tree.
 assert.deepEqual(parseTree("[{\"key\""), []);
 assert.deepEqual(parseTree(""), []);

@@ -465,3 +465,34 @@ pub fn publish_over_http(program: &Path, project: &Path, home: &Path, port: u16)
         .output()
         .unwrap()
 }
+
+/// Whether [`stand_in_ndk`] can link here: the system's clang and the
+/// Arm GNU cross sysroot.
+pub fn stand_in_ndk_works() -> bool {
+    Path::new("/usr/bin/clang").exists() && Path::new("/usr/aarch64-linux-gnu/lib").is_dir()
+}
+
+/// A stand-in for the Android NDK, for hosts without one: its clang links
+/// for android-arm64 with the system's clang against the Arm GNU sysroot
+/// (Bionic's own symbols stay undefined in a shared library, so nothing
+/// it links runs on Android), and its sysroot has the JDK's `jni.h`. The
+/// build steps and the layout of what they write are what it checks.
+pub fn stand_in_ndk(dir: &Path, home: &Path) -> PathBuf {
+    let llvm = dir.join("ndk/toolchains/llvm/prebuilt/linux-x86_64");
+    write(&dir.join("ndk/source.properties"), "Pkg.Revision = 27.0.0\n");
+    let include = llvm.join("sysroot/usr/include");
+    std::fs::create_dir_all(&include).unwrap();
+    std::fs::copy(home.join("include/jni.h"), include.join("jni.h")).unwrap();
+    std::fs::copy(home.join("include/linux/jni_md.h"), include.join("jni_md.h")).unwrap();
+    let clang = llvm.join("bin/clang");
+    write(
+        &clang,
+        &format!(
+            "#!/bin/sh\nargs=\"\"\nfor a in \"$@\"; do\n  case \"$a\" in\n    --target=aarch64-linux-android*) a=\"--target=aarch64-linux-gnu\" ;;\n    --sysroot=*|-llog|-landroid) continue ;;\n  esac\n  args=\"$args '$(printf %s \"$a\" | sed \"s/'/'\\\\\\\\''/g\")'\"\ndone\neval exec /usr/bin/clang -isystem '{}' $args\n",
+            include.display()
+        ),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir.join("ndk")
+}

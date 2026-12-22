@@ -381,6 +381,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let module_name = options.module_name.as_str();
     let split = options.part.is_some();
     let primary = options.primary();
+    let hot = &options.hot;
     let builder =
         ObjectBuilder::new(isa, module_name, default_libcall_names()).map_err(|e| err("creating the object")(&e))?;
     let module = ObjectModule::new(builder);
@@ -413,9 +414,13 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     // defined after the functions (see below). In a mixed build, what must
     // exist once has a name the parts share, and the first part defines it.
     let shared = |cx: &mut Ctx, kind: dovy_codegen::Shared, i: usize, writable: bool| {
-        if split {
+        if split || *hot != dovy_codegen::Hot::Off {
             let name = dovy_codegen::shared_symbol(kind, i);
-            let linkage = if primary { Linkage::Hidden } else { Linkage::Import };
+            let linkage = match (primary, hot) {
+                (false, _) => Linkage::Import,
+                (true, dovy_codegen::Hot::Exports) => Linkage::Export,
+                (true, _) => Linkage::Hidden,
+            };
             cx.module.declare_data(&name, linkage, writable, false)
         } else {
             cx.module.declare_anonymous_data(writable, false)
@@ -451,15 +456,27 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
             (_, true, true) => Linkage::Hidden,
             _ => Linkage::Local,
         };
-        let id =
-            cx.module.declare_function(&func.symbol, linkage, &sig).map_err(|e| err("declaring a function")(&e))?;
+        // Live reload (30.8): a hot program exports every function; a patch
+        // defines its own under new names and binds to the rest by name.
+        let (name, linkage) = match hot {
+            dovy_codegen::Hot::Off => (func.symbol.clone(), linkage),
+            dovy_codegen::Hot::Exports => (func.symbol.clone(), Linkage::Export),
+            dovy_codegen::Hot::Patch { n, .. } if options.holds(i) => {
+                (dovy_codegen::hot_symbol(&func.symbol, *n), Linkage::Export)
+            }
+            dovy_codegen::Hot::Patch { imports, .. } => {
+                (imports.get(&func.symbol).cloned().unwrap_or_else(|| func.symbol.clone()), Linkage::Import)
+            }
+        };
+        let id = cx.module.declare_function(&name, linkage, &sig).map_err(|e| err("declaring a function")(&e))?;
         cx.funcs.push(id);
     }
 
     let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
     let mut compiled = Vec::with_capacity(program.functions.len());
-    let mut cache = options.cache.as_deref().and_then(cache::DiskCache::open);
+    let mut cache =
+        options.cache.as_deref().filter(|_| !matches!(hot, dovy_codegen::Hot::Patch { .. })).and_then(cache::DiskCache::open);
     for (index, func) in program.functions.iter().enumerate() {
         if !options.holds(index) {
             compiled.push(None);
@@ -567,7 +584,8 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let tables: Vec<String> =
         (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
     let symbol = options.table_symbol();
-    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled, &symbol, primary.then_some(&tables[..]))?;
+    let spare = if *hot == dovy_codegen::Hot::Exports { dovy_codegen::HOT_TABLE_SLOTS } else { 0 };
+    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled, &symbol, primary.then_some(&tables[..]), spare)?;
 
     // `dovy_entry`, called by the runtime, runs `fun main`.
     if let Some(entry) = program.entry.filter(|_| primary) {

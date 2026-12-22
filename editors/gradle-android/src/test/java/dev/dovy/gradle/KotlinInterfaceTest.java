@@ -223,20 +223,24 @@ public class KotlinInterfaceTest {
                         val sum = Shapes.sumAll(longArrayOf(1, 2, 3))
                         val msg = try { Shapes.check(-1); "no" } catch (e: ShapesException) { e.message }
                         val s = Tally(2).use { it.add(5); it.add(1) }
-                        return "$total $sum $msg $s"
+                        // The generated Kotlin interface: Kotlin's types and kotlin.Result.
+                        val k = area(listOf(Rect(1, 2))) + sumAll(longArrayOf(4))
+                        val r = check(-1).exceptionOrNull()?.message + "," + check(3).getOrThrow()
+                        return "$total $sum $msg $s $k $r"
                     }
                 }
                 """);
         Path classes = dir.newFolder("jclasses").toPath();
         String stdlib = new File(kotlin.Unit.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getPath();
         ExitCode code = new K2JVMCompiler().exec(System.err, "-no-reflect", "-jvm-target", "17", "-classpath",
-                stdlib + File.pathSeparator + jar, "-d", classes.toString(), call.toString());
+                stdlib + File.pathSeparator + jar, "-d", classes.toString(), call.toString(),
+                pkg.resolve("target/dev/java/kotlin/com/acme/shapes/Shapes.kt").toString());
         assertEquals(ExitCode.OK, code);
         System.setProperty("dovy.cache", dir.newFolder("cache").toString());
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL(), jar.toUri().toURL()},
                 getClass().getClassLoader())) {
             Method m = loader.loadClass("check.JCall").getMethod("run");
-            assertEquals("7 6 negative 8", m.invoke(null));
+            assertEquals("7 6 negative 8 6 negative,3", m.invoke(null));
         }
     }
 

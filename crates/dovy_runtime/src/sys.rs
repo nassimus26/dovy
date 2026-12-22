@@ -94,18 +94,19 @@ mod imp {
         unsafe { c_exit(code) }
     }
 
-    /// Sets the system's allocator for programs that free and take large
-    /// blocks over and over, as every training step does. On glibc a
-    /// block above a threshold is its own mapping: giving it back unmaps
-    /// it and the next one of that size takes a page fault for each page.
-    /// The threshold adapts, but only up, one freed block at a time, and
-    /// free memory at the end of the heap goes back above twice that. So:
-    /// blocks up to 32 MiB (the most glibc allows) come from the heap, and
-    /// the heap gives memory back to the system only above 128 MiB free
-    /// at its end. Measured on the AI benchmarks: 12% to 79% fewer page
-    /// faults. The number of arenas is left alone: with a single one the
-    /// page faults and the peak were lower still, but tasks that allocate
-    /// at the same time ran 3.6 times slower on four carriers.
+    /// Sets the system's allocator. On glibc a block above a threshold is
+    /// a mapping of its own, which goes back to the system when freed; the
+    /// threshold adapts, but only up, one freed block at a time (to 32 MiB
+    /// at most), so what a program holds after freeing depends on the
+    /// order it freed in. Here it is fixed at 1 MiB: blocks of that size
+    /// or more are mappings, which the runtime keeps for the next request
+    /// of their size within the program's peak (`pool.rs`, `HUGE_FROM`),
+    /// and smaller ones come from the heap, which gives memory back to the
+    /// system only above 128 MiB free at its end, so that a loop's blocks
+    /// are found again without page faults. The number of arenas is left
+    /// alone: with a single one the page faults and the peak were lower
+    /// still, but tasks that allocate at the same time ran 3.6 times
+    /// slower on four carriers.
     /// Left alone when `GLIBC_TUNABLES` is set: the person running the
     /// program chose.
     pub fn tune_allocator() {
@@ -117,7 +118,7 @@ mod imp {
             }
             const M_TRIM_THRESHOLD: c_int = -1;
             const M_MMAP_THRESHOLD: c_int = -3;
-            mallopt(M_MMAP_THRESHOLD, 32 << 20);
+            mallopt(M_MMAP_THRESHOLD, 1 << 20);
             mallopt(M_TRIM_THRESHOLD, 128 << 20);
         }
     }
@@ -295,6 +296,48 @@ mod imp {
     pub unsafe fn stack_free(p: *mut u8, size: usize) {
         // SAFETY: guaranteed by the caller.
         unsafe { munmap(p.cast(), size) };
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe extern "C" {
+        fn mremap(addr: *mut c_void, old: usize, new: usize, flags: c_int, ...) -> *mut c_void;
+    }
+
+    /// A mapping of `len` bytes (a multiple of the page size) for a block
+    /// that grows: a new one when `old` is null, else the mapping `old` of
+    /// `old_len` bytes made `len` long, moved if it must be, its bytes
+    /// kept. Null when there is no memory, `old` then being as it was, and
+    /// always where the system does not lengthen mappings.
+    ///
+    /// # Safety
+    /// `old` is null or came from here with `old_len`, and nothing else
+    /// uses it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub unsafe fn remap(old: *mut u8, old_len: usize, len: usize) -> *mut u8 {
+        const MREMAP_MAYMOVE: c_int = 1;
+        // SAFETY: a fresh anonymous mapping, or the caller's own.
+        let p = unsafe {
+            if old.is_null() {
+                mmap(core::ptr::null_mut(), len, PROT_RW, MAP_PRIVATE | MAP_ANON, -1, 0)
+            } else {
+                mremap(old.cast(), old_len, len, MREMAP_MAYMOVE)
+            }
+        };
+        if p as isize == -1 { core::ptr::null_mut() } else { p.cast() }
+    }
+
+    /// # Safety
+    /// As the other `remap`; it never gives a mapping.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pub unsafe fn remap(_old: *mut u8, _old_len: usize, _len: usize) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
+    /// # Safety
+    /// `p` must come from `remap` with `len`, and nothing uses it.
+    pub unsafe fn unmap(p: *mut u8, len: usize) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { munmap(p.cast(), len) };
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
@@ -1298,6 +1341,18 @@ mod imp {
         // SAFETY: guaranteed by the caller.
         unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
     }
+
+    /// Mappings that lengthen, for blocks that grow: not on this system.
+    ///
+    /// # Safety
+    /// None: it never gives a mapping.
+    pub unsafe fn remap(_old: *mut u8, _old_len: usize, _len: usize) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
+    /// # Safety
+    /// Never called: `remap` gives no mapping here.
+    pub unsafe fn unmap(_p: *mut u8, _len: usize) {}
 
     /// Gives the rest of this thread's time slice to another thread.
     pub fn yield_thread() {

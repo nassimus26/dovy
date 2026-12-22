@@ -36,6 +36,12 @@ data class InspectEntry(
     val enabled: Boolean,
     val focused: Boolean,
     val visible: Boolean,
+    /** For a component's root: how many times its body ran. */
+    val runs: Int = 0,
+    /** Frames painted while the element was shown. */
+    val redraws: Int = 0,
+    /** For a component's root: its states' values, as JSON. */
+    val states: List<String> = emptyList(),
 ) {
     /** Its type, and the component it is the root of. */
     val title: String get() = if (component.isEmpty()) type else "$type <$component>"
@@ -51,6 +57,9 @@ data class InspectEntry(
             if (!enabled) parts += "disabled"
             if (focused) parts += "focused"
             if (!visible) parts += "hidden"
+            if (runs > 0) parts += "runs $runs"
+            if (states.isNotEmpty()) parts += "states ${states.joinToString(", ")}"
+            if (redraws > 0) parts += "redraws $redraws"
             return parts.joinToString("  ")
         }
 
@@ -98,6 +107,9 @@ object Inspector {
                 enabled = o.get("enabled")?.asBoolean ?: true,
                 focused = o.get("focused")?.asBoolean ?: false,
                 visible = o.get("visible")?.asBoolean ?: true,
+                runs = o.get("runs")?.asInt ?: 0,
+                redraws = o.get("redraws")?.asInt ?: 0,
+                states = o.get("states")?.takeIf { it.isJsonArray }?.asJsonArray?.map(JsonElement::getAsString) ?: emptyList(),
             )
             val node = InspectNode(entry)
             while (open.isNotEmpty() && open.last().entry.depth >= entry.depth) open.removeLast()

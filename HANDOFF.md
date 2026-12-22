@@ -1828,6 +1828,30 @@ that compares their dumps.
      glyph instead of 1 MB).
      SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
      .filledTo getters (read-only, nothing else uses them yet).
+     LIVE RELOAD OF FUNCTIONS (22 Dec): crates/dovy_cli/src/hot.rs +
+     watchrun.rs; dovy_codegen::Hot {Off, Exports, Patch{n, imports}}
+     (Cranelift only; mixed @Optimize builds are off while hot); the
+     program side is ui/core/src/hotpatch.dovy (Window.takePatches,
+     hotWatched; shell-linux pump calls it, waits at most 200 ms). Only
+     for units with package `ui` (dovyc's watch has no hot mode, and the
+     selfhost_unit watch comparison needs plain programs unchanged).
+     Linux x86-64 only: 14-byte `jmp [rip]` fits as functions are
+     16-aligned. Next: aarch64 (16-byte ldr x16/br x16, check alignment),
+     macOS/Windows shells calling takePatches. DOVY_HOT=0 turns it off.
+     PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
+     (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
+     13/15 met. Linux shell: first frame on the CPU, GPU opens at the next
+     pump (AppWindow.gpuLater); no /dev/dri/renderD* and no /dev/nvidiactl
+     -> CPU renderer unless DOVY_UI_RENDERER=vulkan (DOVY_UI_GPU_NODES for
+     tests). NOT MET, owners outside this lane: the runtime's pool refill
+     takes and touches a 4 MB chunk at the first allocation (performance
+     lane, crates/dovy_runtime pool.rs: a smaller first chunk would cut
+     4 MB from every program); 1.9 MB of .data.rel.ro relocated at start
+     (compiler/linker: a non-PIE link would leave it clean). Inspector:
+     InspectNode.runs/states/redraws (Scope.runs, Scope.bornAt; no arena
+     column, the record stays 56 B). TextProps is a value now; GlyphAtlas
+     pixels empty until the first glyph (back ends copy only after count
+     or generation changed, Metal included).
      D3D12 TWO FRAMES IN FLIGHT (22 Dec): Gpu.allocators[2] + slotFence,
      Gpu.slot flips in begin() (waits for slotFence[slot] only); idle()
      still waits for everything (read, close). Renderer.uploads[2]
@@ -3016,11 +3040,27 @@ that compares their dumps.
    `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and apt `gcc-aarch64-linux-gnu
    libc6-dev-arm64-cross qemu-user` (the test runs the Arm library under qemu).
    Row 30% -> 80%.
+   (g) Phase 8 "mobile library targets" row, 0% -> 20% (Phase 8 8% -> 11%, overall
+   97.2 of 126.2): an Android target in `[lib.java] targets` makes the classes JNI
+   everywhere and writes `<artifact>-<version>.aar` (`build_aar` / `buildJavaAar`:
+   classes.jar without META-INF/native, `jni/<abi>/`, AndroidManifest.xml minSdk 26,
+   R.txt, proguard.txt keep rule); the desktop natives stay in the jar. Every Java
+   library writes `java/kotlin/<pkg>/<Class>.kt` (`kotlin_interface` /
+   `kotlinInterfaceOf`): top-level functions with Kotlin types, `kotlin.Result`
+   for a `Result`, array forms. Tests: java.rs `..._writes_an_aar` and selfhost_java
+   (dovyc's AAR equal to dovy's) use `stand_in_ndk` in tests/javacommon (the system
+   clang against /usr/aarch64-linux-gnu, JDK's jni.h; links shared libraries only,
+   so nothing runs on Android) and need a dovy built with
+   `DOVY_RUNTIME_TARGETS=aarch64-linux-android,...`; the Gradle plugin's
+   KotlinInterfaceTest compiles the generated .kt and calls through it.
+   Owner-only / needs other hardware: the AAR on a real device or emulator (needs
+   dl.google.com for the NDK and SDK, still blocked here); the iOS .xcframework and
+   its Swift interface need a Mac (no Swift toolchain here: download.swift.org is
+   blocked too); C++ bindings are not started.
    Left (recommended order): callbacks (`(String) -> Bool` as generated
    functional interfaces through FFM upcall stubs);
-   `ByteBuffer` for read-only `Bytes`;
-   Android AARs; Maven Central's portal upload (a bundle
-   POST, not PUTs); macOS/Windows runs.
+   `ByteBuffer` for read-only `Bytes`; the .xcframework on a Mac; Maven Central's
+   portal upload (a bundle POST, not PUTs); macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3327,8 +3367,11 @@ that compares their dumps.
    registers, carriers that stay awake between parallel loops, softmax by
    rows, stride-1 weight gradients in bands; then an `if` decided when an
    instance is lowered (release builds of ML programs: 38 s to 23 s, half
-   the binary) and freed blocks of 32 MiB or more kept within the peak
-   (`pool.rs`, `HUGE_FROM`). Quiet-machine tables are the dated files in
+   the binary), and the allocator settings redone after they cost general
+   programs memory: mappings from 1 MiB, freed ones kept by size within
+   the peak, growing ones lengthened by `mremap` (`pool.rs`, `HUGE_FROM`;
+   check `bench/manifest.toml` programs' peak against a run with
+   `GLIBC_TUNABLES` set before changing it again). Quiet-machine tables are the dated files in
    `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
    child cloud session), which is now on the compiler's SIMD lowering
    (`Simd.shuffle` with constant indices, `Mask.select`). The port's model:

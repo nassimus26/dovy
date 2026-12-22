@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
+import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
@@ -995,7 +995,20 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
                     natives.add((t, crossJavaNatives(request, unit.name, t, library)?))
                 }
             }
-            written.addAll(buildJavaJar(unit, natives, library)?)
+            // Android's libraries go in the AAR, the others in the jar.
+            var android: List<(String, List<String>)> = []
+            var desktop: List<(String, List<String>)> = []
+            for n in natives {
+                if n.0.startsWith("android-") {
+                    android.add(n)
+                } else {
+                    desktop.add(n)
+                }
+            }
+            written.addAll(buildJavaJar(unit, desktop, library)?)
+            if android.count > 0 {
+                written.add(buildJavaAar(unit, android, library)?)
+            }
             request.outputs = written
             return Ok(Unit)
         }
