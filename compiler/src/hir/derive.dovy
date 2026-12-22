@@ -293,7 +293,9 @@ pub fun soaOf(tree: Tree, decl: Int, isValue: Bool): Soa? {
 pub fun lambdaImplText(tree: Tree, decl: Int): String {
     for n in tree.nodes(decl) {
         let k = tree.kinds[n]
-        if k == Kind.ANNOTATION or k == Kind.MODIFIERS or k == Kind.HEADER or k == Kind.PARENTS or k == Kind.WHERE_CLAUSE {
+        // Parents are fine: a parent's required member makes the hidden
+        // class incomplete, which then says nothing and is not used.
+        if k == Kind.ANNOTATION or k == Kind.MODIFIERS or k == Kind.HEADER or k == Kind.WHERE_CLAUSE {
             return ""
         }
     }
@@ -336,6 +338,8 @@ pub fun lambdaImplText(tree: Tree, decl: Int): String {
     if f < 0 {
         return ""
     }
+    // A `mut fun` cannot be called through `any`, which is all a lambda
+    // gives; `Self` would be the hidden class, which a lambda cannot name.
     for n in tree.nodes(f) {
         let k = tree.kinds[n]
         if k == Kind.ANNOTATION or k == Kind.MODIFIERS or k == Kind.TYPE_PARAMS or k == Kind.WHERE_CLAUSE {

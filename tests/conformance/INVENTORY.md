@@ -345,9 +345,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 100% | run/trait_lambda.dovy |
-| 5.4 Deep learning: Dovy-AI: 81% | run/inheritance.dovy, errors/inheritance.dovy |
+| 5.4 Deep learning: Dovy-AI: 82% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 87% | run/delegation.dovy, errors/delegation.dovy |
 | 7.2 Database schema versioning (24.6): 82% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-158 of 343 sections named; 129 programs name no section.
+158 of 343 sections named; 134 programs name no section.
