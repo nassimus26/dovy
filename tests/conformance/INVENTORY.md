@@ -33,7 +33,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
-| 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy, errors/report_ranges.dovy |
+| 3.4 Parameters and arguments | run/inout_places.dovy, run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/inout_places.dovy, errors/params.dovy, errors/report_ranges.dovy |
 | 3.5 Overloading | none |
 | 3.6 Lambdas | run/function_values.dovy |
 | 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
@@ -86,8 +86,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 8.6 Sequences and `yield` | run/seq.dovy, run/seq_inferred.dovy |
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
-| 9.3 `Result` | run/error_traces.dovy, run/par_errors.dovy |
-| 9.4 Postfix `?` | none |
+| 9.3 `Result` | run/error_traces.dovy, run/par_errors.dovy, run/result_methods.dovy |
+| 9.4 Postfix `?` | run/result_methods.dovy |
 | 9.5 Error types | none |
 | 9.6 Bugs: `fail`, `require`, `assert` | run/catch_failure.dovy, run/chained_try_cleanup.dovy |
 | 9.7 Deterministic cleanup | run/chained_try_cleanup.dovy, run/destruction.dovy, run/fs_open_files.dovy, errors/use.dovy |
@@ -154,7 +154,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | none |
-| 15.6 C++ | run/cpp_import.dovy, errors/cpp_import.dovy |
+| 15.6 C++ | run/cpp_import.dovy, run/cpp_types.dovy, errors/cpp_import.dovy, errors/cpp_types.dovy |
 | 15.7 WebAssembly and JavaScript | none |
 | 15.8 Foreign calls and fibers | run/c_callbacks.dovy, run/c_calls.dovy |
 | 15.9 Safety at the boundary | run/c_callback_failure.dovy |
@@ -346,8 +346,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 100% | none |
 | 5.4 Deep learning: Dovy-AI: 81% | run/inheritance.dovy, errors/inheritance.dovy |
-| 5.5 User interfaces: Dovy-UI: 86% | run/delegation.dovy, errors/delegation.dovy |
+| 5.5 User interfaces: Dovy-UI: 87% | run/delegation.dovy, errors/delegation.dovy |
 | 7.2 Database schema versioning (24.6): 82% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-154 of 343 sections named; 122 programs name no section.
+155 of 343 sections named; 123 programs name no section.
