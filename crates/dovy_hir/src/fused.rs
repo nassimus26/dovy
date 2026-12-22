@@ -522,7 +522,7 @@ pub struct Kernel {
 pub fn kernels(files: &[Parse]) -> Vec<Kernel> {
     let mut out = Vec::new();
     for p in files {
-        if !p.syntax().text().to_string().contains("@Fused") {
+        if !p.text().contains("@Fused") {
             continue;
         }
         for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && fused(n)) {
@@ -551,7 +551,7 @@ fn padded(call: String, body: &str) -> String {
 /// body becomes a call to `__f{k}`, written after the file with the
 /// function's parameters and result: the kernel, else the loop.
 pub(crate) fn with_kernels(files: &[Parse]) -> Option<(Vec<Parse>, Vec<(usize, Fail)>)> {
-    if !files.iter().any(|p| p.syntax().text().to_string().contains("@Fused")) {
+    if !files.iter().any(|p| p.text().contains("@Fused")) {
         return None;
     }
     let mut errors = Vec::new();
@@ -582,7 +582,7 @@ pub(crate) fn with_kernels(files: &[Parse]) -> Option<(Vec<Parse>, Vec<(usize, F
             out.push(p.clone());
             continue;
         }
-        let mut text = p.syntax().text().to_string();
+        let mut text = p.text().to_string();
         for (range, with) in edits.iter().rev() {
             text.replace_range(usize::from(range.start())..usize::from(range.end()), with);
         }

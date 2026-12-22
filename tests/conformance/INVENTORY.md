@@ -154,7 +154,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | none |
-| 15.6 C++ | run/cpp_callbacks.dovy, run/cpp_import.dovy, run/cpp_results.dovy, run/cpp_types.dovy, errors/cpp_callbacks.dovy, errors/cpp_import.dovy, errors/cpp_results.dovy, errors/cpp_types.dovy |
+| 15.6 C++ | run/cpp_callbacks.dovy, run/cpp_import.dovy, run/cpp_more.dovy, run/cpp_results.dovy, run/cpp_types.dovy, errors/cpp_callbacks.dovy, errors/cpp_import.dovy, errors/cpp_more.dovy, errors/cpp_results.dovy, errors/cpp_types.dovy |
 | 15.7 WebAssembly and JavaScript | none |
 | 15.8 Foreign calls and fibers | run/c_callbacks.dovy, run/c_calls.dovy |
 | 15.9 Safety at the boundary | run/c_callback_failure.dovy |

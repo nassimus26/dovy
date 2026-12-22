@@ -3297,6 +3297,86 @@ that compares their dumps.
    `dovy_cpp_hold_all`. Tests: `run/cpp_results`, `errors/cpp_results`; the
    older cpp tests use `?`. Note: `dovyc_migrates_python_as_dovy_does`
    failed once under the parallel selfhost_unit run and passed alone.
+   (n) C++ operators, unique_ptr transfer, namespaces, maps (22 Dec; row
+   64% -> 76%, Phase 8 19% -> 21%, overall 99.7 -> 99.9; cache keys
+   "dovy-cppbridge 5" / "dovyc-cppbridge 5"), both compilers, same text.
+   Operators (`op_method` / `cppOpMethod`): member, friend (FriendDecl) and
+   free operators whose first operand is a bound class become methods
+   (`add`..`shr`, `neg`, `bitNot`, `__less`, `equals`, `get`, `call`), safe
+   (`pub fun`, what C++ throws fails the call); the class implements the
+   trait of the first of each (`Add<P, R>` only when the param type is
+   exact; `<` gives `Ord` with a generated `compare`). Ownership: every
+   object Dovy makes is held through `dovy_cpp_own` (a shared_ptr whose
+   deleter `dovy_cpp_owner` can be released); a `unique_ptr` param (value or
+   `&&`) is `dovy_cpp_take<T>(h)`, which refuses with std::logic_error when
+   the object came from a shared_ptr or has use_count > 1, and the Dovy
+   object's `__taken()` (shim `given`) closes it after the call. Namespaces:
+   `Index.ns` + `candidates` look up a short name innermost namespace
+   first; clashing record names get numbers (`Point2`), enums too; the
+   package ends with `// namespace geo::detail: Point2 as Point, ...`, and
+   `import cpp "h.hpp::geo::detail"` (add_bindings) writes a package of
+   `pub import`s from that line (default name: the last segment, ast.rs /
+   packages.dovy). Maps (`Ty::Map` / CT_MAP): keys and values cross as two
+   lists (`dovy_cpp_map`, `dovy_cpp_pair` out, `cppbridge.__part`/`__zip`);
+   alias-typed maps are not handled. Tests: `run/cpp_more`,
+   `errors/cpp_more`, cpp_more in `dovyc_binds_a_cpp_header_as_dovy_does`.
+   Left in the row: the iOS xcframework (Mac), the AAR on a device; for C++,
+   references written through, callbacks with bound classes, cross builds.
+   (o) Phase 8 row 1, ROCm (22 Dec; row 0% -> 10%, Phase 8 21% -> 23%,
+   overall 99.9 -> 100.2): crates/dovy_codegen_gpu/src/amdgpu.rs moves the
+   NVPTX IR to amdgcn-amd-amdhsa (text pass, like host_ir): sregs ->
+   llvm.amdgcn.workitem/workgroup.id and the dispatch packet (block size
+   i16 at 4/6/8, grid in threads i32 at 12/16/20), barrier0 -> s.barrier
+   between workgroup fences, allocas in addrspace(5) cast to flat, byval
+   params -> `ptr addrspace(4) byref`. llc + ld.lld per arch (ARCHS, on
+   threads), embedded as `gfx90a:<base64>;...` in a third stub
+   `__kernelHsaco_name` (both compilers' stubs; dovyc still writes no GPU
+   code, so selfhost_lower now skips the `__kernel*` stubs, which failed
+   there before). std/gpu: KernelCode.hsaco, `Cuda.openHip` (the same
+   class, HIP's names; table slot 16 = 1 marks HIP for describeStatus),
+   `Device.openRocm`, `best()` tries it after CUDA, `DOVY_HIP_LIBRARY`.
+   Test: `kernels_compile_to_amd_code_objects_and_run_through_rocm`
+   (tests/gpu/hip/standin.c plays a gfx90a GPU and runs the host form;
+   tests/gpu/hip/rocm.dovy + .out).
+   (p) WebGPU (22 Dec; row 10% -> 18%, Phase 8 23% -> 25%, overall
+   100.2 -> 100.4): crates/dovy_codegen_gpu/src/wgsl.rs, written only to
+   DOVY_EMIT_KERNELS (`name.wgsl` / `name.wgsl.txt`), not embedded (no
+   stub: a browser program needs the wasm target first). Model: binding 0
+   `array<atomic<u32>>` holds every slice (host packs from byte 16,
+   16-aligned), binding 1 the args words (8 bytes per scalar, slice =
+   address + count, Bytes rounded to 8, then threads), binding 2 an
+   atomic<i32> the host sets to i32 max, failing threads atomicMin their
+   index; addresses are i32 with DOVY_PRIVATE (0x2000_0000) / DOVY_SHARED
+   (0x4000_0000) tags, loads/stores via dovy_ldw/stw/stsub; ints in i32
+   (I64 within 32 bits, else the thread fails; 64-bit constants past 32
+   bits refuse the kernel); `override dovy_block_size`. Barriers refused
+   (WGSL uniformity). Test `kernels_compile_to_wgsl_and_run_on_webgpu_as_
+   on_the_cpu` runs tests/gpu/webgpu/run.js (node + playwright, NODE_PATH
+   from `npm root -g`, chromium --enable-unsafe-webgpu on an
+   http://localhost page).
+   (q) Vulkan (22 Dec; row 18% -> 26%, Phase 8 25% -> 27%, overall
+   100.4 -> 100.6): crates/dovy_codegen_gpu/src/spirv.rs translates the
+   WGSL with naga 31 (dependency, features wgsl-in + spv-out; LLVM's
+   SPIR-V is OpenCL-flavoured, which Vulkan drivers refuse), block size
+   fixed at 64 and patched over OpExecutionMode LocalSize at launch
+   (`set_block_size`). Written to DOVY_EMIT_KERNELS as `name.spv`, not
+   embedded. Test `kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_
+   cpu`: spirv-val --target-env vulkan1.1, then tests/gpu/vulkan/run.c
+   (cc -lvulkan) on lavapipe. The container needs `apt-get install -y
+   mesa-vulkan-drivers spirv-tools libvulkan-dev` (skips without).
+   (r) Vulkan launch (22 Dec; row 26% -> 34%, Phase 8 27% -> 29%,
+   overall 100.6 -> 100.8): 4th stub `__kernelSpirv_name` in both
+   compilers (base64 SPIR-V, or `!reason`), KernelCode.spirv;
+   std/gpu/vulkan.dovy (new std file, listed in crates/dovy_cli/src/
+   stdlib.rs and compiler/src/driver/stdlib.dovy): `Vulkan` dlsyms the
+   loader, one host-coherent mapped heap (first-fit free list, offsets
+   from 16), args and failed buffers bound once in one descriptor set,
+   pipelines cached by name/block. `Device.openVulkan()`; not in
+   `best()` (32-bit ints). Test `a_program_runs_its_kernels_on_vulkan`
+   (tests/gpu/vulkan/vulkan.dovy + .out, first line is the device).
+   dovyc builds embed placeholders: the launch says "built without
+   SPIR-V". Next: dovyc's GPU code generation (item 4), or WebGPU from a
+   page once the wasm target exists.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3626,7 +3706,21 @@ that compares their dumps.
    `DOVY_CONFORMANCE_SHARD=i/n`); README tables. The self-host test takes
    28 minutes here; `selfhost_lower` one. `selfhost_mir` fails on main at
    `gpu_kernels.dovy` (the GPU lane's: `saxpy` is refused as a kernel
-   under `DOVY_MIR_RAW=1`), so the programs after it are not compared.
+   under `DOVY_MIR_RAW=1`), so the programs after it are not compared;
+   `selfhost_lower` fails on the same program (12 functions differ), and
+   `selfhost`'s compile-time comparison fails on `inout_places.dovy`
+   since 7ca0120a (the Dovy evaluator answers "unported (an element
+   passed `inout`)"); `dovy_mir`'s `every_conformance_program_is_proven`
+   stops at `cpp_import`. None are this lane's; whoever owns each should
+   fix it, they hide later programs from the checks.
+
+   **22 Dec 12:30 UTC.** Failure handlers are a chain in both compilers
+   (`lower/unwind.rs`, `compiler/src/lower/function.dovy`): they were one
+   written-out handler per set of owned values, quadratic in a function's
+   length, and LLVM's back end is worse than linear in function size
+   (`ml_functional.dovy` in release: 9 min 42 s to 24 s). If a release
+   build is slow again, keep the IR (`DOVY_KEEP_LLVM=1`), count lines per
+   function and calls to `dovy.rc.release` in the largest.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.

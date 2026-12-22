@@ -112,7 +112,7 @@ internal fun bindingPackage(lang: String, target: String): String {
 
 // A wanted binding: its project (-1 for none), its target, and the file
 // that imports it first.
-value Wanted(scope: Int, target: String, first: Int)
+internal value Wanted(scope: Int, target: String, first: Int)
 
 // The bindings of `lang` the unit's files import, each once per project,
 // in the order first imported.

@@ -1,0 +1,506 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernels on Vulkan (chapter 27.7): the SPIR-V the build makes from a
+// kernel's WGSL, run through the Vulkan loader (`libvulkan.so.1`), opened
+// when `Device.openVulkan` is called, so that a program runs where there
+// is none.
+//
+// The SPIR-V sees memory as words: one storage buffer holds every slice of
+// a launch, a slice's address being its offset in that buffer. So the
+// device keeps one buffer, the heap, mapped into the program's memory and
+// coherent with the GPU's view of it: a `GpuBuffer` is a piece of it, read
+// and written through its address like the CPU's memory, and a launch
+// gives the kernel each slice's offset. Besides it, the arguments' words
+// and the first thread that failed (binding 1 and 2), each of the three
+// bound once, in one descriptor set.
+//
+// Vulkan's structures are laid out by hand in C's layout, their offsets
+// those of the Vulkan headers on 64-bit systems; handles pass as 64-bit
+// values. Launches run one at a time: each waits for the queue.
+
+import os
+
+// The size of the heap: `DOVY_VULKAN_HEAP` megabytes, 64 by default, at
+// most 256 (the kernels tell the heap's addresses from the block's and
+// the thread's own memory by their high bits), and at most what the
+// device lets one storage buffer bind.
+const VK_HEAP_MB: Int = 64
+const VK_ARGS_BYTES: Int = 4096
+// What the failed thread holds while none has failed.
+const VK_NONE_FAILED: Int = 2147483647
+
+const vkNames: List<String> = [
+    "vkCreateInstance", "vkEnumeratePhysicalDevices", "vkGetPhysicalDeviceProperties",
+    "vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceMemoryProperties", "vkCreateDevice",
+    "vkGetDeviceQueue", "vkCreateBuffer", "vkGetBufferMemoryRequirements", "vkAllocateMemory",
+    "vkBindBufferMemory", "vkMapMemory", "vkCreateShaderModule", "vkDestroyShaderModule",
+    "vkCreateDescriptorSetLayout", "vkCreatePipelineLayout", "vkCreateComputePipelines", "vkDestroyPipeline",
+    "vkCreateDescriptorPool", "vkAllocateDescriptorSets", "vkUpdateDescriptorSets", "vkCreateCommandPool",
+    "vkAllocateCommandBuffers", "vkBeginCommandBuffer", "vkCmdBindPipeline", "vkCmdBindDescriptorSets",
+    "vkCmdDispatch", "vkCmdPipelineBarrier", "vkEndCommandBuffer", "vkQueueSubmit", "vkQueueWaitIdle",
+    "vkResetCommandBuffer",
+]
+
+type VkCall3 = @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+type VkCreate = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+type VkEnumerate = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+type VkGetInto = @Convention(C) (u64, Ptr<u8>?) -> Unit
+type VkGetInto2 = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?) -> Unit
+type VkGetQueue = @Convention(C) (u64, u32, u32, Ptr<u8>?) -> Unit
+type VkGetRequirements = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+type VkBind = @Convention(C) (u64, u64, u64, u64) -> c.Int
+type VkMap = @Convention(C) (u64, u64, u64, u64, u32, Ptr<u8>?) -> c.Int
+type VkDestroy = @Convention(C) (u64, u64, Ptr<u8>?) -> Unit
+type VkCreatePipelines = @Convention(C) (u64, u64, u32, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int
+type VkAllocateSets = @Convention(C) (u64, Ptr<u8>?, Ptr<u8>?) -> c.Int
+type VkUpdateSets = @Convention(C) (u64, u32, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+type VkBegin = @Convention(C) (u64, Ptr<u8>?) -> c.Int
+type VkBindPipeline = @Convention(C) (u64, u32, u64) -> Unit
+type VkBindSets = @Convention(C) (u64, u32, u64, u32, u32, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+type VkDispatch = @Convention(C) (u64, u32, u32, u32) -> Unit
+type VkBarrier = @Convention(C) (u64, u32, u32, u32, u32, Ptr<u8>?, u32, Ptr<u8>?, u32, Ptr<u8>?) -> Unit
+type VkOne = @Convention(C) (u64) -> c.Int
+type VkSubmit = @Convention(C) (u64, u32, Ptr<u8>?, u64) -> c.Int
+type VkReset = @Convention(C) (u64, u32) -> c.Int
+
+// C memory set to zero, freed by `release`.
+class VkCells(size: Int) {
+    internal let at: Ptr<u8> = vkZeroed(size)
+
+    internal fun u32At(off: Int, v: u32): VkCells {
+        unsafe { at.offset(off).cast<u32>().write(v) }
+        return self
+    }
+
+    internal fun u64At(off: Int, v: u64): VkCells {
+        unsafe { at.offset(off).cast<u64>().write(v) }
+        return self
+    }
+
+    internal fun ptrAt(off: Int, p: Ptr<u8>?): VkCells {
+        unsafe { at.offset(off).cast<Ptr<u8>?>().write(p) }
+        return self
+    }
+
+    internal fun readU32(off: Int): u32 = unsafe { at.offset(off).cast<u32>().read() }
+
+    internal fun readU64(off: Int): u64 = unsafe { at.offset(off).cast<u64>().read() }
+
+    internal fun release() {
+        unsafe { free(at) }
+    }
+}
+
+fun vkZeroed(size: Int): Ptr<u8> {
+    let n = if size > 8 then size else 8
+    unsafe {
+        let p = malloc(u64(n)) ?? fail("out of memory")
+        for i in 0..<n {
+            p.offset(i).write(u8(0))
+        }
+        return p
+    }
+}
+
+// A storage buffer in memory the program and the device both see.
+value VkMapped(internal let buffer: u64, internal let memory: u64, internal let base: Int, internal let size: Int)
+
+/// A Vulkan device: its queue, the heap, and the kernels' pipelines.
+internal class Vulkan(table: Ptr<u8>, pub var name: String) {
+    internal var device: u64 = 0
+    internal var physical: u64 = 0
+    internal var queue: u64 = 0
+    internal var family: u32 = 0
+    internal var maxBlock: Int = 0
+    internal var heap: VkMapped = VkMapped(0, 0, 0, 0)
+    internal var args: VkMapped = VkMapped(0, 0, 0, 0)
+    internal var failed: VkMapped = VkMapped(0, 0, 0, 0)
+    internal var layout: u64 = 0
+    internal var set: u64 = 0
+    internal var commands: u64 = 0
+    internal var pipelines: Map<String, u64> = [:]
+    // The free pieces of the heap, by offset, and the size of each piece
+    // in use.
+    internal var freeAt: List<Int> = []
+    internal var freeSize: List<Int> = []
+    internal var used: Map<Int, Int> = [:]
+
+    /// The address of the heap's first byte: what a buffer's address is
+    /// counted from.
+    internal get base: Int = heap.base
+
+    internal static fun open(): Result<Vulkan, GpuError> {
+        unsafe {
+            var lib = dlopen(cString("libvulkan.so.1"), 2)
+            if lib == null {
+                lib = dlopen(cString("libvulkan.so"), 2)
+            }
+            if lib == null {
+                return Err(GpuError("no Vulkan: the Vulkan loader (libvulkan.so.1) is not installed"))
+            }
+            let table = malloc(u64(8 * vkNames.count)) ?? fail("out of memory")
+            for i in 0..<vkNames.count {
+                let f = dlsym(lib, cString(vkNames[i]))
+                if f == null {
+                    return Err(GpuError("the Vulkan loader has no ${vkNames[i]}"))
+                }
+                table.cast<Ptr<Unit>?>().offset(i).write(f)
+            }
+            let v = Vulkan(table, "")
+            return v.start()
+        }
+    }
+
+    internal fun check(what: String, status: c.Int): Result<Unit, GpuError> {
+        if status != 0 {
+            return Err(GpuError("$what failed: VkResult ${Int(status)}"))
+        }
+        return Ok(Unit)
+    }
+
+    internal fun start(): Result<Vulkan, GpuError> {
+        // An instance for Vulkan 1.1, whose SPIR-V 1.3 the kernels are.
+        let app = VkCells(48).u32At(0, u32(0)).u32At(44, u32(4198400))
+        let info = VkCells(64).u32At(0, u32(1)).ptrAt(24, app.at)
+        let out = VkCells(8)
+        let createInstance = unsafe { table.cast<VkCall3>().offset(0).read() }
+        check("vkCreateInstance", unsafe { createInstance(info.at, null, out.at) })?
+        let instance = out.readU64(0)
+        // The first device with a compute queue.
+        let enumerate = unsafe { table.cast<VkEnumerate>().offset(1).read() }
+        let count = VkCells(4)
+        check("vkEnumeratePhysicalDevices", unsafe { enumerate(instance, count.at, null) })?
+        let n = Int(count.readU32(0))
+        if n == 0 {
+            return Err(GpuError("no Vulkan device"))
+        }
+        let devices = VkCells(n * 8)
+        check("vkEnumeratePhysicalDevices", unsafe { enumerate(instance, count.at, devices.at) })?
+        let families = unsafe { table.cast<VkGetInto2>().offset(3).read() }
+        var found = false
+        for i in 0..<n {
+            let d = devices.readU64(i * 8)
+            let fc = VkCells(4)
+            unsafe { families(d, fc.at, null) }
+            let nf = Int(fc.readU32(0))
+            let props = VkCells(nf * 24)
+            unsafe { families(d, fc.at, props.at) }
+            for f in 0..<nf {
+                if not found and (props.readU32(f * 24) & u32(2)) != u32(0) {
+                    physical = d
+                    family = u32(f)
+                    found = true
+                }
+            }
+        }
+        if not found {
+            return Err(GpuError("no Vulkan device with a compute queue"))
+        }
+        let props = VkCells(824)
+        let properties = unsafe { table.cast<VkGetInto>().offset(2).read() }
+        unsafe { properties(physical, props.at) }
+        name = unsafe { String.fromC(props.at.offset(20)) }
+        maxBlock = Int(props.readU32(528))
+        let range = Int(props.readU32(324))
+        // A device and its queue.
+        let priority = VkCells(8)
+        unsafe { priority.at.cast<f32>().write(f32(1)) }
+        let queueInfo = VkCells(40).u32At(0, u32(2)).u32At(20, family).u32At(24, u32(1)).ptrAt(32, priority.at)
+        let deviceInfo = VkCells(72).u32At(0, u32(3)).u32At(20, u32(1)).ptrAt(24, queueInfo.at)
+        let createDevice = unsafe { table.cast<VkCreate>().offset(5).read() }
+        check("vkCreateDevice", unsafe { createDevice(physical, deviceInfo.at, null, out.at) })?
+        device = out.readU64(0)
+        let getQueue = unsafe { table.cast<VkGetQueue>().offset(6).read() }
+        unsafe { getQueue(device, family, u32(0), out.at) }
+        queue = out.readU64(0)
+        // The heap, the arguments and the failed thread.
+        var mb = VK_HEAP_MB
+        let asked = (os.env("DOVY_VULKAN_HEAP") ?? "").toInt()
+        if asked != null and asked > 0 {
+            mb = asked
+        }
+        if mb > 256 {
+            mb = 256
+        }
+        var size = mb * 1048576
+        if range > 0 and size > range {
+            size = range / 16 * 16
+        }
+        heap = mapped(size)?
+        args = mapped(VK_ARGS_BYTES)?
+        failed = mapped(16)?
+        freeAt = [16]
+        freeSize = [size - 16]
+        // One set binding the three, and the layout of every pipeline.
+        let bindings = VkCells(72)
+        for b in 0..<3 {
+            bindings.u32At(b * 24, u32(b)).u32At(b * 24 + 4, u32(7)).u32At(b * 24 + 8, u32(1)).u32At(b * 24 + 12, u32(32))
+        }
+        let setInfo = VkCells(32).u32At(0, u32(32)).u32At(20, u32(3)).ptrAt(24, bindings.at)
+        let createSetLayout = unsafe { table.cast<VkCreate>().offset(14).read() }
+        check("vkCreateDescriptorSetLayout", unsafe { createSetLayout(device, setInfo.at, null, out.at) })?
+        let setLayout = VkCells(8).u64At(0, out.readU64(0))
+        let layoutInfo = VkCells(48).u32At(0, u32(30)).u32At(20, u32(1)).ptrAt(24, setLayout.at)
+        let createLayout = unsafe { table.cast<VkCreate>().offset(15).read() }
+        check("vkCreatePipelineLayout", unsafe { createLayout(device, layoutInfo.at, null, out.at) })?
+        layout = out.readU64(0)
+        let poolSize = VkCells(8).u32At(0, u32(7)).u32At(4, u32(3))
+        let poolInfo = VkCells(40).u32At(0, u32(33)).u32At(20, u32(1)).u32At(24, u32(1)).ptrAt(32, poolSize.at)
+        let createPool = unsafe { table.cast<VkCreate>().offset(18).read() }
+        check("vkCreateDescriptorPool", unsafe { createPool(device, poolInfo.at, null, out.at) })?
+        let allocInfo = VkCells(40).u32At(0, u32(34)).u64At(16, out.readU64(0)).u32At(24, u32(1)).ptrAt(32, setLayout.at)
+        let allocateSets = unsafe { table.cast<VkAllocateSets>().offset(19).read() }
+        check("vkAllocateDescriptorSets", unsafe { allocateSets(device, allocInfo.at, out.at) })?
+        set = out.readU64(0)
+        let infos = VkCells(72)
+        let writes = VkCells(192)
+        let buffers = [heap.buffer, args.buffer, failed.buffer]
+        for b in 0..<3 {
+            infos.u64At(b * 24, buffers[b]).u64At(b * 24 + 16, ~u64(0))
+            writes.u32At(b * 64, u32(35)).u64At(b * 64 + 16, set).u32At(b * 64 + 24, u32(b)).u32At(b * 64 + 32, u32(1))
+            writes.u32At(b * 64 + 36, u32(7)).ptrAt(b * 64 + 48, unsafe { infos.at.offset(b * 24) })
+        }
+        let update = unsafe { table.cast<VkUpdateSets>().offset(20).read() }
+        unsafe { update(device, u32(3), writes.at, u32(0), null) }
+        // A command buffer, recorded again for each launch.
+        let commandPoolInfo = VkCells(24).u32At(0, u32(39)).u32At(16, u32(2)).u32At(20, family)
+        let createCommandPool = unsafe { table.cast<VkCreate>().offset(21).read() }
+        check("vkCreateCommandPool", unsafe { createCommandPool(device, commandPoolInfo.at, null, out.at) })?
+        let commandInfo = VkCells(32).u32At(0, u32(40)).u64At(16, out.readU64(0)).u32At(24, u32(0)).u32At(28, u32(1))
+        let allocateCommands = unsafe { table.cast<VkAllocateSets>().offset(22).read() }
+        check("vkAllocateCommandBuffers", unsafe { allocateCommands(device, commandInfo.at, out.at) })?
+        commands = out.readU64(0)
+        for c in [app, info, out, count, devices, props, priority, queueInfo, deviceInfo, bindings, setInfo, setLayout, layoutInfo, poolSize, poolInfo, allocInfo, infos, writes, commandPoolInfo, commandInfo] {
+            c.release()
+        }
+        return Ok(self)
+    }
+
+    // A storage buffer of `size` bytes in host-visible, coherent memory,
+    // mapped.
+    internal fun mapped(size: Int): Result<VkMapped, GpuError> {
+        let out = VkCells(8)
+        let bufferInfo = VkCells(56).u32At(0, u32(12)).u64At(24, u64(size)).u32At(32, u32(32))
+        let createBuffer = unsafe { table.cast<VkCreate>().offset(7).read() }
+        check("vkCreateBuffer", unsafe { createBuffer(device, bufferInfo.at, null, out.at) })?
+        let buffer = out.readU64(0)
+        let req = VkCells(24)
+        let requirements = unsafe { table.cast<VkGetRequirements>().offset(8).read() }
+        unsafe { requirements(device, buffer, req.at) }
+        let memProps = VkCells(520)
+        let memoryProperties = unsafe { table.cast<VkGetInto>().offset(4).read() }
+        unsafe { memoryProperties(physical, memProps.at) }
+        let bits = req.readU32(16)
+        let want = u32(6)
+        var kind = -1
+        for i in 0..<Int(memProps.readU32(0)) {
+            if kind < 0 and (bits & (u32(1) << u32(i))) != u32(0) and (memProps.readU32(4 + i * 8) & want) == want {
+                kind = i
+            }
+        }
+        if kind < 0 {
+            return Err(GpuError("the Vulkan device has no memory the program can map"))
+        }
+        let allocInfo = VkCells(32).u32At(0, u32(5)).u64At(16, req.readU64(0)).u32At(24, u32(kind))
+        let allocate = unsafe { table.cast<VkCreate>().offset(9).read() }
+        check("vkAllocateMemory of $size bytes", unsafe { allocate(device, allocInfo.at, null, out.at) })?
+        let memory = out.readU64(0)
+        let bind = unsafe { table.cast<VkBind>().offset(10).read() }
+        check("vkBindBufferMemory", unsafe { bind(device, buffer, memory, u64(0)) })?
+        let map = unsafe { table.cast<VkMap>().offset(11).read() }
+        check("vkMapMemory", unsafe { map(device, memory, u64(0), u64(size), u32(0), out.at) })?
+        let base = Int(out.readU64(0))
+        for c in [out, bufferInfo, req, memProps, allocInfo] {
+            c.release()
+        }
+        return Ok(VkMapped(buffer, memory, base, size))
+    }
+
+    /// `bytes` of the heap, set to zero: their address.
+    internal fun alloc(bytes: Int): Result<Int, GpuError> {
+        let size = ((if bytes > 0 then bytes else 1) + 15) / 16 * 16
+        for i in 0..<freeAt.count {
+            if freeSize[i] >= size {
+                let at = freeAt[i]
+                if freeSize[i] == size {
+                    freeAt.removeAt(i)
+                    freeSize.removeAt(i)
+                } else {
+                    freeAt[i] = at + size
+                    freeSize[i] = freeSize[i] - size
+                }
+                used[at] = size
+                let p = pointerAt<u8>(heap.base + at)
+                for k in 0..<size {
+                    unsafe { p.offset(k).write(u8(0)) }
+                }
+                return Ok(heap.base + at)
+            }
+        }
+        return Err(GpuError("out of Vulkan memory: $bytes bytes do not fit in the ${heap.size / 1048576} MB heap (DOVY_VULKAN_HEAP sets its size)"))
+    }
+
+    /// Give back the piece of the heap at `address`.
+    internal fun release(address: Int) {
+        let at = address - heap.base
+        let size = used[at] ?? return
+        used.remove(at)
+        var i = 0
+        while i < freeAt.count and freeAt[i] < at {
+            i += 1
+        }
+        freeAt.insert(i, at)
+        freeSize.insert(i, size)
+        // Join it to the free pieces next to it.
+        if i + 1 < freeAt.count and freeAt[i] + freeSize[i] == freeAt[i + 1] {
+            freeSize[i] = freeSize[i] + freeSize[i + 1]
+            freeAt.removeAt(i + 1)
+            freeSize.removeAt(i + 1)
+        }
+        if i > 0 and freeAt[i - 1] + freeSize[i - 1] == freeAt[i] {
+            freeSize[i - 1] = freeSize[i - 1] + freeSize[i]
+            freeAt.removeAt(i)
+            freeSize.removeAt(i)
+        }
+    }
+
+    // The pipeline of `code` for blocks of `block` threads, made once.
+    internal fun pipeline(code: KernelCode, block: Int): Result<u64, GpuError> {
+        let key = "${code.name}/$block"
+        let known = pipelines[key]
+        if known != null {
+            return Ok(known)
+        }
+        if code.spirv == "" {
+            return Err(GpuError("kernel `${code.name}` was built without SPIR-V"))
+        }
+        if code.spirv.startsWith("!") {
+            return Err(GpuError(code.spirv.drop(1)))
+        }
+        let text = code.spirv
+        var padding = 0
+        if text.endsWith("==") {
+            padding = 2
+        } else if text.endsWith("=") {
+            padding = 1
+        }
+        let bytes = text.bytes().count / 4 * 3 - padding
+        let words = decodeBase64(text)
+        if bytes < 20 or unsafe { words.cast<u32>().read() } != u32(119734787) {
+            unsafe { free(words) }
+            return Err(GpuError("kernel `${code.name}` was built without SPIR-V: the build that made this program did not compile its kernels for Vulkan"))
+        }
+        // The block's size over the entry point's `LocalSize`.
+        var at = 5
+        var patched = false
+        while at < bytes / 4 and not patched {
+            let w = unsafe { words.cast<u32>().offset(at).read() }
+            let count = Int(w >> u32(16))
+            if (w & u32(65535)) == u32(16) and count == 6 and unsafe { words.cast<u32>().offset(at + 2).read() } == u32(17) {
+                unsafe { words.cast<u32>().offset(at + 3).write(u32(block)) }
+                patched = true
+            }
+            at += if count > 0 then count else bytes
+        }
+        let out = VkCells(8)
+        let moduleInfo = VkCells(40).u32At(0, u32(16)).u64At(24, u64(bytes)).ptrAt(32, words)
+        let createModule = unsafe { table.cast<VkCreate>().offset(12).read() }
+        check("vkCreateShaderModule for kernel `${code.name}`", unsafe { createModule(device, moduleInfo.at, null, out.at) })?
+        let module = out.readU64(0)
+        let entry = cString(code.name)
+        let info = VkCells(96).u32At(0, u32(29)).u32At(24, u32(18)).u32At(44, u32(32)).u64At(48, module).ptrAt(56, entry).u64At(72, layout)
+        let create = unsafe { table.cast<VkCreatePipelines>().offset(16).read() }
+        check("vkCreateComputePipelines for kernel `${code.name}`", unsafe { create(device, u64(0), u32(1), info.at, null, out.at) })?
+        let made = out.readU64(0)
+        let destroyModule = unsafe { table.cast<VkDestroy>().offset(13).read() }
+        unsafe {
+            destroyModule(device, module, null)
+            free(words)
+            free(entry)
+        }
+        for c in [out, moduleInfo, info] {
+            c.release()
+        }
+        pipelines[key] = made
+        return Ok(made)
+    }
+
+    /// Run `code` over `threads` threads in blocks of `block`.
+    internal fun launch(code: KernelCode, threads: Int, block: Int, given: Args): Result<Unit, GpuError> {
+        if block > maxBlock {
+            return Err(GpuError("blocks of $block threads are more than this Vulkan device runs ($maxBlock): kernel `${code.name}`"))
+        }
+        let groups = (threads + block - 1) / block
+        if groups > 65535 {
+            return Err(GpuError("$threads threads in blocks of $block make $groups blocks, more than Vulkan dispatches at once (65535): kernel `${code.name}`"))
+        }
+        let made = pipeline(code, block)?
+        // The arguments' words: each parameter's bytes, a buffer's address
+        // as its offset in the heap, each padded to 8 bytes; then the
+        // number of threads.
+        let words = pointerAt<u8>(args.base)
+        var at = 0
+        for i in 0..<given.count {
+            let size = given.size(i)
+            if at + size + 16 > args.size {
+                return Err(GpuError("the arguments of kernel `${code.name}` take more than ${args.size} bytes"))
+            }
+            let from = pointerAt<u8>(given.address(i))
+            if given.isBuffer(i) {
+                let address = unsafe { from.cast<Int>().read() }
+                var offset = 0
+                if address != 0 {
+                    offset = address - heap.base
+                    if offset < 0 or offset >= heap.size {
+                        return Err(GpuError("a slice passed to kernel `${code.name}` is not in this Vulkan device's memory: upload it to the device"))
+                    }
+                }
+                unsafe { words.offset(at).cast<Int>().write(offset) }
+            } else {
+                for k in 0..<size {
+                    unsafe { words.offset(at + k).write(from.offset(k).read()) }
+                }
+            }
+            at += (size + 7) / 8 * 8
+        }
+        unsafe {
+            words.offset(at).cast<Int>().write(threads)
+            pointerAt<i32>(failed.base).write(i32(VK_NONE_FAILED))
+        }
+        let reset = unsafe { table.cast<VkReset>().offset(31).read() }
+        check("vkResetCommandBuffer", unsafe { reset(commands, u32(0)) })?
+        let beginInfo = VkCells(32).u32At(0, u32(42)).u32At(16, u32(1))
+        let begin = unsafe { table.cast<VkBegin>().offset(23).read() }
+        check("vkBeginCommandBuffer", unsafe { begin(commands, beginInfo.at) })?
+        let bindPipeline = unsafe { table.cast<VkBindPipeline>().offset(24).read() }
+        let sets = VkCells(8).u64At(0, set)
+        let bindSets = unsafe { table.cast<VkBindSets>().offset(25).read() }
+        let dispatch = unsafe { table.cast<VkDispatch>().offset(26).read() }
+        // What the kernel writes, seen by the program once it is done.
+        let barrier = VkCells(24).u32At(0, u32(46)).u32At(16, u32(64)).u32At(20, u32(8192))
+        let pipelineBarrier = unsafe { table.cast<VkBarrier>().offset(27).read() }
+        unsafe {
+            bindPipeline(commands, u32(1), made)
+            bindSets(commands, u32(1), layout, u32(0), u32(1), sets.at, u32(0), null)
+            dispatch(commands, u32(groups), u32(1), u32(1))
+            pipelineBarrier(commands, u32(2048), u32(16384), u32(0), u32(1), barrier.at, u32(0), null, u32(0), null)
+        }
+        let end = unsafe { table.cast<VkOne>().offset(28).read() }
+        check("vkEndCommandBuffer", unsafe { end(commands) })?
+        let buffersCell = VkCells(8).u64At(0, commands)
+        let submitInfo = VkCells(72).u32At(0, u32(4)).u32At(40, u32(1)).ptrAt(48, buffersCell.at)
+        let submit = unsafe { table.cast<VkSubmit>().offset(29).read() }
+        check("vkQueueSubmit for kernel `${code.name}`", unsafe { submit(queue, u32(1), submitInfo.at, u64(0)) })?
+        let wait = unsafe { table.cast<VkOne>().offset(30).read() }
+        check("vkQueueWaitIdle after kernel `${code.name}`", unsafe { wait(queue) })?
+        for c in [beginInfo, sets, barrier, buffersCell, submitInfo] {
+            c.release()
+        }
+        let thread = Int(unsafe { pointerAt<i32>(failed.base).read() })
+        if thread != VK_NONE_FAILED {
+            return Err(GpuError("kernel `${code.name}` failed in thread $thread"))
+        }
+        return Ok(Unit)
+    }
+}

@@ -128,6 +128,59 @@ fn kernels_compile_to_ptx_and_metal_and_their_gpu_form_matches_the_cpu() {
     assert_eq!(gpu[6], cpu[8]);
 }
 
+/// The kernels as AMD code objects, one per architecture, each an AMDGPU
+/// ELF with the kernel's descriptor; and launched through ROCm: the build
+/// embeds them, `Device.openRocm()` loads HIP (here the stand-in of
+/// tests/gpu/hip/standin.c, which plays a gfx90a GPU), tries each code
+/// object until one loads, and runs the kernels with the arguments packed
+/// as for CUDA. The stand-in runs their host form, so the results are the
+/// CPU's.
+#[test]
+fn kernels_compile_to_amd_code_objects_and_run_through_rocm() {
+    let llc_amd = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("amdgcn"));
+    if !llc_amd || !have("ld.lld", "--version") || !have("clang", "--version") || cfg!(windows) {
+        eprintln!("skipped: llc with the AMDGPU target, ld.lld or clang is missing");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let program = root().join("tests/gpu/hip/rocm.dovy");
+    let exe = dir.path().join("rocm");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let kernels = ["saxpy", "collatz", "rowSums", "places", "outOfRange"];
+    for k in kernels {
+        for arch in ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1100"] {
+            let code = std::fs::read(emit.join(format!("{k}.{arch}.hsaco"))).expect("a code object");
+            assert_eq!(&code[..4], b"\x7fELF", "{k} for {arch}");
+            assert_eq!(u16::from_le_bytes([code[0x12], code[0x13]]), 224, "{k} for {arch} is not an AMDGPU ELF");
+            let kd = format!("{k}.kd\0");
+            assert!(code.windows(kd.len()).any(|w| w == kd.as_bytes()), "no `{k}.kd` in the code object for {arch}");
+        }
+    }
+    // The stand-in HIP, with the kernels' host form.
+    let lib = dir.path().join("libstandin.so");
+    let mut c = Command::new("clang");
+    c.args(["-O1", "-shared", "-fPIC", "-Wno-override-module"]).arg(root().join("tests/gpu/hip/standin.c"));
+    for k in kernels {
+        c.arg(emit.join(format!("{k}.host.ll")));
+    }
+    let o = c.arg("-o").arg(&lib).output().unwrap();
+    assert!(o.status.success(), "the stand-in does not build:\n{}", text(&o.stderr));
+    let run = Command::new(&exe).env("DOVY_HIP_LIBRARY", &lib).output().expect("the program runs");
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    assert_eq!(text(&run.stdout), std::fs::read_to_string(root().join("tests/gpu/hip/rocm.out")).unwrap());
+    // Each launch went to the GPU, in blocks of the size asked.
+    let log = text(&run.stderr);
+    for line in ["saxpy over 3 blocks of 2", "collatz over 1 blocks of 256", "places over 3 blocks of 3"] {
+        assert!(log.contains(&format!("stand-in: {line}")), "no `{line}` in:\n{log}");
+    }
+    // Without HIP, `openRocm` says so.
+    let none = Command::new(&exe).env("DOVY_HIP_LIBRARY", dir.path().join("none.so")).output().unwrap();
+    assert!(!none.status.success());
+    assert!(text(&none.stderr).contains("no ROCm: libamdhip64 is not installed"), "{}", text(&none.stderr));
+}
+
 #[test]
 fn a_kernel_that_needs_the_runtime_is_refused_at_its_call() {
     let dir = tempfile::tempdir().unwrap();
@@ -384,4 +437,168 @@ fn the_gpu_package_own_kernels_compile_for_cuda_and_metal_and_their_gpu_form_mat
     let cpu: Vec<&str> = cpu.lines().collect();
     assert_eq!(gpu[..3], cpu[..3]);
     assert_eq!(gpu[3], "failed 0");
+}
+
+/// The kernels as WGSL, run for real on WebGPU in headless Chromium
+/// (SwiftShader where there is no GPU) by tests/gpu/webgpu/run.js, give
+/// what the CPU fallback gives, and an `Int` past 32 bits fails the
+/// thread; the kernels WebGPU cannot run (`f64`, `thread.sync()`) say why
+/// instead. Skipped without node and Playwright.
+#[test]
+fn kernels_compile_to_wgsl_and_run_on_webgpu_as_on_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let mut cpu = Vec::new();
+    for program in ["gpu_kernels", "gpu_shared"] {
+        let source = root().join(format!("tests/conformance/run/{program}.dovy"));
+        let exe = dir.path().join(program);
+        let out = dovy(dir.path(), &["build", source.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+        assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+        cpu.push(text(&Command::new(&exe).output().expect("the program runs").stdout));
+    }
+    for (k, why) in [("rowSums", "f64"), ("blockSums", "thread.sync()"), ("reverseBlocks", "thread.sync()")] {
+        let reason = std::fs::read_to_string(emit.join(format!("{k}.wgsl.txt"))).expect("why it has no WGSL");
+        assert!(reason.contains(why), "{k}: {reason}");
+    }
+    let npm_root = Command::new("npm").args(["root", "-g"]).output().ok().map(|o| text(&o.stdout).trim().to_string());
+    let node = |args: &[&std::ffi::OsStr]| {
+        let mut c = Command::new("node");
+        c.args(args);
+        if let Some(r) = &npm_root {
+            c.env("NODE_PATH", r);
+        }
+        c.output()
+    };
+    if !node(&["-e".as_ref(), "require('playwright')".as_ref()]).is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: node with Playwright is missing");
+        return;
+    }
+    let run = node(&[root().join("tests/gpu/webgpu/run.js").as_os_str(), emit.as_os_str()]).unwrap();
+    let gpu = text(&run.stdout);
+    assert!(run.status.success(), "{gpu}{}", text(&run.stderr));
+    let lines: Vec<&str> = gpu.lines().collect();
+    if lines.first().is_some_and(|l| l.starts_with("error: ") && l.contains("requestAdapter")) {
+        eprintln!("skipped: this Chromium has no WebGPU");
+        return;
+    }
+    let kernels: Vec<&str> = cpu[0].lines().collect();
+    let shared: Vec<&str> = cpu[1].lines().collect();
+    let want = [
+        format!("saxpy: {}", kernels[1]),
+        format!("collatz: {}", kernels[3]),
+        format!("affine: {}", kernels[4]),
+        format!("places: {}", kernels[6]),
+        "kernel `outOfRange` failed in thread 2".to_string(),
+        format!("outOfRange: {}", kernels[8]),
+        // An `Int` past 32 bits fails the thread on WebGPU.
+        "kernel `collatz` failed in thread 0".to_string(),
+        "collatz: [0]".to_string(),
+        format!("ownSlots: {}", shared[3]),
+    ];
+    assert_eq!(&lines[1..], &want.iter().map(String::as_str).collect::<Vec<_>>()[..], "WebGPU:\n{gpu}");
+    assert!(kernels[7].starts_with(&want[4]), "{}", kernels[7]);
+}
+
+/// The kernels as SPIR-V for Vulkan (their WGSL translated by naga), which
+/// `spirv-val` accepts, run on the first Vulkan device by
+/// tests/gpu/vulkan/run.c (lavapipe where there is no GPU), give what the
+/// CPU fallback gives, as on WebGPU. Skipped without a C compiler and the
+/// Vulkan loader's headers, or without a Vulkan device.
+#[test]
+fn kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let mut cpu = Vec::new();
+    for program in ["gpu_kernels", "gpu_shared"] {
+        let source = root().join(format!("tests/conformance/run/{program}.dovy"));
+        let exe = dir.path().join(program);
+        let out = dovy(dir.path(), &["build", source.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+        assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+        cpu.push(text(&Command::new(&exe).output().expect("the program runs").stdout));
+    }
+    let kernels = ["saxpy", "collatz", "affine", "places", "outOfRange", "ownSlots"];
+    for k in kernels {
+        let spv = emit.join(format!("{k}.spv"));
+        let words = std::fs::read(&spv).unwrap_or_else(|_| panic!("no SPIR-V for `{k}`"));
+        assert_eq!(&words[..4], &[0x03, 0x02, 0x23, 0x07], "{k}: not SPIR-V");
+        if have("spirv-val", "--version") {
+            let o = Command::new("spirv-val").args(["--target-env", "vulkan1.1"]).arg(&spv).output().unwrap();
+            assert!(o.status.success(), "spirv-val refuses `{k}`:\n{}", text(&o.stderr));
+        }
+    }
+    if cfg!(windows) || !have("cc", "--version") {
+        eprintln!("skipped: no C compiler");
+        return;
+    }
+    let runner = dir.path().join("vulkan_run");
+    let o = Command::new("cc")
+        .arg("-O1")
+        .arg(root().join("tests/gpu/vulkan/run.c"))
+        .arg("-o")
+        .arg(&runner)
+        .args(["-lvulkan", "-lm"])
+        .output()
+        .unwrap();
+    if !o.status.success() {
+        eprintln!("skipped: the Vulkan runner does not build (no Vulkan headers?):\n{}", text(&o.stderr));
+        return;
+    }
+    let run = Command::new(&runner).arg(&emit).output().unwrap();
+    let got = text(&run.stdout);
+    assert!(run.status.success(), "{got}{}", text(&run.stderr));
+    let lines: Vec<&str> = got.lines().collect();
+    if lines.first().is_some_and(|l| l.starts_with("error: no Vulkan")) {
+        eprintln!("skipped: {}", lines[0]);
+        return;
+    }
+    let out: Vec<&str> = cpu[0].lines().collect();
+    let shared: Vec<&str> = cpu[1].lines().collect();
+    let want = [
+        format!("saxpy: {}", out[1]),
+        format!("collatz: {}", out[3]),
+        format!("affine: {}", out[4]),
+        format!("places: {}", out[6]),
+        "kernel `outOfRange` failed in thread 2".to_string(),
+        format!("outOfRange: {}", out[8]),
+        "kernel `collatz` failed in thread 0".to_string(),
+        "collatz: [0]".to_string(),
+        format!("ownSlots: {}", shared[3]),
+    ];
+    assert_eq!(&lines[1..], &want.iter().map(String::as_str).collect::<Vec<_>>()[..], "Vulkan:\n{got}");
+}
+
+/// A program launches its kernels on Vulkan itself (`Device.openVulkan`):
+/// the SPIR-V the build embeds runs on the first Vulkan device (lavapipe
+/// where there is no GPU) with the CPU's results, through buffers that
+/// live in one mapped heap; `f64` and an `Int` past 32 bits say why they
+/// do not run. Skipped without a Vulkan device.
+#[test]
+fn a_program_runs_its_kernels_on_vulkan() {
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let program = root().join("tests/gpu/vulkan/vulkan.dovy");
+    let exe = dir.path().join("vulkan");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], None);
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let run = Command::new(&exe).output().expect("the program runs");
+    let (stdout, stderr) = (text(&run.stdout), text(&run.stderr));
+    if !run.status.success() && (stdout + &stderr).contains("no Vulkan") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return;
+    }
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    let got = text(&run.stdout);
+    let (device, rest) = got.split_once('\n').unwrap();
+    assert!(!device.is_empty());
+    assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/vulkan/vulkan.out")).unwrap(), "on {device}");
+    // With no driver the loader finds no device, and `openVulkan` says so.
+    let none = Command::new(&exe)
+        .env("VK_ICD_FILENAMES", dir.path().join("none.json"))
+        .env("VK_DRIVER_FILES", dir.path().join("none.json"))
+        .output()
+        .unwrap();
+    assert!(!none.status.success());
+    assert!((text(&none.stdout) + &text(&none.stderr)).contains("Vulkan"), "{}", text(&none.stderr));
 }

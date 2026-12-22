@@ -333,6 +333,26 @@ mod imp {
         core::ptr::null_mut()
     }
 
+    /// Ask for the two-megabyte pages inside `len` bytes at `p`, where
+    /// the system gives them only to memory that asks (Linux with
+    /// transparent huge pages set to `madvise`, its usual setting).
+    pub fn advise_large(p: *mut u8, len: usize) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            const TWO_MB: usize = 2 << 20;
+            const MADV_HUGEPAGE: c_int = 14;
+            let first = (p as usize).next_multiple_of(TWO_MB);
+            let end = (p as usize + len) & !(TWO_MB - 1);
+            if end > first {
+                // SAFETY: advice on a range inside the caller's block; the
+                // system may ignore it.
+                unsafe { madvise(first as *mut u8, end - first, MADV_HUGEPAGE) };
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = (p, len);
+    }
+
     /// # Safety
     /// `p` must come from `remap` with `len`, and nothing uses it.
     pub unsafe fn unmap(p: *mut u8, len: usize) {
@@ -1349,6 +1369,9 @@ mod imp {
     pub unsafe fn remap(_old: *mut u8, _old_len: usize, _len: usize) -> *mut u8 {
         core::ptr::null_mut()
     }
+
+    /// Nothing to ask here.
+    pub fn advise_large(_p: *mut u8, _len: usize) {}
 
     /// # Safety
     /// Never called: `remap` gives no mapping here.
