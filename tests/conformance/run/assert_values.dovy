@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A failing `assert` of a comparison shows both sides, values such as a
+// `Result`, a list or a value type included (19.3).
+
+value Point(x: Int, y: Int)
+
+fun parse(text: String): Result<Int, String> {
+    let n = text.toInt() ?? return Err("`$text` is not a number")
+    return Ok(n)
+}
+
+fun main() {
+    print(catchFailure { assert parse("x") == Ok(1) }.err()?.message ?? "passed")
+    print(catchFailure { assert [1, 2] == [1, 3] }.err()?.message ?? "passed")
+    print(catchFailure { assert Point(1, 2) == Point(1, 3) }.err()?.message ?? "passed")
+    print(catchFailure { assert 2 + 2 == 5 }.err()?.message ?? "passed")
+}
