@@ -2589,3 +2589,22 @@ sequence 5.5 ms.
 Left: each step's results live until the way back, 25 MB a training
 step that goes round the second cache; the gates could keep 4 of the 7
 blocks they keep. `tanh` has a division in it (22 ns for 16 lanes).
+
+## 22 December: two rows by transposed weights
+
+`x @ w.t` with 2 or 3 rows of `x` (a layer's forward at a batch of 2,
+weights `[out, in]` as PyTorch keeps them) went a row at a time
+(`dot1x4`): `w` was read once for each row, and again for each run of
+512 steps of `k`. `dot2x4` takes a pair of rows along 4 columns of `b`
+for all the runs before moving on, each sum the one `dot1x4` made (the
+same bits, compared on 40 shapes at 1 and 4 threads); with the columns
+shared out from 1,048,576 multiply-adds (entry above):
+
+| `a @ b.t` | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[2, 563]` by `[1689, 563]` | 342 to 394 | 75 to 77 | 129 | 332 | 301 | 401 |
+| `[2, 1689]` by `[563, 1689]` | 261 to 294 | 61 to 67 | 126 | 251 | 167 | 400 |
+| `[2, 256]` by `[768, 256]` | 36 to 39 | 20 to 34 | 84 | 34 | 26 | 79 |
+
+On one thread the first shape is bound by memory: 3.8 MB of weights in
+0.3 ms.
