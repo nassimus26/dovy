@@ -2163,3 +2163,21 @@ The kept lists already spare them most first touches, so this is a
 gain for programs that take large blocks fresh, and none for a training
 loop. `json` is 5% the other way with nearly the same faults: noise as
 far as I can tell, not chased.
+
+## 22 December: what a release build of an `f32` model still carries (not changed)
+
+After the handler fix, `bench/ai/seq/seq_train.dovy` is 757,000 lines of
+IR. By the element type in the kernels' names: `f16` and `bf16`
+products, tiles and folds are 260,000 lines (34%) and `f64` ones 75,000
+(10%), in a program that only ever multiplies `f32`. The half types are
+reachable because mixed precision is a field read when a layer runs:
+`ml.product(a, b, precision)` matches on `Precision`, and
+`Layer.autocast`, which sets it, is in every layer's method table
+whether or not the program calls it. The `f32` tiles of 4 and 8 lanes
+beside those of 16 are the edges of a 16-lane product, wanted.
+
+Dropping the half kernels from programs that never ask for them needs
+the compiler to leave out methods no reachable code calls by name (and
+the half product reached only from `autocast`), in both compilers. It
+would take about a third off an ML program's release build (18 s here)
+and its binary (5.9 MB). Not started: it changes no step time.
