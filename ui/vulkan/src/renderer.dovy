@@ -53,6 +53,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     // Where scrolled pixels go through on their way to their new place in
     // the target: a copy inside one image must not overlap itself.
     internal var scratch: GpuImage? = null
+    // The pipeline of 3D scenes (`scene.dovy`), when it was made.
+    internal var scenes: ScenePipeline? = null
 
     /// The glyphs drawn so far, as the GPU holds them.
     pub get atlas: GlyphAtlas = frame.atlas
@@ -64,6 +66,11 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         // Scrolling moves the pixels of the frame the target keeps
         // (DOVY_UI_GPU_LAYERS=0: drawn again instead).
         r.frame.canShift = (os.env("DOVY_UI_GPU_LAYERS") ?? "1") != "0"
+        // 3D scenes drawn by the GPU with a depth buffer
+        // (DOVY_UI_GPU_SCENES=0: by the reference rasterizer, as pictures).
+        if (os.env("DOVY_UI_GPU_SCENES") ?? "1") != "0" {
+            r.buildScenes()?
+        }
         return Ok(r)
     }
 
@@ -431,19 +438,65 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     fun upload(frame: GpuFrame): Result<Unit, GpuError> {
         gpuStep(self.uploadBuffers(frame))?
-        return gpuStep(self.uploadTextures(frame))
+        gpuStep(self.uploadTextures(frame))?
+        return gpuStep(self.prepareScenes(frame))
     }
 
     fun drawBatches(frame: GpuFrame): Result<Unit, GpuError> {
         let t = current ?? return Err(GpuError("no target to draw into"))
         let img = t.color ?? return Err(GpuError("the target has no image"))
         let fb = gpuValue(self.framebuffer(t))?
+        let scissor = Raw(16)
+        var open = false
+        for b in frame.batches {
+            let c = b.clip
+            if c.isEmpty {
+                continue
+            }
+            if b.scene >= 0 {
+                // A 3D scene: drawn in a pass of its own, between two of
+                // this one.
+                if open {
+                    unsafe {
+                        vkCmdEndRenderPass(gpu.cmd)
+                    }
+                    open = false
+                }
+                gpuStep(self.drawScene(frame, b.scene, c, img))?
+                continue
+            }
+            if b.count == 0 {
+                continue
+            }
+            if not open {
+                self.beginPass(t, img, fb)
+                open = true
+            }
+            scissor.i32At(0, c.x0).i32At(4, c.y0).u32At(8, u32(c.x1 - c.x0)).u32At(12, u32(c.y1 - c.y0))
+            unsafe {
+                vkCmdSetScissor(gpu.cmd, 0, 1, scissor.at)
+                vkCmdDraw(gpu.cmd, 6, u32(b.count), 0, u32(b.first))
+            }
+        }
+        if not open {
+            // A frame with nothing to draw still leaves the target ready.
+            self.beginPass(t, img, fb)
+        }
+        unsafe {
+            vkCmdEndRenderPass(gpu.cmd)
+        }
+        scissor.release()
+        return Ok(())
+    }
+
+    // Begins the display list's pass on `t`, its pipeline, constants,
+    // descriptors, viewport and vertices bound.
+    internal fun beginPass(t: Target, img: GpuImage, fb: u64) {
         gpu.transition(img, LAYOUT_COLOR_ATTACHMENT)
         let begin = Raw(64).u32At(0, ST_RENDER_PASS_BEGIN_INFO).u64At(16, pass).u64At(24, fb)
             .u32At(40, u32(t.width)).u32At(44, u32(t.height))
         let size = Raw(8).f32At(0, f32(t.width)).f32At(4, f32(t.height))
         let view = Raw(24).f32At(8, f32(t.width)).f32At(12, f32(t.height)).f32At(20, 1)
-        let scissor = Raw(16)
         let bufs = Raw(8)
         let offsets = Raw(8)
         unsafe {
@@ -459,20 +512,10 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                 bufs.u64At(0, vb.buffer)
                 vkCmdBindVertexBuffers(gpu.cmd, 0, 1, bufs.at, offsets.at)
             }
-            for b in frame.batches {
-                let c = b.clip
-                if b.count > 0 and not c.isEmpty {
-                    scissor.i32At(0, c.x0).i32At(4, c.y0).u32At(8, u32(c.x1 - c.x0)).u32At(12, u32(c.y1 - c.y0))
-                    vkCmdSetScissor(gpu.cmd, 0, 1, scissor.at)
-                    vkCmdDraw(gpu.cmd, 6, u32(b.count), 0, u32(b.first))
-                }
-            }
-            vkCmdEndRenderPass(gpu.cmd)
         }
-        for raw in [begin, size, view, scissor, bufs, offsets] {
+        for raw in [begin, size, view, bufs, offsets] {
             raw.release()
         }
-        return Ok(())
     }
 
     fun present(): Result<Unit, GpuError> {
@@ -605,11 +648,12 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     /// Lets go of the pipeline and its buffers.
     pub fun close() {
         self.dropScratch()
+        self.closeScenes()
         let d = gpu.device
         unsafe {
             vkDeviceWaitIdle(d)
             for sl in slots {
-                for b in [sl.vertices, sl.lineBuffer, sl.atlasStaging, sl.picturesStaging] {
+                for b in [sl.vertices, sl.lineBuffer, sl.atlasStaging, sl.picturesStaging, sl.sceneData] {
                     if b != null {
                         vkUnmapMemory(d, b.memory)
                         vkDestroyBuffer(d, b.buffer, null)
@@ -654,6 +698,10 @@ internal class FrameSlot(internal let cmd: u64, internal let fence: u64, interna
     internal var lineBuffer: GpuBuffer? = null
     internal var atlasStaging: GpuBuffer? = null
     internal var picturesStaging: GpuBuffer? = null
+    // The frame's scene records and the descriptors of the scene
+    // pipeline (`scene.dovy`).
+    internal var sceneData: GpuBuffer? = null
+    internal var sceneSet: u64 = 0
 }
 
 // A Vulkan step's result as the front end's.

@@ -58,4 +58,4 @@ Redis's append-only file is a second copy of every write, rewritten in the backg
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-Cache's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Cache's documentation.

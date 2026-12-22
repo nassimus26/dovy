@@ -1,0 +1,749 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 3D scenes in the display list (`Op.Scene`): meshes with their matrices,
+// materials and lights, drawn into a rectangle with a depth buffer of
+// their own, so that faces cutting through each other show as they
+// should. A scene is drawn at `samples` times the rectangle's pixels and
+// averaged down.
+//
+// Two renderers draw it with one set of rules: this file's reference
+// rasterizer (the pixels of tests, of the CPU, and of back ends that have
+// no scene pipeline: they draw this image as a picture), and the Vulkan
+// back end's scene pipeline (`ui/vulkan/shaders/scene.vert`,
+// `scene.frag`), which mirrors it line for line. Both take their
+// vertices from `SceneMesh.gpuVertices`, where a line becomes a quad of
+// two triangles widened on the screen, so lines are drawn the same way
+// too. Shading is done in linear light: unlit, Lambert, or Cook-Torrance
+// (GGX distribution, Smith geometry, Schlick Fresnel); colours are
+// encoded to sRGB before they are blended and averaged.
+//
+// Coordinates follow OpenGL's conventions: matrices by columns, view
+// space looking down -z, clip-space depth from -1 to 1.
+
+import math.{π}
+
+/// The 4×4 identity, by columns.
+pub const SCENE_IDENTITY: List<f32> = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+/// The floats of one vertex of `SceneMesh.gpuVertices`: position (3),
+/// normal (3; a line's other end), texture coordinate (2; a line's side
+/// and end), colour (4, linear).
+pub const SCENE_VERTEX_FLOATS: Int = 12
+
+/// How a scene's surfaces are lit.
+pub enum SceneShading {
+    /// The base colour as it is.
+    Unlit
+    /// Diffuse light only.
+    Lambert
+    /// Physically based: metallic-roughness, as glTF's materials.
+    Pbr
+}
+
+/// A mesh of a scene: triangles (`indices` in threes, counter-clockwise
+/// from the front) or, with `lines`, segments (`indices` in twos) drawn
+/// `lineWidth` pixels wide and unlit. Positions and normals are in the
+/// mesh's own space, which `modelView` takes to
+/// view space; `normalMatrix` takes normals there (the inverse transpose
+/// of `modelView`). Colours are linear; `colors`, one per vertex, replace
+/// the base colour's. `key` names the mesh's vertices: renderers keep
+/// what they made from them while it stays the same.
+pub value SceneMesh(
+    pub key: String,
+    pub positions: List<f32>,
+    pub indices: List<u32>,
+    pub normals: List<f32> = [],
+    pub uvs: List<f32> = [],
+    pub colors: List<f32> = [],
+    pub modelView: List<f32> = SCENE_IDENTITY,
+    pub normalMatrix: List<f32> = SCENE_IDENTITY,
+    pub baseColor: List<f32> = [0.6, 0.6, 0.6, 1],
+    pub metallic: f32 = 0,
+    pub roughness: f32 = 0.5,
+    pub emissive: List<f32> = [0, 0, 0],
+    pub lines: Bool = false,
+    pub lineWidth: f32 = 1,
+    /// The base colour's texture (sRGB, multiplied with the base colour),
+    /// read at `uvs` with (0, 0) its top-left corner, repeated.
+    pub texture: Image? = null,
+) {
+    /// Whether the mesh has a normal for each vertex (else each face is
+    /// shaded flat).
+    pub get hasNormals: Bool = normals.count == positions.count and not normals.isEmpty
+
+    pub get hasUvs: Bool = uvs.count * 3 == positions.count * 2 and not uvs.isEmpty
+
+    pub get hasColors: Bool = colors.count * 3 == positions.count * 4 and not colors.isEmpty
+
+    /// Whether some of it lets what is behind show: drawn after the
+    /// opaque meshes, without writing depth.
+    pub get translucent: Bool {
+        if baseColor.count > 3 and baseColor[3] < 1 {
+            return true
+        }
+        if self.hasColors {
+            var i = 3
+            while i < colors.count {
+                if colors[i] < 1 {
+                    return true
+                }
+                i += 4
+            }
+        }
+        return false
+    }
+
+    /// The vertices and indices both renderers draw: `SCENE_VERTEX_FLOATS`
+    /// floats a vertex; a line becomes four vertices (each end twice, the
+    /// sides -1 and 1) and two triangles.
+    pub fun gpuVertices(): (List<f32>, List<u32>) {
+        var vs: List<f32> = []
+        var ix: List<u32> = []
+        let n = positions.count / 3
+        let base = if baseColor.count >= 4 then baseColor else [0.6, 0.6, 0.6, 1]
+        if not lines {
+            vs.reserve(n * SCENE_VERTEX_FLOATS)
+            let hn = self.hasNormals
+            let hu = self.hasUvs
+            let hc = self.hasColors
+            for i in 0..<n {
+                vs.add(positions[i * 3])
+                vs.add(positions[i * 3 + 1])
+                vs.add(positions[i * 3 + 2])
+                for k in 0..<3 {
+                    vs.add(if hn then normals[i * 3 + k] else 0)
+                }
+                vs.add(if hu then uvs[i * 2] else 0)
+                vs.add(if hu then uvs[i * 2 + 1] else 0)
+                for k in 0..<4 {
+                    vs.add(if hc then colors[i * 4 + k] else base[k])
+                }
+            }
+            var j = 0
+            while j + 2 < indices.count {
+                ix.add(indices[j])
+                ix.add(indices[j + 1])
+                ix.add(indices[j + 2])
+                j += 3
+            }
+            return (vs, ix)
+        }
+        let hc = self.hasColors
+        var j = 0
+        while j + 1 < indices.count {
+            let a = Int(indices[j])
+            let b = Int(indices[j + 1])
+            let first = u32(vs.count / SCENE_VERTEX_FLOATS)
+            // A+, A-, B+, B-: (this end, other end, side, end).
+            for (me, other, side) in [(a, b, f32(1)), (a, b, f32(-1)), (b, a, f32(1)), (b, a, f32(-1))] {
+                for k in 0..<3 {
+                    vs.add(positions[me * 3 + k])
+                }
+                for k in 0..<3 {
+                    vs.add(positions[other * 3 + k])
+                }
+                vs.add(side)
+                vs.add(1)
+                for k in 0..<4 {
+                    vs.add(if hc then colors[me * 4 + k] else base[k])
+                }
+            }
+            for k in [0, 1, 2, 0, 2, 3] {
+                ix.add(first + u32(k))
+            }
+            j += 2
+        }
+        return (vs, ix)
+    }
+}
+
+/// A light: its linear colour times its intensity, and either a
+/// `direction` (towards the light, in view space, of length 1: a light
+/// far away) or a `position` (in view space: a point light, falling off
+/// with the square of the distance, to nothing at `range` when it is not
+/// 0, as glTF's punctual lights).
+pub value SceneLight(pub direction: List<f32>, pub color: List<f32>, pub position: List<f32> = [], pub range: f32 = 0) {
+    pub get isPoint: Bool = position.count >= 3
+}
+
+/// Light from all around, from an image of the surroundings: `irradiance`
+/// is 9 spherical-harmonic coefficients of red, green and blue (27
+/// floats, each already times its band's cosine convolution: π, 2π/3,
+/// π/4), the light a diffuse surface gets; `levels` is the surroundings
+/// in an equirectangular image (u from -z round by +x, v from +y down)
+/// prefiltered for `levelCount` roughnesses from 0 to 1, stacked from
+/// top to bottom, sRGB. `rotation` (3×3, by columns) turns view space to
+/// the image's world. Dovy-3D's `Environment.of` makes them from a
+/// picture.
+pub value SceneEnvironment(
+    pub irradiance: List<f32>,
+    pub levels: Image,
+    pub levelCount: Int,
+    pub intensity: f32 = 1,
+    pub rotation: List<f32> = [1, 0, 0, 0, 1, 0, 0, 0, 1],
+) {}
+
+/// A 3D scene for `Op.Scene`: its meshes, the projection (to OpenGL's
+/// clip space, by columns), the lights, the light from everywhere
+/// (`ambient`, times the surface's colour), how surfaces are lit, and the
+/// background the rectangle is cleared to. Drawn at `samples` (1 or 2)
+/// times the rectangle's pixels and averaged.
+pub value Scene3D(
+    pub meshes: List<SceneMesh>,
+    pub projection: List<f32>,
+    pub lights: List<SceneLight> = [],
+    pub ambient: f32 = 0.25,
+    pub shading: SceneShading = SceneShading.Pbr,
+    pub background: Color = Color(250, 250, 250, 255),
+    pub orthographic: Bool = false,
+    pub samples: Int = 2,
+    pub cullBackFaces: Bool = false,
+    /// Light from the surroundings, in place of `ambient`.
+    pub environment: SceneEnvironment? = null,
+) {
+    /// The samples per pixel side a renderer uses: 1 or 2.
+    pub get supersampling: Int = if samples >= 2 then 2 else 1
+
+    /// A text that changes when the scene's pixels may: what the display
+    /// list's damage compares.
+    pub fun key(): String {
+        var s = "${shading.name}/$ambient/${colorKey(background)}/$orthographic/$samples/$cullBackFaces/${floatsKey(projection)}"
+        for l in lights {
+            s += "|L${floatsKey(l.direction)}:${floatsKey(l.color)}:${floatsKey(l.position)}:${l.range}"
+        }
+        let env = environment
+        if env != null {
+            s += "|E${env.levels.fingerprint()}/${env.levelCount}/${env.intensity}/${floatsKey(env.rotation)}/${floatsKey(env.irradiance)}"
+        }
+        for m in meshes {
+            s += "|M${m.key}/${floatsKey(m.modelView)}/${floatsKey(m.normalMatrix)}/${floatsKey(m.baseColor)}/${m.metallic}/${m.roughness}/${floatsKey(m.emissive)}/${m.lines}/${m.lineWidth}"
+            let t = m.texture
+            if t != null {
+                s += "/T${t.fingerprint()}"
+            }
+        }
+        return s
+    }
+}
+
+internal fun floatsKey(xs: List<f32>): String = xs.map { "$it" }.join(",")
+
+// ------------------------------------------------------------ shading
+
+/// sRGB to linear light, by the standard's curve.
+pub fun sceneToLinear(c: f64): f64 = if c <= 0.04045 then c / 12.92 else ((c + 0.055) / 1.055) ** 2.4
+
+/// Linear light to sRGB.
+pub fun sceneToSrgb(c: f64): f64 = if c <= 0.0031308 then c * 12.92 else 1.055 * (c ** (1 / 2.4)) - 0.055
+
+// A 3-vector of the rasterizer.
+internal value V3(x: f64, y: f64, z: f64) {
+    internal fun plus(o: V3): V3 = V3(x + o.x, y + o.y, z + o.z)
+    internal fun minus(o: V3): V3 = V3(x - o.x, y - o.y, z - o.z)
+    internal fun times(k: f64): V3 = V3(x * k, y * k, z * k)
+    internal fun mul(o: V3): V3 = V3(x * o.x, y * o.y, z * o.z)
+    internal fun dot(o: V3): f64 = x * o.x + y * o.y + z * o.z
+    internal fun cross(o: V3): V3 = V3(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x)
+    internal fun unit(): V3 {
+        let l = (x * x + y * y + z * z).sqrt()
+        return if l > 0 then V3(x / l, y / l, z / l) else V3(0, 0, 1)
+    }
+}
+
+// The light a point of a mesh sends towards the eye: `base` its linear
+// colour, `n` its normal facing the eye, `v` towards the eye (both of
+// length 1), `p` where it is; in view space. The same as `shade` in
+// scene.frag.
+internal fun sceneShade(m: SceneMesh, s: Scene3D, base: V3, n: V3, v: V3, p: V3): V3 {
+    let emit = V3(f64(m.emissive.getOrNull(0) ?? 0), f64(m.emissive.getOrNull(1) ?? 0), f64(m.emissive.getOrNull(2) ?? 0))
+    if m.lines or s.shading == SceneShading.Unlit {
+        return base.plus(emit)
+    }
+    let ambient = f64(s.ambient)
+    let env = s.environment
+    if s.shading == SceneShading.Lambert {
+        var acc = if env != null then base.mul(envDiffuse(env, rotated(env, n))) else base.times(ambient)
+        for l in drawnLights(s) {
+            let (ld, att) = lightAt(l, p)
+            let d = n.dot(ld)
+            if d > 0 {
+                acc = acc.plus(base.mul(lightColor(l)).times(d * att))
+            }
+        }
+        return acc.plus(emit)
+    }
+    let metal = clamp(f64(m.metallic), 0.0, 1.0)
+    let rough = clamp(f64(m.roughness), 0.04, 1.0)
+    let f0 = V3(0.04, 0.04, 0.04).times(1 - metal).plus(base.times(metal))
+    let a = rough * rough
+    let a2 = a * a
+    let k = (rough + 1) * (rough + 1) / 8
+    let ndv = max(n.dot(v), 1e-4)
+    var acc = base.times((1 - metal) * ambient).plus(f0.times(ambient * (0.3 + 0.7 * metal)))
+    if env != null {
+        // Split sum: the prefiltered surroundings in the mirror direction
+        // times an approximation of the BRDF's integral (Karis).
+        let r = n.times(2 * n.dot(v)).minus(v)
+        let (ea, eb) = envBrdf(rough, ndv)
+        let spec = envSpecular(env, rotated(env, r), rough).mul(f0.times(ea).plus(V3(eb, eb, eb)))
+        acc = base.times(1 - metal).mul(envDiffuse(env, rotated(env, n))).plus(spec)
+    }
+    for l in drawnLights(s) {
+        let (ld, att) = lightAt(l, p)
+        let ndl = n.dot(ld)
+        if ndl <= 0 {
+            continue
+        }
+        let h = ld.plus(v).unit()
+        let ndh = max(n.dot(h), 0.0)
+        let vdh = max(v.dot(h), 0.0)
+        let dd = ndh * ndh * (a2 - 1) + 1
+        let d = a2 / (π * dd * dd)
+        let g = (ndv / (ndv * (1 - k) + k)) * (ndl / (ndl * (1 - k) + k))
+        let fw = (1 - vdh) ** 5
+        let f = f0.plus(V3(1 - f0.x, 1 - f0.y, 1 - f0.z).times(fw))
+        let spec = f.times(d * g / (4 * ndv * ndl + 1e-4))
+        let kd = V3(1 - f.x, 1 - f.y, 1 - f.z).times(1 - metal)
+        acc = acc.plus(kd.mul(base).plus(spec.times(π)).mul(lightColor(l)).times(ndl * att))
+    }
+    return acc.plus(emit)
+}
+
+internal fun lightColor(l: SceneLight): V3 = V3(f64(l.color[0]), f64(l.color[1]), f64(l.color[2]))
+
+// The direction from `p` towards a light, and how much of its light gets
+// there.
+internal fun lightAt(l: SceneLight, p: V3): (V3, f64) {
+    if not l.isPoint {
+        return (V3(f64(l.direction[0]), f64(l.direction[1]), f64(l.direction[2])), 1)
+    }
+    let d = V3(f64(l.position[0]), f64(l.position[1]), f64(l.position[2])).minus(p)
+    let dist2 = d.dot(d)
+    var att = 1 / max(dist2, 1e-4)
+    if l.range > 0 {
+        let q = dist2 / (f64(l.range) * f64(l.range))
+        let w = clamp(1 - q * q, 0.0, 1.0)
+        att *= w * w
+    }
+    return (d.unit(), att)
+}
+
+// A direction of view space in the environment's world.
+internal fun rotated(env: SceneEnvironment, d: V3): V3 {
+    let r = env.rotation
+    return V3(
+        f64(r[0]) * d.x + f64(r[3]) * d.y + f64(r[6]) * d.z,
+        f64(r[1]) * d.x + f64(r[4]) * d.y + f64(r[7]) * d.z,
+        f64(r[2]) * d.x + f64(r[5]) * d.y + f64(r[8]) * d.z,
+    ).unit()
+}
+
+// The light a diffuse surface facing `n` (world) gets from the
+// surroundings, over π: its colour times this is what it sends back.
+internal fun envDiffuse(env: SceneEnvironment, n: V3): V3 {
+    let c = env.irradiance
+    let x = n.x
+    let y = n.y
+    let z = n.z
+    let basis = [
+        0.282095, 0.488603 * y, 0.488603 * z, 0.488603 * x,
+        1.092548 * x * y, 1.092548 * y * z, 0.315392 * (3 * z * z - 1), 1.092548 * x * z, 0.546274 * (x * x - y * y),
+    ]
+    var e = [0.0, 0.0, 0.0]
+    for i in 0..<9 {
+        for ch in 0..<3 {
+            e[ch] += f64(c.getOrNull(i * 3 + ch) ?? 0) * basis[i]
+        }
+    }
+    let k = f64(env.intensity) / π
+    return V3(max(e[0], 0.0) * k, max(e[1], 0.0) * k, max(e[2], 0.0) * k)
+}
+
+// The surroundings seen in direction `d` (world) by a surface of
+// roughness `rough`: between two prefiltered levels, bilinear in each.
+internal fun envSpecular(env: SceneEnvironment, d: V3, rough: f64): V3 {
+    let n = max(env.levelCount, 1)
+    let lod = clamp(rough, 0.0, 1.0) * f64(n - 1)
+    let l0 = min(Int(lod.floor()), n - 1)
+    let l1 = min(l0 + 1, n - 1)
+    let t = lod - f64(l0)
+    let u = 0.5 + d.x.atan2(-d.z) / (2 * π)
+    let v = clamp(d.y, -1.0, 1.0).acos() / π
+    let a = envLevel(env, l0, u, v)
+    let b = envLevel(env, l1, u, v)
+    let k = f64(env.intensity)
+    return V3((a.x + (b.x - a.x) * t) * k, (a.y + (b.y - a.y) * t) * k, (a.z + (b.z - a.z) * t) * k)
+}
+
+internal fun envLevel(env: SceneEnvironment, level: Int, u: f64, v: f64): V3 {
+    let img = env.levels
+    let px = img.rgba()
+    let w = img.width
+    let h = img.height / max(env.levelCount, 1)
+    let x = u * f64(w) - 0.5
+    let y = v * f64(h) - 0.5
+    let fx0 = x.floor()
+    let fy0 = y.floor()
+    let fx = x - fx0
+    let fy = y - fy0
+    let x0 = ((Int(fx0) % w) + w) % w
+    let x1 = (x0 + 1) % w
+    let y0 = clamp(Int(fy0), 0, h - 1) + level * h
+    let y1 = clamp(Int(fy0) + 1, 0, h - 1) + level * h
+    var c = [0.0, 0.0, 0.0]
+    for (xx, yy, wt) in [(x0, y0, (1 - fx) * (1 - fy)), (x1, y0, fx * (1 - fy)), (x0, y1, (1 - fx) * fy), (x1, y1, fx * fy)] {
+        let i = (yy * w + xx) * 4
+        for k in 0..<3 {
+            c[k] += f64(px[i + k]) / 255 * wt
+        }
+    }
+    return V3(sceneToLinear(c[0]), sceneToLinear(c[1]), sceneToLinear(c[2]))
+}
+
+// Karis's approximation of the split sum's BRDF integral: the scale and
+// bias of F0.
+internal fun envBrdf(rough: f64, ndv: f64): (f64, f64) {
+    let rx = rough * -1 + 1
+    let ry = rough * -0.0275 + 0.0425
+    let rz = rough * -0.572 + 1.04
+    let rw = rough * 0.022 - 0.04
+    let a004 = min(rx * rx, 2.0 ** (-9.28 * ndv)) * rx + ry
+    return (a004 * -1.04 + rz, a004 * 1.04 + rw)
+}
+
+/// The most lights a scene is lit by: those after the eighth are left out.
+pub const SCENE_MAX_LIGHTS: Int = 8
+
+internal fun drawnLights(s: Scene3D): List<SceneLight> =
+    if s.lights.count <= SCENE_MAX_LIGHTS then s.lights else List<SceneLight>.generate(SCENE_MAX_LIGHTS) { i -> s.lights[i] }
+
+// The texel of `t` at (u, v), bilinear, repeated: linear colour and alpha.
+internal fun sceneTexel(t: Image, u: f64, v: f64): (V3, f64) {
+    let px = t.rgba()
+    let w = t.width
+    let h = t.height
+    let x = u * f64(w) - 0.5
+    let y = v * f64(h) - 0.5
+    let fx0 = x.floor()
+    let fy0 = y.floor()
+    let fx = x - fx0
+    let fy = y - fy0
+    let x0 = ((Int(fx0) % w) + w) % w
+    let y0 = ((Int(fy0) % h) + h) % h
+    let x1 = (x0 + 1) % w
+    let y1 = (y0 + 1) % h
+    var c = [0.0, 0.0, 0.0, 0.0]
+    for (xx, yy, wt) in [(x0, y0, (1 - fx) * (1 - fy)), (x1, y0, fx * (1 - fy)), (x0, y1, (1 - fx) * fy), (x1, y1, fx * fy)] {
+        let i = (yy * w + xx) * 4
+        for k in 0..<4 {
+            c[k] = c[k] + f64(px[i + k]) / 255 * wt
+        }
+    }
+    return (V3(sceneToLinear(c[0]), sceneToLinear(c[1]), sceneToLinear(c[2])), c[3])
+}
+
+// ------------------------------------------------------------ the rasterizer
+
+// A vertex through the pipeline: clip position, view position, normal,
+// texture coordinate, colour.
+internal value SV(cx: f64, cy: f64, cz: f64, cw: f64, pos: V3, n: V3, u: f64, v: f64, col: List<f64>) {}
+
+internal fun svLerp(a: SV, b: SV, t: f64): SV = SV(
+    a.cx + (b.cx - a.cx) * t, a.cy + (b.cy - a.cy) * t, a.cz + (b.cz - a.cz) * t, a.cw + (b.cw - a.cw) * t,
+    a.pos.plus(b.pos.minus(a.pos).times(t)), a.n.plus(b.n.minus(a.n).times(t)),
+    a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t,
+    [a.col[0] + (b.col[0] - a.col[0]) * t, a.col[1] + (b.col[1] - a.col[1]) * t, a.col[2] + (b.col[2] - a.col[2]) * t, a.col[3] + (b.col[3] - a.col[3]) * t],
+)
+
+internal value P4(x: f64, y: f64, z: f64, w: f64) {}
+
+internal fun mulPoint(m: List<f32>, x: f64, y: f64, z: f64, w: f64): P4 = P4(
+    f64(m[0]) * x + f64(m[4]) * y + f64(m[8]) * z + f64(m[12]) * w,
+    f64(m[1]) * x + f64(m[5]) * y + f64(m[9]) * z + f64(m[13]) * w,
+    f64(m[2]) * x + f64(m[6]) * y + f64(m[10]) * z + f64(m[14]) * w,
+    f64(m[3]) * x + f64(m[7]) * y + f64(m[11]) * z + f64(m[15]) * w,
+)
+
+/// The depth offset of lines towards the eye, in clip-space depth per w:
+/// edges drawn over their own faces show.
+pub const SCENE_LINE_BIAS: f64 = 0.0006
+
+// The pipeline vertex of vertex `i` of `vs` (`gpuVertices`), for a frame
+// `w` by `h` pixels: as scene.vert computes it.
+internal fun sceneVertex(m: SceneMesh, s: Scene3D, vs: List<f32>, i: Int, w: Int, h: Int): SV {
+    let o = i * SCENE_VERTEX_FLOATS
+    let viewP = mulPoint(m.modelView, f64(vs[o]), f64(vs[o + 1]), f64(vs[o + 2]), 1)
+    let vx = viewP.x
+    let vy = viewP.y
+    let vz = viewP.z
+    let clipP = mulPoint(s.projection, vx, vy, vz, 1)
+    let cx = clipP.x
+    let cy = clipP.y
+    let cz = clipP.z
+    let cw = clipP.w
+    let col = [f64(vs[o + 8]), f64(vs[o + 9]), f64(vs[o + 10]), f64(vs[o + 11])]
+    if not m.lines {
+        let normalP = mulPoint(m.normalMatrix, f64(vs[o + 3]), f64(vs[o + 4]), f64(vs[o + 5]), 0)
+        let nx = normalP.x
+        let ny = normalP.y
+        let nz = normalP.z
+        return SV(cx, cy, cz, cw, V3(vx, vy, vz), V3(nx, ny, nz), f64(vs[o + 6]), f64(vs[o + 7]), col)
+    }
+    // A line's end: moved to the near plane when behind it, then pushed
+    // sideways on the screen by half the width.
+    let otherView = mulPoint(m.modelView, f64(vs[o + 3]), f64(vs[o + 4]), f64(vs[o + 5]), 1)
+    let ox = otherView.x
+    let oy = otherView.y
+    let oz = otherView.z
+    let otherClip = mulPoint(s.projection, ox, oy, oz, 1)
+    let dx = otherClip.x
+    let dy = otherClip.y
+    let dz = otherClip.z
+    let dw = otherClip.w
+    var p = [cx, cy, cz, cw]
+    let q = [dx, dy, dz, dw]
+    let d0 = cz + cw
+    let d1 = dz + dw
+    if d0 < 0 and d1 < 0 {
+        return SV(0, 0, 2, 1, V3(vx, vy, vz), V3(0, 0, 1), 0, 0, col)
+    }
+    var qq = q
+    if d0 < 0 {
+        let t = d0 / (d0 - d1)
+        p = [cx + (dx - cx) * t, cy + (dy - cy) * t, cz + (dz - cz) * t, cw + (dw - cw) * t]
+    }
+    if d1 < 0 {
+        let t = d1 / (d1 - d0)
+        qq = [dx + (p[0] - dx) * t, dy + (p[1] - dy) * t, dz + (p[2] - dz) * t, dw + (p[3] - dw) * t]
+    }
+    let hw = f64(w) / 2
+    let hh = f64(h) / 2
+    let sx = (qq[0] / qq[3] - p[0] / p[3]) * hw
+    let sy = (qq[1] / qq[3] - p[1] / p[3]) * hh
+    let len = (sx * sx + sy * sy).sqrt()
+    let nx = if len > 0 then -sy / len else 0.0
+    let ny = if len > 0 then sx / len else 1.0
+    let half = f64(m.lineWidth) * f64(s.supersampling) / 2 * f64(vs[o + 6])
+    let ox2 = nx * half / hw * p[3]
+    let oy2 = ny * half / hh * p[3]
+    return SV(p[0] + ox2, p[1] + oy2, p[2] - SCENE_LINE_BIAS * p[3], p[3], V3(vx, vy, vz), V3(0, 0, 1), 0, 0, col)
+}
+
+internal fun clipNearSV(vs: List<SV>): List<SV> {
+    var out: List<SV> = []
+    for i in 0..<vs.count {
+        let a = vs[i]
+        let b = vs[(i + 1) % vs.count]
+        let da = a.cz + a.cw
+        let db = b.cz + b.cw
+        if da >= 0 {
+            out.add(a)
+        }
+        if (da >= 0) != (db >= 0) {
+            out.add(svLerp(a, b, da / (da - db)))
+        }
+    }
+    return out
+}
+
+// The edge function from the endpoint that sorts first, so that two
+// triangles sharing an edge get exactly opposite values on it.
+internal fun sceneEdge(ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64): f64 {
+    if ax < bx or (ax == bx and ay < by) {
+        return (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+    }
+    return -((ax - bx) * (y - by) - (ay - by) * (x - bx))
+}
+
+// The supersampled frame of a scene: sRGB-encoded colour (0 to 1) with
+// alpha, and depth.
+internal class SceneFrame(internal let w: Int, internal let h: Int, internal let s: Scene3D) {
+    internal var color: List<f64> = []
+    internal var depth: List<f64> = []
+
+    init {
+        let bg = s.background
+        let c = [f64(Int(bg.r)) / 255, f64(Int(bg.g)) / 255, f64(Int(bg.b)) / 255, f64(Int(bg.a)) / 255]
+        color = List<f64>.generate(w * h * 4) { i -> c[i % 4] }
+        depth = List<f64>.generate(w * h) { _ -> 1e300 }
+    }
+
+    internal fun triangle(m: SceneMesh, v0: SV, v1: SV, v2: SV, writeDepth: Bool) {
+        let ax = (v0.cx / v0.cw + 1) / 2 * f64(w)
+        let ay = (1 - v0.cy / v0.cw) / 2 * f64(h)
+        let bx = (v1.cx / v1.cw + 1) / 2 * f64(w)
+        let by = (1 - v1.cy / v1.cw) / 2 * f64(h)
+        let qx = (v2.cx / v2.cw + 1) / 2 * f64(w)
+        let qy = (1 - v2.cy / v2.cw) / 2 * f64(h)
+        let az = v0.cz / v0.cw
+        let bz = v1.cz / v1.cw
+        let qz = v2.cz / v2.cw
+        let area = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax)
+        if area == 0 or area.isNaN {
+            return
+        }
+        // Counter-clockwise in clip space is clockwise on the screen (y
+        // down): a negative area faces the eye.
+        let front = area < 0
+        if s.cullBackFaces and not front and not m.lines {
+            return
+        }
+        let x0 = max(0, Int(min(ax, min(bx, qx)).floor()))
+        let x1 = min(w - 1, Int(max(ax, max(bx, qx)).floor()))
+        let y0 = max(0, Int(min(ay, min(by, qy)).floor()))
+        let y1 = min(h - 1, Int(max(ay, max(by, qy)).floor()))
+        if x0 > x1 or y0 > y1 {
+            return
+        }
+        let flat = if m.hasNormals or m.lines then null else v1.pos.minus(v0.pos).cross(v2.pos.minus(v0.pos)).unit()
+        let inv = 1 / area
+        let i0 = 1 / v0.cw
+        let i1 = 1 / v1.cw
+        let i2 = 1 / v2.cw
+        for py in y0..y1 {
+            let cy = f64(py) + 0.5
+            for px in x0..x1 {
+                let cx = f64(px) + 0.5
+                let b0 = sceneEdge(bx, by, qx, qy, cx, cy) * inv
+                let b1 = sceneEdge(qx, qy, ax, ay, cx, cy) * inv
+                let b2 = sceneEdge(ax, ay, bx, by, cx, cy) * inv
+                if b0 < 0 or b1 < 0 or b2 < 0 {
+                    continue
+                }
+                let z = b0 * az + b1 * bz + b2 * qz
+                let i = py * w + px
+                if z > depth[i] or z < -1 or z > 1 {
+                    continue
+                }
+                let q0 = b0 * i0
+                let q1 = b1 * i1
+                let q2 = b2 * i2
+                let qs = q0 + q1 + q2
+                let p0 = q0 / qs
+                let p1 = q1 / qs
+                let p2 = q2 / qs
+                var base = V3(
+                    v0.col[0] * p0 + v1.col[0] * p1 + v2.col[0] * p2,
+                    v0.col[1] * p0 + v1.col[1] * p1 + v2.col[1] * p2,
+                    v0.col[2] * p0 + v1.col[2] * p1 + v2.col[2] * p2,
+                )
+                var alpha = v0.col[3] * p0 + v1.col[3] * p1 + v2.col[3] * p2
+                let tex = m.texture
+                if tex != null and not m.lines and m.hasUvs {
+                    let (tc, ta) = sceneTexel(tex, v0.u * p0 + v1.u * p1 + v2.u * p2, v0.v * p0 + v1.v * p1 + v2.v * p2)
+                    base = base.mul(tc)
+                    alpha *= ta
+                }
+                let pos = v0.pos.times(p0).plus(v1.pos.times(p1)).plus(v2.pos.times(p2))
+                let view = if s.orthographic then V3(0, 0, 1) else pos.times(-1).unit()
+                var n = V3(0, 0, 1)
+                if flat != null {
+                    n = if flat.dot(view) < 0 then flat.times(-1) else flat
+                } else if not m.lines {
+                    let sm = v0.n.times(p0).plus(v1.n.times(p1)).plus(v2.n.times(p2)).unit()
+                    n = if front then sm else sm.times(-1)
+                }
+                let lit = sceneShade(m, s, base, n, view, pos)
+                let a = if alpha > 0.999999 then 1.0 else clamp(alpha, 0.0, 1.0)
+                let o = i * 4
+                let rgb = [sceneToSrgb(clamp(lit.x, 0.0, 1.0)), sceneToSrgb(clamp(lit.y, 0.0, 1.0)), sceneToSrgb(clamp(lit.z, 0.0, 1.0))]
+                for k in 0..<3 {
+                    color[o + k] = rgb[k] * a + color[o + k] * (1 - a)
+                }
+                color[o + 3] = a + color[o + 3] * (1 - a)
+                if writeDepth {
+                    depth[i] = z
+                }
+            }
+        }
+    }
+
+    internal fun mesh(m: SceneMesh, writeDepth: Bool) {
+        let (vs, ix) = m.gpuVertices()
+        let n = vs.count / SCENE_VERTEX_FLOATS
+        let pv = List<SV>.generate(n) { i -> sceneVertex(m, s, vs, i, w, h) }
+        var j = 0
+        while j + 2 < ix.count {
+            let poly = clipNearSV([pv[Int(ix[j])], pv[Int(ix[j + 1])], pv[Int(ix[j + 2])]])
+            for k in 1..<max(1, poly.count - 1) {
+                if k + 1 < poly.count {
+                    self.triangle(m, poly[0], poly[k], poly[k + 1], writeDepth)
+                }
+            }
+            j += 3
+        }
+    }
+}
+
+/// `scene` drawn by the reference rasterizer into an image of `width` by
+/// `height` pixels: what `Op.Scene` puts in its rectangle.
+pub fun sceneImage(scene: Scene3D, width: Int, height: Int): Image {
+    if width <= 0 or height <= 0 {
+        return Image(max(0, width), max(0, height))
+    }
+    let key = "${width}x$height/${scene.key()}"
+    let kept = SCENE_IMAGES.find(key)
+    if kept != null {
+        return Image.fromRgba(width, height, kept)
+    }
+    let k = scene.supersampling
+    let f = SceneFrame(width * k, height * k, scene)
+    for m in scene.meshes {
+        if not m.translucent {
+            f.mesh(m, true)
+        }
+    }
+    for m in scene.meshes {
+        if m.translucent {
+            f.mesh(m, false)
+        }
+    }
+    // Each sample to a byte, then the samples of a pixel averaged.
+    var out: List<u8> = []
+    out.reserve(width * height * 4)
+    let fw = width * k
+    for y in 0..<height {
+        for x in 0..<width {
+            for c in 0..<4 {
+                var sum = 0
+                for sy in 0..<k {
+                    for sx in 0..<k {
+                        let i = ((y * k + sy) * fw + x * k + sx) * 4 + c
+                        sum += Int((clamp(f.color[i], 0.0, 1.0) * 255).round())
+                    }
+                }
+                out.add(u8((sum + k * k / 2) / (k * k)))
+            }
+        }
+    }
+    SCENE_IMAGES.keep(key, out)
+    return Image.fromRgba(width, height, out)
+}
+
+// The last scene images drawn, by size and scene: a scene drawn again
+// over a frame where it did not change is not rasterized again.
+internal shared class SceneImages {
+    var keys: List<String> = []
+    var pixels: List<List<u8>> = []
+
+    internal fun find(key: String): List<u8>? {
+        for (i, k) in keys.indexed() {
+            if k == key {
+                return pixels[i]
+            }
+        }
+        return null
+    }
+
+    internal fun keep(key: String, px: List<u8>) {
+        keys.add(key)
+        pixels.add(px)
+        if keys.count > 4 {
+            keys.removeAt(0)
+            pixels.removeAt(0)
+        }
+    }
+}
+
+internal lazy let SCENE_IMAGES: SceneImages = SceneImages()

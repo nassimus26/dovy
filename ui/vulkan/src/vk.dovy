@@ -848,3 +848,33 @@ pub class VulkanError(pub call: String, pub code: Int) {
 // Fails with the call's name unless it returned VK_SUCCESS.
 internal fun check(call: String, result: c.Int): Result<Unit, VulkanError> =
     if Int(result) == 0 then Ok(()) else Err(VulkanError(call, Int(result)))
+
+// The scene pipeline's (`scene.dovy`): indexed draws and depth.
+internal type FnCmdBindIndexBuffer = @Convention(C) (u64, u64, u64, u32) -> Unit
+internal lazy let pCmdBindIndexBuffer: FnCmdBindIndexBuffer? = unsafe { vulkanSymbol("vkCmdBindIndexBuffer").cast<FnCmdBindIndexBuffer?>().read() }
+internal unsafe fun vkCmdBindIndexBuffer(cmd: u64, buffer: u64, offset: u64, kind: u32) {
+    let f = pCmdBindIndexBuffer ?? fail("no vkCmdBindIndexBuffer in the Vulkan library")
+    unsafe { f(cmd, buffer, offset, kind) }
+}
+
+internal type FnCmdDrawIndexed = @Convention(C) (u64, u32, u32, u32, i32, u32) -> Unit
+internal lazy let pCmdDrawIndexed: FnCmdDrawIndexed? = unsafe { vulkanSymbol("vkCmdDrawIndexed").cast<FnCmdDrawIndexed?>().read() }
+internal unsafe fun vkCmdDrawIndexed(cmd: u64, count: u32, instances: u32, first: u32, vertexOffset: i32, firstInstance: u32) {
+    let f = pCmdDrawIndexed ?? fail("no vkCmdDrawIndexed in the Vulkan library")
+    unsafe { f(cmd, count, instances, first, vertexOffset, firstInstance) }
+}
+
+internal const FORMAT_R32G32B32_SFLOAT: u32 = 106
+internal const FORMAT_D32_SFLOAT: u32 = 126
+internal const USAGE_DEPTH_ATTACHMENT: u32 = 0x20
+internal const ASPECT_DEPTH: u32 = 2
+internal const LAYOUT_DEPTH_ATTACHMENT: u32 = 3
+internal const BUFFER_INDEX: u32 = 0x40
+internal const INDEX_UINT32: u32 = 1
+internal const ST_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO: u32 = 25
+internal const STAGE_EARLY_FRAGMENT: u32 = 0x100
+internal const STAGE_LATE_FRAGMENT: u32 = 0x200
+internal const ACCESS_DEPTH_READ: u32 = 0x200
+internal const ACCESS_DEPTH_WRITE: u32 = 0x400
+internal const FILTER_NEAREST: u32 = 0
+internal const FILTER_LINEAR: u32 = 1

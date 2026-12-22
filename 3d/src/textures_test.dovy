@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Textures: sampled by the CPU rasterizer, and read and written by every
+// format that references images (OBJ/MTL, PLY, glTF, GLB).
+
+import fs
+import os
+import uuid.{Uuid}
+import math.{π}
+import image.{Image, encodePng}
+
+// A 4×4 checker: red and white squares of 2×2, the top-left one red, and
+// a blue pixel in the bottom-left corner to tell the image's bottom from
+// its top.
+fun checker(): Image {
+    var data: List<u8> = []
+    for y in 0..<4 {
+        for x in 0..<4 {
+            let red = ((x / 2) + (y / 2)) % 2 == 0
+            if x == 0 and y == 3 {
+                data.add(0)
+                data.add(0)
+                data.add(255)
+            } else if red {
+                data.add(255)
+                data.add(0)
+                data.add(0)
+            } else {
+                data.add(255)
+                data.add(255)
+                data.add(255)
+            }
+            data.add(255)
+        }
+    }
+    return Image(4, 4, 4, data)
+}
+
+fun textured(m: Mesh, name: String = "checker.png"): Mesh =
+    m.withMaterial(Material(baseColor = Rgba.WHITE, baseColorTexture = Texture(name, checker())))
+
+fun close(a: Vec2, b: Vec2): Bool = (a.x - b.x).abs() < 1e-6 and (a.y - b.y).abs() < 1e-6
+
+fun tempDir(): String {
+    let dir = "${os.tempDir()}/dovy3d-textures-${Uuid.v4()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+test "a texture is sampled with its origin at the bottom left, repeated" {
+    let t = Texture("checker.png", checker())
+    // (0, 0) is the bottom-left corner: the blue pixel's centre.
+    let blue = t.sample(Vec2(0.125, 0.125))
+    assert blue.z > 0.99 and blue.x < 0.01
+    // The top-left pixel is red.
+    let red = t.sample(Vec2(0.125, 0.875))
+    assert red.x > 0.99 and red.y < 0.01
+    // One more turn round gives the same colour.
+    assert t.sample(Vec2(1.125, 0.875)) == red
+    // Without an image, white.
+    assert Texture("missing.png").sample(Vec2(0.5, 0.5)) == Vec4(1, 1, 1, 1)
+}
+
+test "the rasterizer paints a textured face with its image" {
+    // The plane seen from above, filling the view: its uv (0, 0) corner at
+    // the bottom left of the picture.
+    let m = textured(plane(2))
+    var cam = Camera.orbit(Vec3.ZERO, 3, 0, π / 2 - 1e-6, 0.7)
+    cam.orthographic = true
+    cam.height = 2
+    let img = render(m, cam, RenderOptions(width = 64, height = 64, shading = Shading.Unlit, background = Rgba.BLACK))
+    // Each texel covers 16 pixels: read at their centres.
+    let px = { x: Int, y: Int -> Rgba(u8(img.at(x, y, 0)), u8(img.at(x, y, 1)), u8(img.at(x, y, 2))) }
+    let like = { c: Rgba, r: Int, g: Int, b: Int -> max(Int(c.r) - r, r - Int(c.r)) < 24 and max(Int(c.g) - g, g - Int(c.g)) < 24 and max(Int(c.b) - b, b - Int(c.b)) < 24 }
+    assert like(px(8, 56), 0, 0, 255), "bottom left ${px(8, 56)}"
+    assert like(px(8, 8), 255, 0, 0), "top left ${px(8, 8)}"
+    assert like(px(40, 8), 255, 255, 255), "${px(40, 8)}"
+}
+
+test "golden: a textured cube" {
+    let m = textured(cube())
+    expectGolden(render(m, Camera.of(m), RenderOptions(width = 128, height = 128, samples = 2)), "cube-textured.png")
+}
+
+test "OBJ and MTL keep a texture: map_Kd and the image beside them" {
+    let dir = tempDir()
+    let m = textured(cube(), "my checker.jpg")
+    writeObj("$dir/box.obj", m)?
+    // Written as PNG, under a plain name.
+    assert fs.exists("$dir/my_checker.png")
+    let mtl = fs.readText("$dir/box.mtl")?
+    assert mtl.contains("map_Kd my_checker.png")
+    let back = readObj("$dir/box.obj")?
+    let t = back.material.baseColorTexture ?? fail("no texture")
+    assert t.name == "my_checker.png"
+    assert (t.image ?? fail("no image")).data == checker().data
+    assert back.uvs.count == back.vertexCount
+    // Options before the file name, and Kd set aside for the image.
+    let parsed = decodeMtl("newmtl a\nKd 0.2 0.3 0.4\nmap_Kd -s 1 1 1 -o 0 0 0 wood.png\n")?
+    let a = parsed["a"] ?? fail("no material")
+    assert (a.baseColorTexture ?? fail("no texture")).name == "wood.png"
+    assert a.baseColor == Rgba.WHITE
+}
+
+test "PLY keeps a texture as trimesh does: comment TextureFile" {
+    let dir = tempDir()
+    let m = textured(cube())
+    for format in [PlyFormat.Ascii, PlyFormat.BinaryLittleEndian] {
+        writePly("$dir/box.ply", m, format)?
+        let header = encodePly(m, format).slice(0, 100).decodeUtf8() ?? ""
+        assert header.contains("comment TextureFile checker.png"), header
+        let back = readPly("$dir/box.ply")?
+        let t = back.material.baseColorTexture ?? fail("no texture")
+        assert (t.image ?? fail("no image")).data == checker().data
+        for i in 0..<m.vertexCount {
+            assert close(back.uvs[i], m.uvs[i])
+        }
+    }
+}
+
+test "glTF and GLB carry their images inside, and flip v" {
+    let m = textured(cube())
+    for back in [decodeGlb(encodeGlb(m))?, decodeGltf(encodeGltf(m))?] {
+        let t = back.material.baseColorTexture ?? fail("no texture")
+        assert t.name == "checker.png"
+        assert (t.image ?? fail("no image")).data == checker().data
+        for i in 0..<m.vertexCount {
+            assert close(back.uvs[i], m.uvs[i]), "${m.uvs[i]} became ${back.uvs[i]}"
+        }
+    }
+    // In the file, v counts from the image's top.
+    let doc = encodeGltf(plane())
+    let flat = decodeGltf(doc)?
+    assert close(flat.uvs[0], Vec2(0, 0))
+    // An image named by a file beside the document, read through resolve.
+    let png = encodePng(checker())
+    let text = """{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],"textures":[{"source":0}],"images":[{"uri":"wood.png"}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]}"""
+    let found = decodeGltf(text, { uri -> if uri == "wood.png" then png else null })?
+    let t = found.material.baseColorTexture ?? fail("no texture")
+    assert t.name == "wood.png" and t.image != null
+    let lost = decodeGltf(text)?
+    assert (lost.material.baseColorTexture ?? fail("no texture")).image == null
+}

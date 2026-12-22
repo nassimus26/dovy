@@ -30,7 +30,7 @@ pub fun cube(size: f64 = 1): Mesh {
         for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             ps.add(c + u * (su * h) + v * (sv * h))
             ns.add(n)
-            ts.add(Vec2((su + 1) / 2, (1 - sv) / 2))
+            ts.add(Vec2((su + 1) / 2, (sv + 1) / 2))
         }
         fs.add(Face(base, base + 1, base + 2))
         fs.add(Face(base, base + 2, base + 3))
@@ -58,7 +58,7 @@ pub fun sphere(radius: f64 = 1, segments: Int = 32, rings: Int = 16): Mesh {
     for s in 0..<segs {
         ps.add(Vec3.Y * radius)
         ns.add(Vec3.Y)
-        ts.add(Vec2((f64(s) + 0.5) / f64(segs), 0))
+        ts.add(Vec2((f64(s) + 0.5) / f64(segs), 1))
     }
     // The rings between the poles, `segs + 1` vertices each.
     let first = ps.count
@@ -69,14 +69,14 @@ pub fun sphere(radius: f64 = 1, segments: Int = 32, rings: Int = 16): Mesh {
             let n = at(v * π, u)
             ps.add(n * radius)
             ns.add(n)
-            ts.add(Vec2(u, v))
+            ts.add(Vec2(u, 1 - v))
         }
     }
     let south = ps.count
     for s in 0..<segs {
         ps.add(-Vec3.Y * radius)
         ns.add(-Vec3.Y)
-        ts.add(Vec2((f64(s) + 0.5) / f64(segs), 1))
+        ts.add(Vec2((f64(s) + 0.5) / f64(segs), 0))
     }
     let row = segs + 1
     for s in 0..<segs {
@@ -104,7 +104,7 @@ pub fun plane(size: f64 = 1): Mesh {
         positions = [Vec3(-h, 0, h), Vec3(h, 0, h), Vec3(h, 0, -h), Vec3(-h, 0, -h)],
         faces = [Face(0, 1, 2), Face(0, 2, 3)],
         normals = [Vec3.Y, Vec3.Y, Vec3.Y, Vec3.Y],
-        uvs = [Vec2(0, 1), Vec2(1, 1), Vec2(1, 0), Vec2(0, 0)],
+        uvs = [Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)],
         name = "plane",
     )
 }

@@ -121,4 +121,4 @@ These answers refine the plan, and some may add gaps:
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the documentation.

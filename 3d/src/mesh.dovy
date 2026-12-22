@@ -6,6 +6,8 @@
 // value: its lists are shared until one copy changes (copy-on-write), so
 // passing one around costs nothing.
 
+import image.{Image}
+
 /// Why a mesh could not be read, written or used.
 pub value MeshError(pub detail: String) : Error {
     get message = "dovy3d: $detail"
@@ -38,6 +40,82 @@ internal fun hex2(v: u8): String = "${Int(v):02x}"
 /// from the side its normal points to.
 pub value Face(pub a: Int, pub b: Int, pub c: Int) {}
 
+/// An image a material is painted with, and the file name it is stored
+/// under beside a model (or inside a GLB). Readers that cannot reach the
+/// file keep the name with no image. Texture coordinates (`Mesh.uvs`)
+/// have their origin at the image's bottom-left corner, as in OBJ and PLY
+/// (glTF's, from the top, are flipped when read and written); they repeat
+/// outside 0 to 1.
+pub value Texture(pub name: String, pub image: Image? = null) {
+    pub fun show(): String {
+        let img = image
+        return if img == null then "Texture($name)" else "Texture($name, ${img.width}×${img.height}, #${self.digest()})"
+    }
+
+    /// A number that changes when the image does.
+    pub fun digest(): Int {
+        let img = image ?? return 0
+        var h = u64(1469598103934665603)
+        for b in img.data {
+            h = (h ^ u64(b)).wrappingMul(u64(1099511628211))
+        }
+        return Int(h / 2)
+    }
+
+    /// The colour at texture coordinate `uv`, bilinear, repeated: linear
+    /// red, green, blue and alpha.
+    pub fun sample(uv: Vec2): Vec4 {
+        let img = image ?? return Vec4(1, 1, 1, 1)
+        let w = img.width
+        let h = img.height
+        if w == 0 or h == 0 {
+            return Vec4(1, 1, 1, 1)
+        }
+        let x = uv.x * f64(w) - 0.5
+        let y = (1 - uv.y) * f64(h) - 0.5
+        let fx0 = x.floor()
+        let fy0 = y.floor()
+        let fx = x - fx0
+        let fy = y - fy0
+        let x0 = ((Int(fx0) % w) + w) % w
+        let y0 = ((Int(fy0) % h) + h) % h
+        let x1 = (x0 + 1) % w
+        let y1 = (y0 + 1) % h
+        let a = texel(img, x0, y0)
+        let b = texel(img, x1, y0)
+        let c = texel(img, x0, y1)
+        let d = texel(img, x1, y1)
+        let k0 = (1 - fx) * (1 - fy)
+        let k1 = fx * (1 - fy)
+        let k2 = (1 - fx) * fy
+        let k3 = fx * fy
+        return Vec4(
+            srgbToLinear(a.x * k0 + b.x * k1 + c.x * k2 + d.x * k3),
+            srgbToLinear(a.y * k0 + b.y * k1 + c.y * k2 + d.y * k3),
+            srgbToLinear(a.z * k0 + b.z * k1 + c.z * k2 + d.z * k3),
+            a.w * k0 + b.w * k1 + c.w * k2 + d.w * k3,
+        )
+    }
+}
+
+// A pixel of an image of 1 to 4 channels as sRGB components from 0 to 1.
+internal fun texel(img: Image, x: Int, y: Int): Vec4 {
+    let i = (y * img.width + x) * img.channels
+    let d = img.data
+    return match img.channels {
+        1 -> {
+            let g = f64(d[i]) / 255
+            Vec4(g, g, g, 1)
+        }
+        2 -> {
+            let g = f64(d[i]) / 255
+            Vec4(g, g, g, f64(d[i + 1]) / 255)
+        }
+        3 -> Vec4(f64(d[i]) / 255, f64(d[i + 1]) / 255, f64(d[i + 2]) / 255, 1)
+        else -> Vec4(f64(d[i]) / 255, f64(d[i + 1]) / 255, f64(d[i + 2]) / 255, f64(d[i + 3]) / 255)
+    }
+}
+
 /// How a surface looks: glTF's metallic-roughness model.
 pub value Material(
     pub name: String = "default",
@@ -49,6 +127,9 @@ pub value Material(
     pub roughness: f64 = 0.5,
     /// Light the surface gives off, added to what it reflects.
     pub emissive: Rgba = Rgba.BLACK,
+    /// The base colour's image, multiplied with `baseColor`, read at the
+    /// mesh's texture coordinates.
+    pub baseColorTexture: Texture? = null,
 ) {}
 
 /// An axis-aligned box.
