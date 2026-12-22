@@ -101,6 +101,8 @@ extend Window {
                     if k == K_LAZY or k == K_SCROLL {
                         scrollElementBy(c, dy)
                         buildNow()
+                        // Rebuilt outside a frame: the shells draw again.
+                        repaints += 1
                         return
                     }
                     c = arena.parent[Int(c)]

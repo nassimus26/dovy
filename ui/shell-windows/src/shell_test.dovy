@@ -315,7 +315,9 @@ fun nameOf(frag: Ptr<u8>): String {
     unsafe {
         let simple = frag.offset(-AT_FRAGMENT)
         let v = calloc(1, 24) ?? fail("out of memory")
-        let get = asOut(method(simple, 4))
+        // GetPropertyValue, after get_ProviderOptions and
+        // GetPatternProvider.
+        let get = asOut(method(simple, 5))
         get(simple, PROP_NAME, v)
         var name = ""
         if v.cast<u16>().read() == VT_BSTR {
