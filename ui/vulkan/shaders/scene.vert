@@ -9,7 +9,7 @@ layout(location = 1) in vec3 inNormal;   // a line's other end
 layout(location = 2) in vec2 inUv;       // a line's side and end
 layout(location = 3) in vec4 inColor;
 
-// The frame's scene records (96 floats a scene, then 64 a mesh).
+// The frame's scene records (160 floats a scene, then 64 a mesh).
 layout(std430, set = 0, binding = 0) readonly buffer Data { float d[]; };
 layout(push_constant) uniform Push { int scene; int mesh; } pc;
 

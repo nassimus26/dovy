@@ -119,8 +119,9 @@
 <tr><td><code>background</code></td><td><code>Rgba(250, 250, 250)</code></td><td>Its colour; a transparent one gives a transparent image</td></tr>
 <tr><td><code>mode</code></td><td><code>DrawMode.Solid</code></td><td><code>Solid</code>, <code>Wireframe</code>, <code>Points</code>, or <code>SolidWireframe</code> (faces with their edges)</td></tr>
 <tr><td><code>shading</code></td><td><code>Shading.Pbr</code></td><td><code>Unlit</code> (base colour), <code>Lambert</code> (diffuse) or <code>Pbr</code> (Cook-Torrance: GGX distribution, Smith geometry, Schlick Fresnel)</td></tr>
-<tr><td><code>lights</code></td><td><code>Light.studio()</code></td><td>Directional lights; <code>fromCamera</code> lights turn with the camera, as in a viewer</td></tr>
+<tr><td><code>lights</code></td><td><code>Light.studio()</code></td><td>Directional and point lights (<code>Light.point(position, color, intensity, range)</code>); <code>fromCamera</code> lights turn with the camera, as in a viewer</td></tr>
 <tr><td><code>ambient</code></td><td>0.25</td><td>Light from everywhere, so that unlit sides are not black</td></tr>
+<tr><td><code>environment</code></td><td>none</td><td>Light from the surroundings, <code>Environment.of(picture)</code>, in place of <code>ambient</code></td></tr>
 <tr><td><code>cullBackFaces</code></td><td>false</td><td>Skip faces seen from behind (two-sided otherwise)</td></tr>
 <tr><td><code>smooth</code></td><td>true</td><td>Interpolate vertex normals; faceted when false or when the mesh has none</td></tr>
 <tr><td><code>lineColor</code>, <code>pointColor</code>, <code>pointSize</code></td><td>Wireframe and point drawing</td></tr>
@@ -131,10 +132,18 @@
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{render, Camera, RenderOptions, DrawMode, Shading}
 
 let edges = render(mesh, Camera.of(mesh), RenderOptions(mode = DrawMode.SolidWireframe, shading = Shading.Lambert, samples = 2))</code></pre></div>
+<h2 id="lights-and-surroundings">Lights and surroundings</h2>
+<p>A light is directional (<code>direction</code> towards it) or a point light (<code>position</code>), in the camera's space when <code>fromCamera</code>, else in the world's. Point lights fall off with the square of the distance and, when they have a <code>range</code>, smoothly to nothing there, as glTF's punctual lights do. Every light adds Lambert's diffuse term, and with <code>Shading.Pbr</code> the Cook-Torrance specular term (GGX distribution, Smith geometry, Schlick's Fresnel) of the material's metallic and roughness.</p>
+<p><code>Environment.of(picture, intensity)</code> turns an equirectangular picture of the surroundings (twice as wide as high; u goes round from -z through +x, v from the top down) into image-based lighting, once: nine spherical harmonics of the light a diffuse surface gets, and the picture prefiltered for six roughnesses from mirror to fully rough, 64 by 32 texels each. Shading reads the harmonics at the normal and the prefiltered picture in the mirror direction, scaled by Karis's fit of the BRDF's integral (the split sum); a mirror shows the surroundings, a rough metal a blur of them. <code>Environment.uniform(color)</code> is the same light from everywhere. The GPU path (<code>Op.Scene</code>) is handed the same data and lights the model the same way.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{render, Camera, RenderOptions, Environment, Light, Vec3}
+import image
+
+let sky = Environment.of(image.read("sky.png")?)
+let shot = render(mesh, Camera.of(mesh), RenderOptions(environment = sky, lights = [Light.point(Vec3(2, 3, 2), intensity = 8)]))</code></pre></div>
 <h2 id="screen-shapes-for-other-renderers">Screen shapes for other renderers</h2>
 <p><code>project(mesh, camera, options)</code> does the same work up to the screen and stops there: it returns the visible triangles, each shaded with one colour and sorted from far to near, and the edges and points in screen coordinates. A renderer that fills polygons, a vector format for one, draws them in order (the painter's algorithm, which cannot draw faces that cut through each other). <code>Viewport3D</code> uses it for points; its surfaces and edges go to the GPU as <code>Op.Scene</code>, which has a depth buffer (see <a href="viewport.html">The viewport</a>).</p>
 <h2 id="golden-images">Golden images</h2>
-<p><code>expectGolden(img, name)</code> compares an image with <code>goldens/NAME</code> (the directory is <code>DOVY_GOLDENS</code>, <code>goldens</code> by default) and fails with the number of pixels that differ; a failing image is written to <code>goldens/failures/</code> beside it. <code>dovy test --update-goldens</code> writes the goldens instead. Its tolerance is per channel (6 levels by default) and a share of pixels allowed to miss (0.2%), so a change of floating-point order on another machine does not fail it. Dovy-3D's own goldens are a cube, a sphere, a metal sphere, a cube in wireframe and a textured cube; <code>dovy3dui</code>'s are the viewport drawn on the CPU and on the GPU path.</p>
+<p><code>expectGolden(img, name)</code> compares an image with <code>goldens/NAME</code> (the directory is <code>DOVY_GOLDENS</code>, <code>goldens</code> by default) and fails with the number of pixels that differ; a failing image is written to <code>goldens/failures/</code> beside it. <code>dovy test --update-goldens</code> writes the goldens instead. Its tolerance is per channel (6 levels by default) and a share of pixels allowed to miss (0.2%), so a change of floating-point order on another machine does not fail it. Dovy-3D's own goldens are a cube, a sphere, a metal sphere, a cube in wireframe, a textured cube and a metal sphere lit by a sky; <code>dovy3dui</code>'s are the viewport drawn on the CPU and on the GPU path.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -145,6 +154,7 @@ let edges = render(mesh, Camera.of(mesh), RenderOptions(mode = DrawMode.SolidWir
 <ul>
 <li><a href="#the-camera">The camera</a></li>
 <li><a href="#options">Options</a></li>
+<li><a href="#lights-and-surroundings">Lights and surroundings</a></li>
 <li><a href="#screen-shapes-for-other-renderers">Screen shapes for other renderers</a></li>
 <li><a href="#golden-images">Golden images</a></li>
 </ul>

@@ -10,15 +10,15 @@
 //
 // Shaders: `shaders/scene.vert` and `scene.frag`, which mirror the
 // reference rasterizer of ui/core/src/scene.dovy. Per draw, a storage
-// buffer holds the frame's records (96 floats a scene: projection,
-// eight lights, parameters; 64 a mesh: model-view and normal matrices,
+// buffer holds the frame's records (160 floats a scene: projection,
+// eight lights, parameters, the environment; 64 a mesh: model-view and normal matrices,
 // material, texture), and two push constants say which. A mesh's vertices
 // and indices (`SceneMesh.gpuVertices`) are kept in buffers of their own
 // while its key stays the same; textures go in the pictures' texture.
 
 import ui.{GpuFrame, GpuClip, SceneMesh, SceneShading, SCENE_VERTEX_FLOATS, SCENE_MAX_LIGHTS}
 
-internal const SCENE_FLOATS: Int = 96
+internal const SCENE_FLOATS: Int = 160
 internal const MESH_FLOATS: Int = 64
 
 // A mesh's vertices and indices on the GPU, and the last frame that drew it.
@@ -203,18 +203,23 @@ extend Renderer {
             let h = (gs.box.y1 - gs.box.y0) * k
             maxW = max(maxW, w)
             maxH = max(maxH, h)
-            sp.sceneAt.add(data.count)
+            let start = data.count
+            sp.sceneAt.add(start)
             for v in s.projection {
                 data.add(v)
             }
+            // Each light: its direction or, for a point light, its position,
+            // then 1 for a point light; its colour, then its range.
             for i in 0..<SCENE_MAX_LIGHTS {
                 let l = s.lights.getOrNull(i)
-                for j in 0..<4 {
-                    data.add(if l != null and j < 3 then l.direction[j] else 0)
+                for j in 0..<3 {
+                    data.add(if l == null then 0 else if l.isPoint then l.position[j] else l.direction[j])
                 }
-                for j in 0..<4 {
-                    data.add(if l != null and j < 3 then l.color[j] else 0)
+                data.add(if l != null and l.isPoint then 1 else 0)
+                for j in 0..<3 {
+                    data.add(if l != null then l.color[j] else 0)
                 }
+                data.add(l?.range ?? 0)
             }
             let shading: f32 = match s.shading {
                 SceneShading.Unlit   -> 0
@@ -229,7 +234,29 @@ extend Renderer {
             data.add(f32(h))
             data.add(f32(k))
             data.add(if s.cullBackFaces then 1 else 0)
-            while data.count % SCENE_FLOATS != 0 {
+            // 88: the environment, its image in the pictures' texture; 96
+            // its rotation; 112 its irradiance.
+            let env = s.environment
+            let usable = env != null and gs.environmentAt >= 0
+            data.add(if usable then 1 else 0)
+            data.add(f32(max(gs.environmentAt, 0)))
+            data.add(if env != null then f32(env.levels.width) else 1)
+            data.add(if env != null then f32(env.levels.height) else 1)
+            data.add(if env != null then f32(env.levelCount) else 1)
+            data.add(env?.intensity ?? 0)
+            while data.count < start + 96 {
+                data.add(0)
+            }
+            for j in 0..<9 {
+                data.add(env?.rotation?.getOrNull(j) ?? 0)
+            }
+            while data.count < start + 112 {
+                data.add(0)
+            }
+            for j in 0..<27 {
+                data.add(env?.irradiance?.getOrNull(j) ?? 0)
+            }
+            while data.count < start + SCENE_FLOATS {
                 data.add(0)
             }
             var ats: List<Int> = []
@@ -238,7 +265,8 @@ extend Renderer {
                 let key = buffersKey(m)
                 keys.add(key)
                 self.meshBuffers(sp, key, m)?
-                ats.add(data.count)
+                let meshStart = data.count
+                ats.add(meshStart)
                 for v in m.modelView {
                     data.add(v)
                 }
@@ -263,7 +291,7 @@ extend Renderer {
                 data.add(if t != null then f32(t.width) else 1)
                 data.add(if t != null then f32(t.height) else 1)
                 data.add(if textured then 1 else 0)
-                while data.count % MESH_FLOATS != 0 {
+                while data.count < meshStart + MESH_FLOATS {
                     data.add(0)
                 }
             }

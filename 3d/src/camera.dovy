@@ -59,13 +59,21 @@ pub value Camera(
 /// A directional light: `direction` points from the surface towards the
 /// light. With `fromCamera` it is in the camera's space (x right, y up, z
 /// towards the viewer), so it turns with the camera as a viewer's lights
-/// do; else in the world's.
+/// do; else in the world's. With a `position` it is a point light there
+/// instead (in the same space; `direction` is not used), falling off with
+/// the square of the distance, to nothing at `range` when it is not 0.
 pub value Light(
     pub direction: Vec3,
     pub color: Rgba = Rgba.WHITE,
     pub intensity: f64 = 1,
     pub fromCamera: Bool = true,
+    pub position: Vec3? = null,
+    pub range: f64 = 0,
 ) {
+    /// A point light at `position` in the world.
+    pub static fun point(position: Vec3, color: Rgba = Rgba.WHITE, intensity: f64 = 1, range: f64 = 0): Light =
+        Light(Vec3.Z, color, intensity, fromCamera = false, position = position, range = range)
+
     /// A key light from the upper left in front and a dimmer fill light
     /// from the right: what models are shown with by default.
     pub static fun studio(): List<Light> = [

@@ -25,7 +25,7 @@
 // `renderer` forces either.
 
 import math.{π}
-import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, sceneToLinear}
+import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, SceneEnvironment, sceneToLinear}
 import dovy3d.{Mesh, Camera, Vec3, Mat4, Rgba, Texture, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
 import dovy3d
 
@@ -205,6 +205,8 @@ internal class ViewportCache() {
     internal var simplified: Mesh = Mesh()
     internal var sceneKey: String = ""
     internal var sceneMeshes: List<SceneMesh> = []
+    internal var environmentKey: String = ""
+    internal var environmentLevels: Image? = null
     internal var height: f64 = 1
 }
 
@@ -285,10 +287,30 @@ internal fun sceneOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxT
     let mvs = floats(mv)
     let nms = floats(nm)
     let meshes = cache.sceneMeshes.map { it.copy(modelView = mvs, normalMatrix = nms) }
+    // Lights in view space, as Dovy-3D's rasterizer places them.
     let lights = options.lights.map { l ->
-        let d = if l.fromCamera then l.direction.normalized() else view.direction(l.direction).normalized()
+        let d = if l.fromCamera then l.direction.normalized() else mv.direction(l.direction).normalized()
         let col = linear(l.color)
-        SceneLight([f32(d.x), f32(d.y), f32(d.z)], [f32(col[0] * l.intensity), f32(col[1] * l.intensity), f32(col[2] * l.intensity)])
+        let at = l.position
+        let pos: List<f32> = if at == null then [] else {
+            let p = if l.fromCamera then at else mv.point(at)
+            [f32(p.x), f32(p.y), f32(p.z)]
+        }
+        SceneLight([f32(d.x), f32(d.y), f32(d.z)], [f32(col[0] * l.intensity), f32(col[1] * l.intensity), f32(col[2] * l.intensity)], position = pos, range = f32(l.range))
+    }
+    var environment: SceneEnvironment? = null
+    let env = options.environment
+    if env != null {
+        let key = "${env.irradiance}/${env.levelCount}/${env.levels.width}×${env.levels.height}"
+        if cache.environmentKey != key {
+            cache.environmentLevels = Image.fromRgba(env.levels.width, env.levels.height, env.levels.data)
+            cache.environmentKey = key
+        }
+        let t = view.transposed().m
+        environment = SceneEnvironment(
+            env.irradiance.map { f32(it) }, cache.environmentLevels ?? fail("no levels"), env.levelCount, intensity = f32(env.intensity),
+            rotation = [f32(t[0]), f32(t[1]), f32(t[2]), f32(t[4]), f32(t[5]), f32(t[6]), f32(t[8]), f32(t[9]), f32(t[10])],
+        )
     }
     let shading = match options.shading {
         Shading.Unlit   -> SceneShading.Unlit
@@ -299,6 +321,7 @@ internal fun sceneOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxT
     let scene = Scene3D(
         meshes, floats(c.projection(w / h)), lights = lights, ambient = f32(options.ambient), shading = shading,
         background = Color(bg.r, bg.g, bg.b, bg.a), orthographic = c.orthographic, samples = 2, cullBackFaces = options.cullBackFaces,
+        environment = environment,
     )
     return [Op.Scene(b, scene)]
 }
