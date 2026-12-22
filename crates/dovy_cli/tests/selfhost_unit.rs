@@ -681,6 +681,14 @@ pub fun fails(): Result<Unit, String> = Ok(())
         );
         write(dir, "bind/nolib/src/main.dovy", "import c \"zzz.h\"\nfun main() {}\n");
     }
+    // A C++ header through clang++, when it is installed: its classes and
+    // functions, through shims compiled with it (chapter 15.6).
+    let clangxx = std::process::Command::new("clang++").arg("--version").output().is_ok_and(|o| o.status.success());
+    if clangxx {
+        write(dir, "bind/cpp/dovy.toml", &manifest("cppbind", ""));
+        write(dir, "bind/cpp/src/shapes.hpp", include_str!("../../../tests/conformance/run/cpp_import.hpp"));
+        write(dir, "bind/cpp/src/main.dovy", "import cpp \"shapes.hpp\" as shapes\nfun main() {}\n");
+    }
     let mut list: Vec<String> = [
         "scripts/tool.dovy",
         "scripts/plain.dovy",
@@ -717,6 +725,9 @@ pub fun fails(): Result<Unit, String> = Ok(())
     .collect();
     if clang {
         list.extend(["bind/c".to_string(), "bind/nolib".to_string()]);
+    }
+    if clangxx {
+        list.push("bind/cpp".to_string());
     }
     list
 }
