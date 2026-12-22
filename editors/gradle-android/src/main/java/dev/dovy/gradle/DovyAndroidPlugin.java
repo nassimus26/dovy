@@ -81,7 +81,7 @@ public class DovyAndroidPlugin implements Plugin<Project> {
                         t.getTarget().set(target);
                         t.getPackageDir().set(ext.getProject());
                         t.getRelease().set(release);
-                        t.getDovy().set(ext.getDovy());
+                        t.getDovy().set(ext.getToolchain().map(v -> toolchainBinary(toolchainHome(), v).getPath()).orElse(ext.getDovy()));
                         t.getLibrary().set(ext.getLibrary());
                         t.getNdk().set(ext.getNdk().orElse(androidNdk(p)));
                         t.getGlue().set(shell.flatMap(s -> s.getJniDir().file("dovyjni.c")));
@@ -190,5 +190,26 @@ public class DovyAndroidPlugin implements Plugin<Project> {
         Object files = set.getClass().getMethod(getter).invoke(set);
         Method m = files.getClass().getMethod("srcDir", Object.class);
         m.invoke(files, dir);
+    }
+
+    /** {@code $DOVY_HOME/toolchains}, else {@code ~/.dovy/toolchains}: the store shared with the editor plugins. */
+    static File toolchainHome() {
+        String home = System.getenv("DOVY_HOME");
+        if (home != null && !home.isBlank()) {
+            return new File(home, "toolchains");
+        }
+        return new File(new File(System.getProperty("user.home"), ".dovy"), "toolchains");
+    }
+
+    /** The {@code dovy} of a downloaded toolchain, or an error that says how to get it. */
+    static File toolchainBinary(File home, String version) {
+        String v = version.trim().startsWith("v") ? version.trim().substring(1) : version.trim();
+        String exe = System.getProperty("os.name").toLowerCase().startsWith("windows") ? "dovy.exe" : "dovy";
+        File bin = new File(new File(home, v), exe);
+        if (!bin.isFile()) {
+            throw new GradleException("dovy: toolchain " + v + " is not downloaded (" + bin + "): run `dovy toolchain install " + v
+                    + "`, or download it from the editor (Download Dovy… in Android Studio)");
+        }
+        return bin;
     }
 }

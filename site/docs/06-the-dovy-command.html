@@ -137,6 +137,9 @@
 <tr><td><code>dovy check [file]</code></td><td>Checks for errors without generating code: the fastest feedback (<code>--json</code> for tools; <code>--group</code>, <code>-p</code> for the members of a workspace, several at once: <code>--jobs N</code>)</td></tr>
 <tr><td><code>dovy fix [file]</code></td><td>Applies the fixes that keep what the program does, and lists the others</td></tr>
 <tr><td><code>dovy targets</code></td><td>Lists the targets and whether this <code>dovy</code> can build for each</td></tr>
+<tr><td><code>dovy toolchain list</code></td><td>Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit <code>[package] dovy</code>; <code>--all</code> adds pre-releases and nightly builds</td></tr>
+<tr><td><code>dovy toolchain install [VERSION]</code></td><td>Downloads a release into <code>~/.dovy/toolchains/VERSION</code>, checked against its SHA-256: a version, <code>latest</code> or a requirement such as <code>0.3</code>; none means the newest that fits <code>dovy.toml</code></td></tr>
+<tr><td><code>dovy toolchain use [VERSION]</code></td><td>Makes a version the <code>dovy</code> in <code>~/.dovy/bin</code>, downloading it if needed; <code>remove</code> and <code>which</code> delete one or print its path (<a href="24-tools-and-plugins.html#toolchains-download-a-version-of-dovy">Toolchains</a>)</td></tr>
 </table></div>
 <p>Useful build options:</p>
 <div class="table"><table>

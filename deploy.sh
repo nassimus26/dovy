@@ -134,6 +134,11 @@ mkdir -p "$stage/docs/ai" "$stage/skills/dovy"
 cp docs/ai/*.md "$stage/docs/ai/"
 cp SPEC.md LICENSE-DOCS COMMERCIAL-LICENSE.md "$stage/"
 cp .claude/skills/dovy/SKILL.md "$stage/skills/dovy/"
+# The releases for the editor plugins and `dovy toolchain`, for networks
+# that block GitHub: releases/index.json, and the newest release's archives
+# beside it (DOVY_MIRROR_RELEASES, default 1; 0 writes the index alone).
+# Without the network the site still goes up, without the index.
+python3 tools/site/release_index.py "$stage" || echo "warning: releases/index.json not written" >&2
 # The web server must be able to read every file: files kept private in
 # the checkout (mode 600) would be uploaded unreadable.
 chmod -R u=rwX,go=rX "$stage"
@@ -184,8 +189,10 @@ if command -v lftp >/dev/null 2>&1; then
     fi
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
-        mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ '$stage' '$dir';
+        mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
         mirror --reverse --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
+        mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
+        mirror --reverse --verbose --exclude-glob .DS_Store '$stage/releases' '$dir/releases';
         bye"
 else
     # OpenSSH sftp uploads and overwrites, but does not remove files the

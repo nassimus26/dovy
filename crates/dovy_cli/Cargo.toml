@@ -50,6 +50,7 @@ cc = "1.13.0"
 cc = "1.13.0"
 
 [dev-dependencies]
+tar = "0.4"
 dovy_codegen_llvm.workspace = true
 serde_json = "1"
 tempfile = "3.27.0"
