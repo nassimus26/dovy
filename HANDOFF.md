@@ -3595,6 +3595,12 @@ that compares their dumps.
    (`graphParts`), one copy per instance with its own modelView, so
    Vulkan shares buffers. No frame clock in ui for playback: apps pass
    `scene.at(...)`. trimesh interop checked both ways (scratch).
+   PICKING (item 5, done): dovy3d `pick.dovy` (Ray.through via inverse
+   projection*view, slab box test, sphere, Möller-Trumbore; Bvh: midpoint
+   split on longest centroid axis, 4 faces a leaf, flat arrays, depth
+   first; ScenePicker with `posed`). Viewports: `onPick` on tap (moves
+   under PICK_SLOP_DP); size comes from the last draw (cache.width/
+   height), so tests draw a frame (`screen.image()`) before tapping.
    REGISTRY: `dovy3d` 0.1.0 can be published (tag `3d/v0.1.0`, then
    `dovy publish --index <clone of dovy-index>` from `3d/`); the index repo
    was outside this session's GitHub scope, so it is not published yet.

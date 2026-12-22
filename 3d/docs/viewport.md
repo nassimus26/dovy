@@ -23,8 +23,17 @@ The camera is a `State<OrbitCamera>` the caller owns, so the program can read wh
 | Shift + arrow keys | Pan by a tenth of the view |
 | Page Up, Page Down | Zoom in, out |
 | Home | Frame the whole mesh again |
+| Click or tap (moving less than `PICK_SLOP_DP`, 4 dp) | Calls `onPick` with what is under it |
 
 The viewport is focusable, so it takes keys once clicked or reached with Tab; a drag that leaves it keeps orbiting until the button is released. It uses three hooks Dovy-UI gained for it, usable by any component: `Modifier.onPointer` (press, move and release, captured until release, in the element's own coordinates), `Modifier.onWheel`, and `Modifier.onKey` (keys of the focused element, before shortcuts), and the `Canvas` component, which draws operations a function returns for its bounds.
+
+## Picking
+
+`onPick` is called when the person clicks or taps without dragging: `Viewport3D` passes the `Hit` under the pointer (its face, its point in the mesh's own coordinates, its normal), or null over the background; `SceneViewport3D` passes a `SceneHit` naming the node. The ray goes through the full mesh, not the simplified one the GPU draws, through a bounding volume hierarchy made on the first pick and kept until the mesh changes.
+
+```dovy
+Viewport3D(mesh, camera, onPick = { hit -> selected.value = hit?.face ?? -1 })
+```
 
 ## Drawing: GPU when there is one
 

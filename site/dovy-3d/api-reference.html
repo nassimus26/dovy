@@ -162,6 +162,15 @@
 <tr><td><code>enum AnimatedProperty { Translation, Rotation, Scale }</code>, <code>enum Interpolation { Linear, Step, CubicSpline }</code></td><td></td></tr>
 </table></div>
 <p>See <a href="scenes.html">Scenes</a>.</p>
+<h2 id="dovy3d-picking"><code>dovy3d</code>: picking</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>Meaning</th></tr>
+<tr><td><code>value Ray(origin, direction)</code></td><td><code>through(camera, x, y, width, height)</code> (a pixel's ray), <code>at(t)</code>, <code>transformed(m)</code>, <code>hits(box): (f64, f64)?</code>, <code>hitsSphere(sphere): f64?</code>, <code>hitsTriangle(a, b, c): (t, u, v)?</code></td></tr>
+<tr><td><code>value Hit(t, face, point, normal, u, v)</code></td><td>Where a ray meets a mesh; the normal faces the ray</td></tr>
+<tr><td><code>class Bvh</code></td><td><code>of(mesh)</code>, <code>cast(ray, maxT): Hit?</code>, <code>candidates(ray)</code>, <code>nodeCount</code>, <code>bounds</code>, <code>LEAF</code> (4 faces a leaf)</td></tr>
+<tr><td><code>mesh.bvh()</code>, <code>mesh.cast(ray)</code></td><td>Extensions of <code>Mesh</code></td></tr>
+<tr><td><code>value SceneHit(node, mesh, hit)</code>, <code>class ScenePicker</code></td><td><code>ScenePicker.of(scene)</code>, <code>posed(scene)</code> (same meshes, new pose), <code>cast(ray)</code>; <code>scene.cast(ray)</code></td></tr>
+</table></div>
 <h2 id="dovy3d-rendering"><code>dovy3d</code>: rendering</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>Meaning</th></tr>
@@ -181,6 +190,7 @@
 <tr><th>Declaration</th><th>Meaning</th></tr>
 <tr><td><code>@View fun Viewport3D(mesh, camera: State&lt;OrbitCamera&gt;, label = "3D view", options = RenderOptions(), renderer = ViewportRenderer.Auto, maxTriangles = 20000, modifier)</code></td><td>See <a href="viewport.html">The viewport</a></td></tr>
 <tr><td><code>@View fun SceneViewport3D(scene, camera, ...)</code></td><td>The same parameters with a <code>Scene</code>; see <a href="scenes.html">Scenes</a></td></tr>
+<tr><td><code>onPick</code> (both viewports)</td><td><code>(Hit?) -&gt; Unit</code> for <code>Viewport3D</code>, <code>(SceneHit?) -&gt; Unit</code> for <code>SceneViewport3D</code>; <code>PICK_SLOP_DP</code></td></tr>
 <tr><td><code>value OrbitCamera(target, distance, yaw, pitch, fovY)</code></td><td><code>framing(mesh)</code>, <code>framingScene(scene)</code>, <code>camera()</code>, <code>orbited(dx, dy)</code>, <code>panned(dx, dy)</code>, <code>zoomed(factor)</code></td></tr>
 <tr><td><code>enum ViewportRenderer { Auto, Cpu, Gpu }</code></td><td></td></tr>
 <tr><td><code>const ORBIT_PER_DP</code></td><td>Radians of orbit per dp dragged (0.01)</td></tr>
@@ -197,6 +207,7 @@
 <li><a href="#dovy3d-meshes">dovy3d: meshes</a></li>
 <li><a href="#dovy3d-formats">dovy3d: formats</a></li>
 <li><a href="#dovy3d-scenes">dovy3d: scenes</a></li>
+<li><a href="#dovy3d-picking">dovy3d: picking</a></li>
 <li><a href="#dovy3d-rendering">dovy3d: rendering</a></li>
 <li><a href="#dovy3dui">dovy3dui</a></li>
 </ul>

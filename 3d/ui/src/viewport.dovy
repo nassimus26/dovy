@@ -26,7 +26,7 @@
 
 import math.{π}
 import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, SceneEnvironment, sceneToLinear}
-import dovy3d.{Mesh, Scene, Camera, Vec3, Mat4, Rgba, Texture, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
+import dovy3d.{Mesh, Scene, Ray, Hit, Bvh, SceneHit, ScenePicker, Camera, Vec3, Mat4, Rgba, Texture, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
 import dovy3d
 
 /// Where a viewport's camera is: orbiting `target` at `distance`, `yaw`
@@ -102,7 +102,14 @@ pub enum ViewportRenderer {
 
 // What a drag under way remembers: where the pointer was, and whether a
 // two-finger gesture owns the touches (then the pointer does not orbit).
-internal value DragState(x: f32 = 0, y: f32 = 0, active: Bool = false, gesture: Bool = false, pinchFrom: f64 = 0) {}
+internal value DragState(
+    x: f32 = 0, y: f32 = 0, active: Bool = false, gesture: Bool = false, pinchFrom: f64 = 0,
+    downX: f32 = 0, downY: f32 = 0, moved: Bool = false,
+) {}
+
+/// How far the pointer may move between press and release, in dp, for a
+/// click or tap that picks rather than a drag.
+pub const PICK_SLOP_DP: f32 = 4
 
 /// How far one pixel of dragging turns the camera, in radians.
 pub const ORBIT_PER_DP: f64 = 0.01
@@ -122,11 +129,17 @@ pub fun Viewport3D(
     renderer: ViewportRenderer = ViewportRenderer.Auto,
     maxTriangles: Int = 20000,
     modifier: Modifier = Modifier.NONE,
+    onPick: ((Hit?) -> Unit)? = null,
 ) {
     let drag = state(DragState())
     let cache = state(ViewportCache()).peek()
+    let cam0 = camera.value
+    let tap = { x: f32, y: f32 ->
+        let f = onPick ?? return
+        f(pickMesh(mesh, cam0, options, cache, x, y))
+    }
     let input = Modifier.focusable()
-        + Modifier.onPointer { p -> pointer(camera, drag, p) }
+        + Modifier.onPointer { p -> pointer(camera, drag, p, tap) }
         + Modifier.onWheel { w -> camera.value = camera.peek().zoomed(1.0015 ** f64(w.dy)) }
         + Modifier.onPinch { p -> pinch(camera, drag, p) }
         + Modifier.onPan { p -> pan(camera, drag, p, cache.height) }
@@ -149,11 +162,17 @@ pub fun SceneViewport3D(
     renderer: ViewportRenderer = ViewportRenderer.Auto,
     maxTriangles: Int = 20000,
     modifier: Modifier = Modifier.NONE,
+    onPick: ((SceneHit?) -> Unit)? = null,
 ) {
     let drag = state(DragState())
     let cache = state(ViewportCache()).peek()
+    let cam0 = camera.value
+    let tap = { x: f32, y: f32 ->
+        let f = onPick ?? return
+        f(pickScene(scene, cam0, options, cache, x, y))
+    }
     let input = Modifier.focusable()
-        + Modifier.onPointer { p -> pointer(camera, drag, p) }
+        + Modifier.onPointer { p -> pointer(camera, drag, p, tap) }
         + Modifier.onWheel { w -> camera.value = camera.peek().zoomed(1.0015 ** f64(w.dy)) }
         + Modifier.onPinch { p -> pinch(camera, drag, p) }
         + Modifier.onPan { p -> pan(camera, drag, p, cache.height) }
@@ -189,27 +208,66 @@ internal fun drawSceneViewport(
     }
     if gpu and options.mode != DrawMode.Points {
         cache.height = f64(area.bounds.h)
+        cache.width = f64(area.bounds.w)
         return sceneGraphOps(scene, cam, options, maxTriangles, cache, area.bounds)
     }
     return drawViewport(scene.flattened(), cam, options, renderer, maxTriangles, cache, area)
 }
 
-internal fun pointer(camera: State<OrbitCamera>, drag: State<DragState>, p: PointerInput) {
+internal fun pointer(camera: State<OrbitCamera>, drag: State<DragState>, p: PointerInput, tap: (f32, f32) -> Unit) {
     let d = drag.peek()
     match p.phase {
         PointerPhase.Down -> {
-            drag.value = d.copy(x = p.x, y = p.y, active = true)
+            drag.value = d.copy(x = p.x, y = p.y, active = true, downX = p.x, downY = p.y, moved = false)
         }
         PointerPhase.Move -> {
             if d.active and not d.gesture {
                 camera.value = camera.peek().orbited(f64(p.x - d.x) * ORBIT_PER_DP, f64(p.y - d.y) * ORBIT_PER_DP)
             }
-            drag.value = d.copy(x = p.x, y = p.y)
+            let far = max(p.x - d.downX, d.downX - p.x) > PICK_SLOP_DP or max(p.y - d.downY, d.downY - p.y) > PICK_SLOP_DP
+            drag.value = d.copy(x = p.x, y = p.y, moved = d.moved or far)
         }
         PointerPhase.Up   -> {
             drag.value = d.copy(active = false)
+            if d.active and not d.moved and not d.gesture {
+                tap(p.x, p.y)
+            }
         }
     }
+}
+
+// The face of `mesh` under (x, y) of the viewport, in dp from its
+// top-left corner: in the mesh's own coordinates (before `options.model`),
+// `t` along the ray from the camera in the world.
+internal fun pickMesh(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, cache: ViewportCache, x: f32, y: f32): Hit? {
+    let key = meshKey(mesh)
+    var bvh = cache.bvh
+    if bvh == null or cache.bvhKey != key {
+        let made = Bvh.of(mesh)
+        cache.bvh = made
+        cache.bvhKey = key
+        bvh = made
+    }
+    let ray = Ray.through(cam.camera(), f64(x), f64(y), cache.width, cache.height)
+    let inv = options.model.inverse() ?? return null
+    return (bvh ?? fail("a hierarchy")).cast(ray.transformed(inv))
+}
+
+// The instance of `scene` under (x, y) of the viewport.
+internal fun pickScene(scene: Scene, cam: OrbitCamera, options: RenderOptions, cache: ViewportCache, x: f32, y: f32): SceneHit? {
+    var key = "${scene.meshes.count}"
+    for m in scene.meshes {
+        key += "/" + meshKey(m)
+    }
+    var picker = cache.picker
+    if picker == null or cache.pickerKey != key {
+        picker = ScenePicker.of(scene)
+        cache.picker = picker
+        cache.pickerKey = key
+    }
+    let ray = Ray.through(cam.camera(), f64(x), f64(y), cache.width, cache.height)
+    let inv = options.model.inverse() ?? return null
+    return (picker ?? fail("a picker")).posed(scene).cast(ray.transformed(inv))
 }
 
 internal fun pinch(camera: State<OrbitCamera>, drag: State<DragState>, p: Pinch) {
@@ -279,6 +337,11 @@ internal class ViewportCache() {
     internal var environmentKey: String = ""
     internal var environmentLevels: Image? = null
     internal var height: f64 = 1
+    internal var width: f64 = 1
+    internal var bvhKey: String = ""
+    internal var bvh: Bvh? = null
+    internal var pickerKey: String = ""
+    internal var picker: ScenePicker? = null
 }
 
 // A key for a mesh that is cheap to compute: its counts, its first
@@ -309,6 +372,7 @@ internal fun drawViewport(
 ): List<Op> {
     let b = area.bounds
     cache.height = f64(b.h)
+    cache.width = f64(b.w)
     let gpu = match renderer {
         ViewportRenderer.Auto -> area.gpu
         ViewportRenderer.Cpu  -> false
