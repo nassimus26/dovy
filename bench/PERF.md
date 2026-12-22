@@ -2842,6 +2842,16 @@ New test `tensor_accumulate_views`: against `self + other` exactly, for
 twelve kinds of view, a tensor and its own transpose, and tensors that
 share their elements. Not measured: a whole model with such gradients.
 
+## 22 December: `memory.release()`
+
+The port's memory runs: large pages off or the heap taking blocks
+under 32 MiB change its peak by little (4.15 to 4.25 GB against 4.67)
+and cost 4 to 10% of an update. Its old 3.0 GB came from handing free
+memory back to the system after every update. `memory.release()` does
+that for a Dovy program: every kept large block and the free top of
+the heap go back. Six products of 2048 by 2048: 51 MB held, 19 MB
+after the call, 51 MB again after the next six, same result.
+
 ## 22 December: narrow weight gradients, `a` read where it is
 
 - `accumulateProduct`, which adds a layer's gradient in place, did not sum a

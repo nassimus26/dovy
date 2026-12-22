@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `memory.release()` gives the kept large blocks back to the system:
+// the program goes on, takes its arrays again and computes the same.
+
+import memory
+import tensor.{Tensor, randn}
+
+fun work(): f32 {
+    var total = f32(0)
+    for i in 0..<4 {
+        let a: Tensor<f32> = randn([600, 600], seed = i)
+        let b = a @ a
+        total += b.sum().item()
+    }
+    return total
+}
+
+fun main() {
+    let first = work()
+    memory.release()
+    let second = work()
+    memory.release()
+    memory.release()
+    print("the same after a release: ${first == second}")
+}

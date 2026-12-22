@@ -1953,6 +1953,28 @@ that compares their dumps.
      assertSnapshot and assertNear for tensors; a page declaring a class
      goes to the full engine, whose generated API code names stage 1's
      `Any` (page.dovy writeEscaped etc.) and fails "unknown type Any".
+     (That last one is done in BOOK GAPS 3.)
+     BOOK GAPS 3 (22 Dec, peer queue): done: `dovy serve --init-cgi DIR
+     [--keep-php] [--force]` writes the shared-hosting .htaccess deny-list
+     (hosting/serve/src/htaccess.dovy, HTACCESS_MARK "deny-list v1");
+     --check warns when a site with cgi-bin/ has none or another; the
+     demo, tutorial 16, docs 26/27 and site/dovy-vs-php.html show the
+     generated rules (checked against a local Apache 2.4 + mod_php: the
+     old snippet served .dhtml sources, .env, .bak, .sqlite). Pushing
+     hosting/serve redeploys dovy.cc/demo through pilot-serve with the
+     new .htaccess. setCookie HttpOnly / setScriptCookie the opt-out
+     (docs only, code already so). Unused-value warning on expression
+     statements written as an operator/literal/name (check.rs
+     unused_value, checker.dovy unusedValue; spec 1.7). Isolation marked
+     not built in spec 31. Full engine types `Any` (full.dovy
+     wholeParams/wholeType: Any param -> type parameter, else
+     json.JsonValue). dovy-serve main prints errors without its own
+     trace; singular counts. test.database() / apply run upSection only.
+     assertFails takes () -> Unit. Articles: "a `Unit`" (vowel-sound rule
+     in check.rs starts_with_vowel_sound, pattern.dovy vowelSound,
+     foreign.dovy). sumOf stays Int (fusion depends on it); docs give
+     map { }.sum() for floats. PRE-EXISTING, not ours: build.rs
+     committed_lock_files fails on db/bench/dovy.lock (a /Users/ path).
      BENCH BYTES (22 Dec): selfhost_test compares bench bytes/run within 5%
      (same_bytes): blocks past the pool's classes are counted at
      malloc_usable_size (pool.rs realloc), which follows heap state.
@@ -3812,8 +3834,10 @@ that compares their dumps.
    Open: the port lane's re-timing at this main and its memory runs
    (large pages off, heap for blocks under 32 MiB); stacks of tiny
    products still 1.2 to 1.8x OpenBLAS; `a.t @ b` packing with the
-   worker; the `interp` test must be rerun (the MIR interpreter refuses
-   `dovy_rt_buffer_hold`, the test needs 78 programs to run).
+   worker (still 1.3 to 1.6x PyTorch on narrow gradients, worker's
+   own PyTorch timings). The `interp` test runs 446 programs (floor
+   78); its `script_*` programs need `dovy` on PATH. The macOS
+   dashboard build is confirmed by the owner.
 
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.

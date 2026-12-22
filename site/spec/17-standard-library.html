@@ -241,6 +241,7 @@
 <tr><td>Group</td><td><code>groupBy</code>, <code>partition</code>, <code>associate</code>, <code>associateBy</code>, <code>countBy</code></td></tr>
 <tr><td>Convert</td><td><code>toList</code>, <code>toSet</code>, <code>toMap</code>, <code>lazy</code>, <code>parallel</code></td></tr>
 </table></div>
+<p><code>sumOf</code> adds <code>Int</code>s: <code>orders.sumOf { it.quantity }</code>. A sum of floats is <code>map</code> then <code>sum</code>, which adds them in order (<code>List&lt;f64&gt;.sum()</code>): <code>orders.map { it.price }.sum()</code>; the chain is one loop, with no list in between (28.5).</p>
 <p><code>results.collect()</code> turns a <code>List&lt;Result&lt;T, E&gt;&gt;</code> into a <code>Result&lt;List&lt;T&gt;, E&gt;</code> that holds the first error, and <code>results.partitionResults()</code> returns the successes and the errors separately.</p>
 <p>Methods that return an element return <code>T?</code> when the collection may be empty: <code>list.first</code>, <code>list.max()</code>, <code>list.find { ... }</code>.</p>
 <p>Properties are O(1) and have no effects; anything else is a method (<a href="04-type-members.html#44-properties">4.4</a>). So <code>count</code> is a property of every <code>Collection</code> (28.2), and a <code>Seq</code> has none, because counting it runs it to the end and consumes it: <code>seq.countAll()</code> says so. <code>countWhere { ... }</code> counts matching elements on any <code>Iterable</code>.</p>
