@@ -145,6 +145,9 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
             }
         }
         self.follow()
+        // Live reload (30.8): a patch from `dovy run --watch`, loaded
+        // between two frames.
+        let _ = ui.takePatches()
         let now = Instant.now()
         if open and pacer.due(now) {
             self.tick()
@@ -170,8 +173,10 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         if d <= Duration(0) {
             return
         }
+        // A watched window looks for patches while it waits.
+        let most = if ui.hotWatched and d > 200ms then 200ms else d
         rt.pool {
-            let ev = self.nextEvent(f64(d.nanos) / 1e9)
+            let ev = self.nextEvent(f64(most.nanos) / 1e9)
             if ev != null {
                 self.handle(ev)
             }
