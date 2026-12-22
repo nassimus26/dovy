@@ -23,7 +23,7 @@ fun main() {
     var good = 0
     var all = 0
     for m in [12, 13, 25, 47, 48, 49, 97, 131] {
-        for (k, n) in [(8, 420), (257, 401)] {
+        for (k, n) in [(8, 420), (257, 401), (70, 40), (257, 64)] {
             let a: Tensor<f32> = randn([k, m], seed = m + k)
             let b: Tensor<f32> = randn([k, n], seed = n)
             all += 1
