@@ -2165,7 +2165,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another", "to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop")
             }
             if isResult(ty(e)) {
-                error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed", body.exprs[e].end, "handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`")
+                error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed", body.exprs[e].end, "handle it with `match`, `?` or `.ok()?`, or ignore it on purpose with `_ = ...`")
             }
             return exprStmt(e)
         }
@@ -5081,12 +5081,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return errorAtNode(node)
                 }
             } else if retNullable {
-                errorAt(node, "`?` on a `Result` in a function returning a nullable type would drop the error", "handle the error with `match` or `??`")
+                errorAt(node, "`?` on a `Result` in a function returning a nullable type would drop the error", "drop the error on purpose with `.ok()?`, or handle it with `match`")
                 return errorAtNode(node)
             } else if r.kind == TypeKind.Error {
                 t = va[0]
             } else {
-                errorAt(node, "`?` returns the error, and this function returns ${articled(show(r))}", "return a `Result`, or handle the error with `match` or `??`")
+                errorAt(node, "`?` returns the error, and this function returns ${articled(show(r))}", "return a `Result`, or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`")
                 return errorAtNode(node)
             }
         } else {
@@ -6012,11 +6012,24 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if name == "orElse" {
             dflt = expr(exprs[0], want(ok))
         } else {
+            // The failure's message has the error's after the given text:
+            // its message and causes when it is an `Error`, its text
+            // otherwise (9.3, as check.rs).
             let msg = expr(exprs[0], want(STR))
-            let f = alloc(E_BUILTIN, NEVER, body.exprs[msg].start, body.exprs[msg].end)
-            f.a = BI_FAIL
-            f.items = [msg]
-            dflt = body.exprs.count - 1
+            let err = if targs.count > 1 then targs[1] else ERROR
+            let errorTrait = self.preludeTrait("Error")
+            let isError = errorTrait >= 0 and err.kind != TypeKind.Error and self.implements(err, TraitRef(errorTrait, []))
+            let f = self.preludeFunc(if isError then "__orFailError" else "__orFailShown")
+            if f < 0 {
+                return errorExpr(start, end)
+            }
+            let c = alloc(E_CALL, ok, start, end)
+            c.a = f
+            c.b = -1
+            c.items = [recv, msg]
+            c.places = [0, 1]
+            c.tys = [ok, err]
+            return body.exprs.count - 1
         }
         let e = alloc(E_ELVIS, t, start, end)
         e.a = recv

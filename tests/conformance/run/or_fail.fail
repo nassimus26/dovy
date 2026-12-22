@@ -1,2 +1,2 @@
-failure: PORT must be a number
+failure: PORT must be a number: not a port: http
   at main  or_fail.dovy:10
