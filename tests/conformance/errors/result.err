@@ -4,7 +4,7 @@ error: `?` on a `Result` in a function returning a nullable type would drop the 
 9 |     let n = parse("x")?
   |             ^^^^^^^^^^^
   |
-help: handle the error with `match` or `??`
+help: drop the error on purpose with `.ok()?`, or handle it with `match`
 error: `?` on a value that may be null cannot say which error to return
   --> result.dovy:14:13
    |
@@ -37,7 +37,7 @@ error: this `Result` is not used, so a failure would go unnoticed
 34 |     parse("1")
    |     ^^^^^^^^^^
    |
-help: handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`
+help: handle it with `match`, `?` or `.ok()?`, or ignore it on purpose with `_ = ...`
 error: cannot tell which type `E` is in this `Result`
   --> result.dovy:35:13
    |

@@ -79,7 +79,7 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 
 An unused `Result` is a compile error. Assign it to `_` to ignore it on purpose.
 
-**Status:** every method of the table is in the prelude; `map`, `mapErr`, `andThen`, `err` and `context` are extensions of `Result` (`run/result_methods.dovy`), and `context`'s error is a `ContextError` whose `cause` is the original. A lambda given to `andThen` gets the known part of its `Result` type, so `Ok(x)` and `Err(e)` there need no written type.
+**Status:** every method of the table is in the prelude; `map`, `mapErr`, `andThen`, `err` and `context` are extensions of `Result` (`run/result_methods.dovy`), and `context`'s error is a `ContextError` whose `cause` is the original. A lambda given to `andThen` gets the known part of its `Result` type, so `Ok(x)` and `Err(e)` there need no written type. `orFail`'s failure reads `message: error`, the error's own message and, for an `Error`, its causes joined by `; caused by: ` (`run/or_fail_message.dovy`); an error of another type is shown as its text. The help of an unused `Result` and of `?` in a function returning `T?` suggests `.ok()?`, which drops the error on purpose.
 
 ## 9.4 Postfix `?`
 
