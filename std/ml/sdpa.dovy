@@ -146,14 +146,20 @@ pub fun scaledDotProductAttentionApply(
     let s = scale ?? f32(1.0 / f64(query.shape[3]).sqrt())
     let k = repeatHeads(key, group)
     let v = repeatHeads(value, group)
-    var scores = (query @ k.transposed(-2, -1)) * s
-    if mask != null {
-        scores = scores + mask
+    let scores = query @ k.transposed(-2, -1)
+    let square = query.shape[2] == key.shape[2]
+    // Without a mask of the caller's, the scale and a square causal mask
+    // are part of the softmax's own pass.
+    let w = if mask == null and (square or not causal) { scores.scaledSoftmax(s, causal = causal) } else {
+        var masked = scores * s
+        if mask != null {
+            masked = masked + mask
+        }
+        if causal {
+            masked = masked + causalMaskOf(query.shape[2], key.shape[2])
+        }
+        masked.softmax(-1)
     }
-    if causal {
-        scores = scores + causalMaskOf(query.shape[2], key.shape[2])
-    }
-    let w = scores.softmax(-1)
     let y = w @ v
     return (y, { g ->
         let dw = g @ v.transposed(-2, -1)

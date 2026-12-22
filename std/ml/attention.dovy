@@ -109,20 +109,20 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
         let cq = splitAs(qy, b, tq)
         let ck = splitAs(ky, b, tk)
         let cv = splitAs(vy, b, tk)
-        var scores = product(cq, ck.transposed(-2, -1), precision) * scale()
-        if mask != null {
-            scores = scores + mask
+        let scores = product(cq, ck.transposed(-2, -1), precision)
+        let ahead = causal and tq == tk
+        // Without a mask of the caller's, the scale and the causal mask
+        // are part of the softmax's own pass.
+        let w = if mask == null { scores.scaledSoftmax(scale(), causal = ahead) } else {
+            let masked = scores * scale() + mask
+            (if ahead { masked + causalMask(tq) } else { masked }).softmax(-1)
         }
-        if causal and tq == tk {
-            scores = scores + causalMask(tq)
-        }
-        let w = scores.softmax(-1)
         let (y, oBack) = output.apply(merged(w, cv))
         return (y, { g ->
             let dcontext = splitAs(oBack(g), b, tq)
             let dweights = product(dcontext, cv.transposed(-2, -1), precision)
             let dv = merged(w.transposed(-2, -1), dcontext)
-            let dscores = w.softmaxBackward(dweights, f32(1)) * scale()
+            let dscores = w.softmaxBackward(dweights, scale())
             let dq = merged(dscores, ck)
             let dk = merged(dscores.transposed(-2, -1), cq)
             (qBack(dq), kBack(dk), vBack(dv))
