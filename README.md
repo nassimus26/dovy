@@ -208,7 +208,7 @@ Each product is a project of its own in this repository, built only when asked f
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
 | [Dovy-AI](ai/) | PyTorch | 🔄 76% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
-| [Dovy-UI](ui/) | Flutter | 🔄 76% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows, Android and the web next |
+| [Dovy-UI](ui/) | Flutter | 🔄 78% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows, Android and the web next |
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
 
@@ -329,7 +329,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
 | 7. Usable 0.x | 2 to 4 weeks | 🔄 36% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 8% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 1.0, code complete** | **about 6 to 7 months** | **about 75%** | Outside users and an outside security review set the final date |
+| **Total to 1.0, code complete** | **about 6 to 7 months** | **about 76%** | Outside users and an outside security review set the final date |
 
 Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
