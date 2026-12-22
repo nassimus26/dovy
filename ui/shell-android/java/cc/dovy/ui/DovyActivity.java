@@ -29,6 +29,8 @@ import java.io.InputStreamReader;
 public class DovyActivity extends Activity {
     static final String TAG = "dovy";
     private static boolean started;
+    /** Given each line the library prints, as it reaches the log (the instrumentation's check). */
+    static volatile java.util.function.Consumer<String> lineListener;
     private DovyView view;
 
     @Override
@@ -107,6 +109,10 @@ public class DovyActivity extends Activity {
                 String line;
                 while ((line = r.readLine()) != null) {
                     Log.i(TAG, line);
+                    java.util.function.Consumer<String> listener = lineListener;
+                    if (listener != null) {
+                        listener.accept(line);
+                    }
                 }
             } catch (Exception e) {
                 Log.w(TAG, "the log pipe closed", e);
