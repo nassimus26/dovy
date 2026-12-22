@@ -41,9 +41,19 @@ gradlePlugin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // KotlinInterfaceTest compiles the generated Kotlin and calls a Dovy library through it.
+    testImplementation("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.1.21")
+    testImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.1.21")
 }
 
 tasks.test {
+    // The end-to-end test of the Kotlin interface uses a real dovy when DOVY names one.
+    System.getenv("DOVY")?.let { environment("DOVY", it) }
+    // Where that test puts the libraries the generated object loads by name.
+    val libs = layout.buildDirectory.dir("kotlin-test-libs").get().asFile
+    doFirst { libs.mkdirs() }
+    systemProperty("java.library.path", libs.absolutePath)
+    systemProperty("dovy.test.libs", libs.absolutePath)
     // The fake dovy and clang of the tests are shell scripts.
     onlyIf { !System.getProperty("os.name").startsWith("Windows") }
 }

@@ -842,8 +842,8 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                     JsonValue.Integer(n) -> n
                     else -> return Err("[lib.java] release is a Java release, like 22")
                 }
-                if n >= 8 and n < 22 {
-                    return Err("[lib.java] release = $n: the classes call through the Foreign Function and Memory API, final in Java 22; releases below 22, over JNI, are not built yet")
+                if n >= 8 and n < 17 {
+                    return Err("[lib.java] release = $n: the classes use records, from Java 17 (below 22 they call through JNI)")
                 }
                 if n < 8 or n >= 1000 {
                     return Err("[lib.java] release is a Java release, like 22")

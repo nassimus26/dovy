@@ -2950,6 +2950,22 @@ that compares their dumps.
    puts the program's own functions under "C library and startup").
    Release conformance takes over two hours on this machine: only dev
    conformance, errors and selfhost were run for the 22 Dec merges.
+   Kernel math (22 Dec, `d1976b1`): `f32`/`f64` math methods inside
+   `@Kernel`. CUDA: `crates/dovy_codegen_gpu/math/math.c` (fdlibm in plain
+   arithmetic), compiled to `math.ll` by `math/generate.py` (rerun it after
+   editing math.c; needs clang with NVPTX), included in a kernel's IR only
+   for the functions it calls (`ptx::math_ir`, since `llc` keeps every
+   function). Metal: `precise::` plus `dovy_expm1/log1p/cbrt/erf/erfc` in
+   the MSL prelude. A C call is `FfiCall(thunk, pack)` in MIR: `flatten`
+   inlines a math thunk and turns its `Callee::Foreign` into `FStmt::Math`.
+   `f32.abs` now calls `fabsf` (it went through `f64`, which cost Metal).
+   `tests/gpu.rs` runs `tests/gpu/math_harness.c` against `run/gpu_math`
+   (4e-7 relative for f32, 1e-13 for f64). The interpreter refuses C calls,
+   so gpu_* programs fail `dovy interpret` (as on main). gpu row 36%,
+   5.4 at 80%. Next in the `gpu` row: shared memory (`thread.shared<T>(n)`)
+   and `thread.sync()` (CPU fallback: a block's threads as fibers with a
+   barrier when the kernel body syncs; PTX addrspace(3) and `barrier0`;
+   MSL `threadgroup`), then the Metal launch and Dovy's own kernels.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
@@ -2987,12 +3003,27 @@ that compares their dumps.
    Exported enums without payloads are Java enums (the ordinal as an `i32`
    on the wire). On 20 Dec the coordinator moved this lane to Dovy-UI
    (5.5) before the rest; this work is committed and merged as it stands.
-   Left (recommended order): other exported classes as handles (`AutoCloseable` + `Cleaner`,
-   a handle table in `javalib`); callbacks (`(String) -> Bool` as generated
-   functional interfaces through FFM upcall stubs); primitive arrays for
-   `List<Int>`/`List<f64>` and `ByteBuffer` for read-only `Bytes`; the
+   22 Dec (the Android lane's session, `claude/compassionate-goldberg-6n6pn1`), in both
+   compilers: (a) JNI glue: `release` 17 to 21, or an Android target, makes `<Class>Native`
+   the `NATIVE_JNI` template (loading `lib<name>` then `lib<name>_jni`, from
+   `dovy.library.<artifact>`'s directory, the jar's cache directory, or `System.loadLibrary`
+   on Dalvik) plus the shared wire classes (`WIRE_START` splits the FFM template); the C
+   glue (`jni_glue`/`jniGlueOf`, one native `callNative(index, byte[], size)`) is built by
+   `jni_library`/`jniLibraryOf` with the target's C compiler beside the library
+   (`-l<name>`, rpath `$ORIGIN`/`@loader_path`) and put in the jar; Dovy code never sees a
+   JNIEnv (a Dovy export runs on a fiber of a pool thread). `tests/java.rs` runs it on the
+   oldest JDK (`jdk_from(17)`, JDK 21 here). (b) Exported `shared class`es (`Ty::Class`,
+   `Kind::{Constructor, Method, StaticOf, Drop}`): a `shared class __JavaHandles<C>` per
+   class in the glue, the Java class `AutoCloseable` with a `Cleaner` (`<Class>Native.Cleaning`),
+   drop functions after all others. Non-shared classes are refused (a shared table cannot
+   hold them), as are methods named close/handle/read/write. (c) Lists of `Int`, `i64`,
+   `i32`, `i16`, `f64`, `f32` have an array form (`java_methods`/`javaMethodsOf`), the same
+   wire, bulk copies in `In`/`Out`. Row 30% -> 55%.
+   Left (recommended order): callbacks (`(String) -> Bool` as generated
+   functional interfaces through FFM upcall stubs);
+   `ByteBuffer` for read-only `Bytes`; the
    targets of `[lib.java] targets` in one jar (cross builds of the C library
-   per target); JNI glue for release < 22 and Android AARs;
+   per target); Android AARs;
    `dovy publish --maven`; a Kotlin caller and macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
@@ -3306,7 +3337,10 @@ that compares their dumps.
    the fault handler and the TLS pool slot stay linux-only, and the LLVM
    pool slot is off for Android in both codegens). A dovy that carries the
    runtimes: `DOVY_RUNTIME_TARGETS=aarch64-linux-android,x86_64-linux-android`
-   (rustup targets of those names). Release builds do not carry them yet.
+   (rustup targets of those names). Release builds carry them (22 Dec:
+   release.yml's Build step sets that variable and adds the rustup
+   targets on every runner, and the smoke test fails if `dovy targets`
+   says an Android runtime is not carried; +11 MB uncompressed).
    SHELL DESIGN: a Dovy function C calls runs on a Dovy pool thread while
    the caller waits, so a JNIEnv must never be used from Dovy (it crashed
    HotSpot in GetDirectBufferAddress). `jni/dovyjni.c` holds the
@@ -3341,11 +3375,27 @@ that compares their dumps.
    left unanswered: left for the owner. No /dev/kvm here, so an emulator
    needs another machine. With an SDK: `ui/shell-android/apk.sh` then
    `emulator-check.sh`; the Gradle sample is
-   ui/examples/hello-android/android (AGP 8.13, untried). Also left: the
-   generated Kotlin interface of 23.1 (spec 18.5 says the plugin adds it;
-   dovy generates none yet), AAB and Play signing, release builds carrying
-   the Android runtimes, the iOS toolchain in the Dovy compiler (it never
-   got one either).
+   ui/examples/hello-android/android (AGP 8.13, untried). KOTLIN
+   INTERFACE (done 22 Dec): editors/gradle-android KotlinInterface.java
+   parses dovy's C header (target/<t>/<profile>/include/<name>.h), task
+   dovyKotlin writes build/dovy/kotlin/<pkg>/<Object>.kt, and each
+   dovyBuild<Abi> compiles the JNI glue into lib<name>_kt.so linked with
+   -l<name>. KotlinInterfaceTest compiles the Kotlin with
+   kotlin-compiler-embeddable and calls a host-built Dovy library when
+   DOVY names a dovy (`DOVY=$PWD/target/release/dovy gradle test`).
+   AAB AND PLAY SIGNING (done 22 Dec): the plugin builds per build type
+   (dovyBuild<Type><Abi>, build/dovy/<type>/jniLibs into
+   sourceSets.<type>, hooked on pre<Type>Build; debug dev, others
+   --release; `release = true` forces it); AGP's bundleRelease and its
+   signingConfig do the rest (sample: -PdovyUploadStore=...). apk.sh -b
+   (BUNDLETOOL jar) -k keystore (DOVY_ANDROID_KEY_ALIAS,
+   DOVY_ANDROID_STORE_PASS, DOVY_ANDROID_KEY_PASS); aab-check.py checks
+   layout, ELF machine, 16 KiB p_align, APK zip alignment, signature
+   (hostcheck/test_aab_check.py, 6 tests). bundletool and aapt2 come from
+   dl.google.com too (maven.google.com redirects there), so apk.sh -b is
+   untried here.
+   Also left: the iOS toolchain in the Dovy compiler (it never got one
+   either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
    incremental` fails on main too (`DOVY_INCR_PROGRAM=inject_profiles`,
    seed 7): after an edit renames `Failure` to `xFailure` in a return
