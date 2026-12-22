@@ -116,3 +116,51 @@ test "the viewport's scene with an environment and a point light on Vulkan is th
     r.close()
     gpu.close()
 }
+
+test "the environment as the background on Vulkan is the reference rasterizer's" {
+    let gpu = match Gpu.open() {
+        Ok(g) -> g
+        Err(e) -> {
+            print("no Vulkan device (${e.show()}): GPU test skipped")
+            return Ok(())
+        }
+    }
+    let m = sphere(1, 32, 16).withMaterial(Material(baseColor = Rgba(200, 200, 210), metallic = 0.6, roughness = 0.35))
+    let opts = RenderOptions(environment = Environment.of(skyPicture()), lights = [Light.point(Vec3(1.5, 1.5, 1.5), intensity = 3)], showEnvironment = true)
+    let screen = render(width = 160, height = 120) {
+        let cam = state(OrbitCamera.framing(m))
+        Viewport3D(m, cam, label = "Sphere", options = opts, modifier = Modifier.size(Dp(160), Dp(120)))
+    }
+    screen.window.gpuDrawn = true
+    screen.resize(160, 120)
+    screen.frame()
+    let ops = screen.window.displayList()
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
+    r.draw(t, ops, 1).ok() ?? fail("draw failed")
+    let onGpu = t.read().ok() ?? fail("read failed")
+    let reference = Image.drawing(160, 120, ops)
+    // The corner shows the surroundings, not the background colour.
+    let c = reference.rgba()
+    assert not (c[0] == u8(250) and c[1] == u8(250) and c[2] == u8(250)), "the corner is the background colour"
+    let a = onGpu.rgba()
+    let b = reference.rgba()
+    var worst = 0
+    var differ = 0
+    var i = 0
+    while i < a.count {
+        for k in 0..<4 {
+            let d = Int(a[i + k]) - Int(b[i + k])
+            let ad = if d < 0 then -d else d
+            worst = max(worst, ad)
+            if ad > 3 {
+                differ += 1
+            }
+        }
+        i += 4
+    }
+    assert differ <= a.count / 500, "$differ channels differ by more than 3 (largest $worst)"
+    t.close()
+    r.close()
+    gpu.close()
+}

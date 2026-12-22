@@ -201,6 +201,9 @@ pub value Scene3D(
     pub cullBackFaces: Bool = false,
     /// Light from the surroundings, in place of `ambient`.
     pub environment: SceneEnvironment? = null,
+    /// Draw the environment (its sharpest level) where no mesh covers the
+    /// rectangle, in place of `background`.
+    pub showEnvironment: Bool = false,
 ) {
     /// The samples per pixel side a renderer uses: 1 or 2.
     pub get supersampling: Int = if samples >= 2 then 2 else 1
@@ -214,7 +217,7 @@ pub value Scene3D(
         }
         let env = environment
         if env != null {
-            s += "|E${env.levels.fingerprint()}/${env.levelCount}/${env.intensity}/${floatsKey(env.rotation)}/${floatsKey(env.irradiance)}"
+            s += "|E$showEnvironment/${env.levels.fingerprint()}/${env.levelCount}/${env.intensity}/${floatsKey(env.rotation)}/${floatsKey(env.irradiance)}"
         }
         for m in meshes {
             s += "|M${m.key}/${floatsKey(m.modelView)}/${floatsKey(m.normalMatrix)}/${floatsKey(m.baseColor)}/${m.metallic}/${m.roughness}/${floatsKey(m.emissive)}/${m.lines}/${m.lineWidth}"
@@ -330,6 +333,17 @@ internal fun lightAt(l: SceneLight, p: V3): (V3, f64) {
 }
 
 // A direction of view space in the environment's world.
+// The view-space direction through the point (`nx`, `ny`) of clip space:
+// straight ahead for an orthographic scene, else through the frustum (a
+// symmetric one, as Dovy-3D's cameras make).
+internal fun sceneBackgroundDirection(s: Scene3D, nx: f64, ny: f64): V3 {
+    if s.orthographic or s.projection.count < 16 {
+        return V3(0, 0, -1)
+    }
+    let p = s.projection
+    return V3((nx + f64(p[8])) / f64(p[0]), (ny + f64(p[9])) / f64(p[5]), -1).unit()
+}
+
 internal fun rotated(env: SceneEnvironment, d: V3): V3 {
     let r = env.rotation
     return V3(
@@ -567,6 +581,20 @@ internal class SceneFrame(internal let w: Int, internal let h: Int, internal let
         let c = [f64(Int(bg.r)) / 255, f64(Int(bg.g)) / 255, f64(Int(bg.b)) / 255, f64(Int(bg.a)) / 255]
         color = List<f64>.generate(w * h * 4) { i -> c[i % 4] }
         depth = List<f64>.generate(w * h) { _ -> 1e300 }
+        let env = s.environment
+        if env != null and s.showEnvironment {
+            for y in 0..<h {
+                for x in 0..<w {
+                    let d = sceneBackgroundDirection(s, (f64(x) + 0.5) / f64(w) * 2 - 1, 1 - (f64(y) + 0.5) / f64(h) * 2)
+                    let e = envSpecular(env, rotated(env, d), 0)
+                    let i = (y * w + x) * 4
+                    color[i] = sceneToSrgb(clamp(e.x, 0.0, 1.0))
+                    color[i + 1] = sceneToSrgb(clamp(e.y, 0.0, 1.0))
+                    color[i + 2] = sceneToSrgb(clamp(e.z, 0.0, 1.0))
+                    color[i + 3] = 1
+                }
+            }
+        }
     }
 
     internal fun triangle(m: SceneMesh, v0: SV, v1: SV, v2: SV, writeDepth: Bool) {

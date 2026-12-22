@@ -176,7 +176,7 @@
 <tr><th>Declaration</th><th>Meaning</th></tr>
 <tr><td><code>value Camera(eye, target, up, fovY, near, far, orthographic, height)</code></td><td><code>orbit(...)</code>, <code>framing(sphere, yaw, pitch, margin)</code>, <code>of(mesh)</code>; <code>view()</code>, <code>projection(aspect)</code>, <code>forward</code></td></tr>
 <tr><td><code>value Light(direction, color, intensity, fromCamera, position: Vec3? = null, range = 0)</code></td><td><code>studio()</code>: a key and a fill light; <code>point(position, color, intensity, range)</code>: a point light in the world</td></tr>
-<tr><td><code>value Environment(irradiance, levels, levelCount, intensity)</code></td><td><code>of(picture, intensity = 1, levels = 6)</code>, <code>uniform(color, intensity)</code>; <code>diffuse(n): Vec3</code>, <code>specular(d, rough): Vec3</code> (linear, world directions)</td></tr>
+<tr><td><code>value Environment(irradiance, levels, levelCount, intensity)</code></td><td><code>of(picture, intensity = 1, levels = 6)</code>, <code>uniform(color, intensity)</code>; <code>diffuse(n): Vec3</code>, <code>specular(d, rough): Vec3</code>, <code>background(d): Vec3</code> (linear, world directions)</td></tr>
 <tr><td><code>fun environmentBrdf(rough, ndv): (f64, f64)</code></td><td>Karis's fit of the split sum: scale and bias of F0</td></tr>
 <tr><td><code>enum Shading { Unlit, Lambert, Pbr }</code>, <code>enum DrawMode { Solid, Wireframe, Points, SolidWireframe }</code></td><td></td></tr>
 <tr><td><code>value RenderOptions(...)</code></td><td>See <a href="rendering.html">Rendering</a></td></tr>
