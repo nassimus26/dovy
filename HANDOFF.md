@@ -1890,6 +1890,12 @@ that compares their dumps.
      window and placeNatives() (after present in pump) moves/maps it over
      byId(id)'s bounds, unmaps when gone. Not done: XEmbed protocol
      messages (focus handoff), Windows/macOS embedding.
+     BOOK GAPS QUEUE (22 Dec, from the Dovy books vs 0.4.0): (1) done in
+     dovy: inject::profile() = --profile, DOVY_PROFILE, [inject] profile,
+     then `dev` for run/test (set_command_profile); the fingerprint
+     includes it; run/watch pass it to the program as DOVY_PROFILE
+     (tests/cache.rs a_change_of_profile_builds_again). dovyc still builds
+     its graph with no profile (hir/inject.dovy bindings(null)).
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
