@@ -4078,10 +4078,15 @@ fun gemmRows<T: Add + Sub + Mul + Div>(
     unsafe { __bufferRelease(base) }
 }
 
-// Whether a product is large enough to pack: a panel narrower than `b`
-// would be mostly zeros, and every tile an edge (16 lanes need 32
-// columns, 8 lanes 16).
-fun packs(m: Int, k: Int, n: Int): Bool = n >= 16 and m * n * k >= 65536
+// Whether a product goes to the tiles: all but the smallest, where
+// setting the tiles up costs more than the product (8 by 8 by 8 is as
+// fast in `gemm`; 16 by 16 by 16 is five times faster in the tiles). A
+// `b` of a few columns goes too: its one panel is mostly zeros, and
+// still many times faster than `gemm`'s lanes of 8 with a remainder.
+fun packs(m: Int, k: Int, n: Int): Bool = m * n * k >= PACK_WORK
+
+// Multiply-adds from which a product goes to the tiles.
+const PACK_WORK = 2048
 
 // `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
 // nearest cache while the columns of `b` go over it), and in groups of
