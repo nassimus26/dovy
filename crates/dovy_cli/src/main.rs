@@ -1798,7 +1798,27 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
                 .get(1)
                 .cloned()
                 .ok_or_else(|| "the C library of the Java library was not written".to_string())?;
-            let jar = java::build_jar(lib, &unit.name, &native, &out)?;
+            let mut files = vec![native.clone()];
+            if let Some(c) = &lib.jni {
+                let java_dir = out.join("java");
+                std::fs::create_dir_all(&java_dir).map_err(|e| format!("cannot create {}: {e}", java_dir.display()))?;
+                let glue = java::jni_library(c, &unit.name, &native, &java::jdk_bin(lib.release)?, &java_dir)?;
+                files.push(glue.clone());
+                written.push(glue);
+            }
+            // A build for another target of the jar stops here.
+            if std::env::var_os("DOVY_JAVA_NATIVE_ONLY").is_some() {
+                return Ok(written);
+            }
+            let host = targets::name_of(targets::current()).to_string();
+            let mut natives = vec![(host.clone(), files)];
+            let root = unit.root.clone().unwrap_or_else(|| PathBuf::from("."));
+            for t in &lib.targets {
+                if *t != host && !natives.iter().any(|(n, _)| n == t) {
+                    natives.push((t.clone(), java::cross_natives(&root, t, args.release, &unit.name)?));
+                }
+            }
+            let jar = java::build_jar(lib, &unit.name, &natives, &out)?;
             written.extend(jar);
             return Ok(written);
         }

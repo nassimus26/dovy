@@ -485,6 +485,9 @@ pub struct JavaLib {
     /// The JNI glue in C, for a release below 22 (and Android), built into
     /// `lib<name>_jni` beside the library.
     pub jni: Option<String>,
+    /// The targets whose native libraries the jar carries besides this
+    /// machine's.
+    pub targets: Vec<String>,
 }
 
 /// The first release whose classes call through the Foreign Function and
@@ -517,7 +520,15 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     let jni = config.release < FFM_RELEASE || crate::targets::android(crate::targets::current());
     let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums, &classes, jni);
     let glue_c = jni.then(|| jni_glue(&lib, &group, &artifact, funs.len()));
-    Ok(JavaLib { group, artifact, version: version.to_string(), release: config.release, sources, jni: glue_c })
+    Ok(JavaLib {
+        group,
+        artifact,
+        version: version.to_string(),
+        release: config.release,
+        sources,
+        jni: glue_c,
+        targets: config.targets.clone(),
+    })
 }
 
 /// The Maven group and artifact of the Java library `lib`: as `[lib.java]`
@@ -1451,10 +1462,11 @@ fn pom(lib: &JavaLib, name: &str) -> String {
     )
 }
 
-/// Build the jar: the Java sources compiled for the release, the native
-/// library under `META-INF/native/<target>/`, and the pom, at
+/// Build the jar: the Java sources compiled for the release, each target's
+/// native files (the library, and its JNI glue) under
+/// `META-INF/native/<target>/`, and the pom, at
 /// `<out>/java/<artifact>-<version>.jar` with the pom beside it.
-pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn build_jar(lib: &JavaLib, name: &str, natives: &[(String, Vec<PathBuf>)], out: &Path) -> Result<Vec<PathBuf>, String> {
     let bin = jdk_bin(lib.release)?;
     let dir = out.join("java");
     let src = dir.join("src");
@@ -1485,17 +1497,13 @@ pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result
             String::from_utf8_lossy(&done.stderr)
         ));
     }
-    let target = crate::targets::name_of(crate::targets::current());
-    let file = native.file_name().ok_or("the native library has no name")?;
-    let native_dir = classes.join("META-INF").join("native").join(target);
-    std::fs::create_dir_all(&native_dir).map_err(|e| format!("cannot create {}: {e}", native_dir.display()))?;
-    std::fs::copy(native, native_dir.join(file)).map_err(|e| format!("cannot copy {}: {e}", native.display()))?;
-    let mut written = Vec::new();
-    if let Some(c) = &lib.jni {
-        let glue = jni_library(c, name, native, &bin, &dir)?;
-        let glue_name = glue.file_name().ok_or("the JNI glue has no name")?;
-        std::fs::copy(&glue, native_dir.join(glue_name)).map_err(|e| format!("cannot copy {}: {e}", glue.display()))?;
-        written.push(glue);
+    for (target, files) in natives {
+        let native_dir = classes.join("META-INF").join("native").join(target);
+        std::fs::create_dir_all(&native_dir).map_err(|e| format!("cannot create {}: {e}", native_dir.display()))?;
+        for f in files {
+            let file = f.file_name().ok_or("a native library has no name")?;
+            std::fs::copy(f, native_dir.join(file)).map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
+        }
     }
     let pom_text = pom(lib, name);
     let maven = classes.join("META-INF").join("maven").join(&lib.group).join(&lib.artifact);
@@ -1518,15 +1526,49 @@ pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result
     if !done.status.success() {
         return Err(format!("writing the jar failed\n{}", String::from_utf8_lossy(&done.stderr)));
     }
-    written.insert(0, pom_file);
-    written.insert(0, jar);
-    Ok(written)
+    Ok(vec![jar, pom_file])
+}
+
+/// The native files of the Java library for the other target `target`:
+/// this dovy builds them there (`dovy build --target`, with only the C
+/// library and its JNI glue), and they are read from its output.
+pub fn cross_natives(root: &Path, target: &str, release: bool, name: &str) -> Result<Vec<PathBuf>, String> {
+    let (triple, _) = crate::targets::resolve(target)?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("build").arg("--target").arg(target).current_dir(root).env("DOVY_JAVA_NATIVE_ONLY", "1");
+    if release {
+        cmd.arg("--release");
+    }
+    let done = cmd.output().map_err(|e| format!("cannot build for {target}: {e}"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "building the Java library's native library for {target} failed\n{}",
+            String::from_utf8_lossy(&done.stderr).trim_end()
+        ));
+    }
+    let dir = root.join("target").join(target).join(if release { "release" } else { "dev" });
+    let (lib, glue) = if triple.contains("apple") {
+        (format!("lib{name}.dylib"), format!("lib{name}_jni.dylib"))
+    } else if triple.contains("windows") {
+        (format!("{name}.dll"), format!("{name}_jni.dll"))
+    } else {
+        (format!("lib{name}.so"), format!("lib{name}_jni.so"))
+    };
+    let mut out = vec![dir.join(&lib)];
+    if !out[0].is_file() {
+        return Err(format!("building for {target} wrote no {}", out[0].display()));
+    }
+    if dir.join(&glue).is_file() {
+        out.push(dir.join(glue));
+    }
+    Ok(out)
 }
 
 /// The JNI glue `c` built into `lib<name>_jni` beside the library
 /// `native`, which it links to and finds in its own directory, with the
 /// target's C compiler and the JDK's headers (the NDK's own for Android).
-fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -> Result<PathBuf, String> {
+pub fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -> Result<PathBuf, String> {
     let tc = crate::toolchain::current()?;
     let triple = tc.triple.clone();
     let source = dir.join(format!("{name}_jni.c"));

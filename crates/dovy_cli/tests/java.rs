@@ -8,6 +8,7 @@
 //! maps, nullable values and exported values, from many threads. Skipped
 //! where no JDK 22 or newer is installed.
 
+use std::path::Path;
 use std::process::Command;
 
 mod javacommon;
@@ -241,4 +242,71 @@ fn a_java_library_is_published_over_http() {
     let out = publish_over_http(std::path::Path::new(env!("CARGO_BIN_EXE_dovy")), &project, &home, port);
     assert!(out.status.success(), "{}", text(&out));
     check_deployed(&seen.lock().unwrap(), &project);
+}
+
+#[test]
+fn a_java_library_jar_carries_every_target() {
+    // `[lib.java] targets`: each other target's library and JNI glue are
+    // cross-built into the jar. Needs a dovy carrying linux-arm64's
+    // runtime (DOVY_RUNTIME_TARGETS) and the system's cross packages.
+    let Some(home) = jdk_from(17) else { return };
+    let targets = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("targets").output().unwrap();
+    let listing = String::from_utf8_lossy(&targets.stdout).into_owned();
+    if !listing.lines().any(|l| l.starts_with("linux-arm64 ") && l.contains("ready")) || !cfg!(target_arch = "x86_64") {
+        eprintln!("skipped: linux-arm64 is not ready here");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let project = dir.join("mt");
+    write(
+        &project.join("dovy.toml"),
+        "[package]\nname = \"mt\"\nversion = \"0.1.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nrelease = 17\ntargets = [\"linux-x64\", \"linux-arm64\"]\n",
+    );
+    write(&project.join("src/lib.dovy"), "@Export\npub fun add(a: Int, b: Int): Int = a + b\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .current_dir(&project)
+        .env("JAVA_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let jar = project.join("target/dev/java/mt-0.1.0.jar");
+    let entries = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(&jar).output().unwrap();
+    let entries = String::from_utf8_lossy(&entries.stdout).into_owned();
+    for want in [
+        "META-INF/native/linux-x64/libmt.so",
+        "META-INF/native/linux-x64/libmt_jni.so",
+        "META-INF/native/linux-arm64/libmt.so",
+        "META-INF/native/linux-arm64/libmt_jni.so",
+    ] {
+        assert!(entries.contains(want), "{want} is not in the jar:\n{entries}");
+    }
+    // The Arm libraries are Arm's: e_machine 183.
+    for f in ["libmt.so", "libmt_jni.so"] {
+        let elf = std::fs::read(project.join("target/linux-arm64/dev").join(f)).unwrap();
+        assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183, "{f}");
+    }
+    // The Arm library answers through its wrapper, under qemu where it is installed.
+    let caller = project.join("call.c");
+    write(
+        &caller,
+        "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\nextern uint8_t *dovy_java_mt_0(uint8_t *in, int64_t n);\nextern void dovy_java_mt_free(uint8_t *p);\nint main(void) {\n    uint8_t in[16];\n    int64_t a = 40, b = 2, n, v;\n    memcpy(in, &a, 8);\n    memcpy(in + 8, &b, 8);\n    uint8_t *out = dovy_java_mt_0(in, 16);\n    memcpy(&n, out, 8);\n    memcpy(&v, out + 9, 8);\n    printf(\"%lld %d %lld\\n\", (long long)n, out[8], (long long)v);\n    dovy_java_mt_free(out);\n    return 0;\n}\n",
+    );
+    let gcc = Command::new("aarch64-linux-gnu-gcc")
+        .arg(&caller)
+        .arg("-o")
+        .arg(project.join("call"))
+        .arg(format!("-L{}", project.join("target/linux-arm64/dev").display()))
+        .arg("-lmt")
+        .arg(format!("-Wl,-rpath,{}", project.join("target/linux-arm64/dev").display()))
+        .output();
+    let (Ok(gcc), true) = (gcc, Path::new("/usr/bin/qemu-aarch64").exists()) else {
+        eprintln!("skipped running the Arm library: no aarch64-linux-gnu-gcc or qemu-aarch64");
+        return;
+    };
+    assert!(gcc.status.success(), "{}", text(&gcc));
+    let run = Command::new("qemu-aarch64").arg("-L").arg("/usr/aarch64-linux-gnu").arg(project.join("call")).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "17 0 42\n");
 }

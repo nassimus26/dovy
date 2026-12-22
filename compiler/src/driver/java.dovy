@@ -1038,7 +1038,7 @@ fun jniGlueOf(lib: String, group: String, artifact: String, count: Int): String 
 // which it links to and finds in its own directory, with the target's C
 // compiler and the JDK's headers (the NDK's own for Android); `jni_library`
 // of java.rs.
-fun jniLibraryOf(unit: BuildUnit, native: String, bin: String, dir: String): Result<String, String> {
+pub fun jniLibraryOf(unit: BuildUnit, native: String, bin: String, dir: String): Result<String, String> {
     let tc = toolchainFor(unit.target)?
     let triple = tc.triple
     let name = unit.name
@@ -1083,7 +1083,7 @@ fun jniLibraryOf(unit: BuildUnit, native: String, bin: String, dir: String): Res
 // The JDK's `bin` directory: `DOVY_JAVA_HOME`, else `JAVA_HOME`, else the
 // one of `javac` on the PATH (empty); it must compile for `release`: 22 or
 // newer for the Foreign Function and Memory API, 17 or newer through JNI.
-internal fun jdkBin(release: Int): Result<String, String> {
+pub fun jdkBin(release: Int): Result<String, String> {
     let home = os.env("DOVY_JAVA_HOME") ?? os.env("JAVA_HOME")
     let javac = if home != null then joinPath(joinPath(home, "bin"), if WINDOWS then "javac.exe" else "javac") else "javac"
     let ran = match os.run(javac, ["-version"]) {
@@ -1135,7 +1135,7 @@ internal fun writeAll(path: String, text: String): Result<Unit, String> {
 // Build the jar (`build_jar`): the Java sources compiled for the release,
 // the native library under `META-INF/native/<target>/`, and the pom, at
 // `<out>/java/<artifact>-<version>.jar` with the pom beside it.
-pub fun buildJavaJar(unit: BuildUnit, native: String, out: String): Result<List<String>, String> {
+pub fun buildJavaJar(unit: BuildUnit, natives: List<(String, List<String>)>, out: String): Result<List<String>, String> {
     let bin = jdkBin(unit.javaRelease)?
     let dir = joinPath(out, "java")
     let src = joinPath(dir, "src")
@@ -1164,30 +1164,21 @@ pub fun buildJavaJar(unit: BuildUnit, native: String, out: String): Result<List<
     if not done.success {
         return Err("compiling the Java classes failed\n${done.stdout}${done.stderr}")
     }
-    let target = targetNameOf(unit.target)
-    let nativeDir = joinPath(joinPath(joinPath(classes, "META-INF"), "native"), target)
-    match fs.createDir(nativeDir, parents = true) {
-        Ok(_) -> {}
-        Err(e) -> return Err("cannot create $nativeDir: ${e.message}")
-    }
-    let bytes = match fs.readBytes(native) {
-        Ok(b) -> b
-        Err(e) -> return Err("cannot copy $native: ${e.message}")
-    }
-    if fs.writeBytes(joinPath(nativeDir, fileName(native)), bytes).ok() == null {
-        return Err("cannot copy $native")
-    }
-    var written: List<String> = []
-    if unit.javaJni != "" {
-        let glue = jniLibraryOf(unit, native, bin, dir)?
-        let glueBytes = match fs.readBytes(glue) {
-            Ok(b) -> b
-            Err(e) -> return Err("cannot copy $glue: ${e.message}")
+    for each in natives {
+        let nativeDir = joinPath(joinPath(joinPath(classes, "META-INF"), "native"), each.0)
+        match fs.createDir(nativeDir, parents = true) {
+            Ok(_) -> {}
+            Err(e) -> return Err("cannot create $nativeDir: ${e.message}")
         }
-        if fs.writeBytes(joinPath(nativeDir, fileName(glue)), glueBytes).ok() == null {
-            return Err("cannot copy $glue")
+        for f in each.1 {
+            let bytes = match fs.readBytes(f) {
+                Ok(b) -> b
+                Err(e) -> return Err("cannot copy $f: ${e.message}")
+            }
+            if fs.writeBytes(joinPath(nativeDir, fileName(f)), bytes).ok() == null {
+                return Err("cannot copy $f")
+            }
         }
-        written.add(glue)
     }
     let pom = pomOf(unit)
     writeAll(joinPath(joinPath(joinPath(joinPath(joinPath(classes, "META-INF"), "maven"), unit.javaGroup), unit.javaArtifact), "pom.xml"), pom)?
@@ -1203,9 +1194,7 @@ pub fun buildJavaJar(unit: BuildUnit, native: String, out: String): Result<List<
     if not made.success {
         return Err("writing the jar failed\n${made.stderr}")
     }
-    var all = [jar, pomFile]
-    all.addAll(written)
-    return Ok(all)
+    return Ok([jar, pomFile])
 }
 
 // The loading and the call of `NATIVE_JAVA` through JNI, for a release
