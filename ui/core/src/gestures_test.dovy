@@ -70,3 +70,70 @@ test "a long press runs the element's own, and the touch's release clicks nothin
     w.dispatch(InputEvent.PointerUp(x, y))
     assert held?.value == "clicked"
 }
+
+@View
+fun Pad(log: State<String>) {
+    Column {
+        Box(
+            modifier = Modifier.size(200.dp, 200.dp) + Modifier.label("pad") + Modifier.focusable()
+                + Modifier.onPointer { p -> log.value = log.value + "${p.phase} ${Int(p.x)},${Int(p.y)};" }
+                + Modifier.onWheel { w -> log.value = log.value + "wheel ${Int(w.dy)};" }
+                + Modifier.onKey { key, _ ->
+                    if key == Key.Left {
+                        log.value = log.value + "left;"
+                        true
+                    } else {
+                        false
+                    }
+                },
+        ) {}
+        Canvas("dots", { area -> [Op.Fill(Rect(area.bounds.x, area.bounds.y, 10, 10), Color(255, 0, 0, 255))] },
+            modifier = Modifier.size(50.dp, 50.dp))
+    }
+}
+
+test "onPointer follows a press to its release, in the element's own coordinates" {
+    var log: State<String>? = null
+    let screen = render(width = 400, height = 400) {
+        let l = state("")
+        log = l
+        Pad(l)
+    }
+    let w = screen.window
+    w.dispatch(InputEvent.PointerDown(20, 30))
+    // Outside the element: still captured until the release.
+    w.dispatch(InputEvent.PointerMove(300, 330))
+    w.dispatch(InputEvent.PointerUp(300, 330))
+    // A move with no press reaches nothing.
+    w.dispatch(InputEvent.PointerMove(25, 35))
+    assert log?.value == "Down 20,30;Move 300,330;Up 300,330;"
+}
+
+test "onWheel takes the wheel over the element, and onKey a focused element's keys" {
+    var log: State<String>? = null
+    let screen = render(width = 400, height = 400) {
+        let l = state("")
+        log = l
+        Pad(l)
+    }
+    let w = screen.window
+    w.dispatch(InputEvent.Wheel(20, 30, 120))
+    w.dispatch(InputEvent.Wheel(300, 380, 120))
+    w.dispatch(InputEvent.PointerDown(20, 30))
+    w.dispatch(InputEvent.PointerUp(20, 30))
+    let l = log ?? fail("no log")
+    l.value = ""
+    w.dispatch(InputEvent.KeyDown(Key.Left, KeyMods()))
+    w.dispatch(InputEvent.KeyDown(Key.Right, KeyMods()))
+    assert log?.value == "left;"
+}
+
+test "a Canvas draws its own operations clipped to its bounds" {
+    let screen = render(width = 400, height = 400) {
+        Pad(state(""))
+    }
+    let img = screen.image()
+    let canvas = (screen.find(byLabel("dots")).first() ?? fail("no canvas")).bounds
+    let p = img.at(Int(canvas.x) + 2, Int(canvas.y) + 2)
+    assert p.r == 255 and p.g == 0
+}

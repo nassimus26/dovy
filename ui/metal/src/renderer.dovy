@@ -12,7 +12,7 @@
 // finish before it is written. Window frames are never read back; a
 // `Target` is for tests and screenshots.
 
-import ui.{Op, Image, GlyphAtlas}
+import ui.{Op, Image, GlyphAtlas, Window}
 
 /// How many frames may be on the GPU at once.
 pub const FRAMES_IN_FLIGHT: Int = 2
@@ -287,8 +287,12 @@ pub class Renderer(pub gpu: Gpu) {
     /// Draws `ops` into the next drawable of `surface` and presents it,
     /// without waiting for the GPU. False when the layer had no drawable
     /// to give (the window is hidden); an error when Metal failed, after
-    /// which the window should draw on the CPU.
-    pub fun present(surface: Surface, ops: List<Op>, scale: f32): Result<Bool, MetalError> {
+    /// which the window should draw on the CPU. With the `window` that made
+    /// `ops`, marks it as drawn by the GPU (`Window.gpuDrawn`).
+    pub fun present(surface: Surface, ops: List<Op>, scale: f32, window: Window? = null): Result<Bool, MetalError> {
+        if window != null {
+            window.gpuDrawn = true
+        }
         if suspended {
             return Ok(false)
         }

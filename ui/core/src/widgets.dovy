@@ -13,6 +13,7 @@ internal const C_AVATAR: u8 = 22
 internal const C_SPINNER: u8 = 23
 internal const C_ICON: u8 = 24
 internal const C_PICTURE: u8 = 25
+internal const C_CANVAS: u8 = 26
 
 /// The built-in icons, drawn as strokes on a 24-unit grid.
 pub enum Icons {
@@ -135,6 +136,26 @@ pub fun Picture(
     p.flagged = fit
 }
 
+/// What a `Canvas` draws in: its box in window coordinates (dp), the
+/// pixels per dp of the frame, and whether a GPU renderer draws it.
+pub value CanvasArea(pub bounds: Rect, pub scale: f64, pub gpu: Bool) {}
+
+/// An element that draws itself: `draw` gives the operations of the
+/// display list for its box, clipped to it, each time the frame is drawn.
+/// Its size comes from the modifier (`Modifier.size`, `fill`, `weight`).
+/// With `Modifier.onPointer`, `onWheel` and `onKey` it takes input: what
+/// charts, editors and 3D viewports are built from.
+@Component
+pub fun Canvas(
+    label: String,
+    draw: (CanvasArea) -> List<Op>,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let p = decor(C_CANVAS, label, Modifier.role(Role.Image) + modifier, site)
+    p.draw = draw
+}
+
 // The strokes of an icon on its 24-unit grid: polylines as x, y pairs.
 internal fun iconLines(i: Icons): List<List<f32>> = match i {
     Icons.Check        -> [[20, 6, 9, 17, 4, 12]]
@@ -224,6 +245,7 @@ extend Window {
             let img = p.picture
             if img == null then Size(c.clampW(0), c.clampH(0)) else Size(c.clampW(f32(img.width)), c.clampH(f32(img.height)))
         }
+        C_CANVAS       -> Size(c.clampW(0), c.clampH(0))
         else           -> Size(c.clampW(f32(p.fixed)), c.clampH(f32(p.fixed)))
     }
 
@@ -277,6 +299,17 @@ extend Window {
                     r = Rect(b.x + (b.w - w) / 2, b.y + (b.h - h) / 2, w, h)
                 }
                 ops.add(Op.Picture(r, img))
+            }
+            C_CANVAS       -> {
+                let f = p.draw ?? return
+                if b.w <= 0 or b.h <= 0 {
+                    return
+                }
+                ops.add(Op.Clip(b))
+                for op in f(CanvasArea(b, f64(density), gpuDrawn)) {
+                    ops.add(op)
+                }
+                ops.add(Op.Unclip)
             }
             else           -> {}
         }

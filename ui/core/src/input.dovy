@@ -51,6 +51,7 @@ extend Window {
         }
         match event {
             PointerDown(x, y)  -> {
+                self.pointerDown(x, y)
                 let t = self.targetAt(x, y)
                 // A click outside the open popups closes them, and does
                 // nothing else; on a popup's own control it toggles it.
@@ -73,6 +74,7 @@ extend Window {
                 }
             }
             PointerMove(x, y)  -> {
+                self.pointerTo(x, y, PointerPhase.Move)
                 let over = self.targetAt(x, y)
                 if over != hovered {
                     hovered = over
@@ -87,6 +89,7 @@ extend Window {
                 }
             }
             PointerUp(x, y)    -> {
+                self.pointerTo(x, y, PointerPhase.Up)
                 let t = self.targetAt(x, y)
                 let was = pressed
                 pressed = 0
@@ -95,6 +98,9 @@ extend Window {
                 }
             }
             Wheel(x, y, dy)    -> {
+                if self.wheelAt(x, y, dy) {
+                    return
+                }
                 var c = self.hitAt(root, x, y)
                 while c != 0 {
                     let k = arena.kind[Int(c)]
