@@ -39,6 +39,7 @@ pub fn lanes(s: &Stmt) -> Option<Vec<Stmt>> {
                     Rvalue::Bin(op, num, a, b, site) => Rvalue::Bin(*op, *num, lane_op(a, i), lane_op(b, i), *site),
                     Rvalue::Un(op, num, a, site) => Rvalue::Un(*op, *num, lane_op(a, i), *site),
                     Rvalue::Fma(num, a, b, c) => Rvalue::Fma(*num, lane_op(a, i), lane_op(b, i), lane_op(c, i)),
+                    Rvalue::Select(num, a, b, c) => Rvalue::Select(*num, lane_op(a, i), lane_op(b, i), lane_op(c, i)),
                     other => other.clone(),
                 };
                 Stmt::Assign(lane_of(*dst, i), rv)

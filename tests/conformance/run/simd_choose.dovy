@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Comparisons, `select`, `min`, `max`, `abs` and `shuffle` of `Simd`
+// (27.5), lane by lane the scalar operations: NaN and the two zeros,
+// signed, unsigned and half lanes, vectors of 2 to 32 lanes, and the
+// lanes of a shuffle written as numbers or computed.
+
+fun chosen(xs: List<f32>, limit: f32): f32 {
+    let top: Simd<f32, 16> = Simd.splat(limit)
+    let none: Simd<f32, 16> = Simd.splat(f32(0))
+    var sum = none
+    var i = 0
+    while i + 16 <= xs.count {
+        let v: Simd<f32, 16> = Simd.load(xs, i)
+        let keep = v.lt(top) & v.ge(none)
+        sum = sum + keep.select(v.max(none), v.abs().min(top))
+        i += 16
+    }
+    return sum.sum()
+}
+
+fun main() {
+    let infinite = f32(1e38) * f32(100)
+    let nan = infinite - infinite
+    let a: Simd<f32, 8> = Simd.of([1.0, nan, 0.0, -0.0, -3.5, infinite, nan, 2.0])
+    let b: Simd<f32, 8> = Simd.of([2.0, 1.0, -0.0, 0.0, -3.5, 1.0, nan, -2.0])
+    print("f32: ${a.lt(b)} ${a.le(b)} ${a.gt(b)}")
+    print("f32: ${a.ge(b)} ${a.eq(b)} ${a.ne(b)}")
+    // Where a lane does not compare, `min` and `max` give the second one.
+    print("${a.min(b)} ${a.max(b)}")
+    print("${b.min(a)} ${b.max(a)}")
+    print("${a.abs()}")
+    print("${a.gt(b).select(a, b)}")
+
+    let i: Simd<i32, 4> = Simd.of([-1, 5, 2147483647, -7])
+    let j: Simd<i32, 4> = Simd.of([1, 5, -2147483647, -8])
+    print("i32: ${i.lt(j)} ${i.ge(j)} ${i.eq(j)} ${i.min(j)} ${i.max(j)} ${i.lt(j).select(i, j)}")
+    let u: Simd<u8, 4> = Simd.of([255, 1, 128, 0])
+    let w: Simd<u8, 4> = Simd.of([1, 255, 127, 0])
+    print("u8: ${u.lt(w)} ${u.gt(w)} ${u.min(w)} ${u.max(w)}")
+    let big: Simd<Int, 2> = Simd.of([9007199254740993, -4])
+    print("Int: ${big.max(Simd.splat(9007199254740992))} ${big.abs()} ${big.ne(Simd.splat(-4))}")
+    let d: Simd<f64, 2> = Simd.of([-0.5, 0.25])
+    print("f64: ${d.abs()} ${d.max(Simd.splat(0.0))} ${d.lt(Simd.splat(0.0)).select(d * 2.0, d)}")
+    let h: Simd<f16, 4> = Simd.of([1.0, -2.0, 0.5, 4.0])
+    let g: Simd<f16, 4> = Simd.of([2.0, -3.0, 0.5, 1.0])
+    print("f16: ${h.lt(g)} ${h.min(g)} ${h.max(g)} ${h.abs()} ${h.eq(g).select(h, g)}")
+
+    let m = a.lt(b)
+    let n = a.eq(b)
+    print("masks: ${m & n} ${m | n} ${m ^ n} ${m.trueCount()} ${n.any()} ${n.all()}")
+
+    let xs = List.generate(64) { k -> f32(k % 9) - f32(4) }
+    print(chosen(xs, f32(3)))
+
+    let v: Simd<Int, 4> = Simd.of([10, 20, 30, 40])
+    print("${v.shuffle([3, 2, 1, 0])} ${v.shuffle([1, 1, 1, 1])} ${(v + v).shuffle([2, 3, 0, 1])}")
+    let order = List.generate(4) { k -> (k * 3 + 1) % 4 }
+    print(v.shuffle([order[0], order[1], order[2], order[3]]))
+    let wide: Simd<f32, 16> = Simd.load(xs, 0)
+    print(wide.shuffle([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]))
+    let bytes: Simd<u8, 32> = Simd.splat(7)
+    print(bytes.max(Simd.splat(9)).gt(bytes).all())
+}

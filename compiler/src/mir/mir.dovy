@@ -202,6 +202,10 @@ pub enum Rvalue {
     Offset(a: Operand, b: Operand, scale: Int)
     Splat(value: Operand)
     Fma(num: Num, a: Operand, b: Operand, c: Operand)
+    // `a` where `cond`, an `I8` (0 or 1), is 1, else `b`: with no branch,
+    // both already computed. On vectors `cond` is a vector of `I8` as
+    // long as the others, and each lane chooses.
+    Select(num: Num, cond: Operand, a: Operand, b: Operand)
     Cast(from: Num, to: Num, value: Operand, site: Int)
 }
 

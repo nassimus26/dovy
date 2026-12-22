@@ -390,6 +390,20 @@ impl Contract<'_> {
                         let t = self.op_ty(bi, at, o);
                         self.expect(bi, at, "the value", t, dst.ty);
                     }
+                    Rvalue::Bin(op, num, a, b, _) if dst.ty.is_vec() && op.is_comparison() => {
+                        // A lane of 0 or 1 for each lane compared.
+                        let (ta, tb) = (self.op_ty(bi, at, a), self.op_ty(bi, at, b));
+                        let MTy::Vec(_, n) = dst.ty else { unreachable!("a vector") };
+                        match crate::Lane::of(num.mty()) {
+                            Some(lane) if !matches!(num, Num::Half { .. }) => {
+                                let want = MTy::Vec(lane, n);
+                                self.expect(bi, at, "the left operand", ta, want);
+                                self.expect(bi, at, "the right operand", tb, want);
+                            }
+                            _ => self.err(bi, at, format!("{op:?} on a vector of {num:?}")),
+                        }
+                        self.expect(bi, at, "the result", dst.ty, MTy::Vec(crate::Lane::I8, n));
+                    }
                     Rvalue::Bin(op, num, a, b, _) if dst.ty.is_vec() => {
                         // Lane by lane: only operations that cannot fail.
                         let (ta, tb) = (self.op_ty(bi, at, a), self.op_ty(bi, at, b));
@@ -434,6 +448,22 @@ impl Contract<'_> {
                         if !matches!(num, Num::Float { .. }) {
                             self.err(bi, at, format!("fma on {num:?}"));
                         }
+                    }
+                    Rvalue::Select(num, c, a, b) => {
+                        let (want, cond) = match dst.ty {
+                            MTy::Vec(lane, n) => {
+                                self.expect(bi, at, "a lane", lane.mty(), num.mty());
+                                (dst.ty, MTy::Vec(crate::Lane::I8, n))
+                            }
+                            _ => (num.mty(), MTy::I8),
+                        };
+                        for (what, o, want) in
+                            [("the condition", c, cond), ("the first choice", a, want), ("the second choice", b, want)]
+                        {
+                            let t = self.op_ty(bi, at, o);
+                            self.expect(bi, at, what, t, want);
+                        }
+                        self.expect(bi, at, "the result", dst.ty, want);
                     }
                     Rvalue::Splat(o) => {
                         let t = self.op_ty(bi, at, o);
@@ -1997,7 +2027,7 @@ impl<'a> Prover<'a> {
                 self.operand(st, a, pos, born)?;
                 plain(self, st)
             }
-            Rvalue::Fma(_, a, b, c) => {
+            Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                 self.operand(st, a, pos, born)?;
                 self.operand(st, b, pos, born)?;
                 self.operand(st, c, pos, born)?;
@@ -2226,7 +2256,7 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                     mentions(a);
                     mentions(c);
                 }
-                Stmt::Assign(_, Rvalue::Fma(_, a, b, c)) => {
+                Stmt::Assign(_, Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c)) => {
                     mentions(a);
                     mentions(b);
                     mentions(c);
@@ -2279,7 +2309,7 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                                 op(a, &mut last);
                                 op(c, &mut last);
                             }
-                            Rvalue::Fma(_, a, b, c) => {
+                            Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                                 op(a, &mut last);
                                 op(b, &mut last);
                                 op(c, &mut last);
@@ -2398,7 +2428,7 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                             use_op(a, &mut uses, &kills);
                             use_op(c, &mut uses, &kills);
                         }
-                        Rvalue::Fma(_, a, b, c) => {
+                        Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                             use_op(a, &mut uses, &kills);
                             use_op(b, &mut uses, &kills);
                             use_op(c, &mut uses, &kills);
