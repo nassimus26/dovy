@@ -39,6 +39,30 @@ pub fn fetch(url: &str, cache: &Path, offline: bool) -> Result<(Vec<u8>, String)
     Ok((bytes, sum))
 }
 
+/// The bytes at `url` (`https://`, `http://` or `file://`), not cached:
+/// release lists and toolchain archives (`dovy toolchain`). GitHub's API
+/// refuses requests without a User-Agent, so one is sent.
+pub fn download(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(local) = url.strip_prefix("file://") {
+        return std::fs::read(local).map_err(|e| format!("cannot read {local}: {e}"));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("dovy/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("cannot download {url}: {e}"))?;
+    let response = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json, application/json, */*")
+        .send()
+        .map_err(|e| format!("cannot download {url}: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("cannot download {url}: the server answered {}", response.status()));
+    }
+    let mut b = Vec::new();
+    response.take(4 << 30).read_to_end(&mut b).map_err(|e| format!("cannot download {url}: {e}"))?;
+    Ok(b)
+}
+
 /// Drop the cached bytes of `url`, as when they do not have the checksum
 /// required, so the next fetch downloads them again.
 pub fn forget(url: &str, cache: &Path) {

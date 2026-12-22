@@ -42,6 +42,11 @@ async function run() {
     return ext.exports.serverRunning();
   });
   step("server running");
+  // The toolchain in use: the status bar's version, and the picker's command.
+  const toolchain = await ext.exports.toolchain();
+  assert.ok(toolchain.version, `dovy --version answered (${toolchain.executable})`);
+  assert.ok((await vscode.commands.getCommands(true)).includes("dovy.selectToolchain"));
+  step("toolchain");
   // Errors as you type, from the server.
   const broken = vscode.Uri.file(path.join(root, "src", "broken.dovy"));
   await vscode.workspace.openTextDocument(broken);
