@@ -213,3 +213,23 @@ pub fun __holdHandles(xs: List<Ptr<u8>?>): Ptr<u8>? {
 pub fun __freeHandles(p: Ptr<u8>?) {
     unsafe { free(p) }
 }
+
+// One of the two buffers of a pair the shim made (`i` 0 or 1): a map's
+// keys and its values.
+pub fun __part(p: Ptr<u8>?, i: Int): Ptr<u8>? {
+    unsafe {
+        let b = p ?? fail("no map from C++")
+        return b.cast<Ptr<u8>?>().offset(i).read()
+    }
+}
+
+// The map of `keys` and `values`, in C++'s order; the pair `whole` that
+// held their buffers is freed.
+pub fun __zip<K: Hash, V>(keys: List<K>, values: List<V>, whole: Ptr<u8>?): Map<K, V> {
+    unsafe { free(whole) }
+    var out: Map<K, V> = Map()
+    for i in 0..<keys.count {
+        out[keys[i]] = values[i]
+    }
+    return out
+}

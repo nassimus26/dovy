@@ -1308,6 +1308,122 @@ pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSortOrd(self)
 /// The distinct elements, in the order they first appear: `Set.of(xs)`.
 pub fun List<T>.toSet<T: Hash>(): Set<T> = Set.of(self)
 
+/// The elements grouped by `key`, each group in the order of the list,
+/// the groups in the order their keys first appear (28.5).
+pub fun List<T>.groupBy<T, K: Hash>(key: (T) -> K): Map<K, List<T>> {
+    var out: Map<K, List<T>> = [:]
+    for x in self {
+        let k = key(x)
+        var group = out[k] ?? []
+        group.add(x)
+        out[k] = group
+    }
+    return out
+}
+
+/// The elements `predicate` holds for, then the others, each in order.
+pub fun List<T>.partition<T>(predicate: (T) -> Bool): (List<T>, List<T>) {
+    var yes: List<T> = []
+    var no: List<T> = []
+    for x in self {
+        if predicate(x) {
+            yes.add(x)
+        } else {
+            no.add(x)
+        }
+    }
+    return (yes, no)
+}
+
+/// The elements without repeats, each where it first appears.
+pub fun List<T>.distinct<T: Hash>(): List<T> = distinctBy { it }
+
+/// The elements whose `key` has not appeared before, in order.
+pub fun List<T>.distinctBy<T, K: Hash>(key: (T) -> K): List<T> {
+    var seen: Set<K> = Set()
+    var out: List<T> = []
+    for x in self {
+        let k = key(x)
+        if not seen.contains(k) {
+            seen.add(k)
+            out.add(x)
+        }
+    }
+    return out
+}
+
+/// The elements in lists of `size`, the last one shorter when the count
+/// is not a multiple of it. Fails unless `size` is positive.
+pub fun List<T>.chunked<T>(size: Int): List<List<T>> {
+    require(size > 0, "chunked needs a positive size, not $size")
+    var out: List<List<T>> = []
+    var i = 0
+    while i < count {
+        let end: Int = min(i + size, count)
+        out.add(slice(i, end))
+        i += size
+    }
+    return out
+}
+
+/// Every run of `size` consecutive elements, starting `step` apart; with
+/// `partial`, the shorter runs at the end too. Fails unless `size` and
+/// `step` are positive.
+pub fun List<T>.windowed<T>(size: Int, step: Int = 1, partial: Bool = false): List<List<T>> {
+    require(size > 0, "windowed needs a positive size, not $size")
+    require(step > 0, "windowed needs a positive step, not $step")
+    var out: List<List<T>> = []
+    var i = 0
+    while i < count {
+        let end = i + size
+        if end > count and not partial {
+            break
+        }
+        let until: Int = min(end, count)
+        out.add(slice(i, until))
+        i += step
+    }
+    return out
+}
+
+/// A map of the pairs `transform` gives for each element; a later pair
+/// replaces an earlier one with the same key.
+pub fun List<T>.associate<T, K: Hash, V>(transform: (T) -> (K, V)): Map<K, V> {
+    var out: Map<K, V> = [:]
+    for x in self {
+        let (k, v) = transform(x)
+        out[k] = v
+    }
+    return out
+}
+
+/// A map from `key` of each element to the element; the last one wins.
+pub fun List<T>.associateBy<T, K: Hash>(key: (T) -> K): Map<K, T> {
+    var out: Map<K, T> = [:]
+    for x in self {
+        out[key(x)] = x
+    }
+    return out
+}
+
+/// A map from each element to `value` of it.
+pub fun List<T>.associateWith<T: Hash, V>(value: (T) -> V): Map<T, V> {
+    var out: Map<T, V> = [:]
+    for x in self {
+        out[x] = value(x)
+    }
+    return out
+}
+
+/// A map with the same keys, each value transformed (28.5).
+pub fun Map<K, V>.mapValues<K: Hash, V, U>(transform: (V) -> U): Map<K, U> {
+    var out: Map<K, U> = [:]
+    for (k, v) in self {
+        out[k] = transform(v)
+    }
+    return out
+}
+
 /// A copy sorted from the largest to the smallest.
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
 
@@ -4064,6 +4180,86 @@ pub fun List<Result<T, E>>.allOk<T, E: Error>(): Result<List<T>, Errors<E>> {
         return Err(Errors<E>(errors, indexes, count))
     }
     return Ok(values)
+}
+
+/// A type made from a `T`: `?` converts an error of type `T` to one of
+/// this type through it (9.4).
+pub trait From<T> {
+    static fun from(value: T): Self
+}
+
+/// What `r?` returns where the function's error type `F` implements
+/// `From<E>`: the error converted.
+pub fun __errFrom<T, E, F: From<E>>(r: Result<T, E>): Result<T, F> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(F.from(e))
+}
+
+/// What `r.orFail(message)` gives where the error is an `Error` (9.3):
+/// the value, or a failure whose message is `message`, then the error's
+/// message and each of its causes.
+pub fun __orFailError<T, E: Error>(r: Result<T, E>, message: String): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("$message: ${__errorChain(e)}")
+}
+
+/// `r.orFail(message)` for any other error: its text follows the message.
+pub fun __orFailShown<T, E>(r: Result<T, E>, message: String): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("$message: $e")
+}
+
+/// The message of `e`, then those of its causes, each after "caused by".
+pub fun __errorChain(e: any Error): String {
+    var out = e.message
+    var cause = e.cause
+    var depth = 0
+    while depth < 32 {
+        let c = cause ?? break
+        out = "$out; caused by: ${c.message}"
+        cause = c.cause
+        depth += 1
+    }
+    return out
+}
+
+/// The result with its value transformed; an error stays as it is (9.3).
+pub fun Result<T, E>.map<T, E, U>(transform: (T) -> U): Result<U, E> = match self {
+    Ok(v) -> Result.Ok(transform(v))
+    Err(e) -> Result.Err(e)
+}
+
+/// The result with its error transformed; a value stays as it is.
+pub fun Result<T, E>.mapErr<T, E, F>(transform: (E) -> F): Result<T, F> = match self {
+    Ok(v) -> Result.Ok(v)
+    Err(e) -> Result.Err(transform(e))
+}
+
+/// The result of `next` on the value; an error stays as it is.
+pub fun Result<T, E>.andThen<T, E, U>(next: (T) -> Result<U, E>): Result<U, E> = match self {
+    Ok(v) -> next(v)
+    Err(e) -> Result.Err(e)
+}
+
+/// The error, or null for a value.
+pub fun Result<T, E>.err<T, E>(): E? = match self {
+    Ok(_) -> null
+    Err(e) -> e
+}
+
+/// The same result, its error wrapped in one whose message is `message`
+/// and whose cause is the original (9.3, 9.5).
+pub fun Result<T, E>.context<T, E: Error>(message: String): Result<T, any Error> = match self {
+    Ok(v) -> Result.Ok(v)
+    Err(e) -> Result.Err(ContextError(message, e))
+}
+
+/// An error with a message added by `context`, the original its cause.
+pub value ContextError(pub context: String, pub original: any Error) : Error {
+    pub get message: String = context
+    override get cause: any Error? = original
+    override get isTransient: Bool = original.isTransient
+    override get kindName: String = original.kindName
 }
 
 /// The values of the `Ok` results, in order (partial results).

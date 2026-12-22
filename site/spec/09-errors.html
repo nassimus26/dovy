@@ -191,6 +191,9 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 <tr><td><code>results.oks()</code> / <code>results.errs()</code></td><td>The values, or the errors, in order, dropping the others (partial results)</td></tr>
 </table></div>
 <p>An unused <code>Result</code> is a compile error. Assign it to <code>_</code> to ignore it on purpose.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> every method of the table is in the prelude; <code>map</code>, <code>mapErr</code>, <code>andThen</code>, <code>err</code> and <code>context</code> are extensions of <code>Result</code> (<code>run/result_methods.dovy</code>), and <code>context</code>'s error is a <code>ContextError</code> whose <code>cause</code> is the original. A lambda given to <code>andThen</code> gets the known part of its <code>Result</code> type, so <code>Ok(x)</code> and <code>Err(e)</code> there need no written type. <code>orFail</code>'s failure reads <code>message: error</code>, the error's own message and, for an <code>Error</code>, its causes joined by <code>; caused by: </code> (<code>run/or_fail_message.dovy</code>); an error of another type is shown as its text. The help of an unused <code>Result</code> and of <code>?</code> in a function returning <code>T?</code> suggests <code>.ok()?</code>, which drops the error on purpose.</p>
+</details>
 <h2 id="94-postfix">9.4 Postfix <code>?</code></h2>
 <p>Postfix <code>?</code> has one meaning: <strong>leave the function early with the absence or the failure.</strong></p>
 <div class="table"><table>
@@ -204,7 +207,7 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
     Ok(user)
 }</code></pre></div>
 <ul>
-<li>The error is converted with <code>From</code>: if <code>F</code> implements <code>From&lt;E&gt;</code>, or <code>F</code> is <code>any Error</code>, the conversion is automatic.</li>
+<li>The error is converted with <code>From</code>: if <code>F</code> implements <code>From&lt;E&gt;</code>, or <code>F</code> is <code>any Error</code>, the conversion is automatic. <code>From&lt;T&gt;</code> is a prelude trait with <code>static fun from(value: T): Self</code> (<code>run/result_methods.dovy</code>). Not yet: a type implementing <code>From</code> for several types, which needs a trait implemented twice with different arguments.</li>
 <li><code>?</code> on a <code>Result</code> inside a function returning <code>T?</code> is rejected, because it would discard the error silently. Write <code>r.ok()?</code>.</li>
 <li><code>?</code> on a <code>T?</code> inside a function returning <code>Result</code> is rejected. Write <code>a ?? return Err(...)</code>, which says what the error is.</li>
 <li>"The function" is the innermost enclosing function or lambda, as for <code>return</code> (<a href="08-control-flow.html#84-return">8.4</a>): inside a lambda, <code>?</code> leaves the lambda, whose result type must then be nullable or a <code>Result</code>. A <code>test</code> body and a <code>main</code> that returns <code>Result&lt;Unit&gt;</code> count as functions returning <code>Result</code>.</li>

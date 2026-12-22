@@ -3273,6 +3273,76 @@ that compares their dumps.
    `dovy_cpp_hold_all`. Tests: `run/cpp_results`, `errors/cpp_results`; the
    older cpp tests use `?`. Note: `dovyc_migrates_python_as_dovy_does`
    failed once under the parallel selfhost_unit run and passed alone.
+   (n) C++ operators, unique_ptr transfer, namespaces, maps (22 Dec; row
+   64% -> 76%, Phase 8 19% -> 21%, overall 99.7 -> 99.9; cache keys
+   "dovy-cppbridge 5" / "dovyc-cppbridge 5"), both compilers, same text.
+   Operators (`op_method` / `cppOpMethod`): member, friend (FriendDecl) and
+   free operators whose first operand is a bound class become methods
+   (`add`..`shr`, `neg`, `bitNot`, `__less`, `equals`, `get`, `call`), safe
+   (`pub fun`, what C++ throws fails the call); the class implements the
+   trait of the first of each (`Add<P, R>` only when the param type is
+   exact; `<` gives `Ord` with a generated `compare`). Ownership: every
+   object Dovy makes is held through `dovy_cpp_own` (a shared_ptr whose
+   deleter `dovy_cpp_owner` can be released); a `unique_ptr` param (value or
+   `&&`) is `dovy_cpp_take<T>(h)`, which refuses with std::logic_error when
+   the object came from a shared_ptr or has use_count > 1, and the Dovy
+   object's `__taken()` (shim `given`) closes it after the call. Namespaces:
+   `Index.ns` + `candidates` look up a short name innermost namespace
+   first; clashing record names get numbers (`Point2`), enums too; the
+   package ends with `// namespace geo::detail: Point2 as Point, ...`, and
+   `import cpp "h.hpp::geo::detail"` (add_bindings) writes a package of
+   `pub import`s from that line (default name: the last segment, ast.rs /
+   packages.dovy). Maps (`Ty::Map` / CT_MAP): keys and values cross as two
+   lists (`dovy_cpp_map`, `dovy_cpp_pair` out, `cppbridge.__part`/`__zip`);
+   alias-typed maps are not handled. Tests: `run/cpp_more`,
+   `errors/cpp_more`, cpp_more in `dovyc_binds_a_cpp_header_as_dovy_does`.
+   Left in the row: the iOS xcframework (Mac), the AAR on a device; for C++,
+   references written through, callbacks with bound classes, cross builds.
+   (o) Phase 8 row 1, ROCm (22 Dec; row 0% -> 10%, Phase 8 21% -> 23%,
+   overall 99.9 -> 100.2): crates/dovy_codegen_gpu/src/amdgpu.rs moves the
+   NVPTX IR to amdgcn-amd-amdhsa (text pass, like host_ir): sregs ->
+   llvm.amdgcn.workitem/workgroup.id and the dispatch packet (block size
+   i16 at 4/6/8, grid in threads i32 at 12/16/20), barrier0 -> s.barrier
+   between workgroup fences, allocas in addrspace(5) cast to flat, byval
+   params -> `ptr addrspace(4) byref`. llc + ld.lld per arch (ARCHS, on
+   threads), embedded as `gfx90a:<base64>;...` in a third stub
+   `__kernelHsaco_name` (both compilers' stubs; dovyc still writes no GPU
+   code, so selfhost_lower now skips the `__kernel*` stubs, which failed
+   there before). std/gpu: KernelCode.hsaco, `Cuda.openHip` (the same
+   class, HIP's names; table slot 16 = 1 marks HIP for describeStatus),
+   `Device.openRocm`, `best()` tries it after CUDA, `DOVY_HIP_LIBRARY`.
+   Test: `kernels_compile_to_amd_code_objects_and_run_through_rocm`
+   (tests/gpu/hip/standin.c plays a gfx90a GPU and runs the host form;
+   tests/gpu/hip/rocm.dovy + .out).
+   (p) WebGPU (22 Dec; row 10% -> 18%, Phase 8 23% -> 25%, overall
+   100.2 -> 100.4): crates/dovy_codegen_gpu/src/wgsl.rs, written only to
+   DOVY_EMIT_KERNELS (`name.wgsl` / `name.wgsl.txt`), not embedded (no
+   stub: a browser program needs the wasm target first). Model: binding 0
+   `array<atomic<u32>>` holds every slice (host packs from byte 16,
+   16-aligned), binding 1 the args words (8 bytes per scalar, slice =
+   address + count, Bytes rounded to 8, then threads), binding 2 an
+   atomic<i32> the host sets to i32 max, failing threads atomicMin their
+   index; addresses are i32 with DOVY_PRIVATE (0x2000_0000) / DOVY_SHARED
+   (0x4000_0000) tags, loads/stores via dovy_ldw/stw/stsub; ints in i32
+   (I64 within 32 bits, else the thread fails; 64-bit constants past 32
+   bits refuse the kernel); `override dovy_block_size`. Barriers refused
+   (WGSL uniformity). Test `kernels_compile_to_wgsl_and_run_on_webgpu_as_
+   on_the_cpu` runs tests/gpu/webgpu/run.js (node + playwright, NODE_PATH
+   from `npm root -g`, chromium --enable-unsafe-webgpu on an
+   http://localhost page).
+   (q) Vulkan (22 Dec; row 18% -> 26%, Phase 8 25% -> 27%, overall
+   100.4 -> 100.6): crates/dovy_codegen_gpu/src/spirv.rs translates the
+   WGSL with naga 31 (dependency, features wgsl-in + spv-out; LLVM's
+   SPIR-V is OpenCL-flavoured, which Vulkan drivers refuse), block size
+   fixed at 64 and patched over OpExecutionMode LocalSize at launch
+   (`set_block_size`). Written to DOVY_EMIT_KERNELS as `name.spv`, not
+   embedded. Test `kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_
+   cpu`: spirv-val --target-env vulkan1.1, then tests/gpu/vulkan/run.c
+   (cc -lvulkan) on lavapipe. The container needs `apt-get install -y
+   mesa-vulkan-drivers spirv-tools libvulkan-dev` (skips without).
+   Next: a Vulkan launch in std/gpu (dlopen libvulkan like ui/vulkan,
+   a 4th stub `__kernelSpirv_name` in both compilers), then dovyc's GPU
+   code generation.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3706,6 +3776,41 @@ that compares their dumps.
    (skips unless DOVY_ANDROID_JAR or the cached jar). Emulator: still
    impossible here (no /dev/kvm; the emulator and system images come from
    dl.google.com).
+   PUBLIC API, LIFECYCLE, IME (22 Dec, mobile row 88%):
+   `public-api-check.sh [classes-dir]` runs PublicApiCheck.java (its own
+   class-file reader): every android/dalvik/java reference of the shell's
+   classes must be in the public stubs `com.google.android:android:4.1.1.4`
+   (API 16, Maven Central, cached, SHA-1 checked; supertypes walked) or in
+   `api-since-17.txt` (the later API the shell calls, each with its level,
+   verified to exist in android-all 16); @SystemApi/@TestApi members,
+   com.android.internal and framework class names in strings are refused;
+   test `the_android_shell_uses_public_api_only` (a class using
+   ActivityThread fails). Add to api-since-17.txt when the shell calls
+   newer API; min SDK 26 means levels above 26 need an SDK_INT check.
+   Lifecycle: the library runs between onStart and onStop (resume+beats,
+   beats off+pause), onWindowFocusChanged brings the keyboard back,
+   onDestroy releases the a11y listener, onLowMemory trims;
+   DovyNative.load(lib). IME: commitText's newCursorPosition,
+   deleteSurroundingTextInCodePoints, getCursorCapsMode, context menu
+   (select all, cut, copy, paste through ClipboardManager), extracted-text
+   monitoring (token, updateExtractedText), initialCapsMode.
+   ROBOLECTRIC (`gradle -p ui/shell-android/robolectric test`, 11 tests,
+   test `the_android_shell_runs_under_robolectric`): Robolectric 4.18.1
+   from Maven Central (repo1.maven.org: plain mavenCentral() redirects
+   big jars to gcp.mirrors.maven.org, refused here). androidx.test is
+   Google-Maven-only, so androidx-test/ holds a 14-class stand-in of the
+   monitor Robolectric calls; nativeruntime-dist-compat is excluded
+   (legacy graphics/SQLite modes); android-all is also testRuntimeOnly
+   (JUnit reads @Config outside the sandbox). The Choreographer is paused
+   with a 16 ms frame delay, else DovyView's self-posting frames keep
+   ActivityController.setup() idling forever. fake/ replaces DovyNative.
+   HOST CHECK UNDER LOAD (fixed 22 Dec): the library takes one beat at a
+   time and drops the beats sent meanwhile, so when a frame took more than
+   16 ms HostCheck's fixed `beats(5)` read before the tap was handled (it
+   failed every time with 8 busy loops on 4 cores). `DovyNative.idle(ms)`
+   (dovy_shell_idle, Note.Idle through `ask`) waits until the loop handled
+   everything posted before; HostCheck's beats wait for it after each beat
+   (retrying while the loop has not started). Passes 3/3 under that load.
    Also left: the iOS toolchain in the Dovy compiler (it never got one
    either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test

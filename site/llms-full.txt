@@ -2116,6 +2116,8 @@ An `inout` parameter lets a function mutate the caller's value. The call site ma
 - While the call runs, a closure the function can call cannot reach the variable, and no other fiber can: an `async` block cannot capture a `var` (3.7).
 - The compiler proves these rules for local variables and their fields and elements. When the storage is a `var` field of a class, which other references to the object could reach during the call, it cannot always prove them, so the access is checked at run time: a second access to the same field of the same object while the `inout` is active fails. Release builds remove the check wherever the compiler proves that no other path exists.
 
+**Status:** a `var` and its value fields are passed by pointer. An element of a collection (`&xs[i]`, `&ps[i].x` on a value element) and a `var` field of a class (`&account.balance`) are copied into a temporary that is passed, then stored back when the call returns, with the index computed once; two elements of one collection in one call are refused, and `list.swap(i, j)` exchanges them (`run/inout_places.dovy`, `errors/inout_places.dovy`). Not yet: the run-time check of a second access to a class field while it is passed `inout`; the compiler written in Dovy leaves such calls unported.
+
 This is what lets the compiler pass an `inout` argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an `inout` parameter can never observe a change it did not make.
 
 ### Lazy parameters
@@ -3570,6 +3572,8 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 
 An unused `Result` is a compile error. Assign it to `_` to ignore it on purpose.
 
+**Status:** every method of the table is in the prelude; `map`, `mapErr`, `andThen`, `err` and `context` are extensions of `Result` (`run/result_methods.dovy`), and `context`'s error is a `ContextError` whose `cause` is the original. A lambda given to `andThen` gets the known part of its `Result` type, so `Ok(x)` and `Err(e)` there need no written type. `orFail`'s failure reads `message: error`, the error's own message and, for an `Error`, its causes joined by `; caused by: ` (`run/or_fail_message.dovy`); an error of another type is shown as its text. The help of an unused `Result` and of `?` in a function returning `T?` suggests `.ok()?`, which drops the error on purpose.
+
 ## 9.4 Postfix `?`
 
 Postfix `?` has one meaning: **leave the function early with the absence or the failure.**
@@ -3587,7 +3591,7 @@ fun loadUser(id: Int): Result<User> {
 }
 ```
 
-- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic.
+- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic. `From<T>` is a prelude trait with `static fun from(value: T): Self` (`run/result_methods.dovy`). Not yet: a type implementing `From` for several types, which needs a trait implemented twice with different arguments.
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
 - "The function" is the innermost enclosing function or lambda, as for `return` ([8.4](https://dovy.cc/spec/08-control-flow.md#84-return)): inside a lambda, `?` leaves the lambda, whose result type must then be nullable or a `Result`. A `test` body and a `main` that returns `Result<Unit>` count as functions returning `Result`.

@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// The shell's Java classes under Robolectric, on the JVM (no Android SDK):
+// its sources but DovyNative, whose stand-in in fake/ records each call
+// and keeps a text field; the tests in test/ drive DovyActivity through its
+// lifecycle and DovyInputConnection as an input method would.
+//
+//   gradle -p ui/shell-android/robolectric test
+//
+// Every dependency comes from Maven Central. android-all (about 200 MB) is
+// the one ~/.cache/dovy holds when ui/shell-android/java-check.sh fetched
+// it, else Gradle fetches it.
+
+plugins {
+    id 'java'
+}
+
+repositories {
+    // Maven Central, by the address that serves large files itself.
+    maven { url 'https://repo1.maven.org/maven2' }
+}
+
+def androidAll = '16-robolectric-13921718-2'
+def cachedAll = new File(System.getProperty('user.home'), ".cache/dovy/android-all-${androidAll}.jar")
+
+def shellSources = tasks.register('shellSources', Sync) {
+    from('../java') {
+        exclude 'cc/dovy/ui/DovyNative.java'
+    }
+    into layout.buildDirectory.dir('shell-src')
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = [shellSources.map { it.destinationDir }, 'fake']
+        }
+    }
+    test {
+        java {
+            // The tests, and the stand-in for androidx.test's monitor.
+            srcDirs = ['test', 'androidx-test']
+        }
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+dependencies {
+    def all = cachedAll.isFile() ? files(cachedAll) : "org.robolectric:android-all:${androidAll}"
+    compileOnly all
+    testCompileOnly all
+    testRuntimeOnly all
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation('org.robolectric:robolectric:4.18.1') {
+        // On Google's Maven only (maven.google.com), and not needed by
+        // ActivityController.
+        exclude group: 'androidx.test'
+        exclude group: 'androidx.test.espresso'
+        // The native graphics and SQLite of Robolectric, served from a
+        // mirror; the tests use the legacy modes (@GraphicsMode, @SQLiteMode).
+        exclude group: 'org.robolectric', module: 'nativeruntime-dist-compat'
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += ['-nowarn', '-Xlint:-deprecation']
+}
+
+test {
+    timeout = java.time.Duration.ofMinutes(10)
+    // The plain android-all jar, from the same cache when it is there.
+    systemProperty 'robolectric.usePreinstrumentedJars', 'false'
+    if (cachedAll.isFile()) {
+        systemProperty 'robolectric.offline', 'true'
+        systemProperty 'robolectric.dependency.dir', cachedAll.parent
+    }
+    testLogging {
+        events 'passed', 'failed'
+        exceptionFormat 'full'
+    }
+}

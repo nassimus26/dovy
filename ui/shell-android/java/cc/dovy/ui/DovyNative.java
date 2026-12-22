@@ -39,6 +39,12 @@ final class DovyNative {
         return new String(b, StandardCharsets.UTF_8);
     }
 
+    /** Loads the application's library {@code lib<library>.so} and the shell's JNI glue. */
+    static void load(String library) {
+        System.loadLibrary(library);
+        System.loadLibrary("dovyjni");
+    }
+
     /**
      * Binds the application's library {@code lib<library>.so} (by its
      * {@code path} when it is not loaded yet) and starts the shell.
@@ -53,6 +59,9 @@ final class DovyNative {
     static native void touch(int action, int pointerId, int count, long timeMs);
     static native boolean key(int code, int meta, int unicode, boolean down);
     static native int beat(long frameTimeNanos);
+
+    /** Waits until the library handled everything sent before, at most {@code limitMs}; true when it did. */
+    static native boolean idle(int limitMs);
     static native void pause();
     static native void resume();
     static native void trim(int level);

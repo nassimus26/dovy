@@ -8,8 +8,9 @@
 //! - `launchName(params..., on: Device, threads: Int, block: Int = 0)`,
 //!   which runs the kernel on a device: on the CPU by calling it once per
 //!   thread, elsewhere through `Device.run` with its arguments packed;
-//! - `__kernelPtx_name()` and `__kernelMsl_name()`, whose text the build
-//!   replaces with the kernel's PTX and Metal source once the program is
+//! - `__kernelPtx_name()`, `__kernelMsl_name()` and
+//!   `__kernelHsaco_name()`, whose text the build replaces with the
+//!   kernel's PTX, Metal source and AMD code objects once the program is
 //!   lowered (the `dovy_codegen_gpu` crate).
 //!
 //! The file of a kernel sees the `gpu` package as `__gpu`, which the
@@ -31,7 +32,8 @@ use std::collections::HashMap;
 /// The name under which a kernel's file sees the `gpu` package.
 pub(crate) const GPU_ALIAS: &str = "__gpu";
 
-/// The text the stub of a kernel's PTX (`ptx`) or Metal source (`msl`)
+/// The text the stub of a kernel's PTX (`ptx`), Metal source (`msl`) or
+/// AMD code objects (`hsaco`)
 /// gives until the build replaces it.
 pub fn placeholder(what: &str, kernel: &str) -> String {
     format!("@@dovy-kernel:{what}:{kernel}@@")
@@ -273,16 +275,16 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         };
         let head = if choose.is_empty() { "    if" } else { " else if" };
         choose += &format!(
-            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}())\n    }}"
+            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}(), __kernelHsaco_{vname}())\n    }}"
         );
     }
     let run = if choose.is_empty() {
         format!(
-            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}()), threads, block, __args)\n"
+            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}()), threads, block, __args)\n"
         )
     } else {
         format!(
-            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}())\n{choose}\n    return on.run(__code, threads, block, __args)\n"
+            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}())\n{choose}\n    return on.run(__code, threads, block, __args)\n"
         )
     };
     let vis = match vis_of(decl) {
@@ -326,8 +328,12 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     );
     let ptx = format!("fun __kernelPtx_{name}(): String = \"{}\"\n", placeholder("ptx", &name));
     let msl = format!("fun __kernelMsl_{name}(): String = \"{}\"\n", placeholder("msl", &name));
-    let mut made =
-        vec![(format!("__kernelPtx_{name}"), ptx, Vis::Private), (format!("__kernelMsl_{name}"), msl, Vis::Private)];
+    let hsaco = format!("fun __kernelHsaco_{name}(): String = \"{}\"\n", placeholder("hsaco", &name));
+    let mut made = vec![
+        (format!("__kernelPtx_{name}"), ptx, Vis::Private),
+        (format!("__kernelMsl_{name}"), msl, Vis::Private),
+        (format!("__kernelHsaco_{name}"), hsaco, Vis::Private),
+    ];
     // A variant runs through its base's launcher.
     if base.is_empty() {
         made.insert(0, (launch.clone(), launcher, vis_of(decl)));

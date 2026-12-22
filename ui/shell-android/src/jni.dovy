@@ -116,6 +116,13 @@ fun shellBeat(nanos: i64): i32 {
     return i32(mirror.flags())
 }
 
+/// `idle(int limitMs)`: waits until the loop handled every note posted
+/// before it (a beat's frame included), at most `limitMs`. True when it
+/// did; false without a running loop or past the limit. Tests use it so
+/// that what they read next does not depend on how fast the machine is.
+@Export("dovy_shell_idle")
+fun shellIdle(limitMs: i32): u8 = if ask(Note.Idle, Duration(Int(limitMs) * 1000000)) then 1 else 0
+
 @Export("dovy_shell_pause")
 fun shellPause() {
     post(Note.Pause)

@@ -23,8 +23,11 @@
 //! a 64-bit cell where a failing thread writes its index plus one. Threads
 //! past the count return at once, as the CPU never runs them.
 
+pub mod amdgpu;
 pub mod msl;
 pub mod ptx;
+pub mod spirv;
+pub mod wgsl;
 
 use std::collections::HashMap;
 

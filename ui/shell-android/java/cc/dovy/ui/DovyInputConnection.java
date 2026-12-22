@@ -3,6 +3,10 @@
 
 package cc.dovy.ui;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -39,7 +43,21 @@ final class DovyInputConnection extends BaseInputConnection {
 
     @Override
     public boolean commitText(CharSequence text, int newCursorPosition) {
-        return edit(DovyNative.COMMIT, 0, 0, text);
+        // The text replaces the composition, else the selection.
+        int[] s = new int[4];
+        state(s);
+        int start = s[2] >= 0 && s[2] != s[3] ? Math.min(s[2], s[3]) : Math.min(s[0], s[1]);
+        boolean done = edit(DovyNative.COMMIT, 0, 0, text);
+        if (done && newCursorPosition != 1) {
+            // Not just after the text: relative to its end when positive,
+            // to its start otherwise (InputConnection.commitText).
+            int len = text == null ? 0 : text.length();
+            int caret = newCursorPosition > 0 ? start + len + newCursorPosition - 1 : start + newCursorPosition;
+            int total = state(s).length();
+            caret = Math.max(0, Math.min(caret, total));
+            edit(DovyNative.SELECT, caret, caret, "");
+        }
+        return done;
     }
 
     @Override
@@ -57,6 +75,58 @@ final class DovyInputConnection extends BaseInputConnection {
     @Override
     public boolean deleteSurroundingText(int before, int after) {
         return edit(DovyNative.DELETE, before, after, "");
+    }
+
+    @Override
+    public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+        // Code points to UTF-16 units, around the selection.
+        int[] s = new int[4];
+        String t = state(s);
+        int a = Math.max(0, Math.min(Math.min(s[0], s[1]), t.length()));
+        int b = Math.max(a, Math.min(Math.max(s[0], s[1]), t.length()));
+        int from = a;
+        for (int i = 0; i < before && from > 0; i++) {
+            from = t.offsetByCodePoints(from, -1);
+        }
+        int to = b;
+        for (int i = 0; i < after && to < t.length(); i++) {
+            to = t.offsetByCodePoints(to, 1);
+        }
+        return edit(DovyNative.DELETE, a - from, to - b, "");
+    }
+
+    @Override
+    public int getCursorCapsMode(int reqModes) {
+        int[] s = new int[4];
+        String t = state(s);
+        return TextUtils.getCapsMode(t, Math.max(0, Math.min(Math.min(s[0], s[1]), t.length())), reqModes);
+    }
+
+    @Override
+    public boolean performContextMenuAction(int id) {
+        int[] s = new int[4];
+        String t = state(s);
+        int a = Math.max(0, Math.min(Math.min(s[0], s[1]), t.length()));
+        int b = Math.max(a, Math.min(Math.max(s[0], s[1]), t.length()));
+        ClipboardManager clip = (ClipboardManager) view.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+        if (id == android.R.id.selectAll) {
+            return edit(DovyNative.SELECT, 0, t.length(), "");
+        }
+        if (id == android.R.id.copy || id == android.R.id.cut) {
+            if (a == b || clip == null) {
+                return false;
+            }
+            clip.setPrimaryClip(ClipData.newPlainText(null, t.substring(a, b)));
+            return id == android.R.id.copy || edit(DovyNative.COMMIT, 0, 0, "");
+        }
+        if (id == android.R.id.paste) {
+            if (clip == null || !clip.hasPrimaryClip() || clip.getPrimaryClip().getItemCount() == 0) {
+                return false;
+            }
+            CharSequence text = clip.getPrimaryClip().getItemAt(0).coerceToText(view.getContext());
+            return edit(DovyNative.COMMIT, 0, 0, text);
+        }
+        return false;
     }
 
     @Override
@@ -97,12 +167,24 @@ final class DovyInputConnection extends BaseInputConnection {
 
     @Override
     public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+        // With GET_EXTRACTED_TEXT_MONITOR, the view reports each change.
+        if (request != null && (flags & GET_EXTRACTED_TEXT_MONITOR) != 0) {
+            view.extractToken = request.token;
+        }
+        return extracted();
+    }
+
+    /** The whole text and its selection, for the input method. */
+    ExtractedText extracted() {
         int[] s = new int[4];
         ExtractedText e = new ExtractedText();
         e.text = state(s);
         e.startOffset = 0;
+        e.partialStartOffset = -1;
+        e.partialEndOffset = -1;
         e.selectionStart = s[0];
         e.selectionEnd = s[1];
+        e.flags = DovyNative.buffer.getInt(16) != 0 ? 0 : ExtractedText.FLAG_SINGLE_LINE;
         return e;
     }
 

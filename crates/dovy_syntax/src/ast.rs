@@ -375,8 +375,9 @@ impl ForeignImport {
         if self.lang == "go" {
             return go_name(&self.target);
         }
-        if self.lang == "rust" {
-            // `geo` for `"textkit::geo"`, `textkit` for `"textkit"`.
+        if self.lang == "rust" || (self.lang == "cpp" && self.target.contains("::")) {
+            // `geo` for `"textkit::geo"`, `textkit` for `"textkit"`, and a
+            // C++ header's namespace, `geo` for `"shapes.hpp::geo"`.
             return self.target.rsplit("::").next().unwrap_or(&self.target).to_string();
         }
         let file = self.target.rsplit(['/', '\\']).next().unwrap_or(&self.target);

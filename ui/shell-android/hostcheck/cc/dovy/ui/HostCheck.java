@@ -40,9 +40,21 @@ public final class HostCheck {
         return null;
     }
 
+    // n beats, each handled with its frame before the next: the library
+    // takes one beat at a time and drops the others, so on a loaded
+    // machine fixed sleeps alone would leave the checks reading too soon.
     static void beats(int n) throws InterruptedException {
         for (int i = 0; i < n; i++) {
             DovyNative.beat(System.nanoTime());
+            // False at once while the loop has not started yet.
+            long until = System.nanoTime() + 30_000_000_000L;
+            while (!DovyNative.idle(1000)) {
+                if (System.nanoTime() > until) {
+                    check("the library handled a beat within 30 s", false);
+                    break;
+                }
+                Thread.sleep(10);
+            }
             Thread.sleep(16);
         }
     }

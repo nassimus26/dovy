@@ -1072,6 +1072,19 @@ impl<'a> BodyCk<'a> {
         let want = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, r)| (p.to_vec(), r)));
         let open = self.open_inf.take();
         let unknown = |hir: &crate::Hir, t: Ty| open.as_ref().is_some_and(|inf| inf.open(hir, t));
+        // A `Result` of which only a part is known yet, such as the
+        // `Result<U, E>` of `r.andThen { ... }` with `E` known: a hint for
+        // the body, so that `Ok(x)` there gets its `E`. Only for `Result`:
+        // the variants are what read such a hint.
+        let partial = match (&want, &open) {
+            (Some((_, r)), Some(inf))
+                if unknown(&self.cx.hir, *r) && self.cx.hir.result_of(*r).is_some() =>
+            {
+                let known = inf.known_part(&mut self.cx.hir, *r);
+                (known != Ty::Error).then_some(known)
+            }
+            _ => None,
+        };
         let want = want.map(|(p, r)| {
             let p: Vec<Option<Ty>> = p.into_iter().map(|t| (!unknown(&self.cx.hir, t)).then_some(t)).collect();
             (p, (!unknown(&self.cx.hir, r)).then_some(r))
@@ -1175,7 +1188,10 @@ impl<'a> BodyCk<'a> {
         let body = match want_ret {
             Some(Ty::Unit) => self.block(node, Expect::Discard),
             Some(r) => self.block(node, Expect::Ty(r)),
-            None => self.block(node, Expect::Infer),
+            None => match partial {
+                Some(h) => self.block(node, Expect::Hint(h)),
+                None => self.block(node, Expect::Infer),
+            },
         };
         let body = if parts.is_empty() {
             body
@@ -2864,7 +2880,7 @@ impl<'a> BodyCk<'a> {
                     self.error_help(
                         self.range(e),
                         "this `Result` is not used, so a failure would go unnoticed",
-                        "handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`",
+                        "handle it with `match`, `?` or `.ok()?`, or ignore it on purpose with `_ = ...`",
                     );
                 }
                 Some(Stmt::Expr(e))
@@ -5632,7 +5648,11 @@ impl<'a> BodyCk<'a> {
             }
             if self.cx.hir.adt_of(h).is_some_and(|(a, _)| a == adt) {
                 for (p, t) in self.cx.hir.adt_subst(h) {
-                    inf.set(p, t);
+                    // A part of the hint not known yet (`known_part`) is
+                    // left for the fields to solve.
+                    if t != Ty::Error {
+                        inf.set(p, t);
+                    }
                 }
             }
         }
@@ -6138,10 +6158,28 @@ impl<'a> BodyCk<'a> {
                 self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
             }
             _ => {
+                // The failure's message has the error's after the given
+                // text: its message and causes when it is an `Error`, its
+                // text otherwise (9.3).
                 let msg = self.expr(&exprs[0], Expect::Ty(Ty::Str));
-                let mrange = self.range(msg);
-                let default = self.alloc(ExprKind::Builtin(Builtin::Fail, vec![msg]), Ty::Never, mrange);
-                self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
+                let (_, err) = self.cx.hir.result_of(rt).unwrap();
+                let is_error = match self.cx.prelude_item("Error") {
+                    Some(Item::Trait(t)) => err != Ty::Error && self.implements(err, &TraitRef { trait_: t, args: Vec::new() }),
+                    _ => false,
+                };
+                let name = if is_error { "__orFailError" } else { "__orFailShown" };
+                let Some(Item::Func(f)) = self.cx.prelude_item(name) else { return self.error_expr(range) };
+                self.alloc(
+                    ExprKind::Call {
+                        func: f,
+                        receiver: None,
+                        args: vec![(0, recv), (1, msg)],
+                        defaults: Vec::new(),
+                        targs: vec![ok, err],
+                    },
+                    ok,
+                    range,
+                )
             }
         }
     }
@@ -6520,6 +6558,11 @@ impl<'a> BodyCk<'a> {
                 {
                     t
                 }
+                // `F` implements `From<E>`: the error is converted (9.4).
+                Some((_, f)) if let Some(conv) = self.err_from(value, t, e, f, range) => {
+                    value = conv;
+                    t
+                }
                 Some((_, f)) => {
                     let trait_type = self.cx.hir.dyn_of(f).is_some();
                     let (e, f) = (self.show(e), self.show(f));
@@ -6540,7 +6583,7 @@ impl<'a> BodyCk<'a> {
                     self.error_help(
                         range,
                         "`?` on a `Result` in a function returning a nullable type would drop the error",
-                        "handle the error with `match` or `??`",
+                        "drop the error on purpose with `.ok()?`, or handle it with `match`",
                     );
                     return self.error_expr(range);
                 }
@@ -6549,7 +6592,7 @@ impl<'a> BodyCk<'a> {
                     self.error_help(
                         range,
                         format!("`?` returns the error, and this function returns {}", a(self.show(ret).as_str())),
-                        "return a `Result`, or handle the error with `match` or `??`",
+                        "return a `Result`, or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`",
                     );
                     return self.error_expr(range);
                 }
@@ -6563,6 +6606,25 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         };
         self.alloc(ExprKind::Try(value), ty, range)
+    }
+
+    /// `r?` where the function's errors are `F` and `F` implements
+    /// `From<E>`: `__errFrom<T, E, F>(r)`, which converts the error.
+    fn err_from(&mut self, value: ExprId, t: Ty, e: Ty, f: Ty, range: TextRange) -> Option<ExprId> {
+        let Some(Item::Trait(from)) = self.cx.prelude_item("From") else { return None };
+        if self.trait_args(f, from).is_none_or(|args| args != vec![e])
+            && !matches!(f, Ty::Param(p) if self.cx.hir.params[p.0 as usize].bounds.iter().any(|b| b.trait_ == from && b.args == vec![e]))
+        {
+            return None;
+        }
+        let Some(Item::Func(conv)) = self.cx.prelude_item("__errFrom") else { return None };
+        let result = self.cx.hir.result?;
+        let ty = self.cx.hir.app(result, vec![t, f]);
+        Some(self.alloc(
+            ExprKind::Call { func: conv, receiver: None, args: vec![(0, value)], defaults: Vec::new(), targs: vec![t, e, f] },
+            ty,
+            range,
+        ))
     }
 
     fn return_expr(&mut self, node: &SyntaxNode) -> ExprId {

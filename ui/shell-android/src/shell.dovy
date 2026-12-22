@@ -37,6 +37,9 @@ internal enum Note {
     Pause
     Resume
     Trim(level: Int)
+    // Nothing to do: `idle` waits for it, so everything posted before it
+    // was handled.
+    Idle
     Ime(edit: ImeEdit)
     A11yOn(on: Bool)
     A11y(id: Int, action: Int, text: String)
@@ -321,6 +324,7 @@ pub class AppWindow(internal var ui: Window) {
                 resumes += 1
                 drawnFrame = -1
             }
+            Idle -> {}
             Trim(level) -> {
                 trims += 1
                 // TRIM_MEMORY_UI_HIDDEN (20) and above: the frame buffers
