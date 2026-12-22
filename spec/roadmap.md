@@ -72,7 +72,7 @@ Units changed as the plan grew: the compiler in Dovy was added on 2026-12-12, th
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 76%** (96.4 of 126.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 59% (74.9 of 126.2).
+**Overall: about 77%** (96.6 of 126.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 59% (74.9 of 126.2).
 
 ### Phase 0. Foundation: 100%
 
