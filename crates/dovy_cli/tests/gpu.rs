@@ -601,6 +601,11 @@ fn a_program_runs_its_kernels_on_vulkan() {
         .unwrap();
     assert!(!none.status.success());
     assert!((text(&none.stdout) + &text(&none.stderr)).contains("Vulkan"), "{}", text(&none.stderr));
+}
+
+/// Fused attention, forward and backward, compiles for CUDA and Metal
+/// within a threadgroup's memory, and its GPU form, run by a harness that
+/// plays a block's threads, gives the CPU's results.
 #[test]
 fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_formulas() {
     let dir = tempfile::tempdir().unwrap();
@@ -660,4 +665,53 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
     let cpu: Vec<&str> = cpu.lines().collect();
     assert_eq!(gpu[..3], cpu[..3]);
     assert_eq!(gpu[3], "failed 0");
+}
+
+/// Compiles `program` and runs it on the stand-in Metal of
+/// tests/gpu/metal/standin.cpp, which runs the kernels' Metal source on
+/// the CPU: what it printed, or `None` where the stand-in does not build
+/// (no clang++). On a Mac with Apple silicon the program has the GPU.
+fn on_metal(program: &str, args: &[&str]) -> Option<String> {
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
+        eprintln!("skipped: no Metal, and no clang++ for its stand-in");
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("program");
+    let source = root().join(program);
+    let out = dovy(dir.path(), &["build", source.to_str().unwrap(), "-o", exe.to_str().unwrap()], None);
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let mut run = Command::new(&exe);
+    run.args(args);
+    if !mac {
+        let lib = dir.path().join("libmetal.so");
+        let o = Command::new("clang++")
+            .args(["-std=c++17", "-O2", "-shared", "-fPIC", "-o"])
+            .arg(&lib)
+            .arg(root().join("tests/gpu/metal/standin.cpp"))
+            .arg("-ldl")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "the stand-in does not build:\n{}", text(&o.stderr));
+        run.env("DOVY_METAL_LIBRARY", &lib).env("DOVY_METAL_HEADERS", root().join("tests/gpu/metal"));
+        run.env("TMPDIR", dir.path());
+    }
+    let run = run.output().expect("the program runs");
+    if mac && text(&run.stderr).contains("no Metal") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return None;
+    }
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    Some(text(&run.stdout))
+}
+
+/// `Device.openMetal()` launches kernels: their arguments bound as the
+/// Metal source reads them, waited for or queued, with the CPU's results.
+#[test]
+fn a_program_runs_its_kernels_on_metal() {
+    let Some(got) = on_metal("tests/gpu/metal/metal.dovy", &[]) else { return };
+    let (device, rest) = got.split_once('\n').unwrap();
+    assert!(!device.is_empty());
+    assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
 }

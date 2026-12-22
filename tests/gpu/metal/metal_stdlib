@@ -6,9 +6,18 @@
 #pragma once
 #include <cmath>
 #include <cstring>
+// With DOVY_METAL_RUN, for tests/gpu/metal/standin.cpp, the source is
+// built to run: one address space, and a barrier that hands over to the
+// block's next thread.
+#pragma clang diagnostic ignored "-Wunused"
 #define kernel
+#ifdef DOVY_METAL_RUN
+#define device
+#define constant const
+#else
 #define device __attribute__((address_space(1)))
 #define constant __attribute__((address_space(2))) const
+#endif
 #define thread
 #define threadgroup
 typedef unsigned char uchar;
@@ -27,6 +36,18 @@ using std::tan; using std::asin; using std::acos; using std::atan; using std::si
 using std::asinh; using std::acosh; using std::atanh; using std::pow; using std::atan2;
 }
 enum class mem_flags { mem_none, mem_device, mem_threadgroup };
+#ifdef DOVY_METAL_RUN
+inline void (*dovy_barrier)() = nullptr;
+inline void threadgroup_barrier(mem_flags) { dovy_barrier(); }
+#else
 inline void threadgroup_barrier(mem_flags) {}
+#endif
+typedef uint atomic_uint;
+enum memory_order { memory_order_relaxed };
+inline bool atomic_compare_exchange_weak_explicit(device atomic_uint* p, uint* seen, uint v, memory_order, memory_order) {
+    if (*p != *seen) { *seen = *p; return false; }
+    *p = v;
+    return true;
+}
 template <typename T, typename U> T as_type(U u) { T t; std::memcpy(&t, &u, sizeof t); return t; }
 }

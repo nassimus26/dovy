@@ -97,7 +97,7 @@ pub const MATH: &[&str] = &[
     "cosh", "tanh", "asinh", "acosh", "atanh", "cbrt", "floor", "ceil", "round", "trunc", "fabs", "pow", "atan2",
     "hypot", "erf", "erfc", "expf", "exp2f", "expm1f", "logf", "log2f", "log10f", "log1pf", "sinf", "cosf", "tanf",
     "asinf", "acosf", "atanf", "sinhf", "coshf", "tanhf", "asinhf", "acoshf", "atanhf", "cbrtf", "floorf", "ceilf",
-    "roundf", "truncf", "fabsf", "powf", "atan2f", "erff", "erfcf",
+    "roundf", "truncf", "fabsf", "powf", "atan2f", "erff", "erfcf", "fmaf",
 ];
 
 /// Whether a math function's C name is the `float` one.
@@ -400,10 +400,16 @@ impl<'p> Flattener<'p> {
                             && let Some(&symbol) =
                                 MATH.iter().find(|m| **m == self.program.foreigns[id.0 as usize].symbol)
                         {
-                            let st = FStmt::Math {
-                                dest: dest.map(|d| self.place(&inst, d)),
-                                symbol,
-                                args: args.iter().map(|a| self.operand(&inst, a)).collect(),
+                            let dest = dest.map(|d| self.place(&inst, d));
+                            let args: Vec<Operand> = args.iter().map(|a| self.operand(&inst, a)).collect();
+                            // `a * b + c` rounded once is an instruction, not
+                            // a function.
+                            let st = match (symbol, dest, &args[..]) {
+                                ("fmaf", Some(d), [a, b, c]) => {
+                                    let float = dovy_mir::Num::Float { bits: 32 };
+                                    FStmt::Assign(d, Rvalue::Fma(float, *a, *b, *c))
+                                }
+                                _ => FStmt::Math { dest, symbol, args },
                             };
                             self.blocks[cur as usize].stmts.push(st);
                             continue;

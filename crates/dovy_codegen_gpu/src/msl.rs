@@ -38,6 +38,13 @@ DOVY_UNSIGNED(uchar)
 DOVY_UNSIGNED(ushort)
 DOVY_UNSIGNED(uint)
 DOVY_UNSIGNED(ulong)
+// A failing thread writes its index plus one, the smallest of them kept.
+static inline void dovy_fail_at(device long* failed, long index) {
+    uint seen = 0, mine = uint(index) + 1;
+    while (!atomic_compare_exchange_weak_explicit((device atomic_uint*)failed, &seen, mine, memory_order_relaxed, memory_order_relaxed)) {
+        if (seen != 0 && seen <= mine) { return; }
+    }
+}
 // The C functions Metal lacks, from its `precise` ones: Kahan's forms of
 // expm1 and log1p, a cube root corrected by one Newton step, and erf and
 // erfc as fdlibm computes them in `float` (s_erff.c).
@@ -801,7 +808,7 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
     let _ = writeln!(out, "kernel void {}(\n    {}) {{", flat.name, params.join(",\n    "));
     out.push_str("    long dovy_index = long(dovy_global.x);\n");
     out.push_str("    if (dovy_index >= dovy_threads) { return; }\n");
-    out.push_str("#define dovy_fail() do { *dovy_failed = dovy_index + 1; return; } while (false)\n");
+    out.push_str("#define dovy_fail() do { dovy_fail_at(dovy_failed, dovy_index); return; } while (false)\n");
     for d in &w.decls {
         out.push_str(d);
         out.push('\n');

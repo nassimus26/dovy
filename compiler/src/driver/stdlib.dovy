@@ -112,6 +112,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("gpu", "gpu/ops.dovy"),
     StdFile("gpu", "gpu/kernels.dovy"),
     StdFile("gpu", "gpu/vulkan.dovy"),
+    StdFile("gpu", "gpu/metal.dovy"),
     StdFile("parquet", "parquet/parquet.dovy"),
     StdFile("parquet", "parquet/snappy.dovy"),
     StdFile("parquet", "parquet/nested.dovy"),
