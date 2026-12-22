@@ -1450,7 +1450,7 @@ A `Char` is one Unicode scalar value.
 | `\0` | Null character |
 | `\u{...}` | Unicode scalar, 1 to 6 hex digits |
 
-`$name` interpolates a single identifier. `${expr}` interpolates any expression, optionally followed by `:` and a format specification.
+`$name` interpolates a single identifier. `${expr}` interpolates any expression, optionally followed by `:` and a format specification. So `"$user.name"` shows `user` followed by the text `.name`; when `user` has a field `name`, the compiler warns and suggests `${user.name}` (`run/interp_member.dovy`).
 
 Multi-line strings use three quotes. The common leading indentation and the first and last line breaks are removed:
 
@@ -2077,6 +2077,7 @@ connect(host = "db", tls = false)
 - Any parameter may be passed by name.
 - Positional arguments come first. After the first named argument, the rest are named.
 - A default value is an expression evaluated at each call. It may refer to earlier parameters.
+- Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it (`run/default_earlier.dovy`); the compiler written in Dovy leaves such calls unported. A default does not yet read the fields of `self`.
 
 This replaces builders and most overloads.
 
@@ -2237,7 +2238,7 @@ fun main(args: List<String>): Result<Unit> {
 
 A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error with its error return trace ([9.4](https://dovy.cc/spec/09-errors.md#error-return-traces)) and exits with status 1.
 
-- The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error.
+- The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error; an error of a built-in type, such as `Result<Unit, String>`, is printed as its text (`run/main_result_string.dovy`).
 - `main` writes its result type when it returns a value, since that value becomes the exit status: `fun main() = 3` is an error.
 - `Unit` is also the name of the one value of the type `Unit`, as `()` is: `Ok(Unit)`.
 - Status: implemented.
@@ -2730,7 +2731,7 @@ Rules:
 - A static property, `static get symbol: String`, is read like a static function is called, without parentheses: `Meters.symbol`, `T.symbol`, `Self.symbol` or `symbol` in the trait's own members. A type provides it with a `static get` of its own; one with a body is a default, replaced with `override static get`. On a type parameter, the names reflection reads (`T.name`, `T.kind`, `T.fields` and the others of [13.5](https://dovy.cc/spec/13-annotations-and-comptime.md#135-reflection)) are reflection's, so a static property cannot take them.
 - A type declared inside a trait (`pub enum Kind { Round, Angular }`) is namespaced by it as by a type (4.6): the trait's own members and the types nested in it name it by its short name, `Kind`; everywhere else, the types implementing the trait included, it is `Shape.Kind`, in types, constructor calls, variants and patterns. Without `pub` it is private to the trait, so a type that a required member's signature names is usually `pub`. It does not see the trait's type parameters or `Self`.
 - A trait's `static const` and `static lazy let` are values of the trait itself, the same whatever implements it, so their type cannot name the trait's type parameters or `Self`. As in a type (4.5), the trait's own members name them by their short name and code elsewhere through the trait, `Shape.MAX_SIDES`; one without `pub` or `internal` is private to the trait. A trait extending it reads its visible ones by their short name too. An implementing type does not inherit them: `Square.MAX_SIDES` is not a member. They are computed once and never assigned, and there is no `static var` or `static let`.
-- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`), static properties (`run/trait_static_properties.dovy`, `errors/trait_static_properties.dovy`), constants (`run/trait_constants.dovy`, `errors/trait_constants.dovy`) and nested types (`run/trait_nested_types.dovy`, `errors/trait_nested_types.dovy`). Not yet: traits with fields (5.3).
+- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`), static properties (`run/trait_static_properties.dovy`, `errors/trait_static_properties.dovy`), constants (`run/trait_constants.dovy`, `errors/trait_constants.dovy`) and nested types (`run/trait_nested_types.dovy`, `errors/trait_nested_types.dovy`). A trait with one required method and no state is implemented by a lambda where the trait is expected: each such trait has a hidden class, declared next to it, that holds the function and calls it (`run/trait_lambda.dovy`); not yet for the prelude's traits, for a trait with annotations, modifiers, parents, a `where` clause, nested types or defaults of its type parameters, or for a required method with modifiers, type parameters of its own, `Self`, or an `inout`, `lazy`, variadic or default parameter; the compiler written in Dovy declares the hidden classes and leaves the lambdas unported. Not yet: traits with fields (5.3).
 
 ## 5.3 Traits with state
 
@@ -3572,6 +3573,8 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 
 An unused `Result` is a compile error. Assign it to `_` to ignore it on purpose.
 
+**Status:** every method of the table is in the prelude; `map`, `mapErr`, `andThen`, `err` and `context` are extensions of `Result` (`run/result_methods.dovy`), and `context`'s error is a `ContextError` whose `cause` is the original. A lambda given to `andThen` gets the known part of its `Result` type, so `Ok(x)` and `Err(e)` there need no written type. `orFail`'s failure reads `message: error`, the error's own message and, for an `Error`, its causes joined by `; caused by: ` (`run/or_fail_message.dovy`); an error of another type is shown as its text. The help of an unused `Result` and of `?` in a function returning `T?` suggests `.ok()?`, which drops the error on purpose.
+
 ## 9.4 Postfix `?`
 
 Postfix `?` has one meaning: **leave the function early with the absence or the failure.**
@@ -3589,7 +3592,7 @@ fun loadUser(id: Int): Result<User> {
 }
 ```
 
-- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic.
+- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic. `From<T>` is a prelude trait with `static fun from(value: T): Self` (`run/result_methods.dovy`). Not yet: a type implementing `From` for several types, which needs a trait implemented twice with different arguments.
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
 - "The function" is the innermost enclosing function or lambda, as for `return` ([8.4](https://dovy.cc/spec/08-control-flow.md#84-return)): inside a lambda, `?` leaves the lambda, whose result type must then be nullable or a `Result`. A `test` body and a `main` that returns `Result<Unit>` count as functions returning `Result`.

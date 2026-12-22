@@ -328,7 +328,8 @@ pub fun lambdaImplText(tree: Tree, decl: Int): String {
         }
         if k == Kind.FUN_DECL and f < 0 {
             f = m
-        } else if k != Kind.VALUE_DECL and k != Kind.CLASS_DECL and k != Kind.ENUM_DECL {
+        } else {
+            // A type nested in the trait is not seen outside it.
             return ""
         }
     }

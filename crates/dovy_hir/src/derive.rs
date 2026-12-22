@@ -877,7 +877,8 @@ pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
 /// from lambdas"): the text of the hidden class that implements it by
 /// calling a function, which a lambda given where the trait is expected
 /// becomes. `None` for any other trait, and for one this does not cover
-/// yet: annotations, modifiers, parents, a `where` clause, a required
+/// yet: annotations, modifiers, parents, a `where` clause, nested types,
+/// type parameters with defaults, a required
 /// method with modifiers, type parameters of its own, `Self`, or an
 /// `inout`, `lazy`, variadic or default parameter.
 pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
@@ -902,7 +903,7 @@ pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
         match m.kind() {
             FUN_DECL if m.children().any(|n| n.kind() == FUN_BODY) => {}
             FUN_DECL if required.is_none() => required = Some(m),
-            VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
+            // A type nested in the trait is not seen outside it.
             _ => return None,
         }
     }
