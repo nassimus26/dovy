@@ -150,6 +150,7 @@
 <tr><td><code>db-drivers</code></td><td><code>core</code></td></tr>
 <tr><td><code>db</code></td><td><code>db-drivers</code>, and the Kafka client of <code>packages</code> (only <code>db/replicate-stream</code>, so only programs that use it link librdkafka); its tests also use <code>stream</code></td></tr>
 <tr><td><code>ai</code></td><td><code>db</code></td></tr>
+<tr><td><code>hosting</code></td><td><code>db-drivers</code> (the MySQL driver, for sites' databases)</td></tr>
 <tr><td><code>3d</code></td><td><code>ui</code> (only <code>3d/ui</code> and its examples: the <code>dovy3d</code> package depends on <code>core</code> alone)</td></tr>
 </table></div>
 <p>Building or testing the <code>db</code> group needs librdkafka (<code>sudo apt install librdkafka-dev</code>, <code>brew install librdkafka</code>). The <code>ml-native</code> group needs the three libraries it binds (<code>brew install xgboost lightgbm onnxruntime</code>; on Linux, the distribution's packages or the shared libraries of the official releases in <code>/usr/local/lib</code>).</p>

@@ -29,6 +29,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | `db-drivers` | `core` |
 | `db` | `db-drivers`, and the Kafka client of `packages` (only `db/replicate-stream`, so only programs that use it link librdkafka); its tests also use `stream` |
 | `ai` | `db` |
+| `hosting` | `db-drivers` (the MySQL driver, for sites' databases) |
 | `3d` | `ui` (only `3d/ui` and its examples: the `dovy3d` package depends on `core` alone) |
 
 Building or testing the `db` group needs librdkafka (`sudo apt install librdkafka-dev`, `brew install librdkafka`). The `ml-native` group needs the three libraries it binds (`brew install xgboost lightgbm onnxruntime`; on Linux, the distribution's packages or the shared libraries of the official releases in `/usr/local/lib`).
