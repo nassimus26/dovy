@@ -39,8 +39,9 @@ pub value InspectNode(
     /// For the root of a component: its `state(...)` values, as JSON where
     /// they are plain values, else their type; empty for other elements.
     states: List<String> = [],
-    /// How many frames painted this element since it was made: every frame
-    /// the window painted while it was shown.
+    /// The frames the window painted while the element's component was
+    /// shown (kept per component, not per element, so elements cost no
+    /// more for it).
     redraws: Int = 0,
 ) {
     /// One line: indentation, type, component, label or text, box.
@@ -175,9 +176,15 @@ extend Window {
         return out
     }
 
-    // The frames painted while `e` was shown: the window's painted frames
-    // since the element was made.
-    internal fun inspectRedraws(e: u32): Int = if isHidden(e) then 0 else max(0, self.paintCount - arena.born[Int(e)] + 1)
+    // The frames painted while `e`'s component was shown: the window's
+    // painted frames since the component was made, its first included.
+    internal fun inspectRedraws(e: u32): Int {
+        if isHidden(e) {
+            return 0
+        }
+        let sc = scopes[Int(arena.scope[Int(e)])] ?? return 0
+        return max(0, self.paintCount - sc.bornAt + 1)
+    }
 
     // Every element in tree order, with its depth.
     internal fun inspectTree(): List<InspectNode> {

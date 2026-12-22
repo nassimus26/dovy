@@ -49,6 +49,10 @@ pub class AppWindow(internal var ui: Window) {
     // The GPU renderer, when the build has it and the run asks for it
     // (gpu.dovy).
     internal var gpu: GpuFrames? = null
+    // Whether the GPU renderer opens after the first frame: the first is
+    // drawn by the reference rasterizer, so it is on the screen within
+    // the start-up target (30.3) whatever the GPU's driver takes to start.
+    internal var gpuLater: Bool = false
     internal var clip: XClipboard? = null
     internal var dnd: XDnd? = null
     // The Wayland connection, when the window is on a compositor.
@@ -76,6 +80,12 @@ pub class AppWindow(internal var ui: Window) {
     /// Handles every X event waiting, then draws if anything changed.
     /// Returns false once the window is closed.
     pub fun pump(): Bool {
+        if gpuLater and presented > 0 {
+            gpuLater = false
+            if gpu == null {
+                gpu = openGpuFrames()
+            }
+        }
         a11y?.pump()
         let way = wl
         if way != null {
@@ -586,7 +596,7 @@ pub fun openWindow(
     ui.width = f32(width)
     ui.height = f32(height)
     let app = AppWindow(ui)
-    app.gpu = openGpuFrames()
+    app.gpuLater = gpuAsked()
     let chosen = os.env("DOVY_UI_BACKEND") ?? ""
     let wayland = match backend {
         Backend.Wayland -> true

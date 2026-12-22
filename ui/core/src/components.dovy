@@ -18,13 +18,12 @@ pub fun Text(
     let w = win()
     let e = w.emit(K_TEXT, modifier, site)
     let st = style.style()
-    let p = w.texts.find(w.arena.props[Int(e)])
+    let at = w.arena.props[Int(e)]
+    let p = w.texts.find(at)
     if p == null {
         w.arena.props[Int(e)] = w.texts.put(TextProps(text, st.size, st.heading))
-    } else {
-        p.text = text
-        p.size = st.size
-        p.heading = st.heading
+    } else if p.text != text or p.size != st.size or p.heading != st.heading {
+        w.texts.replace(at, TextProps(text, st.size, st.heading))
     }
 }
 

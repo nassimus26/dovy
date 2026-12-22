@@ -1828,6 +1828,20 @@ that compares their dumps.
      glyph instead of 1 MB).
      SHARED CHANGE (22 Dec, ui/core atlas.dovy): GlyphAtlas.shelfTop and
      .filledTo getters (read-only, nothing else uses them yet).
+     PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
+     (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
+     13/15 met. Linux shell: first frame on the CPU, GPU opens at the next
+     pump (AppWindow.gpuLater); no /dev/dri/renderD* and no /dev/nvidiactl
+     -> CPU renderer unless DOVY_UI_RENDERER=vulkan (DOVY_UI_GPU_NODES for
+     tests). NOT MET, owners outside this lane: the runtime's pool refill
+     takes and touches a 4 MB chunk at the first allocation (performance
+     lane, crates/dovy_runtime pool.rs: a smaller first chunk would cut
+     4 MB from every program); 1.9 MB of .data.rel.ro relocated at start
+     (compiler/linker: a non-PIE link would leave it clean). Inspector:
+     InspectNode.runs/states/redraws (Scope.runs, Scope.bornAt; no arena
+     column, the record stays 56 B). TextProps is a value now; GlyphAtlas
+     pixels empty until the first glyph (back ends copy only after count
+     or generation changed, Metal included).
      D3D12 TWO FRAMES IN FLIGHT (22 Dec): Gpu.allocators[2] + slotFence,
      Gpu.slot flips in begin() (waits for slotFence[slot] only); idle()
      still waits for everything (read, close). Renderer.uploads[2]

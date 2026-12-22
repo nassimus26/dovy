@@ -34,10 +34,6 @@ internal class Arena() {
     internal var scope: List<u32> = [0]
     internal var props: List<u32> = [0]
     internal var identity: List<u64> = [0]
-    // The window's paint count when each element was made (the inspector's
-    // redraw counts), from `clock`.
-    internal var born: List<Int> = [0]
-    internal var clock: Int = 0
     internal var free: List<u32> = []
     internal var live: Int = 0
 
@@ -61,7 +57,6 @@ internal class Arena() {
             scope[n] = sc
             props[n] = 0
             identity[n] = id
-            born[n] = clock
             return i
         }
         kind.add(k)
@@ -78,7 +73,6 @@ internal class Arena() {
         scope.add(sc)
         props.add(0)
         identity.add(id)
-        born.add(clock)
         return u32(kind.count - 1)
     }
 
