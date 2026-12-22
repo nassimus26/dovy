@@ -50,8 +50,10 @@ pub class Subject<T>(
 
 /// Runs `body` and fails unless it failed; the failure, so that
 /// `assert assertFails { f() }.message.contains("range")` checks it (19.3).
-pub fun assertFails<T>(body: () -> T): Failure = match catchFailure(body) {
-    Ok(v) -> fail("expected the block to fail, but it gave $v")
+/// The block's value is dropped, so a block of any type fits, `fail("x")`
+/// included.
+pub fun assertFails(body: () -> Unit): Failure = match catchFailure(body) {
+    Ok(_) -> fail("expected the block to fail, but it finished")
     Err(f) -> f
 }
 

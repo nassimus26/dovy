@@ -208,6 +208,12 @@ f2.dovy:25  in main
 a.t @ b               312x3840 by 104                        20      50.29     2.5145   10.5%   11.0    49.5
 a * b                 2496 in rows of 104, rank 2         20800      42.96     0.0020    9.0%    1.0</code></pre></div>
 <p>A product reads <code>rows x inner by columns</code> (<code>96 of ...</code> for a batch), and <code>.t</code> marks an operand read across its rows. <code>parts</code> is how many pieces the parallel loop shared out for a call: <code>1.0</code> means it ran on one thread, which is worth a look when the operation is large. <code>GMAC/s</code> is billions of multiply-adds a second. The first line gives the time in these operations and the time from the first of them to the end of the program: the difference is spent elsewhere. An operation is timed on the thread that asks for it, so those of several tasks at once add up to more than the time that passed, and <code>parts</code> counts the loops of all of them.</p>
+<p>Three things the table often shows in a model written by hand, and what <code>tensor</code> has for each:</p>
+<ul>
+<li>Many calls of a small operation on the same small shape (a recurrent cell written with tensors makes about forty results a step). <code>gruGates(gi, gh, h)</code> and <code>lstmGates(gi, gh, c)</code> give a step's gates and next state in one pass, <code>gruGatesBackward</code> and <code>lstmGatesBackward</code> the way back; <code>ml</code>'s <code>GRU</code> and <code>LSTM</code> use them.</li>
+<li><code>a.t @ b</code> followed by <code>a += b</code> on the same shape: a weight's gradient made, then added. <code>grad.accumulateProduct(a, b)</code> (<code>Parameter.accumulateProduct</code> in <code>ml</code>) sums the product where the gradient is.</li>
+<li><code>a @ b.t</code> with one or two rows at a few GMAC/s: a layer applied to a batch of one or two reads all of its weights for a few sums, at the pace memory gives them. Nothing in the program is wrong; a larger batch costs almost nothing more.</li>
+</ul>
 <h2 id="the-other-build-options">The other build options</h2>
 <div class="table"><table>
 <tr><th>Option</th><th>What it does</th></tr>

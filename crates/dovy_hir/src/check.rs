@@ -9842,9 +9842,21 @@ impl<'a> BodyCk<'a> {
     }
 }
 
+/// Whether a name is read with a vowel first: `Int`, `Option`, `i32`, `f64`
+/// ("eff"), `Unsafe` and `Update`, but not `Unit`, `User`, `Url` or `u8`,
+/// read with "you".
+pub(crate) fn starts_with_vowel_sound(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some('A' | 'E' | 'I' | 'O' | 'i' | 'f') => true,
+        Some('U') => !name.starts_with("Uni") && matches!(chars.next(), Some('n' | 'p' | 'm' | 'g' | 'l' | 'd' | 'b' | 'c')),
+        _ => false,
+    }
+}
+
 /// A type name with its article: "an `Int`", "a `String`".
 pub(crate) fn a(name: &str) -> String {
-    let an = matches!(name.chars().next(), Some('A' | 'E' | 'I' | 'O' | 'U' | 'i' | 'f'));
+    let an = starts_with_vowel_sound(name);
     format!("{} `{name}`", if an { "an" } else { "a" })
 }
 
