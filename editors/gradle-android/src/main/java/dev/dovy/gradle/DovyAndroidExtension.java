@@ -14,7 +14,8 @@ import org.gradle.api.provider.Property;
  * dovy {
  *     project = file("../dovy")        // the Dovy package (its dovy.toml), default: the module's src/main/dovy
  *     abis = ["arm64-v8a", "x86_64"]   // the ABIs to build, default both
- *     release = false                  // dovy build --release
+ *     release = false                  // true: dovy build --release for debug builds too
+ *     buildTypes = ["debug", "release"] // the app's build types: debug builds dev, the others --release
  *     dovy = "dovy"                    // the dovy command
  *     library = "main"                 // the library's name (lib&lt;name&gt;.so), default: the package's name
  *     kotlin = true                    // the Kotlin interface of its @Export functions
@@ -31,6 +32,8 @@ public abstract class DovyAndroidExtension {
     public abstract ListProperty<String> getAbis();
 
     public abstract Property<Boolean> getRelease();
+
+    public abstract ListProperty<String> getBuildTypes();
 
     public abstract Property<String> getDovy();
 

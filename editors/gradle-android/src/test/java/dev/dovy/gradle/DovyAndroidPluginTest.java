@@ -45,18 +45,22 @@ public class DovyAndroidPluginTest {
                 plugins { id 'dev.dovy.android' }
                 class DirSet { List dirs = []; void srcDir(Object d) { dirs << d } }
                 class SourceSet { DirSet jniLibs = new DirSet(); DirSet java = new DirSet(); DirSet kotlin = new DirSet() }
-                class Sets { SourceSet main = new SourceSet(); SourceSet getByName(String n) { main } }
+                class Sets { Map<String, SourceSet> all = [:]; SourceSet getByName(String n) { all.computeIfAbsent(n) { new SourceSet() } } }
                 class Android { Sets sourceSets = new Sets(); File ndkDirectory }
                 extensions.add('android', new Android(ndkDirectory: file('ndk')))
                 tasks.register('preBuild')
+                tasks.register('preDebugBuild') { dependsOn 'preBuild' }
+                tasks.register('preReleaseBuild') { dependsOn 'preBuild' }
                 %s
                 tasks.register('sets') {
-                    dependsOn 'preBuild'
+                    dependsOn 'preDebugBuild'
                     doLast {
-                        def main = android.sourceSets.getByName('main')
-                        println "jniLibs " + main.jniLibs.dirs.collect { project.relativePath(it) }
-                        println "java " + main.java.dirs.collect { project.relativePath(it) }
-                        println "kotlin " + main.kotlin.dirs.collect { project.relativePath(it) }
+                        ['main', 'debug', 'release'].each { n ->
+                            def set = android.sourceSets.getByName(n)
+                            println n + " jniLibs " + set.jniLibs.dirs.collect { project.relativePath(it) }
+                            println n + " java " + set.java.dirs.collect { project.relativePath(it) }
+                            println n + " kotlin " + set.kotlin.dirs.collect { project.relativePath(it) }
+                        }
                     }
                 }
                 """.formatted(dovyBlock));
@@ -91,10 +95,12 @@ public class DovyAndroidPluginTest {
     public void buildsEveryAbiAndAddsThemToTheApp() throws IOException {
         Path root = project("dovy { project = file('dovy'); dovy = file('fake-dovy').absolutePath }");
         BuildResult r = run(root, "sets");
-        assertEquals(TaskOutcome.SUCCESS, r.task(":dovyBuildArm64V8a").getOutcome());
-        assertEquals(TaskOutcome.SUCCESS, r.task(":dovyBuildX8664").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, r.task(":dovyBuildDebugArm64V8a").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, r.task(":dovyBuildDebugX8664").getOutcome());
+        // A debug build builds no release library.
+        assertEquals(null, r.task(":dovyBuildReleaseX8664"));
         assertEquals(TaskOutcome.SUCCESS, r.task(":dovyShell").getOutcome());
-        Path libs = root.resolve("build/dovy/jniLibs");
+        Path libs = root.resolve("build/dovy/debug/jniLibs");
         assertEquals("android-arm64 dev", Files.readString(libs.resolve("arm64-v8a/libhello_app.so")).trim());
         assertEquals("android-x64 dev", Files.readString(libs.resolve("x86_64/libhello_app.so")).trim());
         assertTrue(Files.isRegularFile(libs.resolve("arm64-v8a/libdovyjni.so")));
@@ -102,7 +108,7 @@ public class DovyAndroidPluginTest {
         // The Kotlin interface and its glue, linked to the library.
         assertTrue(Files.isRegularFile(libs.resolve("arm64-v8a/libhello_app_kt.so")));
         assertTrue(Files.isRegularFile(libs.resolve("x86_64/libhello_app_kt.so")));
-        String kt = Files.readString(root.resolve("build/dovy/kotlin/dovy/hello_app/HelloApp.kt"));
+        String kt = Files.readString(root.resolve("build/dovy/debug/kotlin/dovy/hello_app/HelloApp.kt"));
         assertTrue(kt, kt.contains("@JvmStatic external fun add(a: Long, b: Long): Long"));
         assertTrue(kt, !kt.contains("dovy_android_main"));
         String clang = Files.readString(root.resolve("clang-calls.txt"));
@@ -116,27 +122,41 @@ public class DovyAndroidPluginTest {
             assertTrue(name, Files.isRegularFile(root.resolve("build/dovy/java/cc/dovy/ui/" + name)));
         }
         assertTrue(Files.readString(root.resolve("build/dovy/jni/dovyjni.c")).contains("Java_cc_dovy_ui_DovyNative_start"));
-        assertTrue(r.getOutput(), r.getOutput().contains("jniLibs [build" + File.separator + "dovy" + File.separator + "jniLibs]"));
-        assertTrue(r.getOutput(), r.getOutput().contains("java [build" + File.separator + "dovy" + File.separator + "java]"));
-        assertTrue(r.getOutput(), r.getOutput().contains("kotlin [build" + File.separator + "dovy" + File.separator + "kotlin]"));
+        String o = r.getOutput().replace(File.separatorChar, '/');
+        assertTrue(o, o.contains("main java [build/dovy/java]"));
+        assertTrue(o, o.contains("main jniLibs []"));
+        assertTrue(o, o.contains("debug jniLibs [build/dovy/debug/jniLibs]"));
+        assertTrue(o, o.contains("debug kotlin [build/dovy/debug/kotlin]"));
+        assertTrue(o, o.contains("release jniLibs [build/dovy/release/jniLibs]"));
+        assertTrue(o, o.contains("release kotlin [build/dovy/release/kotlin]"));
     }
 
     @Test
-    public void releaseAndOneAbi() throws IOException {
-        Path root = project("dovy { project = file('dovy'); dovy = file('fake-dovy').absolutePath; abis = ['x86_64']; release = true }");
-        BuildResult r = run(root, "preBuild");
-        assertEquals(null, r.task(":dovyBuildArm64V8a"));
-        assertEquals("android-x64 release", Files.readString(root.resolve("build/dovy/jniLibs/x86_64/libhello_app.so")).trim());
+    public void aReleaseBuildBuildsReleaseLibrariesForItsAbis() throws IOException {
+        Path root = project("dovy { project = file('dovy'); dovy = file('fake-dovy').absolutePath; abis = ['x86_64'] }");
+        BuildResult r = run(root, "preReleaseBuild");
+        assertEquals(null, r.task(":dovyBuildReleaseArm64V8a"));
+        assertEquals(null, r.task(":dovyBuildDebugX8664"));
+        assertEquals(TaskOutcome.SUCCESS, r.task(":dovyBuildReleaseX8664").getOutcome());
+        assertEquals("android-x64 release", Files.readString(root.resolve("build/dovy/release/jniLibs/x86_64/libhello_app.so")).trim());
         assertTrue(Files.readString(root.resolve("dovy-calls.txt")).contains("build --target android-x64 --release"));
-        assertTrue(Files.isRegularFile(root.resolve("build/dovy/kotlin/dovy/hello_app/HelloApp.kt")));
+        assertTrue(Files.isRegularFile(root.resolve("build/dovy/release/kotlin/dovy/hello_app/HelloApp.kt")));
+    }
+
+    @Test
+    public void releaseForEveryBuildType() throws IOException {
+        Path root = project("dovy { project = file('dovy'); dovy = file('fake-dovy').absolutePath; abis = ['x86_64']; release = true }");
+        run(root, "preDebugBuild");
+        assertEquals("android-x64 release", Files.readString(root.resolve("build/dovy/debug/jniLibs/x86_64/libhello_app.so")).trim());
     }
 
     @Test
     public void kotlinCanBeTurnedOff() throws IOException {
         Path root = project("dovy { project = file('dovy'); dovy = file('fake-dovy').absolutePath; kotlin = false }");
-        BuildResult r = run(root, "preBuild");
-        assertEquals(null, r.task(":dovyKotlin"));
-        assertTrue(!Files.exists(root.resolve("build/dovy/jniLibs/x86_64/libhello_app_kt.so")));
+        BuildResult r = run(root, "preDebugBuild");
+        assertEquals(null, r.task(":dovyKotlinDebug"));
+        assertTrue(Files.exists(root.resolve("build/dovy/debug/jniLibs/x86_64/libhello_app.so")));
+        assertTrue(!Files.exists(root.resolve("build/dovy/debug/jniLibs/x86_64/libhello_app_kt.so")));
     }
 
     @Test
