@@ -462,3 +462,21 @@ fn a_lazy_field_without_a_type_infers_the_same_after_an_edit_of_its_class() {
     let (hir, diags) = s.check_from_scratch(&[&after]);
     assert_eq!(incremental, summary(&hir, &diags));
 }
+
+#[test]
+fn editing_an_annotation_checks_the_calls_of_what_it_marks_again() {
+    // Whether the wrap reads `call.site` decides whether each call of
+    // `leaf` passes a site, in `main`, which does not name the annotation.
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run/wrap_call_site.dovy"),
+    )
+    .unwrap();
+    let mut s = Session::new();
+    let _ = s.check(&[&source]);
+    let edited = source.replacen("target.wrap { call ->", "target.wrap { cal ->", 1);
+    assert_ne!(edited, source);
+    let (hir, diags) = s.check(&[&edited]);
+    let incremental = summary(&hir, &diags);
+    let (hir, diags) = s.check_from_scratch(&[&edited]);
+    assert_eq!(incremental, summary(&hir, &diags));
+}
