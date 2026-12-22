@@ -122,8 +122,12 @@ Viewport3D(mesh, camera, label = "Engine block", modifier = Modifier.fill())</co
 <tr><td>Shift + arrow keys</td><td>Pan by a tenth of the view</td></tr>
 <tr><td>Page Up, Page Down</td><td>Zoom in, out</td></tr>
 <tr><td>Home</td><td>Frame the whole mesh again</td></tr>
+<tr><td>Click or tap (moving less than <code>PICK_SLOP_DP</code>, 4 dp)</td><td>Calls <code>onPick</code> with what is under it</td></tr>
 </table></div>
 <p>The viewport is focusable, so it takes keys once clicked or reached with Tab; a drag that leaves it keeps orbiting until the button is released. It uses three hooks Dovy-UI gained for it, usable by any component: <code>Modifier.onPointer</code> (press, move and release, captured until release, in the element's own coordinates), <code>Modifier.onWheel</code>, and <code>Modifier.onKey</code> (keys of the focused element, before shortcuts), and the <code>Canvas</code> component, which draws operations a function returns for its bounds.</p>
+<h2 id="picking">Picking</h2>
+<p><code>onPick</code> is called when the person clicks or taps without dragging: <code>Viewport3D</code> passes the <code>Hit</code> under the pointer (its face, its point in the mesh's own coordinates, its normal), or null over the background; <code>SceneViewport3D</code> passes a <code>SceneHit</code> naming the node. The ray goes through the full mesh, not the simplified one the GPU draws, through a bounding volume hierarchy made on the first pick and kept until the mesh changes.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">Viewport3D(mesh, camera, onPick = { hit -&gt; selected.value = hit?.face ?? -1 })</code></pre></div>
 <h2 id="drawing-gpu-when-there-is-one">Drawing: GPU when there is one</h2>
 <p>The options are <code>dovy3d.RenderOptions</code> (the size is the element's). How the mesh is drawn depends on the window:</p>
 <ul>
@@ -142,6 +146,7 @@ Viewport3D(mesh, camera, label = "Engine block", modifier = Modifier.fill())</co
 <p>On this page</p>
 <ul>
 <li><a href="#input">Input</a></li>
+<li><a href="#picking">Picking</a></li>
 <li><a href="#drawing-gpu-when-there-is-one">Drawing: GPU when there is one</a></li>
 <li><a href="#testing-a-viewport">Testing a viewport</a></li>
 </ul>

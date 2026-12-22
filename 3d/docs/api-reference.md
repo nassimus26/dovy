@@ -66,6 +66,16 @@ Decoders return `Result<Mesh, MeshError>`; file functions `Result<_, any Error>`
 
 See [Scenes](scenes.md).
 
+## `dovy3d`: picking
+
+| Declaration | Meaning |
+|---|---|
+| `value Ray(origin, direction)` | `through(camera, x, y, width, height)` (a pixel's ray), `at(t)`, `transformed(m)`, `hits(box): (f64, f64)?`, `hitsSphere(sphere): f64?`, `hitsTriangle(a, b, c): (t, u, v)?` |
+| `value Hit(t, face, point, normal, u, v)` | Where a ray meets a mesh; the normal faces the ray |
+| `class Bvh` | `of(mesh)`, `cast(ray, maxT): Hit?`, `candidates(ray)`, `nodeCount`, `bounds`, `LEAF` (4 faces a leaf) |
+| `mesh.bvh()`, `mesh.cast(ray)` | Extensions of `Mesh` |
+| `value SceneHit(node, mesh, hit)`, `class ScenePicker` | `ScenePicker.of(scene)`, `posed(scene)` (same meshes, new pose), `cast(ray)`; `scene.cast(ray)` |
+
 ## `dovy3d`: rendering
 
 | Declaration | Meaning |
@@ -87,6 +97,7 @@ See [Scenes](scenes.md).
 |---|---|
 | `@View fun Viewport3D(mesh, camera: State<OrbitCamera>, label = "3D view", options = RenderOptions(), renderer = ViewportRenderer.Auto, maxTriangles = 20000, modifier)` | See [The viewport](viewport.md) |
 | `@View fun SceneViewport3D(scene, camera, ...)` | The same parameters with a `Scene`; see [Scenes](scenes.md) |
+| `onPick` (both viewports) | `(Hit?) -> Unit` for `Viewport3D`, `(SceneHit?) -> Unit` for `SceneViewport3D`; `PICK_SLOP_DP` |
 | `value OrbitCamera(target, distance, yaw, pitch, fovY)` | `framing(mesh)`, `framingScene(scene)`, `camera()`, `orbited(dx, dy)`, `panned(dx, dy)`, `zoomed(factor)` |
 | `enum ViewportRenderer { Auto, Cpu, Gpu }` | |
 | `const ORBIT_PER_DP` | Radians of orbit per dp dragged (0.01) |

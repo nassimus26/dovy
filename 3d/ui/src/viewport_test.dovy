@@ -6,7 +6,7 @@
 // paths draw the mesh.
 
 import ui.{render, Screen, State, state, Modifier, Dp, InputEvent, Key, KeyMods, GesturePhase, byLabel, expect, Op, displayList}
-import dovy3d.{Mesh, Scene, Node, Transform, Vec3, cube, sphere, Rgba, Material, Texture, Environment, Light, RenderOptions, DrawMode, expectGolden, imageDifference}
+import dovy3d.{Mesh, Scene, Node, Transform, Vec3, Hit, cube, sphere, Rgba, Material, Texture, Environment, Light, RenderOptions, DrawMode, expectGolden, imageDifference}
 import image
 
 fun model(): Mesh = cube().withMaterial(Material(baseColor = Rgba(70, 130, 220), roughness = 0.4))
@@ -235,4 +235,45 @@ test "a scene's instances share their scene meshes, and look the same on the GPU
     // The sphere sits above the middle cube: red above the centre.
     let (r, g, _) = pixel(cpu, 100, 66)
     assert r > 150 and g < 120, "($r, $g)"
+}
+
+test "a click or tap picks what is under it; a drag picks nothing" {
+    var picks: List<Hit?> = []
+    let m = model()
+    let screen = render(width = 200, height = 160) {
+        let cam = state(OrbitCamera.framing(m))
+        Viewport3D(m, cam, label = "Model", modifier = Modifier.size(Dp(200), Dp(160)), onPick = { h -> picks.add(h) })
+    }
+    // Picking goes by the size the viewport was last drawn at.
+    _ = screen.image()
+    screen.dispatch(InputEvent.PointerDown(100, 80))
+    screen.dispatch(InputEvent.PointerUp(101, 81))
+    let h = picks[0] ?? fail("missed the cube")
+    // On the cube's surface, facing the camera.
+    let p = h.point
+    let onFace = max(max(p.x.abs(), p.y.abs()), p.z.abs())
+    assert (onFace - 0.5).abs() < 1e-9, "$p"
+    screen.dispatch(InputEvent.PointerDown(5, 5))
+    screen.dispatch(InputEvent.PointerUp(5, 5))
+    assert picks.count == 2 and picks[1] == null
+    screen.dispatch(InputEvent.PointerDown(100, 80))
+    screen.dispatch(InputEvent.PointerMove(140, 80))
+    screen.dispatch(InputEvent.PointerUp(140, 80))
+    assert picks.count == 2
+}
+
+test "a tap on a scene names the node under it" {
+    var nodes: List<Int> = []
+    let s = row()
+    let screen = render(width = 200, height = 160) {
+        let cam = state(OrbitCamera.framingScene(s))
+        SceneViewport3D(s, cam, modifier = Modifier.size(Dp(200), Dp(160)), onPick = { h -> nodes.add(h?.node ?? -1) })
+    }
+    _ = screen.image()
+    // The red sphere (node 4) above the centre, then the background.
+    screen.dispatch(InputEvent.PointerDown(100, 66))
+    screen.dispatch(InputEvent.PointerUp(100, 66))
+    screen.dispatch(InputEvent.PointerDown(10, 150))
+    screen.dispatch(InputEvent.PointerUp(10, 150))
+    assert nodes == [4, -1], "$nodes"
 }

@@ -49,6 +49,10 @@ let again = s.at(0, 2.5, looping = true)  // wrapped round the animation's durat
 
 `scene.at(index, time)` gives the scene as the animation has it at that moment: the nodes it moves take their new translation, rotation or scale, and the rest stay as they are. Before the first key and after the last, a channel holds its end values.
 
+## Picking
+
+`ScenePicker.of(scene)` builds one bounding volume hierarchy for each mesh; `cast(ray)` gives the nearest `SceneHit`: the node, the mesh, and the hit in world space. `picker.posed(scene.at(0, t))` reuses the hierarchies for the scene in another pose, as long as its meshes are the same.
+
 ## Files
 
 `loadScene(path)` reads a glTF or GLB file's default scene: its meshes, its node tree with each node's transform as written, and its animations. Other formats give a scene of one mesh. `saveScene(path, scene)` writes glTF and GLB with the tree, the instances and the animations, and other formats with the scene flattened. `decodeGltfScene`, `decodeGlbScene`, `encodeGltfScene` and `encodeGlbScene` do the same on text and bytes.

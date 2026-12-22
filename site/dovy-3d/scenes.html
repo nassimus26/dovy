@@ -141,6 +141,8 @@ s.animations = [Animation("spin", [spin])]
 let posed = s.at(0, 0.5)                  // the scene half a second in
 let again = s.at(0, 2.5, looping = true)  // wrapped round the animation's duration</code></pre></div>
 <p><code>scene.at(index, time)</code> gives the scene as the animation has it at that moment: the nodes it moves take their new translation, rotation or scale, and the rest stay as they are. Before the first key and after the last, a channel holds its end values.</p>
+<h2 id="picking">Picking</h2>
+<p><code>ScenePicker.of(scene)</code> builds one bounding volume hierarchy for each mesh; <code>cast(ray)</code> gives the nearest <code>SceneHit</code>: the node, the mesh, and the hit in world space. <code>picker.posed(scene.at(0, t))</code> reuses the hierarchies for the scene in another pose, as long as its meshes are the same.</p>
 <h2 id="files">Files</h2>
 <p><code>loadScene(path)</code> reads a glTF or GLB file's default scene: its meshes, its node tree with each node's transform as written, and its animations. Other formats give a scene of one mesh. <code>saveScene(path, scene)</code> writes glTF and GLB with the tree, the instances and the animations, and other formats with the scene flattened. <code>decodeGltfScene</code>, <code>decodeGlbScene</code>, <code>encodeGltfScene</code> and <code>encodeGlbScene</code> do the same on text and bytes.</p>
 <p><code>load(path)</code> still reads a glTF file as one mesh, every instance moved into place. Scenes written by Dovy-3D were read by trimesh with their nodes and instances, and trimesh's scenes by Dovy-3D.</p>
@@ -156,6 +158,7 @@ let again = s.at(0, 2.5, looping = true)  // wrapped round the animation's durat
 <ul>
 <li><a href="#nodes">Nodes</a></li>
 <li><a href="#animation">Animation</a></li>
+<li><a href="#picking">Picking</a></li>
 <li><a href="#files">Files</a></li>
 <li><a href="#in-a-window">In a window</a></li>
 </ul>

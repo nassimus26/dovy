@@ -61,3 +61,7 @@ let moved = mesh.transformed(t.matrix())
 ## Simplification
 
 `simplify(faces)` reduces a mesh to at most `faces` triangles by vertex clustering: space is cut into a grid of cells, the vertices in each cell become one at their average position (and average colour and texture coordinate), and faces whose corners fall into fewer than three cells disappear. The size of the grid is found by bisection, so the result is the largest the grid can give under the target. It is fast and keeps the overall shape, not fine detail; `clustered(mesh, cells)` uses a grid of a given size directly.
+
+## Bounds and picking
+
+`mesh.bounds()` is the box around the mesh and `mesh.boundingSphere()` a sphere around it. To find what a ray meets, build a bounding volume hierarchy once with `mesh.bvh()` and call `cast(ray)` on it: the nearest `Hit`, with its face, point, normal and the weights of the face's vertices. `Ray.through(camera, x, y, width, height)` is the ray through a point of a rendered image, so `mesh.bvh().cast(Ray.through(camera, x + 0.5, y + 0.5, w, h))` names the face drawn at pixel (x, y). Scenes are picked the same way through a `ScenePicker` (see [Scenes](scenes.md)).
