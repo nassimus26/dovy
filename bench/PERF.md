@@ -1540,3 +1540,31 @@ build with the single arena one program (`seq_inferred`) failed once in
 the full run with status 70; alone it passed 240 times under either
 setting (one and four carriers) and it passed in the second full run.
 Not explained: to watch.
+
+## 22 December: the last panel of a product in narrower registers
+
+The decoder of `bench/ai/seq/seq_train` is 104 wide: most of its
+products have 104 columns, and the tile of the product is 32 columns
+wide (two registers of 16), so the fourth panel summed 32 columns to
+keep 8. `blocks` now sums the panel past the last full one in registers
+of half or a quarter of the lanes when the columns left fit (16 or 8 of
+32; 8 or 4 of 16): the same products in the same order, so the same
+bits. Binary of the benchmark: 10.1 to 11.1 MB (the narrower tiles).
+
+| ms a step, minimum of alternated runs | before | after | PyTorch, same hour |
+|---|---|---|---|
+| decoder, one thread | 303.4 | 292.0 | |
+| decoder, one thread, plain runs | | 329.6, 348.9 | 334.9, 353.5 |
+| decoder, four threads | 117.9 to 142.2 | 110.1 to 124.8 | 106.7, 123.3 |
+| GRU, four threads | 30.4 | 27.2 | |
+| larger transformer | 547.2 | 516.6 | |
+| small transformer, perceptron | 6.4, 0.9 | 6.6, 0.9 | |
+
+Losses unchanged to the last digit (7.4139304, 0.07982194, 3.0666866,
+0.43997815). With the allocator's thresholds above, the decoder on one
+thread is level with PyTorch on this machine; on four threads it is
+about a tenth behind, where the main thread waits in the parallel loop.
+
+Tests: dev conformance `tensor,ml_,autodiff_tensor,learn,fused,simd` and
+release `tensor_matmul,tensor_product,ml_attention,ml_transformer,fused`
+passed.
