@@ -3367,8 +3367,11 @@ that compares their dumps.
    registers, carriers that stay awake between parallel loops, softmax by
    rows, stride-1 weight gradients in bands; then an `if` decided when an
    instance is lowered (release builds of ML programs: 38 s to 23 s, half
-   the binary) and freed blocks of 32 MiB or more kept within the peak
-   (`pool.rs`, `HUGE_FROM`). Quiet-machine tables are the dated files in
+   the binary), and the allocator settings redone after they cost general
+   programs memory: mappings from 1 MiB, freed ones kept by size within
+   the peak, growing ones lengthened by `mremap` (`pool.rs`, `HUGE_FROM`;
+   check `bench/manifest.toml` programs' peak against a run with
+   `GLIBC_TUNABLES` set before changing it again). Quiet-machine tables are the dated files in
    `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
    child cloud session), which is now on the compiler's SIMD lowering
    (`Simd.shuffle` with constant indices, `Mask.select`). The port's model:
