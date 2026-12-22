@@ -1853,11 +1853,21 @@ that compares their dumps.
      takePatches; without it the watch restarts at once (no 3 s wait), so
      a shell that never calls takePatches costs nothing. MAC LANE: call
      `ui.takePatches()` in ui/shell-macos's pump and cap the wait at
-     200 ms while `ui.hotWatched` (as shell-linux does). WINDOWS: off; the
-     loader side is written (LoadLibraryA/GetProcAddress in hotpatch.dovy)
-     but the exe needs --export-all-symbols + an import library and the
-     patch DLL linked against it (data references through __imp_);
-     check under wine. DOVY_HOT=0 turns it off.
+     200 ms while `ui.hotWatched` (as shell-linux does). WINDOWS (windows-*-gnu
+     only): exe linked with -Wl,--export-all-symbols; hot.rs
+     link_windows_patch reads the running exe's exports and the patch
+     object's undefined names (object crate), writes a .def with
+     LIBRARY "<live exe name, hot.run1.exe>", llvm-dlltool makes the
+     implib, clang/lld links the DLL (data via pseudo-relocs). The watch
+     runs cross programs under test::runner_program (DOVY_TEST_RUNNER),
+     paths given as Z:\... under wine (watchrun for_program). Test:
+     DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx
+     cargo test --release -p dovy_cli --test hot_reload (the wine test
+     skips without that env). MSVC-linked programs: off (link.exe has no
+     data auto-import; would need __imp_ loads in codegen + a /DEF).
+     Fixed on the way: watchrun's run copy on Windows was named hot.exe
+     itself (set_extension replaced .runN), so a restart deleted the
+     new build. DOVY_HOT=0 turns it off.
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi

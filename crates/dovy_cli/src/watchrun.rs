@@ -201,14 +201,27 @@ fn read_under(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
 fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), String> {
     let mut name = exe.file_stem().unwrap_or_default().to_os_string();
     name.push(format!(".run{round}"));
-    let mut live = exe.with_file_name(name);
+    // `hot.run1.exe` beside `hot.exe` (`set_extension` would replace
+    // `.run1`, the copy then being the build's own file).
     if let Some(ext) = exe.extension() {
-        live.set_extension(ext);
+        name.push(".");
+        name.push(ext);
     }
+    let live = exe.with_file_name(name);
     std::fs::rename(exe, &live)
         .or_else(|_| std::fs::copy(exe, &live).map(|_| ()))
         .map_err(|e| format!("cannot write {}: {e}", live.display()))?;
-    let mut command = std::process::Command::new(&live);
+    // A program built for another system runs under the program that runs
+    // its tests there (19.12): Wine for Windows.
+    let runner = crate::test::runner_program(&[])?;
+    let mut command = match runner.split_first() {
+        Some((program, words)) => {
+            let mut c = std::process::Command::new(program);
+            c.args(words).arg(&live);
+            c
+        }
+        None => std::process::Command::new(&live),
+    };
     // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
     if std::env::var_os("DOVY_PROFILE").is_none() {
         command.env("DOVY_PROFILE", "dev");
@@ -221,7 +234,7 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
         if round == 1 {
             let _ = std::fs::remove_file(&state);
         }
-        command.env("DOVY_UI_STATE", state);
+        command.env("DOVY_UI_STATE", for_program(&state));
     }
     // Live reload of changed functions (30.8): the program loads the
     // patches this file names.
@@ -229,7 +242,8 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
         let hot = ui_hot(exe);
         let _ = std::fs::remove_file(&hot);
         let _ = std::fs::remove_file(hot.with_extension("ui-hot-done"));
-        command.env("DOVY_UI_HOT", hot);
+        command.env("DOVY_UI_HOT", for_program(&hot));
+        crate::hot::started(&live);
     }
     let child = command.args(args).spawn().map_err(|e| format!("cannot run {}: {e}", live.display()))?;
     Ok((child, live))
@@ -246,7 +260,7 @@ fn patch(exe: &Path, lib: &Path, n: u32, pairs: &[(String, String)]) -> Result<(
         return Err("the program does not load patches (its window's shell does not ask for them)".into());
     }
     let _ = std::fs::remove_file(&done);
-    let mut text = format!("{n}\t{}\n", lib.display());
+    let mut text = format!("{n}\t{}\n", for_program(lib));
     for (old, new) in pairs {
         text.push_str(&format!("{old}\t{new}\n"));
     }
@@ -265,6 +279,17 @@ fn patch(exe: &Path, lib: &Path, n: u32, pairs: &[(String, String)]) -> Result<(
         std::thread::sleep(Duration::from_millis(20));
     }
     Err("the program did not answer; only a Dovy-UI program loads patches".into())
+}
+
+/// `path` as the program sees it: under Wine, a Windows program reaches
+/// the host's files through drive `Z:`.
+fn for_program(path: &Path) -> String {
+    let text = path.display().to_string();
+    if targets::current().contains("windows") && !cfg!(windows) && text.starts_with('/') {
+        format!("Z:{}", text.replace('/', "\\"))
+    } else {
+        text
+    }
 }
 
 /// The file that tells a program built at `exe` which patch to load.

@@ -66,13 +66,35 @@ struct Session {
     base: HashMap<String, String>,
     /// The last build's summary, outcome and the names it would leave.
     pending: Option<(Summary, Outcome, HashMap<String, String>)>,
+    /// The file the running program was started from: on Windows the
+    /// patch is bound to it by name.
+    exe: Option<PathBuf>,
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
 /// Start hot builds, for a watch.
 pub(crate) fn begin() {
-    *SESSION.lock().unwrap() = Some(Session { built: 0, running: None, names: HashMap::new(), base: Default::default(), pending: None });
+    *SESSION.lock().unwrap() = Some(Session {
+        built: 0,
+        running: None,
+        names: HashMap::new(),
+        base: Default::default(),
+        pending: None,
+        exe: None,
+    });
+}
+
+/// Whether `dovy run --watch` runs.
+pub(crate) fn watching() -> bool {
+    SESSION.lock().unwrap().is_some()
+}
+
+/// The watch started the program from `live`.
+pub(crate) fn started(live: &Path) {
+    if let Some(s) = SESSION.lock().unwrap().as_mut() {
+        s.exe = Some(live.to_path_buf());
+    }
 }
 
 /// Whether builds are hot: during a watch, on a machine where patches are
@@ -90,11 +112,22 @@ pub(crate) fn applies(unit: &crate::project::Unit) -> bool {
 
 /// Linux and macOS, on any processor: a patch writes the slots the
 /// functions are called through, never code (`ui/core/src/hotpatch.dovy`).
-/// Windows waits on its link step: the program would be linked with its
-/// symbols exported and an import library, and the patch against that
-/// library, its references to the program's data going through it.
+/// And Windows programs linked by MinGW's conventions (`windows-*-gnu`,
+/// from any system, run under Wine elsewhere): the program exports its
+/// symbols and the patch, a DLL, imports them from it by name. MSVC's
+/// linker binds a DLL's references to another module's data only through
+/// `__imp_` names the code generator does not write yet.
 fn supported() -> bool {
+    let target = crate::targets::current();
+    if target.contains("windows") {
+        return target.ends_with("windows-gnu");
+    }
     cfg!(any(target_os = "linux", target_os = "macos")) && !crate::targets::cross()
+}
+
+/// Whether hot programs are built for Windows.
+pub(crate) fn windows() -> bool {
+    crate::targets::current().contains("windows")
 }
 
 /// The last build's outcome, once.
@@ -139,7 +172,8 @@ pub(crate) fn after_build(unit: &crate::project::Unit, program: &Program) -> Res
             Ok(held) => {
                 session.built += 1;
                 let n = session.built;
-                match build_patch(unit, program, &held, n, &names, &session.base) {
+                let exe = session.exe.clone();
+                match build_patch(unit, program, &held, n, &names, &session.base, exe.as_deref()) {
                     Ok((lib, pairs, next)) => (Outcome::Patch { lib, n, pairs }, next),
                     Err(why) => (Outcome::Restart(why), HashMap::new()),
                 }
@@ -343,6 +377,7 @@ fn build_patch(
     n: u32,
     names: &HashMap<String, String>,
     base: &HashMap<String, String>,
+    exe: Option<&Path>,
 ) -> Result<(PathBuf, Vec<(String, String)>, HashMap<String, String>), String> {
     use dovy_codegen::Backend;
     let ids = identities(program);
@@ -355,13 +390,18 @@ fn build_patch(
         }
     }
     let mut options = dovy_codegen::Options::new(&unit.name);
+    options.target = crate::targets::cross().then(crate::targets::current_parsed);
     options.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: held.to_vec(), all_release: false });
     options.hot = dovy_codegen::Hot::Patch { n, imports };
     let object = dovy_codegen_cranelift::Cranelift.compile(program, &options).map_err(|e| e.to_string())?;
     let obj = unit.out_dir.join(format!("{}.hot{n}.o", unit.name));
-    let lib = unit.out_dir.join(format!("{}.hot{n}.so", unit.name));
+    let lib = unit.out_dir.join(format!("{}.hot{n}.{}", unit.name, if windows() { "dll" } else { "so" }));
     std::fs::write(&obj, object).map_err(|e| format!("cannot write {}: {e}", obj.display()))?;
-    link_patch(&obj, &lib)?;
+    if windows() {
+        link_windows_patch(&obj, &lib, exe)?;
+    } else {
+        link_patch(&obj, &lib)?;
+    }
     let _ = std::fs::remove_file(&obj);
     let mut pairs = Vec::new();
     let mut next = names.clone();
@@ -394,6 +434,65 @@ fn link_patch(obj: &Path, lib: &Path) -> Result<(), String> {
         .arg(obj)
         .output()
         .map_err(|e| format!("cannot link the patch: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("linking the patch failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+/// Links the patch `obj` into the DLL `lib` for the Windows program that
+/// runs from `exe`. The program exports every symbol of its own; the
+/// patch imports from it, by the file name it runs under, each of its
+/// undefined names the program exports, through an import library made
+/// for the occasion, and the rest (the C library, the system) as any DLL
+/// does. References to the program's data are bound when the patch
+/// loads, by MinGW's runtime pseudo-relocations.
+fn link_windows_patch(obj: &Path, lib: &Path, exe: Option<&Path>) -> Result<(), String> {
+    use object::{Object, ObjectSymbol};
+    let exe = exe.ok_or("the program that runs is not known")?;
+    let module = exe.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
+    let exe_bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    let exe_file = object::File::parse(&*exe_bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    let exported: std::collections::HashSet<Vec<u8>> = exe_file
+        .exports()
+        .map_err(|e| format!("cannot read the exports of {}: {e}", exe.display()))?
+        .filter_map(Result::ok)
+        .filter_map(|e| match e.name() {
+            object::read::NameOrOrdinal::Name(n) => Some(n.to_vec()),
+            object::read::NameOrOrdinal::Ordinal(_) => None,
+        })
+        .collect();
+    let obj_bytes = std::fs::read(obj).map_err(|e| format!("cannot read {}: {e}", obj.display()))?;
+    let obj_file = object::File::parse(&*obj_bytes).map_err(|e| format!("cannot read {}: {e}", obj.display()))?;
+    let mut def = format!("LIBRARY \"{module}\"\nEXPORTS\n");
+    let mut seen = std::collections::HashSet::new();
+    for sym in obj_file.symbols().filter(|s| s.is_undefined()) {
+        let name = sym.name_bytes().unwrap_or_default();
+        if exported.contains(name) && seen.insert(name.to_vec()) {
+            def.push_str(&format!("  {}\n", String::from_utf8_lossy(name)));
+        }
+    }
+    let def_path = obj.with_extension("def");
+    let implib = obj.with_extension("imp.a");
+    std::fs::write(&def_path, def).map_err(|e| format!("cannot write {}: {e}", def_path.display()))?;
+    let dlltool = crate::toolchain::tool("llvm-dlltool").ok_or("making the patch's import library needs `llvm-dlltool`")?;
+    let machine = if crate::targets::current().starts_with("aarch64") { "arm64" } else { "i386:x86-64" };
+    let out = std::process::Command::new(dlltool)
+        .args(["-m", machine, "-d"])
+        .arg(&def_path)
+        .arg("-l")
+        .arg(&implib)
+        .output()
+        .map_err(|e| format!("cannot run llvm-dlltool: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("making the patch's import library failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let tc = crate::toolchain::current()?;
+    let mut cmd = tc.linker();
+    cmd.arg("-shared").arg("-o").arg(lib).arg(obj).arg(&implib).args(tc.system_libs());
+    let out = cmd.output().map_err(|e| format!("cannot link the patch: {e}"))?;
+    let _ = std::fs::remove_file(&def_path);
+    let _ = std::fs::remove_file(&implib);
     if !out.status.success() {
         return Err(format!("linking the patch failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
