@@ -4315,6 +4315,37 @@ fun dotBlock<T: Add + Sub + Mul + Div>(
 ) {
     let rows4 = m - m % 4
     let cols3 = n - n % 3
+    // Two or three rows (a batch of 2 through a layer whose weights are
+    // transposed): a pair of rows goes along each 4 columns of `b` once,
+    // for all the runs of `k`, where a row at a time read `b` twice.
+    // Each sum is that of `dot1x4` and `dotRun`, run after run.
+    if rows4 == 0 and m >= 2 {
+        var j = 0
+        while j + 4 <= n {
+            var p0 = 0
+            while p0 < k {
+                let kn = if k - p0 < DOT_RUN { k - p0 } else { DOT_RUN }
+                dot2x4(a, ao + p0, aRow, b, bo + j * bColumn + p0, bColumn, &c, j, n, kn, zero)
+                if m == 3 {
+                    dot1x4(a, ao + 2 * aRow + p0, b, bo + j * bColumn + p0, bColumn, &c, 2 * n + j, kn, zero)
+                }
+                p0 += DOT_RUN
+            }
+            j += 4
+        }
+        while j < n {
+            var p0 = 0
+            while p0 < k {
+                let kn = if k - p0 < DOT_RUN { k - p0 } else { DOT_RUN }
+                for i in 0..<m {
+                    c[i * n + j] = c[i * n + j] + dotRun(a, ao + i * aRow + p0, b, bo + j * bColumn + p0, kn, zero)
+                }
+                p0 += DOT_RUN
+            }
+            j += 1
+        }
+        return
+    }
     var p0 = 0
     while p0 < k {
         let kn = if k - p0 < DOT_RUN { k - p0 } else { DOT_RUN }
@@ -4493,6 +4524,53 @@ fun dot1x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, b
     addDot(&c, at + 1, s1.sum(), a, ao + p, b, b1 + p, rest)
     addDot(&c, at + 2, s2.sum(), a, ao + p, b, b2 + p, rest)
     addDot(&c, at + 3, s3.sum(), a, ao + p, b, b3 + p, rest)
+}
+
+// Eight dot products of `dot1x4`, two rows of `a` (`aRow` apart) by
+// columns `j..<j + 4` of `b`, added to `c` from `at` (rows `n` apart):
+// each element of `b` is read once for the two rows.
+fun dot2x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, aRow: Int, b: List<T>, bo: Int, bColumn: Int, c: inout List<T>, at: Int, n: Int, k: Int, zero: T) {
+    var s0: Simd<T, 8> = Simd.splat(zero)
+    var s1: Simd<T, 8> = Simd.splat(zero)
+    var s2: Simd<T, 8> = Simd.splat(zero)
+    var s3: Simd<T, 8> = Simd.splat(zero)
+    var t0: Simd<T, 8> = Simd.splat(zero)
+    var t1: Simd<T, 8> = Simd.splat(zero)
+    var t2: Simd<T, 8> = Simd.splat(zero)
+    var t3: Simd<T, 8> = Simd.splat(zero)
+    let a1 = ao + aRow
+    let b1 = bo + bColumn
+    let b2 = bo + 2 * bColumn
+    let b3 = bo + 3 * bColumn
+    // The rows and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and aRow >= 0 and bColumn >= 0 and a1 + k <= a.count and b3 + k <= b.count, "a dot product is outside its lists")
+    var p = 0
+    while p + LANES <= k {
+        let x: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
+        let w: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a1.wrappingAdd(p)) }
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let y3: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b3.wrappingAdd(p)) }
+        s0 = s0 + x * y0
+        s1 = s1 + x * y1
+        s2 = s2 + x * y2
+        s3 = s3 + x * y3
+        t0 = t0 + w * y0
+        t1 = t1 + w * y1
+        t2 = t2 + w * y2
+        t3 = t3 + w * y3
+        p += LANES
+    }
+    let rest = k - p
+    addDot(&c, at, s0.sum(), a, ao + p, b, bo + p, rest)
+    addDot(&c, at + 1, s1.sum(), a, ao + p, b, b1 + p, rest)
+    addDot(&c, at + 2, s2.sum(), a, ao + p, b, b2 + p, rest)
+    addDot(&c, at + 3, s3.sum(), a, ao + p, b, b3 + p, rest)
+    addDot(&c, at + n, t0.sum(), a, a1 + p, b, bo + p, rest)
+    addDot(&c, at + n + 1, t1.sum(), a, a1 + p, b, b1 + p, rest)
+    addDot(&c, at + n + 2, t2.sum(), a, a1 + p, b, b2 + p, rest)
+    addDot(&c, at + n + 3, t3.sum(), a, a1 + p, b, b3 + p, rest)
 }
 
 // `c[at] += sum + a[ao + p] * b[bo + p]` summed over `p` below `rest`, in
