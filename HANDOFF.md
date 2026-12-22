@@ -3306,7 +3306,10 @@ that compares their dumps.
    the fault handler and the TLS pool slot stay linux-only, and the LLVM
    pool slot is off for Android in both codegens). A dovy that carries the
    runtimes: `DOVY_RUNTIME_TARGETS=aarch64-linux-android,x86_64-linux-android`
-   (rustup targets of those names). Release builds do not carry them yet.
+   (rustup targets of those names). Release builds carry them (22 Dec:
+   release.yml's Build step sets that variable and adds the rustup
+   targets on every runner, and the smoke test fails if `dovy targets`
+   says an Android runtime is not carried; +11 MB uncompressed).
    SHELL DESIGN: a Dovy function C calls runs on a Dovy pool thread while
    the caller waits, so a JNIEnv must never be used from Dovy (it crashed
    HotSpot in GetDirectBufferAddress). `jni/dovyjni.c` holds the
@@ -3360,9 +3363,8 @@ that compares their dumps.
    (hostcheck/test_aab_check.py, 6 tests). bundletool and aapt2 come from
    dl.google.com too (maven.google.com redirects there), so apk.sh -b is
    untried here.
-   Also left: release builds carrying
-   the Android runtimes, the iOS toolchain in the Dovy compiler (it never
-   got one either).
+   Also left: the iOS toolchain in the Dovy compiler (it never got one
+   either), the macOS shell's safe-area/keyboard facts.
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
    incremental` fails on main too (`DOVY_INCR_PROGRAM=inject_profiles`,
    seed 7): after an edit renames `Failure` to `xFailure` in a return
