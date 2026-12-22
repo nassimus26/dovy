@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the C++ bindings leave out says why: an operator whose left
+// operand is not a bound class, and an assignment operator; a namespace's
+// package has only that namespace's names (chapter 15.6).
+
+import cpp "cpp_more.hpp::geo" as geo
+import cpp "cpp_more.hpp::geo::detail" as detail
+
+fun main() {
+    unsafe {
+        let v = geo.Vec.create(1.0, 2.0).ok() ?? fail("no vector")
+        let w = 2.0 * v
+        v.addAssign(v)
+        print(detail.counts(["a"]))
+    }
+}

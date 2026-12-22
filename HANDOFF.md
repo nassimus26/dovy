@@ -3273,6 +3273,31 @@ that compares their dumps.
    `dovy_cpp_hold_all`. Tests: `run/cpp_results`, `errors/cpp_results`; the
    older cpp tests use `?`. Note: `dovyc_migrates_python_as_dovy_does`
    failed once under the parallel selfhost_unit run and passed alone.
+   (n) C++ operators, unique_ptr transfer, namespaces, maps (22 Dec; row
+   64% -> 76%, Phase 8 19% -> 21%, overall 99.7 -> 99.9; cache keys
+   "dovy-cppbridge 5" / "dovyc-cppbridge 5"), both compilers, same text.
+   Operators (`op_method` / `cppOpMethod`): member, friend (FriendDecl) and
+   free operators whose first operand is a bound class become methods
+   (`add`..`shr`, `neg`, `bitNot`, `__less`, `equals`, `get`, `call`), safe
+   (`pub fun`, what C++ throws fails the call); the class implements the
+   trait of the first of each (`Add<P, R>` only when the param type is
+   exact; `<` gives `Ord` with a generated `compare`). Ownership: every
+   object Dovy makes is held through `dovy_cpp_own` (a shared_ptr whose
+   deleter `dovy_cpp_owner` can be released); a `unique_ptr` param (value or
+   `&&`) is `dovy_cpp_take<T>(h)`, which refuses with std::logic_error when
+   the object came from a shared_ptr or has use_count > 1, and the Dovy
+   object's `__taken()` (shim `given`) closes it after the call. Namespaces:
+   `Index.ns` + `candidates` look up a short name innermost namespace
+   first; clashing record names get numbers (`Point2`), enums too; the
+   package ends with `// namespace geo::detail: Point2 as Point, ...`, and
+   `import cpp "h.hpp::geo::detail"` (add_bindings) writes a package of
+   `pub import`s from that line (default name: the last segment, ast.rs /
+   packages.dovy). Maps (`Ty::Map` / CT_MAP): keys and values cross as two
+   lists (`dovy_cpp_map`, `dovy_cpp_pair` out, `cppbridge.__part`/`__zip`);
+   alias-typed maps are not handled. Tests: `run/cpp_more`,
+   `errors/cpp_more`, cpp_more in `dovyc_binds_a_cpp_header_as_dovy_does`.
+   Left in the row: the iOS xcframework (Mac), the AAR on a device; for C++,
+   references written through, callbacks with bound classes, cross builds.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
