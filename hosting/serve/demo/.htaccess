@@ -1,10 +1,15 @@
-# Dovy pages on shared hosting: Apache serves the files, dovy-serve (CGI) runs the pages.
-# MultiViews would answer /guestbook with a 404 before the rules below run.
-Options -MultiViews
+# dovy-serve: deny-list v1 (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)
+# Dovy pages on shared hosting: Apache serves the files, cgi-bin/dovy-serve runs the pages.
+Options -MultiViews -Indexes
 RewriteEngine On
-# Never served: the site's data, private files, settings and sessions.
-RewriteRule ^(data|private|logs|\.sessions|\.cache)(/|$) - [F]
-RewriteRule (^|/)site\.toml$ - [F]
+# Never served: hidden files and folders (.env, .git, .cache, .sessions),
+# except .well-known.
+RewriteRule (^|/)\.(?!well-known(/|$)) - [F]
+# The site's data, private files and logs.
+RewriteRule ^(data|private|logs)(/|$) - [F]
+# Settings, lock files, databases, logs, backups and editor files.
+RewriteRule \.(toml|lock|env|ini|log|sql|sqlite|sqlite3|db|bak|old|orig|save|swp|swo|tmp|dist)$ - [F,NC]
+RewriteRule ~$ - [F]
 # A file that exists and is not a page: Apache serves it.
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f

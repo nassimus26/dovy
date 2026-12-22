@@ -156,7 +156,10 @@ write = ["data", "uploads"]        # folders pages may write
 
 ## Put it online
 
-On hosting that runs CGI programs, such as OVH's, upload `dovy-serve` into `cgi-bin/` with the rewrite rules of the [tutorial](../tutorials/16-scripting-and-web-pages.md#putting-a-site-online); they send `.php` addresses to `dovy-serve` as well, so the PHP pages stop running the moment the `.htaccess` is in place, and each address runs its Dovy page. Convert and test everything before uploading the `.htaccess`. Behind nginx or Apache with FastCGI, `dovy serve site --fastcgi 127.0.0.1:9000` takes the place of PHP-FPM. [Scripting and shared hosting](26-scripting-and-hosting.md) has the rest: the page API, the sandbox, logs and limits.
+On hosting that runs CGI programs, such as OVH's, upload `dovy-serve` into `cgi-bin/` with the `.htaccess` files `dovy serve --init-cgi site` writes (the [tutorial](../tutorials/16-scripting-and-web-pages.md#putting-a-site-online) shows them). Apache serves the files that exist itself, so these rules also refuse everything that is not for visitors: hidden files (`.env`, `.git`, the template cache), `data/`, settings, databases, logs and backups; `dovy serve site --check` warns when the `.htaccess` is missing or is not this deny-list. Two ways to switch:
+
+- **All at once**: `dovy serve --init-cgi site` sends `.php` addresses to `dovy-serve` as well, so the PHP pages stop running the moment the `.htaccess` is in place, and each address runs its Dovy page. Convert and test everything before uploading it.
+- **Page by page**: `dovy serve --init-cgi site --keep-php` sends an address to `dovy-serve` only when its Dovy page exists (`page.php` and `/page` once `page.dhtml` or `page.dovy` is there), and leaves every other request, PHP pages included, to Apache and PHP. Convert a page, upload it, and its address switches. Behind nginx or Apache with FastCGI, `dovy serve site --fastcgi 127.0.0.1:9000` takes the place of PHP-FPM. [Scripting and shared hosting](26-scripting-and-hosting.md) has the rest: the page API, the sandbox, logs and limits.
 
 ---
 

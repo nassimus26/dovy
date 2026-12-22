@@ -32,7 +32,7 @@ import json.{JsonValue}
 import os
 
 fun usage(): String =
-    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check | --runnable SITE_DIR | --from-php PATH [--force]] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
+    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check | --runnable SITE_DIR | --from-php PATH [--force] | --init-cgi SITE_DIR [--keep-php] [--force]] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
 
 value BadOption(text: String) : Error {
     get message = text
@@ -183,6 +183,24 @@ fun main(args: List<String>): Result<Unit> {
             print("${report.written.count} files converted, ${report.notes.count} places to check (marked TODO(php) in the files)")
             return Ok(())
         }
+        // The `.htaccess` files of shared hosting (CGI): a complete
+        // deny-list, and the routes to `cgi-bin/dovy-serve`.
+        if opt == "--init-cgi" {
+            if i + 1 >= opts.count {
+                return Err(BadOption("--init-cgi needs the site's folder"))
+            }
+            let site = opts[i + 1]
+            match initCgi(site, keepPhp = opts.contains("--keep-php"), force = opts.contains("--force")) {
+                Ok(written) -> {
+                    for w in written {
+                        print("wrote ${fs.join(site, w)}")
+                    }
+                    print("now copy dovy-serve into ${fs.join(site, "cgi-bin")}/")
+                }
+                Err(e) -> return Err(BadOption(e))
+            }
+            return Ok(())
+        }
         if opt == "--check" {
             check = true
             i += 1
@@ -267,6 +285,10 @@ fun main(args: List<String>): Result<Unit> {
         let problems = site.checkAll()
         for p in problems {
             printError(p.message)
+        }
+        let warning = htaccessWarning(dir)
+        if warning != null {
+            printError("warning: $warning")
         }
         let pages = pagesUnder(dir, "").count
         if not problems.isEmpty {
