@@ -78,6 +78,39 @@ fun main() {
         }
     }
     print("few steps: ${good} of ${all}")
+    // Small products, and a right operand of a few columns.
+    good = 0
+    all = 0
+    for (m, k, n) in [(16, 16, 16), (32, 16, 32), (64, 64, 3), (10, 100, 10), (100, 10, 100), (13, 13, 13), (3, 64, 64), (40, 60, 1), (33, 7, 15), (2, 512, 2)] {
+        good += check(m, k, n)
+        all += 3
+    }
+    print("small: ${good} of ${all}")
+    // The same in stacks, one product for each pair.
+    let (sx, sy) = (whole(6 * 20 * 24, 7), whole(6 * 24 * 5, 5))
+    let stacked = (tensor(sx, [6, 20, 24]) @ tensor(sy, [6, 24, 5])).toList()
+    var same = 0
+    for s in 0..<6 {
+        var xs: List<f32> = []
+        var ys: List<f32> = []
+        for i in 0..<20 * 24 {
+            xs.add(sx[s * 20 * 24 + i])
+        }
+        for i in 0..<24 * 5 {
+            ys.add(sy[s * 24 * 5 + i])
+        }
+        let want = plain(xs, ys, 20, 24, 5)
+        var equal = true
+        for i in 0..<100 {
+            if stacked[s * 100 + i] < want[i] or stacked[s * 100 + i] > want[i] {
+                equal = false
+            }
+        }
+        if equal {
+            same += 1
+        }
+    }
+    print("stacks: ${same} of 6")
     // Whole numbers of 64 bits take the same road.
     let c = tensor(List.generate(3 * 500) { i -> i * 7 % 13 - 6 }, [3, 500])
     let d = tensor(List.generate(500 * 90) { i -> i * 5 % 11 - 5 }, [500, 90])
