@@ -137,7 +137,7 @@ fun main(): Result&lt;Unit&gt; {
 <h2 id="how-it-is-built">How it is built</h2>
 <ul>
 <li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</li>
-<li><strong>No hidden slow path.</strong> A kernel may use value types, <code>Simd</code>, <code>Array</code>, <code>math</code> functions, <code>GpuSlice</code> and shared memory; allocation, class references, fibers and I/O are compile errors inside it.</li>
+<li><strong>No hidden slow path.</strong> A kernel may use value types, <code>Simd</code>, <code>Array</code>, the mathematical functions of <code>f32</code> and <code>f64</code>, <code>GpuSlice</code> and shared memory; allocation, class references, fibers and I/O are compile errors inside it.</li>
 <li><strong>Control.</strong> Thread, block and grid indices, <code>gpu.sync()</code>, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.</li>
 <li><strong>Launch graphs.</strong> <code>dev.capture { step(batch) }</code> records a training step's kernels, copies and collectives once, and <code>graph.replay(...)</code> runs them again with one call, through CUDA graphs or Metal indirect command buffers.</li>
 <li><strong>Vendor libraries where they are faster.</strong> cuBLAS, cuDNN and Metal Performance Shaders are bound and used where they beat Dovy's own kernels; NCCL for collectives across GPUs.</li>
@@ -165,6 +165,28 @@ fun main() {
 reference hopper
 42</div></div>
 <p><code>Device.planned</code> makes a device that answers but runs nothing, to test the choice on a machine without it.</p>
+<h2 id="mathematical-functions-in-kernels">Mathematical functions in kernels</h2>
+<p>A kernel calls the mathematical functions of <code>f32</code> and <code>f64</code> as any code does: <code>exp</code>, <code>log</code>, <code>tanh</code>, <code>pow</code>, <code>erf</code>, <code>atan2</code>, <code>floor</code> and the others the C library has, but <code>gamma</code> and <code>lnGamma</code>. On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for <code>f64</code> (16 for <code>pow</code>) and 2 ulp for <code>f32</code>; only those a kernel calls go into its code. On Metal they are its <code>precise</code> functions. The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun gelu(thread: Thread, xs: GpuSlice&lt;f32&gt;, ys: GpuSlice&lt;f32&gt;) {
+    let i = thread.global.x
+    let x = xs[i]
+    ys[i] = 0.5 * x * (1.0 + (x / f32(2.0).sqrt()).erf())
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.cpu()
+    let input: List&lt;f32&gt; = [-1.0, 0.0, 1.0, 2.0]
+    let xs = dev.upload(input)?
+    let ys = dev.allocate&lt;f32&gt;(4)?
+    launchGelu(xs.slice, ys.slice, on = dev, threads = 4)?
+    print(ys.download()?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[-0.15865526, 0, 0.8413447, 1.9544997]</div></div>
+<p>A call of another C function inside a kernel is a compile error that names it.</p>
 <h2 id="variants-and-operations-declared">Variants and operations, declared</h2>
 <p>The same choices can be written on the functions themselves. <code>@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")</code> makes a kernel the code of another kernel of the file for one backend, from one capability on: it takes the same parameters, has no launcher of its own, and the other kernel's launcher runs it on such a device (the most specific variant first, the kernel itself elsewhere; a variant <code>on = "Cpu"</code> replaces it on the CPU). <code>@Op</code> makes a function the reference of an operation; <code>@OpImpl(of = "name", on = "Cuda")</code> registers an implementation with the same parameters and result, and <code>@OpGrad(of = "name")</code> its derivative, taking the parameters and the cotangent of the result. The compiler declares <code>nameOn(..., on = dev)</code>, which runs the most specific implementation the device has, and <code>nameOp()</code>, the operation as a <code>gpu.Op</code> for <code>chosen</code>, <code>verify</code> and <code>backward</code>.</p>
 <p>A function that uses one backend's own instructions is marked <code>@BackendOnly(on = "Cuda")</code>: calling it from anything but a variant, an implementation or another such function of that backend is a compile error, so portable code cannot reach a CUDA instruction by accident.</p>
@@ -204,6 +226,7 @@ reference twiceHopper
 <li><a href="#how-it-is-built">How it is built</a></li>
 <li><a href="#targets">Targets</a></li>
 <li><a href="#choosing-code-for-the-device">Choosing code for the device</a></li>
+<li><a href="#mathematical-functions-in-kernels">Mathematical functions in kernels</a></li>
 <li><a href="#variants-and-operations-declared">Variants and operations, declared</a></li>
 <li><a href="#order-of-work">Order of work</a></li>
 </ul>
