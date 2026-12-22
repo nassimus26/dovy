@@ -533,7 +533,10 @@ class OrderService(...) { ... }</code></pre></div>
 
 test "Builder generates build()" {
     assertExpands("@Builder value Point(x: Int, y: Int)", snapshot = "point_builder")
-    let p = Point.builder().also { it.x = 1; it.y = 2 }.build()
+    let p = Point.builder().also {
+        it.x = 1
+        it.y = 2
+    }.build()
     assert(p == Point(1, 2))
 }</code></pre></div>
 <ul>
