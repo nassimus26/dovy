@@ -16,7 +16,7 @@
   root.style.position = "relative";
   root.style.overflow = "hidden";
   root.style.touchAction = "none";
-  const canvas = document.createElement("canvas");
+  let canvas = document.createElement("canvas");
   canvas.style.cssText = "position:absolute;left:0;top:0;display:block";
   canvas.setAttribute("aria-hidden", "true");
   const layer = document.createElement("div");
@@ -33,7 +33,10 @@
   const first = root.querySelector(".dovy-prerendered");
   let staticLayer = root.querySelector(".dovy-static");
   root.append(canvas, layer);
-  const ctx = canvas.getContext("2d");
+  // The canvas's context: WebGPU when the page has it (`gpu`), else 2D,
+  // made with the first frame.
+  let ctx = null;
+  let gpu = null;
   const nodes = new Map();
   let ws = null;
   let scale = 1;
@@ -54,18 +57,410 @@
     const x = v.getInt32(12, true), y = v.getInt32(16, true);
     const w = v.getInt32(20, true), h = v.getInt32(24, true);
     scale = v.getInt32(28, true) / 100;
+    // Pixel frames on a page whose GPU holds the canvas (the program
+    // draws its own pixels): the GPU's frames are over.
+    if (gpu) lostGpu("the program sends its pixels");
     if (canvas.width !== W || canvas.height !== H) {
       canvas.width = W;
       canvas.height = H;
       canvas.style.width = W / scale + "px";
       canvas.style.height = H / scale + "px";
     }
+    if (!ctx) ctx = canvas.getContext("2d");
     if (w > 0 && h > 0) {
       ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, 32, w * h * 4), w, h), x, y);
     }
     if (first) first.remove();
     host.frames++;
   }
+
+
+  // The GPU renderer (30.3, 30.7): the program's frames as the shared
+  // front end builds them (ui/core gpuframe.dovy), drawn into a texture
+  // that keeps the last frame (a frame draws only what changed, a scroll
+  // moves its pixels) and is copied to the canvas: by WebGPU with the
+  // Vulkan shaders in WGSL (gpu.wgsl), else by WebGL 2 with them in GLSL
+  // ES (gl.vert, gl.frag). `?renderer=cpu` keeps the program's pixels,
+  // `?renderer=webgl` skips WebGPU.
+  const WGSL = __DOVY_WGSL__;
+  const GL_VERT = __DOVY_GL_VERT__;
+  const GL_FRAG = __DOVY_GL_FRAG__;
+  const ATLAS = 1024, PICTURES = 2048, INSTANCE_BYTES = 64;
+  const asked = new URLSearchParams(location.search).get("renderer");
+
+  async function openGpu() {
+    if (asked === "cpu") return null;
+    if (asked !== "webgl") {
+      const g = await openWebGpu();
+      if (g) return g;
+    }
+    return openWebGl();
+  }
+
+  async function openWebGpu() {
+    if (!navigator.gpu) return null;
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) return null;
+      const device = await adapter.requestDevice();
+      device.lost.then((i) => lostGpu(i.message));
+      device.addEventListener("uncapturederror", (e) => console.warn("dovy-ui: WebGPU: " + e.error.message));
+      const module = device.createShaderModule({ code: WGSL });
+      const info = await module.getCompilationInfo();
+      if (info.messages.some((m) => m.type === "error")) {
+        console.warn("dovy-ui: the WebGPU shaders failed", info.messages.map((m) => m.message).join("; "));
+        return null;
+      }
+      const blend = {
+        color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+        alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+      };
+      const attributes = [0, 1, 2, 3].map((i) => ({ shaderLocation: i, offset: i * 16, format: "float32x4" }));
+      const pipeline = device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module, entryPoint: "vs", buffers: [{ arrayStride: INSTANCE_BYTES, stepMode: "instance", attributes }] },
+        fragment: { module, entryPoint: "ps", targets: [{ format: "rgba8unorm", blend }] },
+        primitive: { topology: "triangle-list" },
+      });
+      const tex = (w, h, format, usage) => device.createTexture({ size: [w, h], format, usage });
+      const T = GPUTextureUsage, B = GPUBufferUsage;
+      const g = {
+        kind: "webgpu", device, pipeline, target: null, scratch: null, bind: null, lineBuffer: null, vertices: null,
+        uniform: device.createBuffer({ size: 16, usage: B.UNIFORM | B.COPY_DST }),
+        atlas: tex(ATLAS, ATLAS, "r8unorm", T.TEXTURE_BINDING | T.COPY_DST),
+        pictures: tex(PICTURES, PICTURES, "rgba8unorm", T.TEXTURE_BINDING | T.COPY_DST),
+        context: null, width: 0, height: 0, frames: 0,
+      };
+      // A buffer of at least `bytes`, `had` when it is big enough.
+      const grown = (had, bytes, usage) => {
+        if (had && had.size >= bytes) return had;
+        if (had) had.destroy();
+        return device.createBuffer({ size: Math.max(65536, bytes * 2), usage });
+      };
+      g.draw = (f) => {
+        const W = f.W, H = f.H, q = device.queue;
+        if (!ctx) {
+          ctx = canvas.getContext(readback ? "2d" : "webgpu");
+          if (!readback) g.context = ctx;
+        }
+        if (g.width !== W || g.height !== H || !g.target) {
+          if (g.context) g.context.configure({ device, format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.COPY_DST, alphaMode: "opaque" });
+          if (g.target) g.target.destroy();
+          g.target = tex(W, H, "rgba8unorm", T.RENDER_ATTACHMENT | T.COPY_SRC | T.COPY_DST);
+          g.width = W;
+          g.height = H;
+        }
+        if (f.atlas) q.writeTexture({ texture: g.atlas, origin: [0, f.atlas.y] }, f.atlas.data, { bytesPerRow: ATLAS }, [ATLAS, f.atlas.rows]);
+        for (const p of f.pictures) {
+          q.writeTexture({ texture: g.pictures, origin: [p.at % 4096, Math.floor(p.at / 4096)] }, p.data, { bytesPerRow: p.w * 4 }, [p.w, p.h]);
+        }
+        g.vertices = grown(g.vertices, Math.max(f.instances.byteLength, 64), B.VERTEX | B.COPY_DST);
+        if (f.instances.length > 0) q.writeBuffer(g.vertices, 0, f.instances);
+        const hadLines = g.lineBuffer;
+        g.lineBuffer = grown(g.lineBuffer, Math.max(f.lines.byteLength, 16), B.STORAGE | B.COPY_DST);
+        if (f.lines.length > 0) q.writeBuffer(g.lineBuffer, 0, f.lines);
+        q.writeBuffer(g.uniform, 0, new Float32Array([W, H, 0, 0]));
+        if (!g.bind || hadLines !== g.lineBuffer) {
+          g.bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+            { binding: 0, resource: { buffer: g.uniform } },
+            { binding: 1, resource: { buffer: g.lineBuffer } },
+            { binding: 2, resource: g.atlas.createView() },
+            { binding: 3, resource: g.pictures.createView() },
+          ] });
+        }
+        const enc = device.createCommandEncoder();
+        // Scrolled pixels moved, through a scratch texture.
+        const m = f.move;
+        if (m) {
+          if (!g.scratch || g.scratch.width !== W || g.scratch.height !== H) {
+            if (g.scratch) g.scratch.destroy();
+            g.scratch = tex(W, H, "rgba8unorm", T.COPY_SRC | T.COPY_DST);
+          }
+          const size = [m.x1 - m.x0, m.y1 - m.y0];
+          enc.copyTextureToTexture({ texture: g.target, origin: [m.x0, m.y0] }, { texture: g.scratch, origin: [m.x0, m.y0] }, size);
+          enc.copyTextureToTexture({ texture: g.scratch, origin: [m.x0, m.y0] }, { texture: g.target, origin: [m.x0 + m.dx, m.y0 + m.dy] }, size);
+        }
+        const pass = enc.beginRenderPass({ colorAttachments: [{
+          view: g.target.createView(), loadOp: f.whole ? "clear" : "load", storeOp: "store", clearValue: { r: 1, g: 1, b: 1, a: 1 },
+        }] });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, g.bind);
+        pass.setVertexBuffer(0, g.vertices);
+        for (const b of f.batches) {
+          pass.setScissorRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+          pass.draw(6, b.count, 0, b.first);
+        }
+        pass.end();
+        if (g.context) {
+          enc.copyTextureToTexture({ texture: g.target }, { texture: g.context.getCurrentTexture() }, [W, H]);
+          q.submit([enc.finish()]);
+          shown();
+          return;
+        }
+        q.submit([enc.finish()]);
+        // Read back in order, each frame put on the canvas once it is drawn.
+        presenting = presenting.then(async () => {
+          const px = await g.read();
+          if (px && gpu === g && g.width === W && g.height === H) {
+            canvas.width = W;
+            canvas.height = H;
+            ctx.putImageData(new ImageData(new Uint8ClampedArray(px.buffer), W, H), 0, 0);
+          }
+          shown();
+        }).catch((e) => lostGpu(String(e)));
+      };
+      // The kept frame's pixels, RGBA rows.
+      g.read = async () => {
+        if (!g.target) return null;
+        const row = Math.ceil(g.width * 4 / 256) * 256;
+        const buf = device.createBuffer({ size: row * g.height, usage: B.COPY_DST | B.MAP_READ });
+        const enc = device.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: g.target }, { buffer: buf, bytesPerRow: row }, [g.width, g.height]);
+        device.queue.submit([enc.finish()]);
+        await buf.mapAsync(GPUMapMode.READ);
+        const src = new Uint8Array(buf.getMappedRange());
+        const out = new Uint8Array(g.width * g.height * 4);
+        for (let y = 0; y < g.height; y++) out.set(src.subarray(y * row, y * row + g.width * 4), y * g.width * 4);
+        buf.destroy();
+        return out;
+      };
+      return g;
+    } catch (e) {
+      console.warn("dovy-ui: no WebGPU here", e);
+      return null;
+    }
+  }
+
+  // WebGL 2: the same shaders in GLSL ES, the lines in a float texture
+  // 4096 wide. The clip space is Vulkan's, so row 0 of the target is the
+  // top row and scissors and moves take the frame's own coordinates; the
+  // canvas gets the target flipped.
+  function openWebGl() {
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false });
+    if (!gl) return null;
+    const shader = (type, text) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, text);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+      return sh;
+    };
+    try {
+      const prog = gl.createProgram();
+      gl.attachShader(prog, shader(gl.VERTEX_SHADER, GL_VERT));
+      gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, GL_FRAG));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+      gl.useProgram(prog);
+      const texture = (unit, internal, format, type, w, h) => {
+        const t = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        if (w > 0) gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
+        return t;
+      };
+      const g = {
+        kind: "webgl", gl, width: 0, height: 0, frames: 0, lineRows: 0,
+        lines: texture(0, gl.RGBA32F, gl.RGBA, gl.FLOAT, 0, 0),
+        atlas: texture(1, gl.R8, gl.RED, gl.UNSIGNED_BYTE, ATLAS, ATLAS),
+        pictures: texture(2, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, PICTURES, PICTURES),
+        target: null, fbo: gl.createFramebuffer(), scratch: null, scratchFbo: gl.createFramebuffer(),
+        vertices: gl.createBuffer(), vao: gl.createVertexArray(),
+      };
+      gl.uniform1i(gl.getUniformLocation(prog, "linesTex"), 0);
+      gl.uniform1i(gl.getUniformLocation(prog, "atlas"), 1);
+      gl.uniform1i(gl.getUniformLocation(prog, "pictures"), 2);
+      const sizeAt = gl.getUniformLocation(prog, "size");
+      gl.bindVertexArray(g.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, g.vertices);
+      for (let i = 0; i < 4; i++) {
+        gl.enableVertexAttribArray(i);
+        gl.vertexAttribDivisor(i, 1);
+      }
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lostGpu("the WebGL context was lost"); });
+      const target = (w, h) => {
+        const t = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+        return t;
+      };
+      g.draw = (f) => {
+        const W = f.W, H = f.H;
+        ctx = gl;
+        if (g.width !== W || g.height !== H || !g.target) {
+          if (g.target) gl.deleteTexture(g.target);
+          if (g.scratch) gl.deleteTexture(g.scratch);
+          g.target = target(W, H);
+          g.scratch = target(W, H);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, g.fbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, g.target, 0);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, g.scratchFbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, g.scratch, 0);
+          g.width = W;
+          g.height = H;
+        }
+        if (f.atlas) {
+          gl.activeTexture(gl.TEXTURE1);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, f.atlas.y, ATLAS, f.atlas.rows, gl.RED, gl.UNSIGNED_BYTE, f.atlas.data);
+        }
+        gl.activeTexture(gl.TEXTURE2);
+        for (const p of f.pictures) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, p.at % 4096, Math.floor(p.at / 4096), p.w, p.h, gl.RGBA, gl.UNSIGNED_BYTE, p.data);
+        }
+        // The lines, 4096 to a row of the texture, the last row padded.
+        const n = f.lines.length / 4, rows = Math.max(1, Math.ceil(n / 4096));
+        gl.activeTexture(gl.TEXTURE0);
+        if (rows > g.lineRows) {
+          gl.deleteTexture(g.lines);
+          g.lines = texture(0, gl.RGBA32F, gl.RGBA, gl.FLOAT, 4096, rows * 2);
+          g.lineRows = rows * 2;
+        }
+        if (n > 0) {
+          const padded = new Float32Array(rows * 4096 * 4);
+          padded.set(f.lines);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4096, rows, gl.RGBA, gl.FLOAT, padded);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, g.vertices);
+        gl.bufferData(gl.ARRAY_BUFFER, f.instances, gl.STREAM_DRAW);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, g.fbo);
+        gl.viewport(0, 0, W, H);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.BLEND);
+        // Scrolled pixels moved, through the scratch texture.
+        const m = f.move;
+        if (m) {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, g.fbo);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, g.scratchFbo);
+          gl.blitFramebuffer(m.x0, m.y0, m.x1, m.y1, m.x0, m.y0, m.x1, m.y1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, g.scratchFbo);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, g.fbo);
+          gl.blitFramebuffer(m.x0, m.y0, m.x1, m.y1, m.x0 + m.dx, m.y0 + m.dy, m.x1 + m.dx, m.y1 + m.dy, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, g.fbo);
+        }
+        if (f.whole) {
+          gl.clearColor(1, 1, 1, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        gl.useProgram(prog);
+        gl.uniform2f(sizeAt, W, H);
+        gl.bindVertexArray(g.vao);
+        gl.enable(gl.BLEND);
+        gl.enable(gl.SCISSOR_TEST);
+        for (const b of f.batches) {
+          // WebGL 2 has no first instance: the attributes start there.
+          for (let i = 0; i < 4; i++) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, INSTANCE_BYTES, b.first * INSTANCE_BYTES + i * 16);
+          gl.scissor(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, b.count);
+        }
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.BLEND);
+        // To the canvas, flipped (its first row is at the bottom).
+        if (canvas.width !== W || canvas.height !== H) {
+          canvas.width = W;
+          canvas.height = H;
+        }
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, g.fbo);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.blitFramebuffer(0, 0, W, H, 0, H, W, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        shown();
+      };
+      g.read = async () => {
+        if (!g.target) return null;
+        const out = new Uint8Array(g.width * g.height * 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, g.fbo);
+        gl.readPixels(0, 0, g.width, g.height, gl.RGBA, gl.UNSIGNED_BYTE, out);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return out;
+      };
+      return g;
+    } catch (e) {
+      console.warn("dovy-ui: no WebGL 2 renderer here", e);
+      return null;
+    }
+  }
+
+  // `?present=readback`: the kept frame is read back and put on a 2D
+  // canvas, where a WebGPU canvas cannot be shown (headless browsers).
+  const readback = new URLSearchParams(location.search).get("present") === "readback";
+  let presenting = Promise.resolve();
+
+  // The GPU went away (a lost device or context, a browser that cannot
+  // show a WebGPU canvas): a fresh canvas, and the program's pixel frames
+  // from now on.
+  function lostGpu(why) {
+    if (!gpu) return;
+    console.warn("dovy-ui: the GPU was lost (" + why + "), drawing the program's pixels");
+    gpu = null;
+    host.renderer = "cpu";
+    const fresh = document.createElement("canvas");
+    fresh.style.cssText = canvas.style.cssText;
+    fresh.setAttribute("aria-hidden", "true");
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    ctx = null;
+    send({ t: "gpu", on: false });
+  }
+
+  // A GPU frame: an 80-byte header (kind 2, width, height, pixels per dp
+  // times 100, whole, instance floats, line floats, batches, atlas rows
+  // sent, pictures, moved, the moved box x0 y0 x1 y1, dx, dy, the first
+  // atlas row sent), then the instances, the lines, the batches (first,
+  // count, x0, y0, x1, y1), the atlas rows (1024 bytes each), and the
+  // pictures (at, width, height, RGBA padded to 4 bytes).
+  function gpuFrame(buf) {
+    const v = new DataView(buf);
+    const h32 = (i) => v.getInt32(i * 4, true);
+    const W = h32(1), H = h32(2);
+    scale = h32(3) / 100;
+    const nInst = h32(5), nLines = h32(6), nBatches = h32(7), nPictures = h32(9);
+    const f = { W, H, whole: h32(4) === 1, atlas: null, pictures: [], batches: [], move: null };
+    let at = 80;
+    f.instances = new Float32Array(buf, at, nInst); at += nInst * 4;
+    f.lines = new Float32Array(buf, at, nLines); at += nLines * 4;
+    const batches = new Int32Array(buf, at, nBatches * 6); at += nBatches * 24;
+    for (let b = 0; b < nBatches; b++) {
+      const first = batches[b * 6], count = batches[b * 6 + 1];
+      const x0 = Math.max(0, batches[b * 6 + 2]), y0 = Math.max(0, batches[b * 6 + 3]);
+      const x1 = Math.min(W, batches[b * 6 + 4]), y1 = Math.min(H, batches[b * 6 + 5]);
+      if (count > 0 && x1 > x0 && y1 > y0) f.batches.push({ first, count, x0, y0, x1, y1 });
+    }
+    if (h32(8) > 0) {
+      f.atlas = { y: h32(17), rows: h32(8), data: new Uint8Array(buf, at, h32(8) * ATLAS) };
+      at += h32(8) * ATLAS;
+    }
+    for (let k = 0; k < nPictures; k++) {
+      const pat = v.getInt32(at, true), pw = v.getInt32(at + 4, true), ph = v.getInt32(at + 8, true);
+      at += 12;
+      f.pictures.push({ at: pat, w: pw, h: ph, data: new Uint8Array(buf, at, pw * ph * 4) });
+      at += (pw * ph * 4 + 3) & ~3;
+    }
+    if (h32(10) === 1) f.move = { x0: h32(11), y0: h32(12), x1: h32(13), y1: h32(14), dx: h32(15), dy: h32(16) };
+    canvas.style.width = W / scale + "px";
+    canvas.style.height = H / scale + "px";
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+    }
+    gpu.draw(f);
+  }
+
+  function shown() {
+    if (gpu) gpu.frames++;
+    if (first) first.remove();
+    host.frames++;
+  }
+
+  // The kept frame's pixels, RGBA rows, for tests.
+  host.readGpu = async () => (gpu ? gpu.read() : null);
 
   function make(op) {
     const el = document.createElement(op.tag);
@@ -254,7 +649,7 @@
     const touch = matchMedia("(pointer: coarse)").matches;
     send(Object.assign({
       t: "resize", w: root.clientWidth, h: root.clientHeight, dpr: window.devicePixelRatio || 1,
-      touch, hover: matchMedia("(hover: hover)").matches, kb: keyboard(touch),
+      touch, hover: matchMedia("(hover: hover)").matches, kb: keyboard(touch), gpu: !!gpu,
     }, insets()));
   }
   new ResizeObserver(resize).observe(root);
@@ -268,8 +663,14 @@
     ws.onclose = () => { host.connected = false; };
     ws.onmessage = (e) => {
       if (typeof e.data === "string") dom(JSON.parse(e.data));
+      else if (new DataView(e.data).getInt32(0, true) === 2) gpuFrame(e.data);
       else frame(e.data);
     };
   }
-  if (root.dataset.socket) connect();
+  // The GPU, when there is one, is ready before the first frame is asked.
+  openGpu().then((g) => {
+    gpu = g;
+    host.renderer = g ? g.kind : "cpu";
+    if (root.dataset.socket) connect();
+  });
 })();

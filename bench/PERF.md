@@ -1410,6 +1410,8 @@ convolutions (other agents hold those):
   list costs about what an add does (0.105 against 0.093 ns an element),
   `abs` and `select` 1.5 and 1.8 times as much, all as vector code. The
   note above saying they are 4 to 6 times slower is out of date.
+  (Not always: see the softmax entry further down, where one `select`
+  was compiled lane by lane.)
 - Image model, layer by layer at four threads (best of 12, ms): the
   strided convolution 2.7 forward and 5.4 backward, the transposed one
   8.7 and 13.1, of 44 ms of layers; the three stride-1 convolutions 10,
@@ -1568,6 +1570,67 @@ about a tenth behind, where the main thread waits in the parallel loop.
 Tests: dev conformance `tensor,ml_,autodiff_tensor,learn,fused,simd` and
 release `tensor_matmul,tensor_product,ml_attention,ml_transformer,fused`
 passed.
+
+## 22 December: softmax rows and the embedding lookup
+
+First, main at 23e4f68b (freed blocks kept mapped) on a machine that was
+really quiet (ranges within a few percent), five alternating runs, ms,
+Dovy / PyTorch:
+
+| | 4 threads | 1 thread |
+|---|---|---|
+| Decoder training, step | 94.3 / 86.3 | 272 / 237 |
+| Sequence model (`bench/ai/seq/seq.dovy`), step | 99.7 / 109 | 239 / 241 |
+| Small transformer, batch inference | 2.51 / 2.42 | 6.88 / 6.84 |
+| Small transformer, step | 5.00 / 7.84 | 9.47 / 12.9 |
+| Larger transformer, step | 427 / 381 | 1445 / 1291 |
+
+(`seq.dovy` times a training step; the tables above call it "sequence
+inference", which is wrong.) Binaries of 04b9d93b and 23e4f68b run in turn
+in the same hour: decoder 105 to 91 and 289 to 264, `seq` 110 to 99 and
+254 to 241, small transformer's batch inference 2.92 to 2.31 and 7.36 to
+6.65; the small transformer's step and the larger transformer unchanged.
+
+Then the small transformer's batch inference on one thread: products 53%,
+at about 62 billion multiply-adds a second, so near the limit; softmax
+19%; GELU 12%; the embedding's `rows` 3.7%.
+
+- **Softmax**, on 16 lanes (`softmaxRows16`). Rows are short: a causal row
+  of 64 sees 1 to 64 elements. The time was mostly the exponential, 33
+  vector operations a vector with its multiplies and adds apart and a
+  third of them guarding against NaN and small values; it now has fused
+  multiply-adds and two operations of guard. The part of a vector that ends a
+  row is worked out as one vector under a mask, not an element at a time,
+  and a row's sum and maximum are taken by halves. The last bits differ from
+  before on AVX-512 builds only; 8-lane builds are untouched.
+- **`Tensor.rows`** copies a row at a time instead of an element at a time.
+
+One thread, ns a row:
+
+| | Before | After |
+|---|---|---|
+| causal softmax, rows of 64 | 60 | 44 |
+| softmax, rows of 64 | 63 | 51 |
+| softmax, rows of 96 | 87 | 61 |
+| softmax, rows of 160 | 130 | 87 |
+| `rows`, 64 numbers | 50 | 19 |
+
+Small transformer, batch inference, medians of five alternating runs: 6.50
+to 6.05 on one thread, 2.29 to 2.12 on four; PyTorch in the same minutes
+6.09 and 2.17, so level. `seq` stays within its noise.
+
+Two findings for the compiler. `Simd.shuffle` with constant indices is
+compiled a lane at a time through memory, so a reduction by halves written
+with it costs as much as the lane-order `sum()` it replaces (here the halves
+go through the output row instead). And `Mask.select` is still compiled lane
+by lane in some loops: one in the exponential cost 11 of a causal row's 55
+ns, while the same line in the loop beside it was one instruction.
+
+Tests: new `run/tensor_softmax_rows` (rows of 1 to 100 against the
+definition, NaN, infinities, masks, `rows`); conformance `ml_`, `tensor`,
+`autodiff`, `cluster_mesh`, `learn`, `simd` in dev builds; ten of the
+programs that use softmax built with `--cpu native`, same output on 1, 3
+and 4 threads.
 
 ## 22 December: carriers stay awake between parallel loops
 

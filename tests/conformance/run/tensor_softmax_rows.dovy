@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `softmax` over rows shorter than, equal to and longer than a vector,
+// plain, scaled and causal (row `r` sees its first `r + 1` elements),
+// against the definition; rows with NaN, infinities and masked elements;
+// and `rows`, the lookup of an embedding.
+
+import tensor.{Tensor, randn, tensor}
+
+// The largest difference from the definition worked out in `f64`.
+fun worst(x: Tensor<f32>, y: Tensor<f32>, n: Int, scale: f64, causal: Bool): f64 {
+    let a = x.toList()
+    let b = y.toList()
+    var most = 0.0
+    for r in 0..<a.count / n {
+        let len = if causal { r % n + 1 } else { n }
+        var top = f64(a[r * n]) * scale
+        for i in 0..<len {
+            top = max(top, f64(a[r * n + i]) * scale)
+        }
+        var sum = 0.0
+        for i in 0..<len {
+            sum += (f64(a[r * n + i]) * scale - top).exp()
+        }
+        for i in 0..<n {
+            let want = if i < len { (f64(a[r * n + i]) * scale - top).exp() / sum } else { 0.0 }
+            most = max(most, (want - f64(b[r * n + i])).abs())
+        }
+    }
+    return most
+}
+
+fun shown(x: Tensor<f32>): List<f64> = x.toList().map { (f64(it) * 1000.0).round() }
+
+fun main() {
+    for n in [1, 3, 15, 16, 17, 31, 32, 33, 40, 100] {
+        let x: Tensor<f32> = randn([3, n, n], seed = n) * f32(3)
+        let causal = worst(x, x.scaledSoftmax(f32(0.25), causal = true), n, 0.25, true)
+        let scaled = worst(x, x.scaledSoftmax(f32(0.25)), n, 0.25, false)
+        let plain = worst(x, x.softmax(-1), n, 1.0, false)
+        print("rows of ${n}: ${causal < 1e-6} ${scaled < 1e-6} ${plain < 1e-6}")
+    }
+
+    let infinite = f32(1e38) * f32(100)
+    let nan = infinite - infinite
+    for (name, at, v) in [("nan", 5, nan), ("nan at the end", 18, nan), ("-infinity", 3, f32(0) - infinite), ("-1e9 at the end", 19, f32(-1e9)), ("-200", 2, f32(-200))] {
+        var xs = List.generate(20) { i -> f32(i % 4) }
+        xs[at] = v
+        print("${name}: ${shown(tensor(xs, [1, 20]).softmax(-1))}")
+    }
+    // A causal row does not read the elements it does not see.
+    var square = List.generate(400) { i -> f32(i % 5) }
+    square[7] = nan
+    let seen = tensor(square, [20, 20]).scaledSoftmax(f32(0.5), causal = true)
+    print("first rows: ${shown(seen.slice(0, 0, 2))}")
+
+    let table: Tensor<f32> = tensor(List.generate(12) { i -> f32(i) }, [4, 3])
+    print(table.rows([2, 0, 3, 2]).toList())
+    print(table.transposed(0, 1).rows([1]).toList())
+    print(table.rows([]).shape)
+}
