@@ -4681,96 +4681,478 @@ define internal double @dovy_gpu_pow(double noundef %0, double noundef %1) {
 }
 
 define internal float @dovy_gpu_expf(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = fcmp ord float %0, 0.000000e+00
-  br i1 %3, label %4, label %68
+  %2 = fcmp uno float %0, 0.000000e+00
+  br i1 %2, label %32, label %3
 
-4:                                                ; preds = %1
-  %5 = fcmp ogt double %2, 0x40862E42FEFA39EF
-  br i1 %5, label %68, label %6
+3:                                                ; preds = %1
+  %4 = fcmp ogt float %0, 0x40562E4300000000
+  br i1 %4, label %32, label %5
 
-6:                                                ; preds = %4
-  %7 = fcmp olt double %2, 0xC0874910D52D3051
-  br i1 %7, label %68, label %8
+5:                                                ; preds = %3
+  %6 = fcmp olt float %0, 0xC059FE3680000000
+  br i1 %6, label %32, label %7
+
+7:                                                ; preds = %5
+  %8 = fmul float %0, 0x3FF7154760000000
+  %9 = fcmp olt float %8, 0.000000e+00
+  %10 = select i1 %9, float -5.000000e-01, float 5.000000e-01
+  %11 = fadd float %8, %10
+  %12 = fptosi float %11 to i32
+  %13 = sitofp i32 %12 to float
+  %14 = tail call float @llvm.fma.f32(float %13, float 0xBFE62E4000000000, float %0)
+  %15 = tail call float @llvm.fma.f32(float %13, float 0xBEB7F7D1C0000000, float %14)
+  %16 = tail call float @llvm.fma.f32(float %15, float 0x3F56940000000000, float 0x3F8125EDC0000000)
+  %17 = tail call float @llvm.fma.f32(float %16, float %15, float 0x3FA555B5A0000000)
+  %18 = tail call float @llvm.fma.f32(float %17, float %15, float 0x3FC5554500000000)
+  %19 = tail call float @llvm.fma.f32(float %18, float %15, float 0x3FDFFFFF60000000)
+  %20 = tail call float @llvm.fma.f32(float %19, float %15, float 1.000000e+00)
+  %21 = tail call float @llvm.fma.f32(float %20, float %15, float 1.000000e+00)
+  %22 = sdiv i32 %12, 2
+  %23 = shl i32 %22, 23
+  %24 = add i32 %23, 1065353216
+  %25 = bitcast i32 %24 to float
+  %26 = fmul float %21, %25
+  %27 = sub nsw i32 %12, %22
+  %28 = shl i32 %27, 23
+  %29 = add i32 %28, 1065353216
+  %30 = bitcast i32 %29 to float
+  %31 = fmul float %26, %30
+  br label %32
+
+32:                                               ; preds = %3, %5, %1, %7
+  %33 = phi float [ %31, %7 ], [ %0, %1 ], [ 0.000000e+00, %5 ], [ 0x7FF0000000000000, %3 ]
+  ret float %33
+}
+
+define internal float @dovy_gpu_logf(float noundef %0) {
+  %2 = fcmp ogt float %0, 0.000000e+00
+  br i1 %2, label %6, label %3
+
+3:                                                ; preds = %1
+  %4 = fcmp oeq float %0, 0.000000e+00
+  %5 = select i1 %4, float 0xFFF0000000000000, float 0x7FF8000000000000
+  br label %33
+
+6:                                                ; preds = %1
+  %7 = fcmp oeq float %0, 0x7FF0000000000000
+  br i1 %7, label %33, label %8
 
 8:                                                ; preds = %6
-  %9 = tail call noundef double @llvm.fabs.f64(double %2)
-  %10 = fcmp olt double %9, 0x3C90000000000000
-  br i1 %10, label %11, label %13
+  %9 = fcmp olt float %0, 0x3810000000000000
+  %10 = fmul float %0, 0x4160000000000000
+  %11 = select i1 %9, float -2.300000e+01, float 0.000000e+00
+  %12 = select i1 %9, float %10, float %0
+  %13 = bitcast float %12 to i32
+  %14 = add i32 %13, -1059760811
+  %15 = ashr i32 %14, 23
+  %16 = and i32 %14, -8388608
+  %17 = sub i32 %13, %16
+  %18 = bitcast i32 %17 to float
+  %19 = fadd float %18, -1.000000e+00
+  %20 = sitofp i32 %15 to float
+  %21 = fadd float %11, %20
+  %22 = fmul float %19, %19
+  %23 = tail call float @llvm.fma.f32(float %19, float 0xBFC0AE0000000000, float 0x3FC2080000000000)
+  %24 = tail call float @llvm.fma.f32(float %19, float 0xBFBF199000000000, float 0x3FC1E57400000000)
+  %25 = tail call float @llvm.fma.f32(float %23, float %22, float %24)
+  %26 = tail call float @llvm.fma.f32(float %25, float %19, float 0xBFC55B3620000000)
+  %27 = tail call float @llvm.fma.f32(float %26, float %19, float 0x3FC99D8B20000000)
+  %28 = tail call float @llvm.fma.f32(float %27, float %19, float 0xBFCFFFE020000000)
+  %29 = tail call float @llvm.fma.f32(float %28, float %19, float 0x3FD5554FA0000000)
+  %30 = tail call float @llvm.fma.f32(float %29, float %19, float -5.000000e-01)
+  %31 = tail call float @llvm.fma.f32(float %30, float %22, float %19)
+  %32 = tail call float @llvm.fma.f32(float %21, float 0x3FE62E4300000000, float %31)
+  br label %33
 
-11:                                               ; preds = %8
-  %12 = fadd double %2, 1.000000e+00
-  br label %68
+33:                                               ; preds = %3, %6, %8
+  %34 = phi float [ %32, %8 ], [ 0x7FF0000000000000, %6 ], [ %5, %3 ]
+  ret float %34
+}
 
-13:                                               ; preds = %8
-  %14 = fmul double %2, 0x3FF71547652B82FE
-  %15 = fadd double %14, 0x4338000000000000
-  %16 = fadd double %15, 0xC338000000000000
-  %17 = fptosi double %16 to i32
-  %18 = fmul double %16, 0x3FE62E42FEE00000
-  %19 = fsub double %2, %18
-  %20 = fmul double %16, 0x3DEA39EF35793C76
-  %21 = fsub double %19, %20
-  %22 = fmul double %21, %21
-  %23 = fmul double %22, 0x3E66376972BEA4D0
-  %24 = fadd double %23, 0xBEBBBD41C5D26BF1
-  %25 = fmul double %22, %24
-  %26 = fadd double %25, 0x3F11566AAF25DE2C
-  %27 = fmul double %22, %26
-  %28 = fadd double %27, 0xBF66C16C16BEBD93
-  %29 = fmul double %22, %28
-  %30 = fadd double %29, 0x3FC555555555553E
-  %31 = fmul double %22, %30
-  %32 = fsub double %21, %31
-  %33 = fmul double %21, %32
-  %34 = fsub double 2.000000e+00, %32
-  %35 = fdiv double %33, %34
-  %36 = fsub double %20, %35
-  %37 = fsub double %19, %36
-  %38 = fadd double %37, 1.000000e+00
-  %39 = icmp sgt i32 %17, 1023
-  br i1 %39, label %40, label %49
+define internal float @dovy_gpu_tanhf(float noundef %0) {
+  %2 = tail call float @llvm.fabs.f32(float %0)
+  %3 = fcmp olt float %2, 0x3FE3333340000000
+  br i1 %3, label %4, label %13
 
-40:                                               ; preds = %13
-  %41 = fmul double %38, 0x7FE0000000000000
-  %42 = add nsw i32 %17, -1023
-  %43 = icmp ugt i32 %17, 2046
-  %44 = fmul double %41, 0x7FE0000000000000
-  %45 = tail call i32 @llvm.smin.i32(i32 %17, i32 3069)
-  %46 = add nsw i32 %45, -2046
-  %47 = select i1 %43, double %44, double %41
-  %48 = select i1 %43, i32 %46, i32 %42
-  br label %60
+4:                                                ; preds = %1
+  %5 = fmul float %0, %0
+  %6 = tail call float @llvm.fma.f32(float %5, float 0x3F61F73AA0000000, float 0xBF80DA6040000000)
+  %7 = tail call float @llvm.fma.f32(float %6, float %5, float 0x3F963DD900000000)
+  %8 = tail call float @llvm.fma.f32(float %7, float %5, float 0xBFAB9F5900000000)
+  %9 = tail call float @llvm.fma.f32(float %8, float %5, float 0x3FC1110860000000)
+  %10 = tail call float @llvm.fma.f32(float %9, float %5, float 0xBFD5555540000000)
+  %11 = fmul float %5, %10
+  %12 = tail call float @llvm.fma.f32(float %11, float %0, float %0)
+  br label %59
 
-49:                                               ; preds = %13
-  %50 = icmp slt i32 %17, -1022
-  br i1 %50, label %51, label %60
+13:                                               ; preds = %1
+  %14 = fcmp ogt float %2, 0x4022333340000000
+  br i1 %14, label %52, label %15
 
-51:                                               ; preds = %49
-  %52 = fmul double %38, 0x360000000000000
-  %53 = add nuw nsw i32 %17, 969
-  %54 = icmp ult i32 %17, -1991
-  %55 = fmul double %52, 0x360000000000000
-  %56 = tail call i32 @llvm.smax.i32(i32 %17, i32 -2960)
-  %57 = add nsw i32 %56, 1938
-  %58 = select i1 %54, double %55, double %52
-  %59 = select i1 %54, i32 %57, i32 %53
-  br label %60
+15:                                               ; preds = %13
+  %16 = fmul float %2, 2.000000e+00
+  %17 = fcmp uno float %16, 0.000000e+00
+  br i1 %17, label %47, label %18
 
-60:                                               ; preds = %51, %49, %40
-  %61 = phi double [ %38, %49 ], [ %47, %40 ], [ %58, %51 ]
-  %62 = phi i32 [ %17, %49 ], [ %48, %40 ], [ %59, %51 ]
-  %63 = add nsw i32 %62, 1023
-  %64 = zext nneg i32 %63 to i64
-  %65 = shl nuw nsw i64 %64, 52
-  %66 = bitcast i64 %65 to double
-  %67 = fmul double %61, %66
-  br label %68
+18:                                               ; preds = %15
+  %19 = fcmp ogt float %16, 0x40562E4300000000
+  br i1 %19, label %47, label %20
 
-68:                                               ; preds = %1, %4, %6, %11, %60
-  %69 = phi double [ %12, %11 ], [ %67, %60 ], [ %2, %1 ], [ 0.000000e+00, %6 ], [ 0x7FF0000000000000, %4 ]
-  %70 = fptrunc double %69 to float
-  ret float %70
+20:                                               ; preds = %18
+  %21 = fcmp olt float %16, 0xC059FE3680000000
+  br i1 %21, label %47, label %22
+
+22:                                               ; preds = %20
+  %23 = fmul float %16, 0x3FF7154760000000
+  %24 = fcmp olt float %23, 0.000000e+00
+  %25 = select i1 %24, float -5.000000e-01, float 5.000000e-01
+  %26 = fadd float %23, %25
+  %27 = fptosi float %26 to i32
+  %28 = sitofp i32 %27 to float
+  %29 = tail call float @llvm.fma.f32(float %28, float 0xBFE62E4000000000, float %16)
+  %30 = tail call float @llvm.fma.f32(float %28, float 0xBEB7F7D1C0000000, float %29)
+  %31 = tail call float @llvm.fma.f32(float %30, float 0x3F56940000000000, float 0x3F8125EDC0000000)
+  %32 = tail call float @llvm.fma.f32(float %31, float %30, float 0x3FA555B5A0000000)
+  %33 = tail call float @llvm.fma.f32(float %32, float %30, float 0x3FC5554500000000)
+  %34 = tail call float @llvm.fma.f32(float %33, float %30, float 0x3FDFFFFF60000000)
+  %35 = tail call float @llvm.fma.f32(float %34, float %30, float 1.000000e+00)
+  %36 = tail call float @llvm.fma.f32(float %35, float %30, float 1.000000e+00)
+  %37 = sdiv i32 %27, 2
+  %38 = shl i32 %37, 23
+  %39 = add i32 %38, 1065353216
+  %40 = bitcast i32 %39 to float
+  %41 = fmul float %36, %40
+  %42 = sub nsw i32 %27, %37
+  %43 = shl i32 %42, 23
+  %44 = add i32 %43, 1065353216
+  %45 = bitcast i32 %44 to float
+  %46 = fmul float %41, %45
+  br label %47
+
+47:                                               ; preds = %15, %18, %20, %22
+  %48 = phi float [ %46, %22 ], [ %16, %15 ], [ 0.000000e+00, %20 ], [ 0x7FF0000000000000, %18 ]
+  %49 = fadd float %48, 1.000000e+00
+  %50 = fdiv float 2.000000e+00, %49
+  %51 = fsub float 1.000000e+00, %50
+  br label %52
+
+52:                                               ; preds = %13, %47
+  %53 = phi float [ %51, %47 ], [ 1.000000e+00, %13 ]
+  %54 = fcmp uno float %0, 0.000000e+00
+  %55 = fcmp olt float %0, 0.000000e+00
+  %56 = fneg float %53
+  %57 = select i1 %55, float %56, float %53
+  %58 = select i1 %54, float %0, float %57
+  br label %59
+
+59:                                               ; preds = %52, %4
+  %60 = phi float [ %12, %4 ], [ %58, %52 ]
+  ret float %60
+}
+
+define internal float @dovy_gpu_erff(float noundef %0) {
+  %2 = tail call float @llvm.fabs.f32(float %0)
+  %3 = fcmp uno float %0, 0.000000e+00
+  br i1 %3, label %193, label %4
+
+4:                                                ; preds = %1
+  %5 = fcmp olt float %2, 8.437500e-01
+  br i1 %5, label %6, label %28
+
+6:                                                ; preds = %4
+  %7 = fmul float %0, %0
+  %8 = fmul float %7, 0x3EF8EAD620000000
+  %9 = fsub float 0xBF77A29120000000, %8
+  %10 = fmul float %7, %9
+  %11 = fadd float %10, 0xBF9D2A51E0000000
+  %12 = fmul float %7, %11
+  %13 = fadd float %12, 0xBFD4CD7D60000000
+  %14 = fmul float %7, %13
+  %15 = fadd float %14, 0x3FC06EBA80000000
+  %16 = fmul float %7, 0x3ED09C4340000000
+  %17 = fsub float 0x3F215DC920000000, %16
+  %18 = fmul float %7, %17
+  %19 = fadd float %18, 0x3F74D022C0000000
+  %20 = fmul float %7, %19
+  %21 = fadd float %20, 0x3FB0A54C60000000
+  %22 = fmul float %7, %21
+  %23 = fadd float %22, 0x3FD97779C0000000
+  %24 = fmul float %7, %23
+  %25 = fadd float %24, 1.000000e+00
+  %26 = fdiv float %15, %25
+  %27 = tail call float @llvm.fma.f32(float %0, float %26, float %0)
+  br label %193
+
+28:                                               ; preds = %4
+  %29 = fcmp olt float %2, 1.250000e+00
+  br i1 %29, label %30, label %58
+
+30:                                               ; preds = %28
+  %31 = fadd float %2, -1.000000e+00
+  %32 = fmul float %31, 0x3F61BF3800000000
+  %33 = fsub float 0x3FA22A3660000000, %32
+  %34 = fmul float %31, %33
+  %35 = fadd float %34, 0xBFBC639840000000
+  %36 = fmul float %31, %35
+  %37 = fadd float %36, 0x3FD45FCA80000000
+  %38 = fmul float %31, %37
+  %39 = fadd float %38, 0xBFD7D24100000000
+  %40 = fmul float %31, %39
+  %41 = fadd float %40, 0x3FDA8D00A0000000
+  %42 = fmul float %31, %41
+  %43 = fadd float %42, 0xBF6359B8C0000000
+  %44 = fmul float %31, 0x3F888B5460000000
+  %45 = fadd float %44, 0x3F8BEDC260000000
+  %46 = fmul float %31, %45
+  %47 = fadd float %46, 0x3FC02660E0000000
+  %48 = fmul float %31, %47
+  %49 = fadd float %48, 0x3FB2635CE0000000
+  %50 = fmul float %31, %49
+  %51 = fadd float %50, 0x3FE14AF0A0000000
+  %52 = fmul float %31, %51
+  %53 = fadd float %52, 0x3FBB3E6620000000
+  %54 = fmul float %31, %53
+  %55 = fadd float %54, 1.000000e+00
+  %56 = fdiv float %43, %55
+  %57 = fadd float %56, 0x3FEB0AC160000000
+  br label %188
+
+58:                                               ; preds = %28
+  %59 = fcmp olt float %2, 4.000000e+00
+  br i1 %59, label %60, label %188
+
+60:                                               ; preds = %58
+  %61 = fmul float %0, %0
+  %62 = fdiv float 1.000000e+00, %61
+  %63 = fcmp olt float %2, 0x4006DB6DC0000000
+  br i1 %63, label %64, label %83
+
+64:                                               ; preds = %60
+  %65 = fmul float %62, 0x4023A0EFC0000000
+  %66 = fsub float 0xC054526560000000, %65
+  %67 = fmul float %62, %66
+  %68 = fadd float %67, 0xC067135CE0000000
+  %69 = fmul float %62, %68
+  %70 = fadd float %69, 0xC0644CB180000000
+  %71 = fmul float %62, %70
+  %72 = fadd float %71, 0xC04F300AE0000000
+  %73 = fmul float %62, %72
+  %74 = fadd float %73, 0xC0251E0440000000
+  %75 = fmul float %62, %74
+  %76 = fadd float %75, 0xBFE63416E0000000
+  %77 = fmul float %62, %76
+  %78 = fadd float %77, 0xBF84341260000000
+  %79 = fmul float %62, 0x3FAEEFF2E0000000
+  %80 = fsub float 0x401A47EF80000000, %79
+  %81 = fmul float %62, %80
+  %82 = fadd float %81, 0x405B28A3E0000000
+  br label %98
+
+83:                                               ; preds = %60
+  %84 = fmul float %62, 0x407E384EA0000000
+  %85 = fsub float 0xC090046160000000, %84
+  %86 = fmul float %62, %85
+  %87 = fadd float %86, 0xC083EC8820000000
+  %88 = fmul float %62, %87
+  %89 = fadd float %88, 0xC064145D40000000
+  %90 = fmul float %62, %89
+  %91 = fadd float %90, 0xC031C20960000000
+  %92 = fmul float %62, %91
+  %93 = fadd float %92, 0xBFE993BA80000000
+  %94 = fmul float %62, %93
+  %95 = fadd float %94, 0xBF84341240000000
+  %96 = fmul float %62, 0x403670E240000000
+  %97 = fsub float 0x407DA874E0000000, %96
+  br label %98
+
+98:                                               ; preds = %83, %64
+  %99 = phi float [ %97, %83 ], [ %82, %64 ]
+  %100 = phi float [ 0x40A3F219C0000000, %83 ], [ 0x407AD02160000000, %64 ]
+  %101 = phi float [ 0x40A8FFB760000000, %83 ], [ 0x40842B1920000000, %64 ]
+  %102 = phi float [ 0x409802EB20000000, %83 ], [ 0x407B290DE0000000, %64 ]
+  %103 = phi float [ 0x40745CAE20000000, %83 ], [ 0x4061350C60000000, %64 ]
+  %104 = phi float [ 0x403E568B20000000, %83 ], [ 0x4033A6B9C0000000, %64 ]
+  %105 = phi float [ %95, %83 ], [ %78, %64 ]
+  %106 = fmul float %62, %99
+  %107 = fadd float %106, %100
+  %108 = fmul float %62, %107
+  %109 = fadd float %108, %101
+  %110 = fmul float %62, %109
+  %111 = fadd float %110, %102
+  %112 = fmul float %62, %111
+  %113 = fadd float %112, %103
+  %114 = fmul float %62, %113
+  %115 = fadd float %114, %104
+  %116 = fmul float %62, %115
+  %117 = fadd float %116, 1.000000e+00
+  %118 = fneg float %61
+  %119 = tail call float @llvm.fma.f32(float %0, float %0, float %118)
+  %120 = fcmp uno float %61, 0.000000e+00
+  br i1 %120, label %148, label %121
+
+121:                                              ; preds = %98
+  %122 = fcmp ogt float %61, 0x4059FE3680000000
+  br i1 %122, label %148, label %123
+
+123:                                              ; preds = %121
+  %124 = fmul float %61, 0xBFF7154760000000
+  %125 = fcmp olt float %124, 0.000000e+00
+  %126 = select i1 %125, float -5.000000e-01, float 5.000000e-01
+  %127 = fadd float %124, %126
+  %128 = fptosi float %127 to i32
+  %129 = sitofp i32 %128 to float
+  %130 = tail call float @llvm.fma.f32(float %129, float 0xBFE62E4000000000, float %118)
+  %131 = tail call float @llvm.fma.f32(float %129, float 0xBEB7F7D1C0000000, float %130)
+  %132 = tail call float @llvm.fma.f32(float %131, float 0x3F56940000000000, float 0x3F8125EDC0000000)
+  %133 = tail call float @llvm.fma.f32(float %132, float %131, float 0x3FA555B5A0000000)
+  %134 = tail call float @llvm.fma.f32(float %133, float %131, float 0x3FC5554500000000)
+  %135 = tail call float @llvm.fma.f32(float %134, float %131, float 0x3FDFFFFF60000000)
+  %136 = tail call float @llvm.fma.f32(float %135, float %131, float 1.000000e+00)
+  %137 = tail call float @llvm.fma.f32(float %136, float %131, float 1.000000e+00)
+  %138 = sdiv i32 %128, 2
+  %139 = shl i32 %138, 23
+  %140 = add i32 %139, 1065353216
+  %141 = bitcast i32 %140 to float
+  %142 = fmul float %137, %141
+  %143 = sub nsw i32 %128, %138
+  %144 = shl i32 %143, 23
+  %145 = add i32 %144, 1065353216
+  %146 = bitcast i32 %145 to float
+  %147 = fmul float %142, %146
+  br label %148
+
+148:                                              ; preds = %98, %121, %123
+  %149 = phi float [ %147, %123 ], [ %118, %98 ], [ 0.000000e+00, %121 ]
+  %150 = fdiv float %105, %117
+  %151 = fadd float %150, -5.625000e-01
+  %152 = fsub float %151, %119
+  %153 = fcmp uno float %152, 0.000000e+00
+  br i1 %153, label %183, label %154
+
+154:                                              ; preds = %148
+  %155 = fcmp ogt float %152, 0x40562E4300000000
+  br i1 %155, label %183, label %156
+
+156:                                              ; preds = %154
+  %157 = fcmp olt float %152, 0xC059FE3680000000
+  br i1 %157, label %183, label %158
+
+158:                                              ; preds = %156
+  %159 = fmul float %152, 0x3FF7154760000000
+  %160 = fcmp olt float %159, 0.000000e+00
+  %161 = select i1 %160, float -5.000000e-01, float 5.000000e-01
+  %162 = fadd float %159, %161
+  %163 = fptosi float %162 to i32
+  %164 = sitofp i32 %163 to float
+  %165 = tail call float @llvm.fma.f32(float %164, float 0xBFE62E4000000000, float %152)
+  %166 = tail call float @llvm.fma.f32(float %164, float 0xBEB7F7D1C0000000, float %165)
+  %167 = tail call float @llvm.fma.f32(float %166, float 0x3F56940000000000, float 0x3F8125EDC0000000)
+  %168 = tail call float @llvm.fma.f32(float %167, float %166, float 0x3FA555B5A0000000)
+  %169 = tail call float @llvm.fma.f32(float %168, float %166, float 0x3FC5554500000000)
+  %170 = tail call float @llvm.fma.f32(float %169, float %166, float 0x3FDFFFFF60000000)
+  %171 = tail call float @llvm.fma.f32(float %170, float %166, float 1.000000e+00)
+  %172 = tail call float @llvm.fma.f32(float %171, float %166, float 1.000000e+00)
+  %173 = sdiv i32 %163, 2
+  %174 = shl i32 %173, 23
+  %175 = add i32 %174, 1065353216
+  %176 = bitcast i32 %175 to float
+  %177 = fmul float %172, %176
+  %178 = sub nsw i32 %163, %173
+  %179 = shl i32 %178, 23
+  %180 = add i32 %179, 1065353216
+  %181 = bitcast i32 %180 to float
+  %182 = fmul float %177, %181
+  br label %183
+
+183:                                              ; preds = %148, %154, %156, %158
+  %184 = phi float [ %182, %158 ], [ %152, %148 ], [ 0.000000e+00, %156 ], [ 0x7FF0000000000000, %154 ]
+  %185 = fmul float %149, %184
+  %186 = fdiv float %185, %2
+  %187 = fsub float 1.000000e+00, %186
+  br label %188
+
+188:                                              ; preds = %58, %183, %30
+  %189 = phi float [ %57, %30 ], [ %187, %183 ], [ 1.000000e+00, %58 ]
+  %190 = fcmp olt float %0, 0.000000e+00
+  %191 = fneg float %189
+  %192 = select i1 %190, float %191, float %189
+  br label %193
+
+193:                                              ; preds = %1, %188, %6
+  %194 = phi float [ %27, %6 ], [ %192, %188 ], [ %0, %1 ]
+  ret float %194
+}
+
+define internal float @dovy_gpu_truncf(float noundef %0) {
+  %2 = bitcast float %0 to i32
+  %3 = tail call float @llvm.fabs.f32(float %0)
+  %4 = fcmp olt float %3, 0x4160000000000000
+  %5 = fptosi float %3 to i32
+  %6 = sitofp i32 %5 to float
+  %7 = bitcast float %6 to i32
+  %8 = and i32 %2, -2147483648
+  %9 = or i32 %8, %7
+  %10 = bitcast i32 %9 to float
+  %11 = select i1 %4, float %10, float %0
+  ret float %11
+}
+
+define internal float @dovy_gpu_floorf(float noundef %0) {
+  %2 = bitcast float %0 to i32
+  %3 = tail call float @llvm.fabs.f32(float %0)
+  %4 = fcmp olt float %3, 0x4160000000000000
+  %5 = fptosi float %3 to i32
+  %6 = sitofp i32 %5 to float
+  %7 = bitcast float %6 to i32
+  %8 = and i32 %2, -2147483648
+  %9 = or i32 %8, %7
+  %10 = bitcast i32 %9 to float
+  %11 = select i1 %4, float %10, float %0
+  %12 = fcmp ogt float %11, %0
+  %13 = fadd float %11, -1.000000e+00
+  %14 = select i1 %12, float %13, float %11
+  ret float %14
+}
+
+define internal float @dovy_gpu_ceilf(float noundef %0) {
+  %2 = bitcast float %0 to i32
+  %3 = tail call float @llvm.fabs.f32(float %0)
+  %4 = fcmp olt float %3, 0x4160000000000000
+  %5 = fptosi float %3 to i32
+  %6 = sitofp i32 %5 to float
+  %7 = bitcast float %6 to i32
+  %8 = and i32 %2, -2147483648
+  %9 = or i32 %8, %7
+  %10 = bitcast i32 %9 to float
+  %11 = select i1 %4, float %10, float %0
+  %12 = fcmp olt float %11, %0
+  %13 = fadd float %11, 1.000000e+00
+  %14 = bitcast float %13 to i32
+  %15 = or i32 %8, %14
+  %16 = bitcast i32 %15 to float
+  %17 = select i1 %12, float %16, float %11
+  ret float %17
+}
+
+define internal float @dovy_gpu_roundf(float noundef %0) {
+  %2 = bitcast float %0 to i32
+  %3 = tail call float @llvm.fabs.f32(float %0)
+  %4 = fcmp olt float %3, 0x4160000000000000
+  %5 = fptosi float %3 to i32
+  %6 = sitofp i32 %5 to float
+  %7 = bitcast float %6 to i32
+  %8 = and i32 %2, -2147483648
+  %9 = or i32 %8, %7
+  %10 = bitcast i32 %9 to float
+  %11 = select i1 %4, float %10, float %0
+  %12 = fsub float %0, %11
+  %13 = tail call float @llvm.fabs.f32(float %12)
+  %14 = fcmp ult float %13, 5.000000e-01
+  %15 = or disjoint i32 %8, 1065353216
+  %16 = bitcast i32 %15 to float
+  %17 = select i1 %14, float -0.000000e+00, float %16
+  %18 = fadd float %11, %17
+  ret float %18
 }
 
 define internal float @dovy_gpu_exp2f(float noundef %0) {
@@ -4929,161 +5311,6 @@ define internal float @dovy_gpu_expm1f(float noundef %0) {
   %3 = tail call double @dovy_gpu_expm1(double noundef %2)
   %4 = fptrunc double %3 to float
   ret float %4
-}
-
-define internal float @dovy_gpu_logf(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = bitcast double %2 to i64
-  %4 = lshr i64 %3, 32
-  %5 = trunc i64 %4 to i32
-  %6 = fcmp ord float %0, 0.000000e+00
-  br i1 %6, label %7, label %116
-
-7:                                                ; preds = %1
-  %8 = fcmp oeq float %0, 0.000000e+00
-  br i1 %8, label %116, label %9
-
-9:                                                ; preds = %7
-  %10 = icmp sgt i64 %3, -1
-  br i1 %10, label %11, label %116
-
-11:                                               ; preds = %9
-  %12 = fcmp oeq float %0, 0x7FF0000000000000
-  br i1 %12, label %116, label %13
-
-13:                                               ; preds = %11
-  %14 = icmp ult i32 %5, 1048576
-  %15 = fmul double %2, 0x4350000000000000
-  %16 = bitcast double %15 to i64
-  %17 = lshr i64 %16, 32
-  %18 = trunc i64 %17 to i32
-  %19 = select i1 %14, i32 %18, i32 %5
-  %20 = select i1 %14, double %15, double %2
-  %21 = lshr i32 %19, 20
-  %22 = and i32 %19, 1048575
-  %23 = add nuw nsw i32 %22, 614244
-  %24 = and i32 %23, 1048576
-  %25 = or disjoint i32 %24, %22
-  %26 = xor i32 %25, 1072693248
-  %27 = zext nneg i32 %26 to i64
-  %28 = shl nuw nsw i64 %27, 32
-  %29 = bitcast double %20 to i64
-  %30 = and i64 %29, 4294967295
-  %31 = or disjoint i64 %28, %30
-  %32 = bitcast i64 %31 to double
-  %33 = lshr i32 %23, 20
-  %34 = select i1 %14, i32 -1077, i32 -1023
-  %35 = add nsw i32 %21, %34
-  %36 = add nsw i32 %35, %33
-  %37 = fadd double %32, -1.000000e+00
-  %38 = sitofp i32 %36 to double
-  %39 = add i32 %19, 2
-  %40 = and i32 %39, 1048575
-  %41 = icmp ult i32 %40, 3
-  br i1 %41, label %42, label %62
-
-42:                                               ; preds = %13
-  %43 = fcmp oeq double %37, 0.000000e+00
-  br i1 %43, label %44, label %48
-
-44:                                               ; preds = %42
-  %45 = fmul double %38, 0x3FE62E42FEE00000
-  %46 = fmul double %38, 0x3DEA39EF35793C76
-  %47 = fadd double %45, %46
-  br label %116
-
-48:                                               ; preds = %42
-  %49 = fmul double %37, %37
-  %50 = fmul double %37, 0x3FD5555555555555
-  %51 = fsub double 5.000000e-01, %50
-  %52 = fmul double %49, %51
-  %53 = icmp eq i32 %36, 0
-  br i1 %53, label %54, label %56
-
-54:                                               ; preds = %48
-  %55 = fsub double %37, %52
-  br label %116
-
-56:                                               ; preds = %48
-  %57 = fmul double %38, 0x3FE62E42FEE00000
-  %58 = fmul double %38, 0x3DEA39EF35793C76
-  %59 = fsub double %52, %58
-  %60 = fsub double %59, %37
-  %61 = fsub double %57, %60
-  br label %116
-
-62:                                               ; preds = %13
-  %63 = fadd double %37, 2.000000e+00
-  %64 = fdiv double %37, %63
-  %65 = fmul double %64, %64
-  %66 = add nsw i32 %22, -398458
-  %67 = fmul double %65, %65
-  %68 = sub nsw i32 440401, %22
-  %69 = fmul double %67, 0x3FC39A09D078C69F
-  %70 = fadd double %69, 0x3FCC71C51D8E78AF
-  %71 = fmul double %67, %70
-  %72 = fadd double %71, 0x3FD999999997FA04
-  %73 = fmul double %67, %72
-  %74 = fmul double %67, 0x3FC2F112DF3E5244
-  %75 = fadd double %74, 0x3FC7466496CB03DE
-  %76 = fmul double %67, %75
-  %77 = fadd double %76, 0x3FD2492494229359
-  %78 = fmul double %67, %77
-  %79 = fadd double %78, 0x3FE5555555555593
-  %80 = fmul double %65, %79
-  %81 = or i32 %66, %68
-  %82 = fadd double %73, %80
-  %83 = icmp sgt i32 %81, 0
-  br i1 %83, label %84, label %102
-
-84:                                               ; preds = %62
-  %85 = fmul double %37, 5.000000e-01
-  %86 = fmul double %37, %85
-  %87 = icmp eq i32 %36, 0
-  br i1 %87, label %88, label %93
-
-88:                                               ; preds = %84
-  %89 = fadd double %86, %82
-  %90 = fmul double %64, %89
-  %91 = fsub double %90, %86
-  %92 = fadd double %37, %91
-  br label %116
-
-93:                                               ; preds = %84
-  %94 = fmul double %38, 0x3FE62E42FEE00000
-  %95 = fadd double %86, %82
-  %96 = fmul double %64, %95
-  %97 = fmul double %38, 0x3DEA39EF35793C76
-  %98 = fadd double %97, %96
-  %99 = fsub double %86, %98
-  %100 = fsub double %99, %37
-  %101 = fsub double %94, %100
-  br label %116
-
-102:                                              ; preds = %62
-  %103 = icmp eq i32 %36, 0
-  br i1 %103, label %104, label %108
-
-104:                                              ; preds = %102
-  %105 = fsub double %37, %82
-  %106 = fmul double %64, %105
-  %107 = fsub double %37, %106
-  br label %116
-
-108:                                              ; preds = %102
-  %109 = fmul double %38, 0x3FE62E42FEE00000
-  %110 = fsub double %37, %82
-  %111 = fmul double %64, %110
-  %112 = fmul double %38, 0x3DEA39EF35793C76
-  %113 = fsub double %111, %112
-  %114 = fsub double %113, %37
-  %115 = fsub double %109, %114
-  br label %116
-
-116:                                              ; preds = %1, %7, %9, %11, %44, %54, %56, %88, %93, %104, %108
-  %117 = phi double [ %2, %1 ], [ 0x7FF0000000000000, %11 ], [ %47, %44 ], [ %55, %54 ], [ %61, %56 ], [ %92, %88 ], [ %101, %93 ], [ %107, %104 ], [ %115, %108 ], [ 0xFFF0000000000000, %7 ], [ 0x7FF8000000000000, %9 ]
-  %118 = fptrunc double %117 to float
-  ret float %118
 }
 
 define internal float @dovy_gpu_log2f(float noundef %0) {
@@ -5993,56 +6220,6 @@ define internal float @dovy_gpu_coshf(float noundef %0) {
   ret float %4
 }
 
-define internal float @dovy_gpu_tanhf(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = fcmp ord float %0, 0.000000e+00
-  br i1 %3, label %4, label %32
-
-4:                                                ; preds = %1
-  %5 = tail call noundef double @llvm.fabs.f64(double %2)
-  %6 = fcmp ogt double %5, 2.200000e+01
-  br i1 %6, label %23, label %7
-
-7:                                                ; preds = %4
-  %8 = fcmp ult double %5, 5.500000e-01
-  br i1 %8, label %15, label %9
-
-9:                                                ; preds = %7
-  %10 = fmul double %5, 2.000000e+00
-  %11 = tail call double @dovy_gpu_expm1(double noundef %10)
-  %12 = fadd double %11, 2.000000e+00
-  %13 = fdiv double 2.000000e+00, %12
-  %14 = fsub double 1.000000e+00, %13
-  br label %23
-
-15:                                               ; preds = %7
-  %16 = fcmp ult double %5, 0x3E30000000000000
-  br i1 %16, label %32, label %17
-
-17:                                               ; preds = %15
-  %18 = fmul double %5, -2.000000e+00
-  %19 = tail call double @dovy_gpu_expm1(double noundef %18)
-  %20 = fneg double %19
-  %21 = fadd double %19, 2.000000e+00
-  %22 = fdiv double %20, %21
-  br label %23
-
-23:                                               ; preds = %17, %9, %4
-  %24 = phi double [ %14, %9 ], [ %22, %17 ], [ 1.000000e+00, %4 ]
-  %25 = tail call double @llvm.fabs.f64(double %24)
-  %26 = bitcast double %25 to i64
-  %27 = bitcast double %2 to i64
-  %28 = and i64 %27, -9223372036854775808
-  %29 = or disjoint i64 %28, %26
-  %30 = bitcast i64 %29 to double
-  %31 = fptrunc double %30 to float
-  br label %32
-
-32:                                               ; preds = %1, %15, %23
-  %33 = phi float [ %0, %1 ], [ %31, %23 ], [ %0, %15 ]
-  ret float %33
-}
-
 define internal float @dovy_gpu_asinhf(float noundef %0) {
   %2 = fpext float %0 to double
   %3 = tail call double @dovy_gpu_asinh(double noundef %2)
@@ -6355,242 +6532,9 @@ define internal float @dovy_gpu_cbrtf(float noundef %0) {
   ret float %49
 }
 
-define internal float @dovy_gpu_floorf(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = tail call noundef double @llvm.fabs.f64(double %2)
-  %4 = fcmp olt double %3, 0x4330000000000000
-  br i1 %4, label %5, label %14
-
-5:                                                ; preds = %1
-  %6 = fptosi float %0 to i64
-  %7 = sitofp i64 %6 to double
-  %8 = tail call double @llvm.fabs.f64(double %7)
-  %9 = bitcast double %8 to i64
-  %10 = bitcast double %2 to i64
-  %11 = and i64 %10, -9223372036854775808
-  %12 = or disjoint i64 %11, %9
-  %13 = bitcast i64 %12 to double
-  br label %14
-
-14:                                               ; preds = %1, %5
-  %15 = phi double [ %13, %5 ], [ %2, %1 ]
-  %16 = fcmp ogt double %15, %2
-  %17 = fadd double %15, -1.000000e+00
-  %18 = select i1 %16, double %17, double %15
-  %19 = fptrunc double %18 to float
-  ret float %19
-}
-
-define internal float @dovy_gpu_ceilf(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = tail call noundef double @llvm.fabs.f64(double %2)
-  %4 = fcmp olt double %3, 0x4330000000000000
-  br i1 %4, label %5, label %14
-
-5:                                                ; preds = %1
-  %6 = fptosi float %0 to i64
-  %7 = sitofp i64 %6 to double
-  %8 = tail call double @llvm.fabs.f64(double %7)
-  %9 = bitcast double %8 to i64
-  %10 = bitcast double %2 to i64
-  %11 = and i64 %10, -9223372036854775808
-  %12 = or disjoint i64 %11, %9
-  %13 = bitcast i64 %12 to double
-  br label %14
-
-14:                                               ; preds = %1, %5
-  %15 = phi double [ %13, %5 ], [ %2, %1 ]
-  %16 = fcmp olt double %15, %2
-  %17 = fadd double %15, 1.000000e+00
-  %18 = select i1 %16, double %17, double %15
-  %19 = fptrunc double %18 to float
-  ret float %19
-}
-
-define internal float @dovy_gpu_roundf(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = tail call noundef double @llvm.fabs.f64(double %2)
-  %4 = fcmp olt double %3, 0x4330000000000000
-  br i1 %4, label %5, label %26
-
-5:                                                ; preds = %1
-  %6 = fptosi float %0 to i64
-  %7 = sitofp i64 %6 to double
-  %8 = tail call double @llvm.fabs.f64(double %7)
-  %9 = bitcast double %8 to i64
-  %10 = bitcast double %2 to i64
-  %11 = and i64 %10, -9223372036854775808
-  %12 = or disjoint i64 %11, %9
-  %13 = bitcast i64 %12 to double
-  %14 = fsub double %2, %13
-  %15 = tail call noundef double @llvm.fabs.f64(double %14)
-  %16 = fcmp ult double %15, 5.000000e-01
-  %17 = or disjoint i64 %11, 4607182418800017408
-  %18 = bitcast i64 %17 to double
-  %19 = select i1 %16, double -0.000000e+00, double %18
-  %20 = fadd double %19, %13
-  %21 = tail call double @llvm.fabs.f64(double %20)
-  %22 = bitcast double %21 to i64
-  %23 = or disjoint i64 %11, %22
-  %24 = bitcast i64 %23 to double
-  %25 = fptrunc double %24 to float
-  br label %26
-
-26:                                               ; preds = %1, %5
-  %27 = phi float [ %25, %5 ], [ %0, %1 ]
-  ret float %27
-}
-
-define internal float @dovy_gpu_truncf(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = tail call noundef double @llvm.fabs.f64(double %2)
-  %4 = fcmp olt double %3, 0x4330000000000000
-  br i1 %4, label %5, label %15
-
-5:                                                ; preds = %1
-  %6 = fptosi float %0 to i64
-  %7 = sitofp i64 %6 to double
-  %8 = tail call double @llvm.fabs.f64(double %7)
-  %9 = bitcast double %8 to i64
-  %10 = bitcast double %2 to i64
-  %11 = and i64 %10, -9223372036854775808
-  %12 = or disjoint i64 %11, %9
-  %13 = bitcast i64 %12 to double
-  %14 = fptrunc double %13 to float
-  br label %15
-
-15:                                               ; preds = %1, %5
-  %16 = phi float [ %14, %5 ], [ %0, %1 ]
-  ret float %16
-}
-
 define internal noundef float @dovy_gpu_fabsf(float noundef %0) {
   %2 = tail call float @llvm.fabs.f32(float %0)
   ret float %2
-}
-
-define internal float @dovy_gpu_erff(float noundef %0) {
-  %2 = fpext float %0 to double
-  %3 = fcmp ord float %0, 0.000000e+00
-  br i1 %3, label %4, label %87
-
-4:                                                ; preds = %1
-  %5 = tail call noundef double @llvm.fabs.f64(double %2)
-  %6 = fcmp olt double %5, 8.437500e-01
-  br i1 %6, label %7, label %38
-
-7:                                                ; preds = %4
-  %8 = fcmp olt double %5, 0x3E30000000000000
-  br i1 %8, label %9, label %12
-
-9:                                                ; preds = %7
-  %10 = fmul double %2, 0x3FC06EBA8214DB69
-  %11 = fadd double %10, %2
-  br label %87
-
-12:                                               ; preds = %7
-  %13 = fmul double %2, %2
-  br label %14
-
-14:                                               ; preds = %14, %12
-  %15 = phi i32 [ %22, %14 ], [ 3, %12 ]
-  %16 = phi double [ %21, %14 ], [ 0xBEF8EAD6120016AC, %12 ]
-  %17 = fmul double %13, %16
-  %18 = zext nneg i32 %15 to i64
-  %19 = getelementptr inbounds double, ptr @pp, i64 %18
-  %20 = load double, ptr %19, align 8
-  %21 = fadd double %17, %20
-  %22 = add nsw i32 %15, -1
-  %23 = icmp eq i32 %15, 0
-  br i1 %23, label %24, label %14
-
-24:                                               ; preds = %14, %24
-  %25 = phi i32 [ %32, %24 ], [ 4, %14 ]
-  %26 = phi double [ %31, %24 ], [ 0xBED09C4342A26120, %14 ]
-  %27 = fmul double %13, %26
-  %28 = zext nneg i32 %25 to i64
-  %29 = getelementptr inbounds double, ptr @qq, i64 %28
-  %30 = load double, ptr %29, align 8
-  %31 = fadd double %27, %30
-  %32 = add nsw i32 %25, -1
-  %33 = icmp eq i32 %25, 0
-  br i1 %33, label %34, label %24
-
-34:                                               ; preds = %24
-  %35 = fdiv double %21, %31
-  %36 = fmul double %35, %2
-  %37 = fadd double %36, %2
-  br label %87
-
-38:                                               ; preds = %4
-  %39 = fcmp olt double %5, 1.250000e+00
-  br i1 %39, label %40, label %71
-
-40:                                               ; preds = %38
-  %41 = fadd double %5, -1.000000e+00
-  br label %42
-
-42:                                               ; preds = %42, %40
-  %43 = phi i32 [ %50, %42 ], [ 5, %40 ]
-  %44 = phi double [ %49, %42 ], [ 0xBF61BF380A96073F, %40 ]
-  %45 = fmul double %41, %44
-  %46 = zext nneg i32 %43 to i64
-  %47 = getelementptr inbounds double, ptr @pa, i64 %46
-  %48 = load double, ptr %47, align 8
-  %49 = fadd double %45, %48
-  %50 = add nsw i32 %43, -1
-  %51 = icmp eq i32 %43, 0
-  br i1 %51, label %52, label %42
-
-52:                                               ; preds = %42, %52
-  %53 = phi i32 [ %60, %52 ], [ 5, %42 ]
-  %54 = phi double [ %59, %52 ], [ 0x3F888B545735151D, %42 ]
-  %55 = fmul double %41, %54
-  %56 = zext nneg i32 %53 to i64
-  %57 = getelementptr inbounds double, ptr @qa, i64 %56
-  %58 = load double, ptr %57, align 8
-  %59 = fadd double %55, %58
-  %60 = add nsw i32 %53, -1
-  %61 = icmp eq i32 %53, 0
-  br i1 %61, label %62, label %52
-
-62:                                               ; preds = %52
-  %63 = fdiv double %49, %59
-  %64 = fadd double %63, 0x3FEB0AC160000000
-  %65 = tail call double @llvm.fabs.f64(double %64)
-  %66 = bitcast double %65 to i64
-  %67 = bitcast double %2 to i64
-  %68 = and i64 %67, -9223372036854775808
-  %69 = or disjoint i64 %68, %66
-  %70 = bitcast i64 %69 to double
-  br label %87
-
-71:                                               ; preds = %38
-  %72 = fcmp ult double %5, 6.000000e+00
-  br i1 %72, label %78, label %73
-
-73:                                               ; preds = %71
-  %74 = bitcast double %2 to i64
-  %75 = and i64 %74, -9223372036854775808
-  %76 = or disjoint i64 %75, 4607182418800017408
-  %77 = bitcast i64 %76 to double
-  br label %87
-
-78:                                               ; preds = %71
-  %79 = tail call fastcc double @erfc_tail(double noundef %5)
-  %80 = fsub double 1.000000e+00, %79
-  %81 = tail call double @llvm.fabs.f64(double %80)
-  %82 = bitcast double %81 to i64
-  %83 = bitcast double %2 to i64
-  %84 = and i64 %83, -9223372036854775808
-  %85 = or disjoint i64 %84, %82
-  %86 = bitcast i64 %85 to double
-  br label %87
-
-87:                                               ; preds = %1, %9, %34, %62, %73, %78
-  %88 = phi double [ %2, %1 ], [ %11, %9 ], [ %37, %34 ], [ %70, %62 ], [ %77, %73 ], [ %86, %78 ]
-  %89 = fptrunc double %88 to float
-  ret float %89
 }
 
 define internal float @dovy_gpu_erfcf(float noundef %0) {

@@ -356,6 +356,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         return if p != null { CudaInfo(p) } else { null }
     }
 
+    /// The threads that run as one on a Metal device, as its kernels'
+    /// pipelines say; 0 on any other.
+    pub get simdWidth: Int = metal?.simdWidth() ?? 0
+
     /// Whether this is a CUDA device of capability `major.minor` or a
     /// later one: what a kernel variant's `minCapability` asks.
     pub fun reaches(major: Int, minor: Int): Bool {
