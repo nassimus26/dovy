@@ -72,7 +72,7 @@ Units changed as the plan grew: the compiler in Dovy was added on 2026-12-12, th
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 78%** (98.7 of 127.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 59% (74.9 of 127.2).
+**Overall: about 78%** (99.0 of 127.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 59% (74.9 of 127.2).
 
 ### Phase 0. Foundation: 100%
 
@@ -328,7 +328,7 @@ Java gets these numbers from the JVM and publishes them with the Prometheus clie
 | ⬜ | 10. The flight recorder on by default: per-carrier ring buffers, `.dovyrec` written on demand, on an uncaught failure and on a crash; continuous profiling to OTLP | 0% | 9% |
 | 🔄 | 11. Performance and profiling tests (19.14): `bench` blocks with warm-up, forks, modes, `@Param`, `consume` and comparisons; baselines and `dovy bench --check`; `measure` with time, allocation, memory and lock figures; `assertNoAllocation`, `memoryDelta`, `assertFasterThan`; `@Profile` and `profile { }` with assertions on the recording. Done (21 December), in both compilers: `bench` blocks and `dovy bench` (release, one at a time, a table per benchmark), and the `perf` package's `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations` and `memoryDelta`, exact counts from the runtime's counters (op 81) in every build (`run/perf_measure`, `selfhost_test`). Left: `@Param`, time-based runs, modes, forks, setup and cleanup, baselines and `--check`, `assertFasterThan`, `fibers = n`, release-only time limits, allocation sites on failure, `@Profile` and `profile { }` | 40% | 10% |
 
-### Phase 8. Stable release: every platform: 11%
+### Phase 8. Stable release: every platform: 14%
 
 | | Item | Done | Weight |
 |---|---|---|---|
