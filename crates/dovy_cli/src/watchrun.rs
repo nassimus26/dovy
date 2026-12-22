@@ -228,6 +228,7 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
     if crate::hot::active() {
         let hot = ui_hot(exe);
         let _ = std::fs::remove_file(&hot);
+        let _ = std::fs::remove_file(hot.with_extension("ui-hot-done"));
         command.env("DOVY_UI_HOT", hot);
     }
     let child = command.args(args).spawn().map_err(|e| format!("cannot run {}: {e}", live.display()))?;
@@ -239,6 +240,11 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
 fn patch(exe: &Path, lib: &Path, n: u32, pairs: &[(String, String)]) -> Result<(), String> {
     let file = ui_hot(exe);
     let done = file.with_extension("ui-hot-done");
+    // A window whose shell asks for patches says so when it first looks
+    // (`0 ready`); any other program is restarted without waiting.
+    if !done.exists() {
+        return Err("the program does not load patches (its window's shell does not ask for them)".into());
+    }
     let _ = std::fs::remove_file(&done);
     let mut text = format!("{n}\t{}\n", lib.display());
     for (old, new) in pairs {

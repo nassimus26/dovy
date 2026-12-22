@@ -393,7 +393,7 @@ class OrderService(repo: OrderRepository, payments: Payments) {
 <li><strong>What advice sees:</strong> the <code>apply</code> block runs once per method, as for one written on the method. It can read <code>target.declaringType</code> (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, <code>call.receiver</code>, the object the method was called on.</li>
 </ul>
 <p><strong>Composed annotations.</strong> An annotation can stand for several others, the way Spring's <code>@Service</code> or <code>@RestController</code> carry other annotations:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Service = [Component, Transactional, Timed, Traced]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Service = [Component, Transactional, Timed, Traced]
 
 @Service
 class OrderService(...) { ... }</code></pre></div>
@@ -464,7 +464,7 @@ class OrderService(...) { ... }</code></pre></div>
 <p>Types in these objects are compile-time types with the operations of 13.5 (<code>implements</code>, <code>inner</code>, <code>typeArgs</code>, <code>isResult</code>, <code>isNullable</code>, <code>fields</code>), so an annotation checks and generates code from real types, not from names.</p>
 <h3 id="visiting">Visiting</h3>
 <p>A declaration can be walked with a visitor, for annotations that need more than one level:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Entity(table: String) on Type {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Entity(table: String) on Type {
     comptime fun apply(target: TypeDecl) {
         target.visit(object : DeclVisitor {
             override fun field(f: FieldDecl) {
@@ -511,7 +511,7 @@ class OrderService(...) { ... }</code></pre></div>
 </ul>
 <h3 id="seeing-every-use-finish">Seeing every use: <code>finish</code></h3>
 <p>Some annotations need all their uses at once: a router checking that no two routes clash, an injector checking that every dependency has one provider, a generator writing one index file. An annotation may define <code>finish</code>, which the compiler runs once per program after every <code>apply</code> of that annotation, with every use:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Route(method: String, path: String) on Function {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path, target.reference)) }
     comptime fun finish(uses: List&lt;Use&lt;Route, FunctionDecl&gt;&gt;) {
         for (a, b) in uses.pairs() where a.args.path == b.args.path &amp;&amp; a.args.method == b.args.method {

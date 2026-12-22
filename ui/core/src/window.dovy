@@ -40,6 +40,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var hotLookedAt: Instant = Instant.now()
     internal var hotLoaded: Int = 0
     internal var hotPatched: Int = 0
+    // Per function replaced, by its name in the program, the slots it is
+    // called through: the program's, then each patch's that replaced it.
+    internal var hotSlots: Map<String, List<Ptr<u8>>> = [:]
     // The file `DOVY_UI_INSPECT` names, for the IDE's inspector tree, the
     // tree last written there and when the window last looked.
     internal var inspectChecked: Bool = false
