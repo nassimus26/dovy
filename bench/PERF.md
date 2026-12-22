@@ -1748,11 +1748,14 @@ precision types, which a `Linear` reaches through its run-time
 
 The lane porting a multi-task model measured 3.4 million page faults
 per update on main bf49c2c2 (13 GB of pages first touched, for a peak
-of 2.1 GB), mostly in parallel jobs writing fresh outputs. The cause:
-32 MiB is the most glibc's `M_MMAP_THRESHOLD` takes, so a larger block
-is always mapped on its own and unmapped when freed, and the runtime's
-kept blocks took such a block only when it was a quarter or less of an
-eighth of the peak, which a few large arrays never are.
+of 2.1 GB). Those turned out to be its own: the port lowered the mmap
+threshold to 1 MiB and trimmed the heap after every update, an earlier
+answer to fragmentation, which undid the runtime's settings. Looking
+for them showed a gap that is the runtime's, though: 32 MiB is the most
+glibc's `M_MMAP_THRESHOLD` takes, so a larger block is always mapped on
+its own and unmapped when freed, and the runtime's kept blocks took
+such a block only when it was a quarter or less of an eighth of the
+peak, which a few large arrays never are.
 
 Reproduced with three temporaries of 48 MiB made and freed 40 times
 (`a + b`, `* a`, `- b` on 4096x3072 `f32`): 1.5 million faults, 3.5 s
