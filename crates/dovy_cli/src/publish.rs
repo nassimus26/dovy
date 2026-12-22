@@ -63,6 +63,20 @@ pub struct PublishArgs {
     /// ready to commit and send as a pull request.
     #[arg(long)]
     pub index: Option<PathBuf>,
+    /// Deploy a Java library's jar, pom, sources and Javadoc to a Maven
+    /// repository instead (chapter 15.5).
+    #[arg(long)]
+    pub maven: bool,
+    /// With --maven: the repository, a URL or a directory; `[lib.java]
+    /// repository`, else the local repository `~/.m2/repository`.
+    #[arg(long, requires = "maven")]
+    pub repository: Option<String>,
+    /// With --maven: sign each file with gpg, as Maven Central requires.
+    #[arg(long, requires = "maven")]
+    pub sign: bool,
+    /// With --maven: publish the release jar as built, without building it.
+    #[arg(long, requires = "maven")]
+    pub no_build: bool,
 }
 
 /// `[package] repository`, or the `origin` remote of the Git repository
@@ -97,6 +111,16 @@ fn tag_of(version: &Version, dir: &str) -> String {
 /// `dovy publish`: the registry entry of the version in `dovy.toml`, made
 /// from its tag as others will fetch it.
 pub fn publish(args: &PublishArgs, offline: bool) -> Result<(), String> {
+    if args.maven {
+        if offline && args.repository.as_deref().is_some_and(|r| r.starts_with("http")) {
+            return Err("publishing to an HTTP repository needs the network".into());
+        }
+        return crate::maven::publish(&crate::maven::MavenArgs {
+            repository: args.repository.clone(),
+            sign: args.sign,
+            build: !args.no_build,
+        });
+    }
     if offline {
         return Err("publishing reads the package's repository and the registry; it needs the network".into());
     }

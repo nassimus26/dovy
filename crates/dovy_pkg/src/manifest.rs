@@ -84,6 +84,12 @@ pub struct JavaConfig {
     pub group: Option<String>,
     pub artifact: Option<String>,
     pub release: u32,
+    /// `repository`: where `dovy publish --maven` deploys, a URL or a
+    /// directory; the local Maven repository when not given.
+    pub repository: Option<String>,
+    /// `targets`: the targets whose native libraries the jar carries, by
+    /// Dovy's names (`linux-arm64`); the machine's own when empty.
+    pub targets: Vec<String>,
 }
 
 /// A Python package: `numpy = ">=2.0"`, or
@@ -735,7 +741,10 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             // `[lib.java]`: the Maven coordinates of a Java library
             // (chapter 15.5).
             match t.get("java") {
-                None if kind == "java" => lib_java = Some(JavaConfig { group: None, artifact: None, release: 22 }),
+                None if kind == "java" => {
+                    lib_java =
+                        Some(JavaConfig { group: None, artifact: None, release: 22, repository: None, targets: Vec::new() })
+                }
                 None => {}
                 Some(_) if kind != "java" => {
                     return Err("[lib.java] describes a Java library; it goes with type = \"java\"".into());
@@ -744,9 +753,9 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     let j = v
                         .as_table()
                         .ok_or("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")?;
-                    if let Some(k) = j.keys().find(|k| !["group", "artifact", "release"].contains(&k.as_str())) {
+                    if let Some(k) = j.keys().find(|k| !["group", "artifact", "release", "repository", "targets"].contains(&k.as_str())) {
                         return Err(format!(
-                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact` and `release`"
+                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact`, `release`, `repository` and `targets`"
                         ));
                     }
                     let text = |key: &str, what: &str| -> Result<Option<String>, String> {
@@ -768,7 +777,17 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                         }
                         Some(_) => return Err("[lib.java] release is a Java release, like 22".into()),
                     };
-                    lib_java = Some(JavaConfig { group, artifact, release });
+                    let repository = text("repository", "a Maven repository, a URL or a directory")?;
+                    let targets = match j.get("targets") {
+                        None => Vec::new(),
+                        Some(toml::Value::Array(a)) => a
+                            .iter()
+                            .map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]")?,
+                        Some(_) => return Err("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]".into()),
+                    };
+                    lib_java = Some(JavaConfig { group, artifact, release, repository, targets });
                 }
             }
             Some(kind)
@@ -1318,8 +1337,13 @@ mod tests {
         let java = m("[lib]\ntype = \"java\"\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"").unwrap();
         assert_eq!(
             java.lib_java,
-            Some(JavaConfig { group: Some("com.acme".into()), artifact: Some("textkit".into()), release: 22 })
+            Some(JavaConfig { group: Some("com.acme".into()), artifact: Some("textkit".into()), release: 22, repository: None, targets: Vec::new() })
         );
+        assert_eq!(
+            m("[lib]\ntype = \"java\"\n[lib.java]\ntargets = [\"linux-x64\", \"linux-arm64\"]").unwrap().lib_java.unwrap().targets,
+            ["linux-x64", "linux-arm64"]
+        );
+        assert!(m("[lib]\ntype = \"java\"\n[lib.java]\ntargets = \"linux-x64\"").unwrap_err().contains("lists target names"));
         assert_eq!(m("[lib]\ntype = \"java\"").unwrap().lib_java.map(|j| j.release), Some(22));
         assert!(m("[lib]\ntype = \"c\"\n[lib.java]\ngroup = \"g\"").unwrap_err().contains("goes with type = \"java\""));
         assert!(m("[lib]\ntype = \"java\"\n[lib.java]\nrelease = 11").unwrap_err().contains("below 22"));

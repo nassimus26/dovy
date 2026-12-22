@@ -102,6 +102,8 @@ pub class BuildUnit(pub name: String) {
     // The JNI glue in C, for a release below 22; empty through the Foreign
     // Function and Memory API.
     pub var javaJni: String = ""
+    // `[lib.java] targets`.
+    pub var javaTargets: List<String> = []
     // `[build] embed-sbom`: the bill of materials goes inside the program
     // (chapter 18.12).
     pub var embedSbom: Bool = false
@@ -448,7 +450,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         addPythonExtension(unit)?
     }
     if top.javaRelease > 0 {
-        addJavaGlue(unit, top.javaGroup, top.javaArtifact, top.version?.text() ?? "0.1.0", top.javaRelease)?
+        addJavaGlue(unit, top.javaGroup, top.javaArtifact, top.version?.text() ?? "0.1.0", top.javaRelease, top.javaTargets)?
     }
     foreignBindings(unit)?
     addStd(unit, std)?

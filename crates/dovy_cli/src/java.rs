@@ -97,6 +97,30 @@ impl Ty {
         })
     }
 
+    /// The Kotlin type, with its nullability.
+    fn kotlin(&self) -> String {
+        match self {
+            Ty::Prim(_) => match self.java(true).as_str() {
+                "Integer" => "Int".into(),
+                other => other.into(),
+            },
+            Ty::Str => "String".into(),
+            Ty::Bytes => "ByteArray".into(),
+            Ty::Nullable(t) => format!("{}?", t.kotlin()),
+            Ty::List(t) => format!("List<{}>", t.kotlin()),
+            Ty::Map(k, v) => format!("Map<{}, {}>", k.kotlin(), v.kotlin()),
+            Ty::Value(n) | Ty::Enum(n) | Ty::Class(n) => n.clone(),
+            Ty::Array(p) => match Ty::Prim(p).java(false).as_str() {
+                "long" => "LongArray".into(),
+                "int" => "IntArray".into(),
+                "short" => "ShortArray".into(),
+                "double" => "DoubleArray".into(),
+                _ => "FloatArray".into(),
+            },
+            Ty::Unit => "Unit".into(),
+        }
+    }
+
     /// The Java type; `boxed` where a reference is needed.
     fn java(&self, boxed: bool) -> String {
         let (prim, boxed_name) = match self {
@@ -485,6 +509,9 @@ pub struct JavaLib {
     /// The JNI glue in C, for a release below 22 (and Android), built into
     /// `lib<name>_jni` beside the library.
     pub jni: Option<String>,
+    /// The targets whose native libraries the jar carries besides this
+    /// machine's.
+    pub targets: Vec<String>,
 }
 
 /// The first release whose classes call through the Foreign Function and
@@ -502,8 +529,7 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     if funs.is_empty() {
         eprintln!("warning: the Java library `{lib}` exports nothing; mark the functions Java calls `@Export`");
     }
-    let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
-    let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
+    let (group, artifact) = coordinates(&lib, config);
     let dovy = glue(&lib, &funs, &values, &enums, &classes);
     unit.files.push(crate::project::File {
         display: format!("<java>/{lib}.dovy"),
@@ -514,11 +540,32 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
         script: false,
     });
     unit.file_scope.push(0);
-    // Android's runtime has no Foreign Function and Memory API.
-    let jni = config.release < FFM_RELEASE || crate::targets::android(crate::targets::current());
+    // Android's runtime has no Foreign Function and Memory API, and the
+    // AAR of a library that lists an Android target shares the jar's
+    // classes, so such a library calls through JNI everywhere.
+    let jni = config.release < FFM_RELEASE
+        || crate::targets::android(crate::targets::current())
+        || config.targets.iter().any(|t| t.starts_with("android-"));
     let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums, &classes, jni);
     let glue_c = jni.then(|| jni_glue(&lib, &group, &artifact, funs.len()));
-    Ok(JavaLib { group, artifact, version: version.to_string(), release: config.release, sources, jni: glue_c })
+    Ok(JavaLib {
+        group,
+        artifact,
+        version: version.to_string(),
+        release: config.release,
+        sources,
+        jni: glue_c,
+        targets: config.targets.clone(),
+    })
+}
+
+/// The Maven group and artifact of the Java library `lib`: as `[lib.java]`
+/// gives them, else the artifact is the name with `-` for `_` and the group
+/// the artifact without `-`.
+pub fn coordinates(lib: &str, config: &dovy_pkg::manifest::JavaConfig) -> (String, String) {
+    let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
+    let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
+    (group, artifact)
 }
 
 /// A name as a C identifier.
@@ -772,6 +819,7 @@ fn java_sources(
     }
     s.push_str("}\n");
     out.push((format!("{dir}/{class}.java"), s));
+    out.push((format!("kotlin/{dir}/{class}.kt"), kotlin_interface(lib, &pkg, &class, funs)));
     // The exported classes.
     for n in classes {
         let drop = funs.iter().position(|f| f.kind == Kind::Drop(n.clone())).unwrap_or(0);
@@ -996,6 +1044,72 @@ fn java_method(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) ->
     }
     s.push_str("    }\n");
     s
+}
+
+/// Kotlin's hard keywords, which a name must quote.
+const KOTLIN_KEYWORDS: [&str; 28] = [
+    "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null",
+    "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var",
+    "when", "while",
+];
+
+fn kotlin_name(n: &str) -> String {
+    let j = java_name(n);
+    let j = j.strip_suffix('_').filter(|b| KOTLIN_KEYWORDS.contains(b) || java_name(b) != *b).unwrap_or(&j).to_string();
+    if KOTLIN_KEYWORDS.contains(&j.as_str()) { format!("`{j}`") } else { j }
+}
+
+/// The Kotlin interface of a Java library: the library's functions as
+/// Kotlin functions, with Kotlin's types (nullability where Java has only
+/// references, `LongArray` and the other primitive arrays), and a
+/// function that may fail answering `kotlin.Result` with the library's
+/// exception in it. They call the Java class, so the Kotlin file is
+/// compiled with the jar (or the AAR) on the class path.
+fn kotlin_interface(lib: &str, pkg: &str, class: &str, funs: &[Fun]) -> String {
+    let mut s = format!(
+        "// Generated by `dovy` from the Dovy library `{lib}` (chapter 15.5). Do not edit.\n@file:JvmName(\"{class}Kotlin\")\n\npackage {pkg}\n"
+    );
+    let mut seen = std::collections::HashSet::new();
+    for f in funs.iter().filter(|f| f.kind == Kind::Static) {
+        let mut forms = vec![(f.params.clone(), f.ret.clone(), f.java.clone())];
+        if let Some(arrayed) = array_form(f) {
+            forms.push(arrayed);
+        }
+        for (params, ret, java) in forms {
+            let sig: Vec<String> = params.iter().map(|(p, t)| format!("{}: {}", kotlin_name(p), t.kotlin())).collect();
+            let args: Vec<String> = params.iter().map(|(p, _)| kotlin_name(p)).collect();
+            if !seen.insert(format!("{java}({})", params.iter().map(|(_, t)| t.kotlin()).collect::<Vec<_>>().join(","))) {
+                continue;
+            }
+            let call = format!("{class}.{java}({})", args.join(", "));
+            let name = kotlin_name(&java);
+            s.push_str(&format!("\n/** `{}` of the Dovy library `{lib}`. */\n", f.name));
+            if f.result {
+                let body = if ret == Ty::Unit { format!("{call}\n        Result.success(Unit)") } else { format!("Result.success({call})") };
+                s.push_str(&format!(
+                    "fun {name}({}): Result<{}> =\n    try {{\n        {body}\n    }} catch (e: {class}Exception) {{\n        Result.failure(e)\n    }}\n",
+                    sig.join(", "),
+                    ret.kotlin()
+                ));
+            } else {
+                s.push_str(&format!("fun {name}({}): {} = {call}\n", sig.join(", "), ret.kotlin()));
+            }
+        }
+    }
+    s
+}
+
+/// The array form of a function, as [`java_methods`] writes it: the same
+/// function with Java's primitive arrays for lists of numbers.
+fn array_form(f: &Fun) -> Option<(Vec<(String, Ty)>, Ty, String)> {
+    let params: Vec<(String, Ty)> = f.params.iter().map(|(p, t)| (p.clone(), as_array(t).unwrap_or_else(|| t.clone()))).collect();
+    let ret = as_array(&f.ret);
+    let changed = params.iter().zip(&f.params).any(|(a, b)| a.1 != b.1);
+    if !changed && ret.is_none() {
+        return None;
+    }
+    let java = if ret.is_some() { format!("{}Array", f.java) } else { f.java.clone() };
+    Some((params, ret.unwrap_or_else(|| f.ret.clone()), java))
 }
 
 /// A read for a nullable's inner type, boxed for the conditional.
@@ -1393,7 +1507,7 @@ final class %NATIVE% {
 /// The JDK's `bin` directory: `DOVY_JAVA_HOME`, else `JAVA_HOME`, else
 /// the one of `javac` on the PATH; it must compile for `release`: 22 or
 /// newer for the Foreign Function and Memory API, 17 or newer through JNI.
-fn jdk_bin(release: u32) -> Result<PathBuf, String> {
+pub fn jdk_bin(release: u32) -> Result<PathBuf, String> {
     let home = std::env::var_os("DOVY_JAVA_HOME").or_else(|| std::env::var_os("JAVA_HOME"));
     let javac = match &home {
         Some(h) => PathBuf::from(h).join("bin").join(if cfg!(windows) { "javac.exe" } else { "javac" }),
@@ -1423,7 +1537,7 @@ fn jdk_bin(release: u32) -> Result<PathBuf, String> {
     Ok(javac.parent().map(Path::to_path_buf).unwrap_or_default())
 }
 
-fn tool(bin: &Path, name: &str) -> PathBuf {
+pub fn tool(bin: &Path, name: &str) -> PathBuf {
     if bin.as_os_str().is_empty() {
         PathBuf::from(name)
     } else {
@@ -1443,21 +1557,31 @@ fn pom(lib: &JavaLib, name: &str) -> String {
     )
 }
 
-/// Build the jar: the Java sources compiled for the release, the native
-/// library under `META-INF/native/<target>/`, and the pom, at
+/// Build the jar: the Java sources compiled for the release, each target's
+/// native files (the library, and its JNI glue) under
+/// `META-INF/native/<target>/`, and the pom, at
 /// `<out>/java/<artifact>-<version>.jar` with the pom beside it.
-pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn build_jar(lib: &JavaLib, name: &str, natives: &[(String, Vec<PathBuf>)], out: &Path) -> Result<Vec<PathBuf>, String> {
     let bin = jdk_bin(lib.release)?;
     let dir = out.join("java");
     let src = dir.join("src");
     let classes = dir.join("classes");
-    for d in [&src, &classes] {
+    for d in [&src, &classes, &dir.join("kotlin")] {
         if d.exists() {
             std::fs::remove_dir_all(d).map_err(|e| format!("cannot clear {}: {e}", d.display()))?;
         }
     }
     let mut files = Vec::new();
+    let mut kotlin = Vec::new();
     for (path, text) in &lib.sources {
+        // The Kotlin interface goes to `<out>/java/kotlin/`, beside the jar.
+        if let Some(kt) = path.strip_prefix("kotlin/") {
+            let p = dir.join("kotlin").join(kt);
+            std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+            std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            kotlin.push(p);
+            continue;
+        }
         let p = src.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
         std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
@@ -1477,17 +1601,13 @@ pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result
             String::from_utf8_lossy(&done.stderr)
         ));
     }
-    let target = crate::targets::name_of(crate::targets::current());
-    let file = native.file_name().ok_or("the native library has no name")?;
-    let native_dir = classes.join("META-INF").join("native").join(target);
-    std::fs::create_dir_all(&native_dir).map_err(|e| format!("cannot create {}: {e}", native_dir.display()))?;
-    std::fs::copy(native, native_dir.join(file)).map_err(|e| format!("cannot copy {}: {e}", native.display()))?;
-    let mut written = Vec::new();
-    if let Some(c) = &lib.jni {
-        let glue = jni_library(c, name, native, &bin, &dir)?;
-        let glue_name = glue.file_name().ok_or("the JNI glue has no name")?;
-        std::fs::copy(&glue, native_dir.join(glue_name)).map_err(|e| format!("cannot copy {}: {e}", glue.display()))?;
-        written.push(glue);
+    for (target, files) in natives {
+        let native_dir = classes.join("META-INF").join("native").join(target);
+        std::fs::create_dir_all(&native_dir).map_err(|e| format!("cannot create {}: {e}", native_dir.display()))?;
+        for f in files {
+            let file = f.file_name().ok_or("a native library has no name")?;
+            std::fs::copy(f, native_dir.join(file)).map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
+        }
     }
     let pom_text = pom(lib, name);
     let maven = classes.join("META-INF").join("maven").join(&lib.group).join(&lib.artifact);
@@ -1510,15 +1630,130 @@ pub fn build_jar(lib: &JavaLib, name: &str, native: &Path, out: &Path) -> Result
     if !done.status.success() {
         return Err(format!("writing the jar failed\n{}", String::from_utf8_lossy(&done.stderr)));
     }
-    written.insert(0, pom_file);
-    written.insert(0, jar);
+    let mut written = vec![jar, pom_file];
+    written.extend(kotlin);
     Ok(written)
+}
+
+/// The Android ABI of a Dovy target: `android-arm64` is `arm64-v8a`.
+pub fn android_abi(target: &str) -> &'static str {
+    match target {
+        "android-x64" => "x86_64",
+        _ => "arm64-v8a",
+    }
+}
+
+/// The Android library: `<out>/java/<artifact>-<version>.aar`, holding
+/// the classes the jar holds (compiled by [`build_jar`] into
+/// `<out>/java/classes`), each Android target's native files under
+/// `jni/<abi>/`, a manifest, and the rule that keeps the classes JNI
+/// binds to by name.
+pub fn build_aar(lib: &JavaLib, natives: &[(String, Vec<PathBuf>)], out: &Path) -> Result<PathBuf, String> {
+    let bin = jdk_bin(lib.release)?;
+    let dir = out.join("java");
+    let classes = dir.join("classes");
+    let staging = dir.join("aar");
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|e| format!("cannot clear {}: {e}", staging.display()))?;
+    }
+    std::fs::create_dir_all(&staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+    let pkg = java_package(&lib.group, &lib.artifact);
+    let top = pkg.split('.').next().unwrap_or(&pkg).to_string();
+    let jar_tool = tool(&bin, "jar");
+    let classes_jar = staging.join("classes.jar");
+    let done = Command::new(&jar_tool)
+        .arg("--create")
+        .arg("--file")
+        .arg(&classes_jar)
+        .arg("--no-manifest")
+        .arg("-C")
+        .arg(&classes)
+        .arg(&top)
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", jar_tool.display()))?;
+    if !done.status.success() {
+        return Err(format!("writing the AAR's classes failed\n{}", String::from_utf8_lossy(&done.stderr)));
+    }
+    let write = |path: PathBuf, text: String| -> Result<(), String> {
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    };
+    write(
+        staging.join("AndroidManifest.xml"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"{pkg}\">\n    <uses-sdk android:minSdkVersion=\"26\" />\n</manifest>\n"
+        ),
+    )?;
+    write(staging.join("R.txt"), String::new())?;
+    write(
+        staging.join("proguard.txt"),
+        format!("# The Dovy library {}: JNI finds these classes and methods by name.\n-keep class {pkg}.** {{ *; }}\n", lib.artifact),
+    )?;
+    for (target, files) in natives {
+        let abi = staging.join("jni").join(android_abi(target));
+        std::fs::create_dir_all(&abi).map_err(|e| format!("cannot create {}: {e}", abi.display()))?;
+        for f in files {
+            let name = f.file_name().ok_or("a native library has no name")?;
+            std::fs::copy(f, abi.join(name)).map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
+        }
+    }
+    let aar = dir.join(format!("{}-{}.aar", lib.artifact, lib.version));
+    let _ = std::fs::remove_file(&aar);
+    let done = Command::new(&jar_tool)
+        .arg("--create")
+        .arg("--file")
+        .arg(&aar)
+        .arg("--no-manifest")
+        .arg("-C")
+        .arg(&staging)
+        .arg(".")
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", jar_tool.display()))?;
+    if !done.status.success() {
+        return Err(format!("writing the AAR failed\n{}", String::from_utf8_lossy(&done.stderr)));
+    }
+    Ok(aar)
+}
+
+/// The native files of the Java library for the other target `target`:
+/// this dovy builds them there (`dovy build --target`, with only the C
+/// library and its JNI glue), and they are read from its output.
+pub fn cross_natives(root: &Path, target: &str, release: bool, name: &str) -> Result<Vec<PathBuf>, String> {
+    let (triple, _) = crate::targets::resolve(target)?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("build").arg("--target").arg(target).current_dir(root).env("DOVY_JAVA_NATIVE_ONLY", "1");
+    if release {
+        cmd.arg("--release");
+    }
+    let done = cmd.output().map_err(|e| format!("cannot build for {target}: {e}"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "building the Java library's native library for {target} failed\n{}",
+            String::from_utf8_lossy(&done.stderr).trim_end()
+        ));
+    }
+    let dir = root.join("target").join(target).join(if release { "release" } else { "dev" });
+    let (lib, glue) = if triple.contains("apple") {
+        (format!("lib{name}.dylib"), format!("lib{name}_jni.dylib"))
+    } else if triple.contains("windows") {
+        (format!("{name}.dll"), format!("{name}_jni.dll"))
+    } else {
+        (format!("lib{name}.so"), format!("lib{name}_jni.so"))
+    };
+    let mut out = vec![dir.join(&lib)];
+    if !out[0].is_file() {
+        return Err(format!("building for {target} wrote no {}", out[0].display()));
+    }
+    if dir.join(&glue).is_file() {
+        out.push(dir.join(glue));
+    }
+    Ok(out)
 }
 
 /// The JNI glue `c` built into `lib<name>_jni` beside the library
 /// `native`, which it links to and finds in its own directory, with the
 /// target's C compiler and the JDK's headers (the NDK's own for Android).
-fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -> Result<PathBuf, String> {
+pub fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -> Result<PathBuf, String> {
     let tc = crate::toolchain::current()?;
     let triple = tc.triple.clone();
     let source = dir.join(format!("{name}_jni.c"));

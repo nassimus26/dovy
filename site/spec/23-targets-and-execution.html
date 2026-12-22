@@ -194,6 +194,7 @@
 <tr><td>Dovy dynamic library</td><td><code>[lib] type = "dynamic"</code></td><td>Sharing code between Dovy programs built together; loading parts of a program on demand (23.9)</td></tr>
 <tr><td>Plugin</td><td><code>[lib] type = "plugin"</code></td><td>Extensions loaded at run time, built separately, possibly by others (23.9)</td></tr>
 <tr><td>Python extension module</td><td><code>[lib] type = "python"</code></td><td>Speeding up part of a Python program</td></tr>
+<tr><td>Java library: a jar, a Kotlin interface, and an Android AAR when <code>[lib.java] targets</code> lists Android</td><td><code>[lib] type = "java"</code></td><td>Calling Dovy from Java, Kotlin and Android apps (15.5)</td></tr>
 <tr><td>WebAssembly module or component</td><td><code>--target wasm32-wasi</code>, <code>--target wasm32-web</code></td><td>Browsers, edge platforms, plugins</td></tr>
 <tr><td>Container image</td><td><code>dovy build --image</code></td><td>A minimal image holding the static binary</td></tr>
 </table></div>
