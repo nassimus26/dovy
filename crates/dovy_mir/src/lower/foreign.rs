@@ -511,13 +511,17 @@ impl Lower<'_> {
             let slot = Place { base: Base::Deref(data), offset: (first + c.params.len() as u32) * SLOT, ty: r.ty };
             stmts.push(Stmt::Assign(slot, Rvalue::Use(Operand::Copy(r))));
         }
+        // A second declaration of one C function with other types (a
+        // handle taken as an address by one and as an integer by another)
+        // is another thunk, named apart from the first.
+        let again = self.program.foreigns[..id.0 as usize].iter().any(|o| o.symbol == c.symbol && o.variadic.is_none());
         Function {
             name: format!("C call {}", c.symbol),
             symbol: mangle(
                 package,
                 &if indirect {
                     format!("ffi$$ptr{}", id.0)
-                } else if c.variadic.is_some() {
+                } else if c.variadic.is_some() || again {
                     format!("ffi$${}$${}", c.symbol, id.0)
                 } else {
                     format!("ffi$${}", c.symbol)

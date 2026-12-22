@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One C function declared twice with different types (a handle taken as
+// an address by one declaration and as an integer by the other): each
+// declaration calls it, in debug and release builds.
+
+@Foreign("dlsym")
+unsafe fun sym(lib: Ptr<Unit>?, name: c.Str): Ptr<u8>?
+
+@Foreign("dlsym")
+unsafe fun symAt(lib: Int, name: c.Str): Ptr<u8>?
+
+fun main() {
+    let a = unsafe { sym(null, "malloc".toC()) }
+    let b = unsafe { symAt(0, "malloc".toC()) }
+    print("${a != null} ${b != null}")
+}
