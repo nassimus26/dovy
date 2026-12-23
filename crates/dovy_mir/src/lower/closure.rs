@@ -133,13 +133,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 v => self.store(payload, v),
             }
         }
+        self.share_cell(local, Operand::Copy(ptr));
+    }
+
+    /// The `var` `local` lives in the heap cell `cell` from here on, whose
+    /// reference it takes.
+    pub(super) fn share_cell(&mut self, local: hir::LocalId, cell: Operand) {
+        let lty = self.local_tys[local.0 as usize];
         let Some(l) = self.locals[local.0 as usize] else { return };
         // A cell made again (in a loop) replaces the one before.
         if self.cell_locals.contains(&l) {
             let old = Operand::Copy(Place::local(l, MTy::Ptr));
             self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Release), args: vec![old] });
         }
-        self.assign(Place::local(l, MTy::Ptr), Rvalue::Use(Operand::Copy(ptr)));
+        self.assign(Place::local(l, MTy::Ptr), Rvalue::Use(cell));
         if self.cell_locals.insert(l) {
             self.scopes.last_mut().expect("an open scope").push((l, lty));
         }

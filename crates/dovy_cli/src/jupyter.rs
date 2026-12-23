@@ -48,6 +48,19 @@ pub enum JupyterAction {
         #[arg(long)]
         state: PathBuf,
     },
+    /// Build the process that a notebook's cells run in, and print its
+    /// path. It fails where cells do not load into a running process; the
+    /// kernel then runs each through `cell`.
+    Host {
+        #[arg(long)]
+        state: PathBuf,
+    },
+    /// Compile one cell, read from standard input, for the process of
+    /// `host`, and print the path of its library.
+    Build {
+        #[arg(long)]
+        state: PathBuf,
+    },
     /// Show the script the cells kept in `--state` and a new cell (from
     /// standard input) make, without running it.
     Script {
@@ -67,10 +80,12 @@ pub enum JupyterAction {
     },
 }
 
-pub fn run(action: &JupyterAction) -> Result<ExitCode, String> {
+pub fn run(action: &JupyterAction) -> Result<ExitCode, crate::Failure> {
     match action {
-        JupyterAction::Install { prefix } => install(prefix.as_deref()).map(|()| ExitCode::SUCCESS),
-        JupyterAction::Cell { state } => cell(state),
+        JupyterAction::Install { prefix } => Ok(install(prefix.as_deref()).map(|()| ExitCode::SUCCESS)?),
+        JupyterAction::Cell { state } => Ok(cell(state)?),
+        JupyterAction::Host { state } => crate::jupyter_live::host(state),
+        JupyterAction::Build { state } => crate::jupyter_live::build(state),
         JupyterAction::Script { state } => {
             let new = stdin()?;
             let cells = kept(state)?;
@@ -88,14 +103,14 @@ pub fn run(action: &JupyterAction) -> Result<ExitCode, String> {
     }
 }
 
-fn stdin() -> Result<String, String> {
+pub(crate) fn stdin() -> Result<String, String> {
     let mut s = String::new();
     std::io::stdin().read_to_string(&mut s).map_err(|e| format!("cannot read the cell: {e}"))?;
     Ok(s)
 }
 
 /// The cells kept so far, in order.
-fn kept(state: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn kept(state: &Path) -> Result<Vec<String>, String> {
     let mut files: Vec<PathBuf> = match std::fs::read_dir(state) {
         Ok(dir) => dir
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -170,16 +185,16 @@ fn cell(state: &Path) -> Result<ExitCode, String> {
 
 /// One cell, split.
 #[derive(Default)]
-struct Parts {
-    imports: Vec<String>,
+pub(crate) struct Parts {
+    pub imports: Vec<String>,
     /// Declarations with the key that a later one of the same name replaces.
-    decls: Vec<(String, String)>,
-    stmts: Vec<String>,
+    pub decls: Vec<(String, String)>,
+    pub stmts: Vec<SyntaxNode>,
     /// Whether the last statement is an expression, whose value is shown.
-    last_is_expr: bool,
+    pub last_is_expr: bool,
 }
 
-fn split(cell: &str, number: usize) -> Result<Parts, String> {
+pub(crate) fn split(cell: &str, number: usize) -> Result<Parts, String> {
     let parse = dovy_syntax::parse_snippet(cell);
     if let Some(e) = parse.errors().first() {
         let at: usize = e.range.start().into();
@@ -201,15 +216,18 @@ fn split(cell: &str, number: usize) -> Result<Parts, String> {
             EXTEND_DECL | TEST_DECL | BENCH_DECL => parts.decls.push((text.clone(), text)),
             _ => {
                 parts.last_is_expr = kind == EXPR_STMT;
-                parts.stmts.push(text);
+                parts.stmts.push(node);
             }
         }
     }
     Ok(parts)
 }
 
-/// The declared name of a declaration node.
+/// The declared name of a declaration node; a `lazy let`'s is in its
+/// pattern.
 fn name_of(node: &SyntaxNode) -> Option<String> {
+    let pattern = node.children().find(|c| node.kind() == SyntaxKind::LET_DECL && c.kind() == SyntaxKind::BIND_PAT);
+    let node = pattern.as_ref().unwrap_or(node);
     node.children().find(|c| c.kind() == SyntaxKind::NAME).map(|n| n.text().to_string())
 }
 
@@ -239,6 +257,7 @@ fn compose(cells: &[String], new: &str) -> Result<String, String> {
         }
         let n = parts.stmts.len();
         for (k, stmt) in parts.stmts.iter().enumerate() {
+            let stmt = stmt.text().to_string();
             if last && k + 1 == n && parts.last_is_expr {
                 body.push_str(&format!("jupyter.show(\n{}\n)\n", stmt.trim()));
             } else {

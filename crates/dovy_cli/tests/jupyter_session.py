@@ -1,0 +1,164 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# The Jupyter kernel's live session (chapter 18.7), driven through the
+# kernel class itself with a stand-in for `ipykernel`, so that it runs
+# where Jupyter is not installed. Arguments: the kernel's file, a scratch
+# directory and, optionally, `fallback`. Used by tests/python.rs and
+# tests/selfhost_unit.rs.
+
+import importlib.util
+import os
+import signal
+import sys
+import threading
+import time
+import types
+
+sent = []
+
+
+class Wire:
+    def send(self, stream, kind, content, parent=None, ident=None):
+        sent.append((kind, content, parent))
+
+
+class Kernel:
+    def __init__(self):
+        self.session = Wire()
+        self.iopub_socket = None
+        self.execution_count = 0
+
+    def _topic(self, kind):
+        return kind
+
+    def get_parent(self):
+        return self.asked
+
+
+kernelbase = types.ModuleType("ipykernel.kernelbase")
+kernelbase.Kernel = Kernel
+kernelapp = types.ModuleType("ipykernel.kernelapp")
+kernelapp.IPKernelApp = None
+sys.modules.update({"ipykernel": types.ModuleType("ipykernel"), "ipykernel.kernelbase": kernelbase, "ipykernel.kernelapp": kernelapp})
+
+spec = importlib.util.spec_from_file_location("jupyter_kernel", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+work = sys.argv[2]
+
+
+def new_kernel():
+    kernel = module.DovyKernel()
+    kernel.asked = {}
+    return kernel
+
+
+kernel = new_kernel()
+
+
+def run(code, interrupt_after=None):
+    """The status of a cell and what it sent."""
+    kernel.asked = {"cell": code}
+    sent.clear()
+    if interrupt_after is not None:
+        threading.Timer(interrupt_after, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
+    reply = kernel.do_execute(code, False)
+    return reply["status"], "".join(c["text"] for k, c, _ in sent if k == "stream")
+
+
+def expect(code, status, output, **how):
+    got = run(code, **how)
+    if got[0] != status or (got[1] != output if isinstance(output, str) else not all(o in got[1] for o in output)):
+        sys.exit(f"for the cell\n{code}\nexpected {(status, output)}\ngot {got}")
+    print("passed:", code.strip().splitlines()[0])
+
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+log = os.path.join(work, "log")
+
+if "fallback" in sys.argv:
+    # As on a system whose cells do not load into a process.
+    kernel.live = False
+    expect("let x = 20\nprint(x)", "ok", ["20\n"])
+    expect("x + 1", "ok", "21\n")
+    expect("missing", "error", ["cannot find `missing`"])
+    kernel.do_shutdown(False)
+    sys.exit(0)
+
+# A side effect happens once, whatever runs after it.
+expect(f'import fs\nfs.appendText("{log}", "once\\n")?\nlet x = 41\nvar n = 1', "ok", "")
+assert kernel.live, "the live session is not available"
+expect("n += 1\nx + n", "ok", "43\n")
+# A cell that fails to compile, or fails while it runs, is not kept.
+expect('let x: Int = "no"', "error", ["expected `Int`, found `String`"])
+expect("let x = [1][n]", "error", ["index out of range"])
+expect("let gone = x\nif n > 0 {\n    fail(\"stop\")\n}", "error", ["stop"])
+expect("gone", "error", ["cannot find `gone`"])
+expect("print(x)\nn", "ok", "41\n2\n")
+with open(log) as f:
+    assert f.read() == "once\n", "the first cell ran again"
+
+# A closure shares its variable with the cells after it.
+expect("let grow: () -> Int = {\n    n += 10\n    n\n}\nn = 5", "ok", "")
+expect("grow()", "ok", "15\n")
+expect("n = 100\ngrow()", "ok", "110\n")
+
+# A task started in one cell goes on in the others, and what it prints
+# between cells is shown under the last one.
+expect("import sync.{Atomic}\nlet ticks = Atomic(0)\nTaskScope.root.spawn {\n    while true {\n        ticks.update { t -> t + 1 }\n        sleep(1ms)\n    }\n}", "ok", "")
+expect("let seen = ticks.load()\nsleep(60ms)\nticks.load() > seen", "ok", "true\n")
+expect("TaskScope.root.after(100ms) { print(\"late\") }", "ok", "")
+deadline = time.time() + 10
+while time.time() < deadline and not any(c.get("text") == "late\n" for _, c, _ in sent):
+    time.sleep(0.02)
+assert any(c.get("text") == "late\n" for _, c, _ in sent), sent
+
+# Completion and inspection see the cells kept.
+code = "let more = ticks.lo"
+assert "load" in kernel.do_complete(code, len(code))["matches"], kernel.do_complete(code, len(code))
+seen = kernel.do_inspect("x + 1", 0)
+assert seen["found"] and "Int" in seen["data"]["text/plain"], seen
+
+# A resource stays open.
+path = os.path.join(work, "data")
+with open(path, "w") as f:
+    f.write("kept open")
+expect(f'use file = fs.File.open("{path}")?', "ok", "")
+os.remove(path)
+expect("let text = file.readAll()?\ntext", "ok", "kept open\n")
+
+# A function and a type declared again; the value of the old type goes
+# when a cell next names it, and the others stay.
+expect("class Point(pub let a: Int) {\n    pub fun size(): Int = a\n}\nlet p = Point(4)\nfun of(p: Point): Int = p.size()\nof(p)", "ok", "4\n")
+expect("fun of(p: Point): Int = p.size() * 10\nof(p)", "ok", "40\n")
+expect("class Point(pub let a: Int, pub let b: Int) {\n    pub fun size(): Int = a + b\n}", "ok", "")
+expect("of(Point(1, 2))", "ok", "30\n")
+expect("p.a", "error", ["`p` is not kept: its type was declared again", "cannot find `p`"])
+
+# A `lazy let` is computed once, and again when it is declared again; the
+# types of one cell are those of the next.
+expect("lazy let big: Int = {\n    print(\"computed\")\n    7\n}\nbig", "ok", "computed\n7\n")
+expect("big", "ok", "7\n")
+expect("lazy let big: Int = 8\nbig", "ok", "8\n")
+expect("open class A() {\n    pub open fun hi(): String = \"A\"\n}\nclass B : A() {\n    pub override fun hi(): String = \"B\"\n}\nlet v: A = B()", "ok", [])
+expect("let w = match v {\n    is B -> \"is B\"\n    else -> \"is not\"\n}\n\"$w ${v.hi()}\"", "ok", "is B B\n")
+
+# An interrupt stops the cell and leaves the session.
+started = time.time()
+expect("sleep(60s)", "error", ["interrupted"], interrupt_after=1.5)
+assert time.time() - started < 30
+expect("x", "ok", "41\n")
+
+# A cell that never waits is stopped with the process, which is said.
+module.PATIENCE = 0.5
+expect("var turns = 0\nwhile true {\n    turns += 1\n}", "error", ["its values and declarations are gone"], interrupt_after=1.5)
+expect("x", "error", ["cannot find `x`"])
+expect("let x = 1\nx", "ok", "1\n")
+
+# A restarted kernel starts afresh.
+kernel.do_shutdown(True)
+assert not os.path.exists(kernel.state)
+kernel = new_kernel()
+expect("x", "error", ["cannot find `x`"])
+kernel.do_shutdown(False)

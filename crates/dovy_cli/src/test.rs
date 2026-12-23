@@ -424,7 +424,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     if !unit.file_scope.is_empty() {
         program.file_scope = keep.iter().map(|i| unit.file_scope[*i]).collect();
     }
-    crate::check_and_lower(&program, None)?;
+    crate::check_and_lower(&program, None, None)?;
 
     // The test view, with the runner.
     let parses = unit.parses();
@@ -462,7 +462,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let mut view_files = test_files.clone();
     view_files.push(true);
     let view = TestView { test_files: view_files, runner: Some(runner_file) };
-    let mut mir = crate::check_and_lower(&view_unit, Some(&view))?;
+    let mut mir = crate::check_and_lower(&view_unit, Some(&view), None)?;
     let coverage = args.coverage || args.coverage_min.is_some();
     // The project's own files, outside its tests: the ones measured, by
     // their index in the program's file table.

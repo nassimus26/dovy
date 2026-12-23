@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The live session of a notebook (chapter 18.7): the process that stays
+// between its cells, and what the code `dovy jupyter build` writes around
+// a cell calls. Programs have no use for this package.
+//
+// The process runs `serve`. It reads a command a line from its standard
+// input: `run PATH` loads the shared library of a cell and runs it, and
+// `interrupt` cancels the cell that runs. A cell runs on a fiber of its
+// own, and ends with a line `\u{1e}dovy-done ok` or `\u{1e}dovy-done
+// failed` on the standard output and on the standard error. The fibers it
+// started in `TaskScope.root` go on.
+//
+// A value later cells read is held by a `Kept`, which the runtime finds
+// by name. A `var` is the `Kept` itself: the compiler makes `var n =
+// kept.value` share its variable instead of copying it, so every cell,
+// and every closure of one, sees the same `n`.
+
+@Foreign("dlopen")
+unsafe fun openLibrary(path: c.Str, mode: c.Int): Ptr<Unit>?
+
+@Foreign("dlerror")
+unsafe fun loadError(): c.Str?
+
+@Foreign("dlsym")
+unsafe fun entryOf(lib: Ptr<Unit>?, name: c.Str): (@Convention(C) () -> Unit)?
+
+@Foreign("dlsym")
+unsafe fun tablesOf(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@Foreign("dovy_rt_live_tables")
+unsafe fun addTables(list: Ptr<Unit>)
+
+@Foreign("dovy_rt_live_put")
+unsafe fun putWord(name: c.Str, word: Int): Int
+
+@Foreign("dovy_rt_live_get")
+unsafe fun getWord(name: c.Str): Int
+
+@Foreign("_exit")
+unsafe fun endProcess(status: c.Int)
+
+const DONE: String = "\u{1e}dovy-done"
+
+// Resolve every name when the library loads (`RTLD_NOW`).
+const NOW: i32 = 2
+
+// A value a cell left for later ones.
+pub class Kept<T>(pub var value: T)
+
+// Keeps `kept` under `name`, for the cells to come.
+pub fun __keep<T>(name: String, kept: Kept<T>) {
+    let _ = unsafe { putWord(name.toC(), __wordOf(kept)) }
+}
+
+// What an earlier cell kept under `name`.
+pub fun __kept<T>(name: String): Kept<T> {
+    let word = unsafe { getWord(name.toC()) }
+    if word == 0 {
+        let shown = name.split("@")[0]
+        fail("`$shown` has no value: the cell that declares it returned before its end")
+    }
+    return __wordRef<Kept<T>>(word)
+}
+
+// Lets go of the value kept under `name`, which the notebook declared
+// again; `close` closes it, for one a `use` declared.
+pub fun __drop<T>(name: String, close: Bool) {
+    let word = unsafe { putWord(name.toC(), 0) }
+    if word == 0 {
+        return
+    }
+    let kept = __wordRef<Kept<T>>(word)
+    __wordRelease(word)
+    comptime if T.implements<Closeable>() {
+        if close {
+            kept.value.close()
+        }
+    }
+}
+
+// Runs a cell: its error or failure is written to the standard error, then
+// the line that says how it ended.
+pub fun __run(body: () -> Result<Unit>) {
+    var ok = false
+    match catchFailure(body) {
+        Ok(result) -> match result {
+            Ok(_)  -> {
+                ok = true
+            }
+            Err(e) -> printError("error: ${e.message}")
+        }
+        Err(failure) -> if failure.message == "cancelled" {
+            printError("interrupted")
+        } else {
+            printError("failure: ${failure.message}\n${ownTrace(failure.trace)}")
+        }
+    }
+    finish(ok)
+}
+
+// The part of a stack trace that is the cell's: without the calls that
+// run it.
+fun ownTrace(trace: String): String {
+    var lines: List<String> = []
+    for line in trace.split("\n") {
+        if line.trimStart().startsWith("at main.<lambda") {
+            break
+        }
+        lines.add(line)
+    }
+    return lines.join("\n")
+}
+
+fun finish(ok: Bool) {
+    let line = "$DONE ${if ok then "ok" else "failed"}"
+    print(line)
+    printError(line)
+}
+
+// The process of a session: runs the cells it is told to until its input
+// ends.
+pub fun serve() {
+    var running: TaskScope? = null
+    while true {
+        let line = readLine() ?? break
+        if line == "interrupt" {
+            let scope = running
+            if scope != null {
+                TaskScope.root.spawn { scope.close() }
+            }
+        } else if line.startsWith("run ") {
+            let path = line.__slice(4, line.byteCount)
+            let scope = TaskScope()
+            running = scope
+            scope.spawn { load(path) }
+        }
+    }
+    // The fibers of the cells end with the session.
+    unsafe { endProcess(0) }
+}
+
+fun load(path: String) {
+    let lib = unsafe { openLibrary(path.toC(), NOW) }
+    let entry = if lib == null then null else unsafe { entryOf(lib, "dovy_entry".toC()) }
+    if entry == null {
+        let why = unsafe { loadError() }
+        printError("error: cannot load the cell: ${if why == null then path else unsafe { String.fromC(why) }}")
+        finish(false)
+        return
+    }
+    let tables = unsafe { tablesOf(lib, "dovy_trace_tables".toC()) }
+    if tables != null {
+        unsafe { addTables(tables) }
+    }
+    unsafe { entry() }
+}
