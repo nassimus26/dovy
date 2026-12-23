@@ -1,0 +1,11 @@
+near: 900 of 900
+parts: 36 of 36
+bias 4x128x60: true
+activation 4x128x60: true true
+batch 4x128x60: true
+bias 13x1024x33: true
+activation 13x1024x33: true true
+batch 13x1024x33: true
+bias 40x700x128: true
+activation 40x700x128: true true
+batch 40x700x128: true
