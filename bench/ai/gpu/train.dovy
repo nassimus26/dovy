@@ -22,7 +22,7 @@
 // kernel of a step cost. Each launch then runs alone, so the steps are slower.
 
 import gpu.{Backend, Device, GpuError}
-import gpu.tensor.{DeviceIds, productsOn}
+import gpu.tensor.{DeviceIds, convolutionRefusal, productsOn}
 import gpu.tensor as device
 import ml.{Adam, Conv2d, Embedding, Flatten, GELU, GRU, Layer, LayerNorm, Linear, MaxPool2d, MultiHeadAttention}
 import ml.{PositionalEmbedding, ReLU, Residual, Sequential, clipGradients, crossEntropy}
@@ -167,6 +167,9 @@ fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> 
     let all = steps * runs
     printError("${job.name} ran on ${dev.backend} (${dev.name}), products on ${productsOn(dev)}; "
         + "a step: ${(after.launches - before.launches) / all} kernels; in $all steps: ${after.allocations - before.allocations} allocations, ${after.waits - before.waits} waits")
+    if job.name == "cnn" and dev.backend == Backend.Metal and convolutionRefusal() != "" {
+        printError("cnn: its convolutions ran on the portable kernels: ${convolutionRefusal()}")
+    }
     let costs = dev.kernelTimes()
     if not costs.isEmpty {
         // Milliseconds with three decimals.

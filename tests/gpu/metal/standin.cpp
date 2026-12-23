@@ -130,7 +130,7 @@ template <typename T> T dovy_arg(void **args, const uint3 *place, size_t i, size
     if constexpr (std::is_reference_v<T>) return *(std::remove_reference_t<T> *)args[i];
     else if constexpr (std::is_pointer_v<T>) return (T)args[i];
     else if constexpr (std::is_same_v<T, uint>) return uint(i - n - 1);
-    else return all - n == 5 ? place[i - n] : place[2];
+    else return all - n == 5 ? place[i - n] : place[all - n == 1 ? 0 : 2];
 }
 template <typename... A, size_t... I> void dovy_call(void (*f)(A...), void **args, const uint3 *place, std::index_sequence<I...>) {
     constexpr size_t n = (size_t(dovy_bound<A>) + ...);
@@ -163,7 +163,8 @@ extern "C" int dovy_buffers = dovy_count()" << name << R"();
     o->entry = (Entry)dlsym(lib, "dovy_entry");
     o->buffers = *(int *)dlsym(lib, "dovy_buffers");
     o->syncs = text.find("threadgroup_barrier(mem_flags::mem_threadgroup);", at) != std::string::npos;
-    o->grouped = text.find("simdgroup_multiply", at) != std::string::npos;
+    o->grouped = text.find("simdgroup_multiply", at) != std::string::npos ||
+        text.find("simd_sum(", at) != std::string::npos;
     return o;
 }
 

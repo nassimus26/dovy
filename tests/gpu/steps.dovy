@@ -30,7 +30,10 @@ fun measured(what: String, model: any Layer, x: Tensor<f32>, labels: List<Int>, 
         loss
     }
     let begun = step().value
-    for _ in 0..<6 {
+    // Memory a batch is written to comes back once the launches that read it
+    // are done, which are sent 48 at a time: a few steps, the more the fewer
+    // launches each has.
+    for _ in 0..<9 {
         _ = step()
     }
     let before = dev.counts

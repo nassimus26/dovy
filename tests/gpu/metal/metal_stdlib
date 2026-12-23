@@ -56,6 +56,13 @@ inline void simdgroup_multiply_accumulate(simdgroup_float8x8& d, simdgroup_float
         }
 }
 template <typename T> T min(T a, T b) { return b < a ? b : a; }
+template <typename T> T max(T a, T b) { return a < b ? b : a; }
+inline float simd_sum(float v) { return v; }
+struct float3 { float x, y, z; float3(float a, float b, float c) : x(a), y(b), z(c) {} };
+struct packed_float3 { float x, y, z; operator float3() const { return {x, y, z}; } };
+struct packed_float4 { float x, y, z, w; operator float4() const { return {x, y, z, w}; } };
+inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline float dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
 namespace precise {
 using std::exp; using std::exp2; using std::log; using std::log2; using std::log10; using std::sin; using std::cos;
 using std::tan; using std::asin; using std::acos; using std::atan; using std::sinh; using std::cosh; using std::tanh;

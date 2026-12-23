@@ -8,6 +8,8 @@
 // each weight as rows (im2col) and is then a matrix product, which the
 // matrix units make faster than the copy costs; so does every gradient of
 // the weights, whose elements are few and each a sum over all positions.
+// Apple GPUs have kernels of their own for filters of few weights and for
+// pooling, which copy nothing (convmetal.dovy).
 
 import gpu.{Device, GpuBuffer, GpuSlice, Thread, mulAdd}
 
@@ -179,7 +181,7 @@ internal fun dtMaxPoolBack(thread: Thread, g: GpuSlice<f32>, found: GpuSlice<Int
     y[t] = sum
 }
 
-fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Windows {
+internal fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Windows {
     if x.count != 4 {
         fail("$what takes [batch, channels, height, width], not $x")
     }
@@ -234,7 +236,10 @@ pub fun conv2d(
     }
     if width <= DIRECT {
         let y = room(dev, [x.shape[0], filters, s.rows, s.cols])
-        if y.count > 0 {
+        let ownAct = codeOf(act) == AXPB or codeOf(act) == RELU
+        if y.count > 0 and ownAct and convOnMetal(dev) {
+            done(metalConv(x.slice, weight.slice, bias?.slice, y.slice, s, x.shape[0], filters, codeOf(act) == RELU, dev))
+        } else if y.count > 0 {
             done(launchDtConv(
                 x.slice, weight.slice, bias?.slice ?? weight.slice, y.slice, s, filters, if bias == null then 0 else 1, codeOf(act),
                 on = dev, threads = y.count))
@@ -267,6 +272,21 @@ pub fun conv2dBackward(
     let width = s.channels * s.size * s.size
     if grad.count != made.output.count {
         fail("conv2dBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    if width <= DIRECT and grad.count > 0 and convOnMetal(dev) {
+        // A ReLU's gradient is taken as the output's is read.
+        let relu = codeOf(made.act) == RELU
+        let sums = if relu { grad } else { activationBackward(grad.reshaped(made.output.shape), made.output, made.act) }
+        let seen = if relu { made.output.slice } else { null }
+        // Each gradient straight from the input and the sums' gradient,
+        // where they are.
+        done(metalConvWeights(sums.slice, seen, made.input.slice, weightGrad.slice, biasGrad?.slice, s, batch, filters, add, dev))
+        if not input {
+            return null
+        }
+        let out = room(dev, made.input.shape)
+        done(metalConvBack(sums.slice, weight.slice, seen, out.slice, s, batch, filters, dev))
+        return out
     }
     let sums = activationBackward(grad.reshaped(made.output.shape), made.output, made.act)
     let g = sums.reshaped([batch, filters, s.rows * s.cols]).transposed()
@@ -302,7 +322,9 @@ pub fun maxPool2d(x: DeviceTensor, size: Int, stride: Int, padding: Int = 0): De
     let s = windowsOf("maxPool2d", x.shape, size, stride, padding)
     let y = room(dev, [x.shape[0], s.channels, s.rows, s.cols])
     let found = done(dev.scratch<Int>(max(y.count, 1)))
-    if y.count > 0 {
+    if y.count > 0 and convOnMetal(dev) {
+        done(metalMaxPool(x.slice, y.slice, found.slice, s, dev))
+    } else if y.count > 0 {
         done(launchDtMaxPool(x.slice, y.slice, found.slice, s, on = dev, threads = y.count))
     }
     return DevicePool(y, found, x.shape, s)
@@ -311,7 +333,9 @@ pub fun maxPool2d(x: DeviceTensor, size: Int, stride: Int, padding: Int = 0): De
 /// The gradient of `maxPool2d`'s input from `grad`, its output's.
 pub fun maxPool2dBackward(grad: DeviceTensor, made: DevicePool): DeviceTensor {
     let out = room(grad.device, made.shape)
-    if out.count > 0 {
+    if out.count > 0 and grad.count > 0 and sideBySide(made.windows) and convOnMetal(grad.device) {
+        done(metalMaxPoolBack(grad.slice, made.found.slice, out.slice, made.windows, grad.device))
+    } else if out.count > 0 {
         done(launchDtMaxPoolBack(grad.slice, made.found.slice, out.slice, made.windows, on = grad.device, threads = out.count))
     }
     return out

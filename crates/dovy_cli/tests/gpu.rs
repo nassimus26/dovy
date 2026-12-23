@@ -850,6 +850,27 @@ fn products_run_on_metal_performance_shaders() {
     }
 }
 
+/// Convolutions and pooling run on kernels written for Metal, which copy
+/// nothing, with the CPU's results; where one is refused or they are turned
+/// off, on the portable ones.
+#[test]
+fn convolutions_run_on_metals_own_kernels() {
+    for name in ["gpu_tensor", "ml_device"] {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), None);
+        let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
+        for (eager, refused, off) in [(false, "", ""), (true, "", ""), (false, "dtConvWeightsMetal", ""), (false, "", "0")] {
+            let set = [("DOVY_METAL_REFUSE", refused), ("DOVY_METAL_CONV", off)];
+            let Some((got, log)) = on_metal_with(dir.path(), &exe, eager, &set) else { return };
+            assert_eq!(got, want, "{name}, {set:?}");
+            if log.contains("stand-in Metal") {
+                let own = refused.is_empty() && off.is_empty();
+                assert_eq!(log.contains("dtMaxPoolBackMetal"), own, "{name}, {set:?}:\n{log}");
+            }
+        }
+    }
+}
+
 /// What `exe` prints on CUDA or ROCm (`device`), played by tests/gpu/cuda/standin.c with the
 /// host form of the kernels in `emit`, with the vendor's library of products or without: `None` where
 /// there is no clang.
@@ -1042,8 +1063,15 @@ fn a_training_step_neither_allocates_nor_waits() {
         said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
     }
     for (on, got) in said {
-        let want =
-            [("transformer", 69), ("GRU of 10 steps", 57), ("LSTM of 10 steps, both ways", 114), ("convolutions", 26)]
+        // Metal's own kernels give the gradients of a convolution's weights
+        // and biases in one launch, from what is there.
+        let convolutions = if on == "Metal" { 22 } else { 26 };
+        let want = [
+            ("transformer", 69),
+            ("GRU of 10 steps", 57),
+            ("LSTM of 10 steps, both ways", 114),
+            ("convolutions", convolutions),
+        ]
                 .map(|(what, n)| format!("{what}: launches a step: {n}, allocations: 0, waits: 0, it learns true\n"))
                 .concat();
         assert_eq!(got, want, "on {on}");

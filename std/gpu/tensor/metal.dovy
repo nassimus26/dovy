@@ -19,7 +19,7 @@ import os
 /// The side of the piece of the result a block computes.
 const PIECE: Int = 32
 /// The threads of a block: one SIMD group.
-const GROUP: Int = 32
+internal const GROUP: Int = 32
 /// The multiply-adds from which a product goes to Metal Performance
 /// Shaders, whose encoder costs more to start than a kernel, and which
 /// leaves a bias or an activation to a kernel after it. A first guess, not

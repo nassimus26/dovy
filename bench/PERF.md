@@ -3425,3 +3425,25 @@ Linux with OpenBLAS (4 threads, best GMAC/s): 246 for our 254 on 2304x512x512,
 compiles for macOS and was run on arm64 Linux under emulation; no Mac has run
 it. `bench/ai/matmul/blas.sh` measures both sides, and the kernels on the
 performance cores alone. Test `tensor_blas`.
+
+### 2026-12-23: convolutions and pooling on Apple GPUs
+
+A step of the small image classifier took 3.87 ms on an M5 Pro against 0.46 for
+PyTorch (the owner's measurement), for some 50 million multiply-adds, which the
+GPU does in tens of microseconds. What it spent the time on:
+
+- The gradient of the weights laid the input under every window as rows, then
+  the output's gradient the other way round, and multiplied the two: 1.4
+  million numbers copied, and a product of 8 by 50,176 by 9 that only 64
+  threads could share.
+- Each index was worked out in 64 bits with a check of every multiplication.
+- Each input of a pooling looked for the windows over it.
+
+Kernels written for Metal (`convmetal.dovy`) read the input where it is with
+indexes of 32 bits, take the weights' gradient with a SIMD group for each
+weight, take a ReLU's gradient as they read, and write a pooling's gradient
+from its windows. A step is 16 launches in place of 32. They are used after
+they have given the portable kernels' results on small inputs;
+`DOVY_METAL_CONV=0` turns them off. On the stand-in, which runs Metal's source
+on a CPU, a step takes 0.28 of its time before, with the same loss. **Not yet
+measured on a Mac.**

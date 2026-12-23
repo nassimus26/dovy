@@ -1,0 +1,431 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Convolutions and pooling on Apple GPUs (chapter 27.7, *Tensors on a
+// device*), in Metal Shading Language: the sums of conv.dovy's kernels with
+// indexes of 32 bits and nothing checked twice, rows read four numbers at a
+// time. The gradient of the weights reads the input and the output's
+// gradient where they are, a SIMD group for each weight, where the portable
+// way lays the input under every window as rows first; the gradient of a
+// pooling whose windows lie side by side is written from the windows.
+//
+// They take over where they compile, SIMD groups have 32 threads, and they
+// have given the portable kernels' results on small inputs, tried once.
+// `DOVY_METAL_CONV=0` turns them off.
+
+import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode}
+import os
+
+/// `Windows` and what else a kernel here is told.
+@Layout(C)
+value ConvBy(
+    channels: Int, h: Int, w: Int, size: Int, stride: Int, pad: Int, rows: Int, cols: Int,
+    batch: Int, filters: Int, biased: Int, relu: Int, add: Int,
+)
+
+const CONV_SOURCE: String = r"""
+#include <metal_stdlib>
+using namespace metal;
+
+// `ConvBy` of convmetal.dovy.
+struct DovyConv { long channels, h, w, size, stride, pad, rows, cols, batch, filters, biased, relu, add; };
+
+// The sum of x[i] * w[i] for i below n.
+static inline float dovy_row(device const float* x, device const float* w, int n) {
+    float sum = 0.0f;
+    if (n == 3) { return dot(float3(*(device const packed_float3*)x), float3(*(device const packed_float3*)w)); }
+    int i = 0;
+    for (; i + 4 <= n; i += 4) { sum += dot(float4(*(device const packed_float4*)(x + i)), float4(*(device const packed_float4*)(w + i))); }
+    for (; i < n; i++) { sum += x[i] * w[i]; }
+    return sum;
+}
+
+// The same where the output y was more than 0: a ReLU's own gradient.
+static inline float dovy_row_open(device const float* x, device const float* w, device const float* y, int n) {
+    float sum = 0.0f;
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+        packed_float4 a = *(device const packed_float4*)(x + i), b = *(device const packed_float4*)(w + i), c = *(device const packed_float4*)(y + i);
+        sum += (c.x > 0.0f ? a.x * b.x : 0.0f) + (c.y > 0.0f ? a.y * b.y : 0.0f) + (c.z > 0.0f ? a.z * b.z : 0.0f) + (c.w > 0.0f ? a.w * b.w : 0.0f);
+    }
+    for (; i < n; i++) { sum += y[i] > 0.0f ? x[i] * w[i] : 0.0f; }
+    return sum;
+}
+
+kernel void dtConvMetal(
+    device const float* x [[buffer(0)]],
+    constant long& x_count [[buffer(1)]],
+    device const float* w [[buffer(2)]],
+    constant long& w_count [[buffer(3)]],
+    device const float* bias [[buffer(4)]],
+    constant long& bias_count [[buffer(5)]],
+    device float* y [[buffer(6)]],
+    constant long& y_count [[buffer(7)]],
+    constant DovyConv& s [[buffer(8)]],
+    constant long& dovy_threads [[buffer(9)]],
+    device long* dovy_failed [[buffer(10)]],
+    uint3 at [[thread_position_in_grid]]) {
+    uint t = at.x;
+    if (t >= uint(dovy_threads)) { return; }
+    int channels = int(s.channels), h = int(s.h), width = int(s.w), size = int(s.size), stride = int(s.stride), pad = int(s.pad);
+    uint rows = uint(s.rows), cols = uint(s.cols), plane = t / cols;
+    int q0 = int(t % cols) * stride - pad, r0 = int(plane % rows) * stride - pad;
+    uint image = plane / rows;
+    int filter = int(image % uint(s.filters)), batch = int(image / uint(s.filters));
+    // The part of the window that is over the input.
+    int ky0 = max(0, -r0), ky1 = min(size, h - r0), kx0 = max(0, -q0), n = min(size, width - q0) - kx0;
+    float sum = s.biased == 1 ? bias[filter] : 0.0f;
+    if (n > 0) {
+        device const float* from = x + (batch * channels * h + r0) * width + q0 + kx0;
+        device const float* under = w + filter * channels * size * size + kx0;
+        for (int c = 0; c < channels; c++) {
+            for (int ky = ky0; ky < ky1; ky++) { sum += dovy_row(from + ky * width, under + ky * size, n); }
+            from += h * width;
+            under += size * size;
+        }
+    }
+    y[t] = s.relu == 1 ? max(sum, 0.0f) : sum;
+}
+
+kernel void dtConvBackMetal(
+    device const float* g [[buffer(0)]],
+    constant long& g_count [[buffer(1)]],
+    device const float* w [[buffer(2)]],
+    constant long& w_count [[buffer(3)]],
+    device const float* y [[buffer(4)]],
+    constant long& y_count [[buffer(5)]],
+    device float* out [[buffer(6)]],
+    constant long& out_count [[buffer(7)]],
+    constant DovyConv& s [[buffer(8)]],
+    constant long& dovy_threads [[buffer(9)]],
+    device long* dovy_failed [[buffer(10)]],
+    uint3 at [[thread_position_in_grid]]) {
+    uint t = at.x;
+    if (t >= uint(dovy_threads)) { return; }
+    int channels = int(s.channels), size = int(s.size), stride = int(s.stride), pad = int(s.pad);
+    int rows = int(s.rows), cols = int(s.cols), filters = int(s.filters);
+    uint width = uint(s.w), h = uint(s.h), line = t / width, image = line / h;
+    int q = int(t % width) + pad, r = int(line % h) + pad;
+    int channel = int(image % uint(channels)), batch = int(image / uint(channels));
+    // The windows over this element, by row and by column.
+    int r0 = r >= size ? (r - size + stride) / stride : 0, r1 = min(rows, r / stride + 1);
+    int q0 = q >= size ? (q - size + stride) / stride : 0, q1 = min(cols, q / stride + 1);
+    bool three = stride == 1 && q1 - q0 == 3;
+    float sum = 0.0f;
+    for (int f = 0; f < filters; f++) {
+        int image = (batch * filters + f) * rows * cols;
+        device const float* from = g + image;
+        device const float* seen = y + image;
+        device const float* under = w + (f * channels + channel) * size * size;
+        for (int i = r0; i < r1; i++) {
+            device const float* a = from + i * cols;
+            device const float* b = under + (r - i * stride) * size + q;
+            if (three) {
+                packed_float3 back = *(device const packed_float3*)(b - q0 - 2), v = *(device const packed_float3*)(a + q0);
+                if (s.relu == 1) {
+                    packed_float3 c = *(device const packed_float3*)(seen + i * cols + q0);
+                    sum += (c.x > 0.0f ? v.x * back.z : 0.0f) + (c.y > 0.0f ? v.y * back.y : 0.0f) + (c.z > 0.0f ? v.z * back.x : 0.0f);
+                } else {
+                    sum += v.x * back.z + v.y * back.y + v.z * back.x;
+                }
+            } else if (s.relu == 1) {
+                for (int j = q0; j < q1; j++) { sum += seen[i * cols + j] > 0.0f ? a[j] * b[-j * stride] : 0.0f; }
+            } else {
+                for (int j = q0; j < q1; j++) { sum += a[j] * b[-j * stride]; }
+            }
+        }
+    }
+    out[t] = sum;
+}
+
+// A SIMD group for each weight, then one for each bias: its threads take
+// the rows of the outputs of the batch in turn.
+kernel void dtConvWeightsMetal(
+    device const float* g [[buffer(0)]],
+    constant long& g_count [[buffer(1)]],
+    device const float* x [[buffer(2)]],
+    constant long& x_count [[buffer(3)]],
+    device float* weights [[buffer(4)]],
+    constant long& weights_count [[buffer(5)]],
+    device float* biases [[buffer(6)]],
+    constant long& biases_count [[buffer(7)]],
+    device const float* y [[buffer(8)]],
+    constant long& y_count [[buffer(9)]],
+    constant DovyConv& s [[buffer(10)]],
+    constant long& dovy_threads [[buffer(11)]],
+    device long* dovy_failed [[buffer(12)]],
+    uint3 group [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint lanes [[threads_per_simdgroup]]) {
+    int channels = int(s.channels), h = int(s.h), width = int(s.w), size = int(s.size), stride = int(s.stride), pad = int(s.pad);
+    int rows = int(s.rows), cols = int(s.cols), filters = int(s.filters);
+    int weight = int(group.x), count = filters * channels * size * size;
+    uint lines = uint(s.batch) * uint(rows);
+    float sum = 0.0f;
+    if (weight < count) {
+        int kx = weight % size, ky = weight / size % size, image = weight / (size * size);
+        int channel = image % channels, filter = image / channels;
+        // The windows whose element (ky, kx) is over the input.
+        int q0 = kx < pad ? (pad - kx + stride - 1) / stride : 0, q1 = width - 1 + pad >= kx ? min(cols, (width - 1 + pad - kx) / stride + 1) : 0;
+        for (uint i = lane; i < lines; i += lanes) {
+            int batch = int(i / uint(rows)), r = int(i % uint(rows)), under = r * stride + ky - pad;
+            if (under < 0 || under >= h || q1 <= q0) { continue; }
+            int line = ((batch * filters + filter) * rows + r) * cols;
+            device const float* a = g + line;
+            device const float* c = y + line;
+            device const float* b = x + ((batch * channels + channel) * h + under) * width + kx - pad;
+            if (stride == 1) {
+                sum += s.relu == 1 ? dovy_row_open(a + q0, b + q0, c + q0, q1 - q0) : dovy_row(a + q0, b + q0, q1 - q0);
+            } else {
+                for (int q = q0; q < q1; q++) { sum += s.relu == 1 && !(c[q] > 0.0f) ? 0.0f : a[q] * b[q * stride]; }
+            }
+        }
+        sum = simd_sum(sum);
+        if (lane == 0) { weights[weight] = s.add == 1 ? weights[weight] + sum : sum; }
+        return;
+    }
+    int filter = weight - count;
+    if (filter >= filters) { return; }
+    for (uint i = lane; i < lines; i += lanes) {
+        int line = ((int(i / uint(rows)) * filters + filter) * rows + int(i % uint(rows))) * cols;
+        for (int q = line; q < line + cols; q++) { sum += s.relu == 1 && !(y[q] > 0.0f) ? 0.0f : g[q]; }
+    }
+    sum = simd_sum(sum);
+    if (lane == 0) { biases[filter] = s.add == 1 ? biases[filter] + sum : sum; }
+}
+
+kernel void dtMaxPoolMetal(
+    device const float* x [[buffer(0)]],
+    constant long& x_count [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant long& y_count [[buffer(3)]],
+    device long* found [[buffer(4)]],
+    constant long& found_count [[buffer(5)]],
+    constant DovyConv& s [[buffer(6)]],
+    constant long& dovy_threads [[buffer(7)]],
+    device long* dovy_failed [[buffer(8)]],
+    uint3 at [[thread_position_in_grid]]) {
+    uint t = at.x;
+    if (t >= uint(dovy_threads)) { return; }
+    int h = int(s.h), width = int(s.w), size = int(s.size), stride = int(s.stride), pad = int(s.pad);
+    uint cols = uint(s.cols), rows = uint(s.rows), line = t / cols;
+    int r0 = int(line % rows) * stride - pad, q0 = int(t % cols) * stride - pad;
+    device const float* from = x + int(line / rows) * h * width;
+    float top = -INFINITY;
+    int best = -1;
+    for (int r = max(r0, 0); r < min(r0 + size, h); r++) {
+        for (int q = max(q0, 0); q < min(q0 + size, width); q++) {
+            float v = from[r * width + q];
+            if (best < 0 || v > top) { top = v; best = r * width + q; }
+        }
+    }
+    y[t] = top;
+    found[t] = best;
+}
+
+// For windows that lie side by side and cover the input: each writes the
+// elements under it.
+kernel void dtMaxPoolBackMetal(
+    device const float* g [[buffer(0)]],
+    constant long& g_count [[buffer(1)]],
+    device const long* found [[buffer(2)]],
+    constant long& found_count [[buffer(3)]],
+    device float* out [[buffer(4)]],
+    constant long& out_count [[buffer(5)]],
+    constant DovyConv& s [[buffer(6)]],
+    constant long& dovy_threads [[buffer(7)]],
+    device long* dovy_failed [[buffer(8)]],
+    uint3 at [[thread_position_in_grid]]) {
+    uint t = at.x;
+    if (t >= uint(dovy_threads)) { return; }
+    int h = int(s.h), width = int(s.w), size = int(s.size);
+    uint cols = uint(s.cols), rows = uint(s.rows), line = t / cols;
+    int r0 = int(line % rows) * size, q0 = int(t % cols) * size, here = int(found[t]);
+    float v = g[t];
+    device float* to = out + int(line / rows) * h * width;
+    for (int r = r0; r < min(r0 + size, h); r++) {
+        for (int q = q0; q < min(q0 + size, width); q++) { to[r * width + q] = r * width + q == here ? v : 0.0f; }
+    }
+}
+"""
+
+// Each kernel with what comes before the first: Metal compiles a source
+// once for each kernel made from it.
+lazy let CONV_KERNELS: List<String> = CONV_SOURCE.split("\nkernel void ")
+
+fun codeOfConv(name: String): KernelCode {
+    let one = CONV_KERNELS.find { it.startsWith("$name(") } ?? fail("no kernel $name")
+    return KernelCode(name, "", "${CONV_KERNELS[0]}\nkernel void $one")
+}
+
+fun byOf(s: Windows, batch: Int, filters: Int = 0, biased: Bool = false, relu: Bool = false, add: Bool = false): ConvBy = ConvBy(
+    s.channels, s.h, s.w, s.size, s.stride, s.pad, s.rows, s.cols,
+    batch, filters, if biased then 1 else 0, if relu then 1 else 0, if add then 1 else 0)
+
+fun runConv(name: String, slices: List<GpuSlice<f32>>, by: ConvBy, threads: Int, block: Int, on: Device): Result<Unit, GpuError> {
+    let args = Args()
+    for s in slices {
+        args.slice(s)
+    }
+    args.value(by)
+    return on.run(codeOfConv(name), threads, block, args)
+}
+
+/// Whether the kernels here run on `on`.
+internal fun convOnMetal(on: Device): Bool = on.backend == Backend.Metal and CONV_REFUSAL == ""
+
+/// `launchDtConv`, for no activation or ReLU.
+internal fun metalConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>?, y: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, relu: Bool, on: Device): Result<Unit, GpuError> =
+    runConv("dtConvMetal", [x, w, bias ?? w, y], byOf(s, batch, filters, biased = bias != null, relu = relu), y.count, 0, on)
+
+/// `launchDtConvBack`; with `y`, the outputs a ReLU gave, `g` is their
+/// gradient, and the sums' where they are more than 0.
+internal fun metalConvBack(g: GpuSlice<f32>, w: GpuSlice<f32>, y: GpuSlice<f32>?, out: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, on: Device): Result<Unit, GpuError> =
+    runConv("dtConvBackMetal", [g, w, y ?? g, out], byOf(s, batch, filters, relu = y != null), out.count, 0, on)
+
+/// The gradients of the weights and of the biases from `g`, the output's,
+/// and the input `x`, added to what is there with `add`; `y` as for
+/// `metalConvBack`.
+internal fun metalConvWeights(g: GpuSlice<f32>, y: GpuSlice<f32>?, x: GpuSlice<f32>, weights: GpuSlice<f32>, biases: GpuSlice<f32>?, s: Windows, batch: Int, filters: Int, add: Bool, on: Device): Result<Unit, GpuError> {
+    let groups = weights.count + (if biases == null then 0 else filters)
+    return runConv("dtConvWeightsMetal", [g, x, weights, biases ?? weights, y ?? g], byOf(s, batch, filters, relu = y != null, add = add), groups * GROUP, GROUP, on)
+}
+
+/// `launchDtMaxPool`.
+internal fun metalMaxPool(x: GpuSlice<f32>, y: GpuSlice<f32>, found: GpuSlice<Int>, s: Windows, on: Device): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(y)
+    args.slice(found)
+    args.value(byOf(s, 0))
+    return on.run(codeOfConv("dtMaxPoolMetal"), y.count, 0, args)
+}
+
+/// Whether the windows of `s` lie side by side over all of the input.
+internal fun sideBySide(s: Windows): Bool = s.pad == 0 and s.stride == s.size and s.rows * s.size >= s.h and s.cols * s.size >= s.w
+
+/// `launchDtMaxPoolBack`, for windows that lie `sideBySide`.
+internal fun metalMaxPoolBack(g: GpuSlice<f32>, found: GpuSlice<Int>, out: GpuSlice<f32>, s: Windows, on: Device): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(g)
+    args.slice(found)
+    args.slice(out)
+    args.value(byOf(s, 0))
+    return on.run(codeOfConv("dtMaxPoolBackMetal"), g.count, 0, args)
+}
+
+lazy let CONV_REFUSAL: String = convRefusal()
+
+/// Why convolutions on a Metal device run on the portable kernels, `""`
+/// when they run on Metal's own.
+pub fun convolutionRefusal(): String = CONV_REFUSAL
+
+fun convRefusal(): String {
+    if (os.env("DOVY_METAL_CONV") ?? "") == "0" {
+        return "DOVY_METAL_CONV=0 turns them off"
+    }
+    return match convDiffers() {
+        Ok(why) -> why
+        Err(e) -> e.message
+    }
+}
+
+// The first element that differs, or "".
+fun apart(what: String, got: List<f32>, want: List<f32>): String {
+    for i in 0..<want.count {
+        // Not `>`, which a NaN would pass.
+        if not ((got[i] - want[i]).abs() < 1e-3) {
+            return "$what gave ${got[i]} for ${want[i]} at $i"
+        }
+    }
+    return ""
+}
+
+value ConvCase(channels: Int, h: Int, w: Int, filters: Int, size: Int, stride: Int, pad: Int)
+
+// Each kernel against the portable ones.
+fun convDiffers(): Result<String, GpuError> {
+    let dev = Device.openMetal()?
+    if dev.simdWidth != GROUP {
+        return Ok("its SIMD groups have ${dev.simdWidth} threads, not $GROUP")
+    }
+    let batch = 3
+    for c in [ConvCase(2, 9, 8, 3, 3, 1, 1), ConvCase(3, 11, 12, 2, 5, 2, 2), ConvCase(1, 6, 7, 4, 1, 1, 0), ConvCase(2, 10, 13, 2, 4, 3, 1), ConvCase(1, 4, 5, 2, 4, 1, 3)] {
+        let s = windowsOf("conv2d", [batch, c.channels, c.h, c.w], c.size, c.stride, c.pad)
+        let what = "a convolution of ${c.size} by ${c.size} moved by ${c.stride} and padded by ${c.pad}"
+        let numbers = { n: Int, by: Int -> dev.upload(List.generate(n) { i -> f32(i * by % 101) * 0.02 - 1.0 }) }
+        let x = numbers(batch * c.channels * c.h * c.w, 37)?
+        let w = numbers(c.filters * c.channels * c.size * c.size, 53)?
+        let bias = numbers(c.filters, 29)?
+        let g = numbers(batch * c.filters * s.rows * s.cols, 71)?
+        for relu in [false, true] {
+            let (y, z) = (numbers(g.count, 1)?, numbers(g.count, 1)?)
+            metalConv(x.slice, w.slice, bias.slice, y.slice, s, batch, c.filters, relu, dev)?
+            launchDtConv(x.slice, w.slice, bias.slice, z.slice, s, c.filters, 1, if relu then RELU else AXPB, on = dev, threads = z.count)?
+            let why = apart(what, y.download()?, z.download()?)
+            if why != "" {
+                return Ok(why)
+            }
+        }
+        let seen = numbers(g.count, 43)?
+        let held = seen.download()?
+        for relu in [false, true] {
+            let given = g.download()?
+            let sums = dev.upload(List.generate(g.count) { i -> if relu and held[i] <= 0.0 then f32(0) else given[i] })?
+            let (d, e) = (numbers(x.count, 1)?, numbers(x.count, 1)?)
+            metalConvBack(g.slice, w.slice, if relu then seen.slice else null, d.slice, s, batch, c.filters, dev)?
+            launchDtConvBack(sums.slice, w.slice, e.slice, s, c.filters, on = dev, threads = e.count)?
+            let why = apart("the gradient of $what", d.download()?, e.download()?)
+            if why != "" {
+                return Ok(why)
+            }
+            // The weights' gradient, by hand: g over the windows of x.
+            let (dw, db) = (numbers(w.count, 1)?, numbers(c.filters, 1)?)
+            metalConvWeights(g.slice, if relu then seen.slice else null, x.slice, dw.slice, db.slice, s, batch, c.filters, true, dev)?
+            let (gs, xs) = (sums.download()?, x.download()?)
+            var ws = List.generate(w.count) { i -> f32(i % 101) * 0.02 - 1.0 }
+            var bs = List.generate(c.filters) { i -> f32(i % 101) * 0.02 - 1.0 }
+            for i in 0..<gs.count {
+                let (q, r, f, b) = (i % s.cols, i / s.cols % s.rows, i / (s.cols * s.rows) % c.filters, i / (s.cols * s.rows * c.filters))
+                bs[f] += gs[i]
+                for k in 0..<c.channels * c.size * c.size {
+                    let (kx, ky, ch) = (k % c.size, k / c.size % c.size, k / (c.size * c.size))
+                    let (at, down) = (q * c.stride + kx - c.pad, r * c.stride + ky - c.pad)
+                    if at >= 0 and at < c.w and down >= 0 and down < c.h {
+                        ws[f * c.channels * c.size * c.size + k] += gs[i] * xs[((b * c.channels + ch) * c.h + down) * c.w + at]
+                    }
+                }
+            }
+            let off = apart("the weights' gradient of $what", dw.download()?, ws)
+            let offBias = apart("the biases' gradient of $what", db.download()?, bs)
+            if off != "" or offBias != "" {
+                return Ok(if off != "" then off else offBias)
+            }
+        }
+        // A pooling with the same windows, and one side by side.
+        for p in [s, windowsOf("maxPool2d", [batch, c.channels, c.h, c.w], 1, 1, 0), windowsOf("maxPool2d", [batch, c.channels, c.h / 3 * 3, c.w / 3 * 3], 3, 3, 0)] {
+            if 2 * p.pad > p.size {
+                continue
+            }
+            let n = batch * p.channels * p.rows * p.cols
+            let (y, z) = (numbers(n, 1)?, numbers(n, 1)?)
+            let (found, seen) = (dev.upload(List.generate(n) { 0 })?, dev.upload(List.generate(n) { 0 })?)
+            metalMaxPool(x.slice, y.slice, found.slice, p, dev)?
+            launchDtMaxPool(x.slice, z.slice, seen.slice, p, on = dev, threads = n)?
+            if apart("a pooling", y.download()?, z.download()?) != "" or found.download()? != seen.download()? {
+                return Ok("a pooling of ${p.size} by ${p.size} moved by ${p.stride} differs")
+            }
+            if sideBySide(p) {
+                let size = batch * p.channels * p.h * p.w
+                let (u, v) = (numbers(size, 1)?, numbers(size, 1)?)
+                metalMaxPoolBack(y.slice, found.slice, u.slice, p, dev)?
+                launchDtMaxPoolBack(y.slice, found.slice, v.slice, p, on = dev, threads = size)?
+                let why = apart("the gradient of a pooling", u.download()?, v.download()?)
+                if why != "" {
+                    return Ok(why)
+                }
+            }
+        }
+    }
+    return Ok("")
+}
