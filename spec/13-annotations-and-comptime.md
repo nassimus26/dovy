@@ -326,6 +326,42 @@ class OrderService(...) { ... }
 
 **Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Wrapping from objects and `extend` blocks, composed annotations, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
 
+### Changing what an annotation does
+
+A program sometimes wants a standard annotation off, or acting differently. Dovy has no switch that changes an annotation from elsewhere: what a declaration does stays readable from the declaration, its annotations and the imports of its file. The same needs are met by five means, each visible in the code it changes.
+
+| Need | Means | Where it is seen |
+|---|---|---|
+| A convention without one of its parts | A composed annotation of the program's own: `annotation Service = [Component, Transactional]` | The annotation written on the declaration |
+| One declaration exempt | `@Unwrapped(A)` on a method, `except` and `only` on a type | The declaration |
+| A different behaviour under the same name | An annotation of the program's own with that name, imported in place of the standard one | The file's imports |
+| On in production, off in development | A switch the annotation declares, set in the program's configuration | The annotation's declaration and `config/` |
+| No real cache or transaction in a test | `replacing(A, with = B) { ... }` in a test | The test |
+
+```kotlin dovy
+// A different behaviour under the same name: this package's @Timed, in this file only.
+import myapp.conventions.{Timed}
+
+// A switch the annotation's author offers. Without `@Switchable`, no configuration can turn it off.
+@Switchable(default = true)
+annotation Cached(ttl: Duration = 5min) on Function { ... }
+```
+
+```toml
+# config/app-dev.toml
+[annotations]
+"cache.Cached" = false
+```
+
+- **Shadowing is by import, per file.** An annotation of the program's own may have the name of a standard one. A file that imports it uses it; every other file, and every dependency, keeps the standard one. Using both in one file needs a qualified name. The compiler notes the shadowing once per file, and hovering the annotation shows which declaration it is.
+- **Only the author makes an annotation switchable.** `@Switchable` on an annotation's declaration lets the configuration of the program being built turn every use of it off or on, by profile ([24.3](24-conveniences.md#243-configuration)). The switch is read at compile time, so a use that is off costs nothing and is absent from the binary. A dependency's manifest cannot set it: only the root package's configuration is read.
+- **Annotations that check or protect are never switchable.** `@Switchable` is refused on an annotation that reports errors with `target.error`, and the standard library does not put it on validation constraints (24.1), `@Auth` and the other annotations of `security` (24.12), `@Skip`, `@Derive`, `@NoAlloc`, `@Deprecated` or the transfer checks of chapter 29. Turning a protection off takes an edit of the code it protects.
+- **In tests, by scope.** `replacing(Cached, with = NoCache) { ... }` and `disabling(Timed) { ... }` (chapter 19) apply inside the block, in a `test` only, to wrapping annotations only. The code under test is built with both forms, so no rebuild is needed.
+- **Nothing is hidden.** `dovy explain annotations` lists every shadowed annotation with the files that import it, every switch with its value in each profile, and every exemption. `dovy explain wrappers <file>` and the editor's hover show a wrapper that is switched off as off, with the setting that did it.
+- **Not offered:** disabling an annotation for a package or for the whole program from outside its declaration, changing the arguments of someone else's use, and a dependency changing an annotation for the code that depends on it.
+
+Status: composed annotations, `@Unwrapped`, `only` and `except` are implemented (above). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
+
 ## 13.7 `@Derive`
 
 `@Derive(Json)` asks the package that declares `Json` to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: `Eq`, `Hash`, `Ord`, `Show`, `Default`, `Json`, `Binary`, `Row` (database row mapping), `Args` (command-line parsing) and `Reflect` (runtime reflection, 13.5).

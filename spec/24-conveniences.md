@@ -241,7 +241,7 @@ What Dovy adds: constant arguments are checked at compile time; a value is valid
 
 ## 24.2 Serialization
 
-`@Derive(Json)`, `Toml`, `Yaml`, `Csv`, `Xml`, `Binary`, `Row` ([24.6](#246-databases)), `Args` ([chapter 17](17-standard-library.md)) and `Config` ([24.3](#243-configuration)) all read the same field annotations, so a type is described once for every format.
+`@Derive(Json)`, `Toml`, `Yaml`, `Csv`, `Xml`, `Binary`, `Avro`, `Proto`, `Row` ([24.6](#246-databases)), `Args` ([chapter 17](17-standard-library.md)) and `Config` ([24.3](#243-configuration)) all read the same field annotations, so a type is described once for every format.
 
 ```kotlin dovy
 @Derive(Json)
@@ -284,6 +284,120 @@ let pretty = json.encode(order, pretty = true)
 - `json.parse(text)` returns a `JsonValue` tree for data with no fixed shape. It can be used as `dyn`.
 - Encoders and decoders are generated per type and stream: a large array is read element by element, never through an intermediate tree.
 - Status: the `json` package is implemented: `json.encode` (with `pretty`), `json.decode<T>`, `json.parse`, `json.fromJson`, `json.toJson` and `JsonValue`, for numbers, `Bool`, `String`, `Char`, nullable types, `List`, `Set`, `Map`, tuples, values and classes, one-field values, and enums, a variant with fields as `{"Card": {...}}`, with `@Name`, `@Skip`, `@Naming` and `@Strict`. Not yet: `@Flatten`, `@Tagged`, `Instant`, `Duration`, `Decimal` and bytes, validation while decoding (24.1), and streaming: a document is parsed into a `JsonValue` first. The `toml`, `yaml`, `csv` and `xml` packages are implemented too, each with `parse`, `decode<T>` and `encode`: TOML and YAML read into a `JsonValue` and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a `List<T>` with a header row (`separator` chooses the separator); XML reads into `XmlElement`s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.
+
+### Compact formats
+
+JSON is for readers outside the program. Between programs, and on disk, a binary format is several times smaller and faster to read. A type needs nothing more for one than for JSON: name the format in `@Derive`, and choose it again where the value is written.
+
+```kotlin dovy
+@Derive(Json, Binary, Avro, Proto)
+value Order(id: String, lines: List<Line>, paid: Bool)
+
+let text  = json.encode(order)                      // String, 89 bytes for an order of two lines
+let small = binary.encode(order)                    // Bytes, 17 bytes
+let back  = binary.decode<Order>(small)?            // Result<Order, BinaryError>
+let rec   = avro.encode(order)                      // Bytes, 18 bytes
+let msg   = proto.encode(order)                     // Bytes
+
+let data  = encoding.encode(order, Format.Avro)     // the format chosen while running
+let again = encoding.decode<Order>(data, Format.Avro)?
+```
+
+| Format | `@Derive` | Package | Gives | Made for |
+|---|---|---|---|---|
+| JSON | `Json` | `json` | `String` | browsers, partners, anything a person reads |
+| Dovy binary | `Binary` | `encoding.binary` | `Bytes` | two Dovy programs, caches, files; the smallest, and the format of [29.3](29-distributed-execution.md#293-what-may-cross-machines) |
+| Avro | `Avro` | `avro` | `Bytes` | Kafka and data pipelines; `avro.schemaOf<T>()` is the schema, and a schema registry is supported |
+| Protocol Buffers | `Proto` | `proto` | `Bytes` | services in other languages and gRPC ([24.5](#grpc)); `proto.schemaOf<T>()` writes the `.proto` text |
+| TOML, YAML, CSV, XML | `Toml`, `Yaml`, `Csv`, `Xml` | `toml`, `yaml`, `csv`, `xml` | `String` | configuration, tables, older systems |
+
+- **One shape.** Every package has `encode(x)` and `decode<T>(data)`, and `decode` returns a `Result`: damaged or cut input is an error value, never a crash and never a wrong value. `encoding.encode(x, format)` and `encoding.decode<T>(data, format)` take the format as a value of the `Format` enum, for a format read from configuration or from a request.
+- **The annotation is the check.** `@Derive(Binary)` on a type that cannot be written in that format (a class with identity, a handle of this machine) is an error at the type, naming the field. The functions also accept a type without the annotation and check it at the call, so a type from another package can be written without changing it.
+- **Generated, not reflected.** Encoders and decoders are written per type at compile time and stream. A `value` of fixed-size numbers is written as its bytes.
+- **The field annotations are shared.** `@Skip` and `@Flatten` mean the same in every format, Dovy binary included; the wire form between nodes of 29.3 is the one exception, where every field of a transferable value crosses. `@Name` and `@Naming` apply where names travel (JSON, TOML, YAML, CSV, XML, and Avro's schema).
+- **Fields have numbers where the format needs them.** Protocol Buffers and the wire form of Dovy binary identify a field by number. `@Id(n)` fixes it. Without it, Protocol Buffers numbers the fields in the order they are declared, and the wire form derives the id from the name (29.8). A type sent to programs deployed apart should carry `@Id` on every field, and `dovy check` warns when a `@Derive(Proto)` type exported with `proto.schemaOf` has none.
+- **A schema that changes.** `binary.encode` is the compact form for one build that writes and reads back. `binary.encodeWire`, Avro (the writer's schema resolved against the reader's) and Protocol Buffers accept added and removed fields: a reader skips what it does not know and gives a missing field its default.
+- **Over HTTP.** A controller answers in the format the request's `Accept` header asks for, among those the result type derives, and reads a `@Body` in the format of `Content-Type`: `application/json`, `application/x-protobuf`, `avro/binary`, `application/x-dovy-binary`. JSON stays the default. `@Produces(Format.Proto)` on a route fixes the format.
+- **Two ways into Protocol Buffers.** `@Derive(Proto)` starts from a Dovy type, when Dovy owns the schema. `import proto "file.proto"` (24.5) starts from the schema, when another team owns it. Both give the same bytes for the same message.
+
+Status: `binary.encode`, `binary.decode<T>`, `binary.encodeWire` and `binary.decodeWire` (with `@Id` and `UnknownFields`), and `avro.encode`, `avro.decode<T>`, `avro.decodeAs<T>`, `avro.schemaOf<T>()` with the registry framing, are implemented for values, enums, nullable types and collections, checked at the call. Protocol Buffers is implemented from a schema file (`import proto`). Not yet: `@Derive(Binary)`, `@Derive(Avro)` and `@Derive(Proto)` as annotations, `proto.encode`, `proto.decode<T>` and `proto.schemaOf<T>()` from a Dovy type, `encoding.encode` with `Format`, the formats of a controller chosen by `Accept` and `@Produces`, and the fixed-layout fast path.
+
+### Your own encoding
+
+The generated encoding is the default. A type replaces it when its natural form is not its fields: an amount written as `"12.50 EUR"`, a date in a partner's layout, a colour as `#ff8800`.
+
+```kotlin dovy
+object MoneyCodec : Codec<Money> {
+    fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
+
+    fun decode(input: Reader): Result<Money, DecodeError> {
+        let text = input.text()?
+        let money = Money.parse(text) ?? return Err(input.error("expected an amount and a currency"))
+        return Ok(money)
+    }
+}
+
+@Codec(MoneyCodec)                                   // every format, wherever a Money is written
+value Money(amount: Decimal, currency: String)
+
+value Invoice(
+    id: InvoiceId,
+    total: Money,
+    @Codec(IsoWeek, format = Format.Json) due: Date, // this field only, in JSON only
+)
+```
+
+- `Codec<T>` has two functions, the serializer `encode(x, out)` and the deserializer `decode(input)`, which returns a `Result`. They are ordinary Dovy code, called directly by the generated encoder of the enclosing type: no registry, and no lookup while running.
+- `Writer` and `Reader` are the same for every format. They write and read `text`, `int`, `float`, `bool`, `bytes`, `null`, a list (`beginList`, `endList`) and a record (`field(name, id)`), and each format maps these to its own form. One codec so serves JSON, Dovy binary, Avro and Protocol Buffers. `out.format` and `input.format` give the `Format`, for a codec that must differ.
+- `@Codec(C)` on a type applies wherever a value of the type is written. On a field it applies to that field only and wins over the type's, which is how a type from another package gets its own form. `format = ...` limits either to one format; the others keep the generated encoding.
+- A codec declares its shape for the formats that have a schema: `get schema: Shape` (`Shape.Text`, `Shape.Int`, `Shape.Bytes`, `Shape.of<T>()`). `Shape.Text` is the default. Avro's schema, the `.proto` text and OpenAPI (24.5) read it.
+- The constraints of 24.1 are still checked after `decode`, so a codec cannot let in a value that the type refuses.
+- For the common case, a type written as another type, no codec is needed: `@EncodedAs(String)` on a type with `show()` and a `parse` function writes it as that text.
+
+**What a field or a type can say.** Each of these is written on a field, or on a type for all its uses:
+
+| Annotation | Effect |
+|---|---|
+| `@Skip` | The field is ignored: neither written nor read, in every format. It must have a default |
+| `@Skip(Format.Json, Format.Xml)` | Ignored in the formats named, written in the others |
+| `@Skip(on = Encode)`, `@Skip(on = Decode)` | Ignored in one direction: a password that is read and never written back, a computed total that is written and never read |
+| `@SkipNull` | A null field is left out rather than written as null; also on a type, for all its fields |
+| `@Name("x")`, `@Naming(Snake)` | The name in formats where names travel |
+| `@Id(n)` | The number in formats where numbers travel |
+| `@Codec(C)`, `@Codec(C, format = ...)` | Written and read by the codec `C` |
+| `@EncodedAs(String)` | Written as its text |
+
+**Your own serialization annotation.** A convention used in many places becomes one annotation of the program's own, in two ways.
+
+```kotlin dovy
+// 1. A name for annotations that exist: a composed annotation (13.6).
+annotation Secret = [Skip(on = Encode)]
+annotation Internal = [Skip(Format.Json, Format.Xml)]
+annotation AsMoneyText = [Codec(MoneyCodec)]
+
+// 2. An annotation that is the codec: it implements Codec<T>, and its parameters are its settings.
+annotation Masked(keep: Int = 4) on Field : Codec<String> {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(max(0, x.count - keep)) + x.takeLast(keep))
+    fun decode(input: Reader): Result<String, DecodeError> = input.text()
+}
+
+value Customer(
+    name: String,
+    @Secret password: String = "",
+    @Internal riskScore: Int = 0,
+    @Masked(keep = 2) card: String,
+    @AsMoneyText balance: Money,
+)
+```
+
+- An annotation that implements `Codec<T>` is a serialization annotation. The generated encoder of the enclosing type calls its `encode` and `decode` for the field it is written on, or, declared `on Type`, wherever a value of that type is written. It needs no `apply` and no registration.
+- The compiler checks the use: `@Masked` on an `Int` field is an error at the field, because `Masked` is a `Codec<String>`. An `apply` in the annotation can check more and report with `target.error` (13.9).
+- `format = Format.Json` in the annotation's use, or a `formats` parameter the annotation declares, limits it to some formats. The others keep the generated encoding.
+- An annotation that only decides *whether* a field is written implements `FieldRule` instead: `fun include(field: FieldDecl, format: Format, direction: Direction): Bool`, evaluated at compile time. `@Skip` itself is written this way in the standard library, so a program's own rule (`@Since(3)`, `@AdminOnly`) has the same power.
+- When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field are an error.
+- `dovy expand` shows the generated encoder with every codec and rule in place, and hovering a field lists what applies to it in each format.
+
+Status: `@Skip`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML and Avro (its schema included). Not yet: `@Skip` in Dovy binary, which today writes every field; the forms of `@Skip` with formats or a direction; `@SkipNull`; `Codec<T>`, `@Codec` and `@EncodedAs`; annotations implementing `Codec<T>` or `FieldRule`.
 
 ### Partial updates
 
