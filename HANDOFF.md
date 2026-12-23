@@ -3447,7 +3447,7 @@ that compares their dumps.
    SPIR-V". Next: dovyc's GPU code generation (item 4), or WebGPU from a
    page once the wasm target exists.
    (s) GPU tests no longer skip silently (23 Dec): `DOVY_GPU_REQUIRED`
-   (vulkan, webgpu, amdgpu, ptx, metal, all) turns a skip of that backend
+   (vulkan, webgpu, amdgpu, ptx, metal, clang, all) turns a skip of that backend
    into a failure (`skip()` in crates/dovy_cli/tests/gpu.rs). CI's
    linux-x64 job installs mesa-vulkan-drivers, libvulkan-dev, spirv-tools
    and Playwright's Chromium, and sets vulkan,webgpu. The cloud

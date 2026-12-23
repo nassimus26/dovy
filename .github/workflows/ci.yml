@@ -110,7 +110,7 @@ jobs:
         # below runs the other five on linux-x64.
         env:
           DOVY_CONFORMANCE: ${{ (matrix.target == 'linux-x64' || matrix.target == 'macos-arm64') && 'required' || '' }}
-          DOVY_GPU_REQUIRED: ${{ matrix.target == 'linux-x64' && 'vulkan,webgpu' || '' }}
+          DOVY_GPU_REQUIRED: ${{ matrix.target == 'linux-x64' && 'vulkan,webgpu,clang' || '' }}
           DOVY_VERIFY_MIR: "0"
           DOVY_CONFORMANCE_SHARD: 0/6
       - name: Verify MIR

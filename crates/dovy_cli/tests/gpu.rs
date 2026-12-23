@@ -13,7 +13,7 @@
 //! chapter 27.
 //!
 //! `DOVY_GPU_REQUIRED` names the backends whose tools a machine is known
-//! to have (`vulkan`, `webgpu`, `amdgpu`, `ptx`, `metal`, or `all`): there a
+//! to have (`vulkan`, `webgpu`, `amdgpu`, `ptx`, `metal`, `clang`, or `all`): there a
 //! check that would be skipped fails instead, so CI says when a driver it
 //! installs stops being found.
 
@@ -118,7 +118,7 @@ fn kernels_compile_to_ptx_and_metal_and_their_gpu_form_matches_the_cpu() {
 
     // The GPU form, run on the CPU by the harness, gives the CPU's results.
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let mut c = Command::new("clang");
@@ -281,7 +281,7 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     // results within the tolerances: 4e-7 relative for `f32`, 1e-13 for
     // `f64`, of the larger of 1 and the result.
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("math_harness");
@@ -380,7 +380,7 @@ fn shared_memory_and_sync_compile_for_cuda_and_metal_and_their_gpu_form_matches_
     // The GPU form, each block's threads at once on POSIX threads, gives
     // the CPU's results.
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("shared_harness");
@@ -434,7 +434,7 @@ fn the_gpu_package_own_kernels_compile_for_cuda_and_metal_and_their_gpu_form_mat
         }
     }
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("own_harness");
@@ -646,7 +646,7 @@ fn a_kernel_of_many_checks_runs_on_vulkan() {
     assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
     let run = Command::new(&exe).output().expect("the program runs");
     if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
-        eprintln!("skipped: {}", text(&run.stderr).trim());
+        skip(if text(&run.stderr).contains("no Metal") { "metal" } else { "vulkan" }, text(&run.stderr).trim());
         return;
     }
     assert_eq!(text(&run.stdout), "true\ntrue\n", "{}", text(&run.stderr));
@@ -658,7 +658,7 @@ fn a_kernel_of_many_checks_runs_on_vulkan() {
 #[test]
 fn compiled_kernels_are_kept_for_the_next_build() {
     if !Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64")) {
-        eprintln!("skipped: no LLVM with the NVPTX target");
+        skip("ptx", "no LLVM with the NVPTX target");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -737,7 +737,7 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
         }
     }
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("attention_harness");
@@ -780,7 +780,7 @@ fn on_metal(dir: &Path, exe: &Path, eager: bool) -> Option<(String, String)> {
 fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Option<(String, String)> {
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
-        eprintln!("skipped: no Metal, and no clang++ for its stand-in");
+        skip("metal", "no Metal, and no clang++ for its stand-in");
         return None;
     }
     let mut run = Command::new(exe);
@@ -802,7 +802,7 @@ fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Opti
     }
     let run = run.output().expect("the program runs");
     if mac && text(&run.stderr).contains("no Metal") {
-        eprintln!("skipped: {}", text(&run.stderr).trim());
+        skip(if text(&run.stderr).contains("no Metal") { "metal" } else { "vulkan" }, text(&run.stderr).trim());
         return None;
     }
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
@@ -833,7 +833,7 @@ fn on_cuda(
     blas: bool,
 ) -> Option<(String, String)> {
     if !cfg!(target_os = "linux") || !have("clang", "--version") {
-        eprintln!("skipped: no clang for the stand-in CUDA");
+        skip("clang", "no clang for the stand-in CUDA");
         return None;
     }
     // Each kernel's signature, from its IR, as C.
@@ -965,7 +965,7 @@ fn runs_on_every_device(name: &str) {
     }
     let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "vulkan").output().expect("the program runs");
     if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
-        eprintln!("skipped: {}", text(&run.stderr).trim());
+        skip(if text(&run.stderr).contains("no Metal") { "metal" } else { "vulkan" }, text(&run.stderr).trim());
         return;
     }
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
