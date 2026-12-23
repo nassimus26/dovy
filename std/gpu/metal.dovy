@@ -42,6 +42,7 @@ type MtSendOUO = @Convention(C) (MtId, MtId, MtId, u64, MtId) -> MtId
 type MtSendOBBUUUDD = @Convention(C) (MtId, MtId, MtId, u8, u8, u64, u64, u64, f64, f64) -> MtId
 type MtSendOOOO = @Convention(C) (MtId, MtId, MtId, MtId, MtId, MtId) -> MtId
 type MtGetD = @Convention(C) (MtId, MtId) -> f64
+type MtAsk = @Convention(C) (MtId, MtId, u64) -> u8
 type MtGetU = @Convention(C) (MtId, MtId) -> u64
 
 // The functions of the table: the first five of the Objective-C runtime,
@@ -89,6 +90,13 @@ internal class Metal(table: Ptr<u8>) {
     internal var launched: Int = 0
     internal var selectors: Map<String, MtId> = [:]
     internal var pipelines: Map<String, MtId> = [:]
+    // The messages of a launch, looked up once, and the memory of the sizes
+    // it gives by address.
+    internal var setsState: MtId = null
+    internal var setsBuffer: MtId = null
+    internal var setsBytes: MtId = null
+    internal var dispatches: MtId = null
+    internal var cell: Ptr<u8> = unsafe { malloc(u64(56)) ?? fail("out of memory") }
     // With `DOVY_METAL_PROFILE=1` each launch is a command buffer of its own,
     // whose time on the GPU is its kernel's; with `batches` they go together
     // as ever, and the time is that of each lot.
@@ -150,6 +158,10 @@ internal class Metal(table: Ptr<u8>) {
         if device == null {
             return Err(GpuError("no Metal: the system has no Metal device"))
         }
+        setsState = sel("setComputePipelineState:")
+        setsBuffer = sel("setBuffer:offset:atIndex:")
+        setsBytes = sel("setBytes:length:atIndex:")
+        dispatches = sel("dispatchThreadgroups:threadsPerThreadgroup:")
         name = text(send(device, "name"))
         queue = send(device, "newCommandQueue")
         if queue == null {
@@ -322,6 +334,14 @@ internal class Metal(table: Ptr<u8>) {
         return width
     }
 
+    // Whether this GPU's SIMD groups have matrix hardware of their own,
+    // which `matmul2d` of Metal's tensor operations runs on: those of
+    // `MTLGPUFamilyApple10`, the M5's, and later.
+    internal fun tensorUnits(): Bool {
+        let ask = unsafe { table.cast<MtAsk>().offset(0).read() }
+        return unsafe { ask(device, sel("supportsFamily:"), u64(1010)) } != 0
+    }
+
     // Where the source of a kernel Metal refused is written, to be read
     // beside its error.
     internal fun kept(code: KernelCode): String {
@@ -361,7 +381,10 @@ internal class Metal(table: Ptr<u8>) {
             }
         }
         let e = encoder
-        _ = send1(e, "setComputePipelineState:", state)
+        unsafe {
+            let set = table.cast<MtSendO>().offset(0).read()
+            _ = set(e, setsState, state)
+        }
         for i in 0..<given.count {
             if given.isBuffer(i) {
                 let address = unsafe { pointerAt<Int>(given.address(i)).read() }
@@ -373,7 +396,6 @@ internal class Metal(table: Ptr<u8>) {
             }
         }
         unsafe {
-            let cell = malloc(u64(48)) ?? fail("out of memory")
             cell.cast<Int>().write(threads)
             bytes(e, cell.address, 8, given.count)
             _ = bind(e, failed, given.count + 1)
@@ -383,8 +405,7 @@ internal class Metal(table: Ptr<u8>) {
                 sizes.offset(k).write(n)
             }
             let dispatch = table.cast<MtDispatch>().offset(0).read()
-            _ = dispatch(e, sel("dispatchThreadgroups:threadsPerThreadgroup:"), cell, cell.offset(24))
-            free(cell)
+            _ = dispatch(e, dispatches, cell, cell.offset(24))
         }
         count()
         return Ok(Unit)
@@ -546,14 +567,14 @@ internal class Metal(table: Ptr<u8>) {
             return false
         }
         let set = unsafe { table.cast<MtSetBuffer>().offset(0).read() }
-        _ = unsafe { set(e, sel("setBuffer:offset:atIndex:"), buffers[i], u64(address - starts[i]), u64(index)) }
+        _ = unsafe { set(e, setsBuffer, buffers[i], u64(address - starts[i]), u64(index)) }
         return true
     }
 
     // The `size` bytes at `address` as argument `index`, copied now.
     internal fun bytes(e: MtId, address: Int, size: Int, index: Int) {
         let set = unsafe { table.cast<MtSetBytes>().offset(0).read() }
-        _ = unsafe { set(e, sel("setBytes:length:atIndex:"), pointerAt<u8>(address), u64(size), u64(index)) }
+        _ = unsafe { set(e, setsBytes, pointerAt<u8>(address), u64(size), u64(index)) }
     }
 
     // Sends what is encoded to the GPU.

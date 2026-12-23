@@ -31,9 +31,9 @@ lazy let mpsWork: Int = (os.env("DOVY_METAL_MPS_WORK") ?? "").toInt() ?? MPS_WOR
 /// Whether a product of `work` multiply-adds is for Metal Performance Shaders.
 internal fun largeOnMetal(work: Int): Bool = work >= mpsWork
 
-const SOURCE: String = r"""
+// What both kernels begin with.
+const COMMON: String = r"""
 #include <metal_stdlib>
-#include <metal_simdgroup_matrix>
 using namespace metal;
 
 // `Product` of kernels.dovy.
@@ -44,27 +44,6 @@ struct DovyProduct {
     long cRow, cHead, cBatch;
     long keep, biased, act, split;
 };
-
-// The 8 by 8 elements at (row, col) of a matrix of rows by cols, whose
-// elements lie by the steps `down` and `across`, one of which is 1.
-static inline simdgroup_float8x8 dovy_piece(
-    device const float* x, long rows, long cols, long down, long across, long row, long col,
-    threadgroup float* pad, uint lane, uint lanes) {
-    simdgroup_float8x8 out;
-    if (row + 8 <= rows && col + 8 <= cols) {
-        bool turned = across != 1;
-        simdgroup_load(out, x + row * down + col * across, ulong(turned ? across : down), ulong2(0, 0), turned);
-        return out;
-    }
-    for (uint i = lane; i < 64; i += lanes) {
-        long r = row + long(i / 8), c = col + long(i % 8);
-        pad[i] = r < rows && c < cols ? x[r * down + c * across] : 0.0f;
-    }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    simdgroup_load(out, pad, 8);
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    return out;
-}
 
 // `erfOf` of kernels.dovy.
 static inline float dovy_erf(float x) {
@@ -92,6 +71,41 @@ static inline float dovy_erf(float x) {
         y = 1.0f - precise::exp(r / s - 0.5625f - a * a) / a;
     }
     return x < 0.0f ? -y : y;
+}
+
+// `mappedOf` of kernels.dovy, for what a product computes after its bias.
+static inline float dovy_act(float v, long act) {
+    if (act == 1) { return v > 0.0f ? v : 0.0f; }
+    if (act == 2) { return 0.5f * v * (1.0f + precise::tanh(0.7978846f * (v + 0.044715f * v * v * v))); }
+    if (act == 3) { return 0.5f * v * (1.0f + dovy_erf(v * 0.70710677f)); }
+    if (act == 4) { return precise::tanh(v); }
+    if (act == 5) { return 1.0f / (1.0f + precise::exp(-v)); }
+    return v;
+}
+"""
+
+const SIMD: String = r"""
+#include <metal_simdgroup_matrix>
+
+// The 8 by 8 elements at (row, col) of a matrix of rows by cols, whose
+// elements lie by the steps `down` and `across`, one of which is 1.
+static inline simdgroup_float8x8 dovy_piece(
+    device const float* x, long rows, long cols, long down, long across, long row, long col,
+    threadgroup float* pad, uint lane, uint lanes) {
+    simdgroup_float8x8 out;
+    if (row + 8 <= rows && col + 8 <= cols) {
+        bool turned = across != 1;
+        simdgroup_load(out, x + row * down + col * across, ulong(turned ? across : down), ulong2(0, 0), turned);
+        return out;
+    }
+    for (uint i = lane; i < 64; i += lanes) {
+        long r = row + long(i / 8), c = col + long(i % 8);
+        pad[i] = r < rows && c < cols ? x[r * down + c * across] : 0.0f;
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(out, pad, 8);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    return out;
 }
 
 kernel void dtProductSimd(
@@ -150,17 +164,94 @@ kernel void dtProductSimd(
         if (s.biased == 1) { v += bias[q]; }
         if (s.keep == 1) { v += held0[at]; }
         if (s.split == 1) { raw0[at] = v; }
-        if (s.act == 1) { v = v > 0.0f ? v : 0.0f; }
-        else if (s.act == 2) { v = 0.5f * v * (1.0f + precise::tanh(0.7978846f * (v + 0.044715f * v * v * v))); }
-        else if (s.act == 3) { v = 0.5f * v * (1.0f + dovy_erf(v * 0.70710677f)); }
-        else if (s.act == 4) { v = precise::tanh(v); }
-        else if (s.act == 5) { v = 1.0f / (1.0f + precise::exp(-v)); }
+        v = dovy_act(v, s.act);
         c0[at] = v;
     }
 }
 """
 
-fun launchSimd(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Result<Unit, GpuError> {
+// The same through Metal's tensor operations, which run on the matrix
+// hardware an M5's cores have: `NAME`, with `TA` and `TB` whether `a` and
+// `b` are stored transposed. A SIMD group gives 32 by 32 elements and
+// finishes them in its registers. Metal Performance Shaders use the same
+// hardware, but take 14 us of the program's time to encode a product.
+const TENSOR: String = r"""
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+
+kernel void NAME(
+    device float* a [[buffer(0)]],
+    constant long& a_count [[buffer(1)]],
+    device float* b [[buffer(2)]],
+    constant long& b_count [[buffer(3)]],
+    device float* c [[buffer(4)]],
+    constant long& c_count [[buffer(5)]],
+    device const float* bias [[buffer(6)]],
+    constant long& bias_count [[buffer(7)]],
+    device const float* held [[buffer(8)]],
+    constant long& held_count [[buffer(9)]],
+    device float* raw [[buffer(10)]],
+    constant long& raw_count [[buffer(11)]],
+    constant DovyProduct& s [[buffer(12)]],
+    constant long& dovy_threads [[buffer(13)]],
+    device long* dovy_failed [[buffer(14)]],
+    uint3 group [[threadgroup_position_in_grid]]) {
+    typedef tensor<device float, dextents<int, 2>, tensor_inline> Matrix;
+    int m = int(s.m), k = int(s.k), n = int(s.n);
+    int across = (n + 31) / 32, tiles = across * ((m + 31) / 32);
+    int tile = int(group.x) % tiles, block = int(group.x) / tiles;
+    long head = block % s.heads, batch = block / s.heads;
+    int row = tile / across * 32, col = tile % across * 32;
+    // An extent is that of the elements side by side, then of the lines.
+    Matrix A(a + batch * s.aBatch + head * s.aHead, TA ? dextents<int, 2>(m, k) : dextents<int, 2>(k, m), array<int, 2>{1, int(TA ? s.aCol : s.aRow)});
+    Matrix B(b + batch * s.bBatch + head * s.bHead, TB ? dextents<int, 2>(k, n) : dextents<int, 2>(n, k), array<int, 2>{1, int(TB ? s.bCol : s.bRow)});
+    constexpr auto sizes = mpp::tensor_ops::matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent), TA, TB, false);
+    mpp::tensor_ops::matmul2d<sizes, execution_simdgroup> op;
+    auto left = TA ? A.slice(row, 0) : A.slice(0, row);
+    auto right = TB ? B.slice(0, col) : B.slice(col, 0);
+    auto sum = op.get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
+    op.run(left, right, sum);
+    long from = batch * s.cBatch + head * s.cHead;
+    dextents<int, 2> shape(n, m);
+    array<int, 2> steps{1, int(s.cRow)};
+    if (s.biased == 1 || s.keep == 1) {
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < sum.get_capacity(); ++i) {
+            if (!sum.is_valid_element(i)) { continue; }
+            auto place = sum.get_multidimensional_index(i);
+            int r = row + int(place[1]), q = col + int(place[0]);
+            if (r >= m || q >= n) { continue; }
+            float v = sum[i];
+            if (s.biased == 1) { v += bias[q]; }
+            if (s.keep == 1) { v += held[from + r * s.cRow + q]; }
+            sum[i] = v;
+        }
+    }
+    if (s.split == 1) { sum.store(Matrix(raw + from, shape, steps).slice(col, row)); }
+    if (s.act != 0) {
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < sum.get_capacity(); ++i) {
+            if (sum.is_valid_element(i)) { sum[i] = dovy_act(sum[i], s.act); }
+        }
+    }
+    sum.store(Matrix(c + from, shape, steps).slice(col, row));
+}
+"""
+
+lazy let SIMD_CODE: KernelCode = KernelCode("dtProductSimd", "", COMMON + SIMD)
+
+fun tensorCode(aT: Bool, bT: Bool): KernelCode {
+    let name = "dtProductTensor${if aT then "T" else "N"}${if bT then "T" else "N"}"
+    return KernelCode(name, "", "#define NAME $name\n#define TA $aT\n#define TB $bT\n$COMMON$TENSOR")
+}
+
+lazy let TENSOR_NN: KernelCode = tensorCode(false, false)
+lazy let TENSOR_NT: KernelCode = tensorCode(false, true)
+lazy let TENSOR_TN: KernelCode = tensorCode(true, false)
+lazy let TENSOR_TT: KernelCode = tensorCode(true, true)
+
+// `tensors` chooses the kernel of the tensor operations.
+fun launchSimd(tensors: Bool, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Result<Unit, GpuError> {
     let args = Args()
     args.slice(a)
     args.slice(b)
@@ -170,7 +261,9 @@ fun launchSimd(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSl
     args.slice(raw)
     args.value(s)
     let pieces = ((s.m + PIECE - 1) / PIECE) * ((s.n + PIECE - 1) / PIECE)
-    return on.run(KernelCode("dtProductSimd", "", SOURCE), blocks * pieces * GROUP, GROUP, args)
+    let (aT, bT) = (s.aCol != 1, s.bRow == 1 and s.bCol != 1)
+    let code = if not tensors { SIMD_CODE } else if aT { if bT then TENSOR_TT else TENSOR_TN } else { if bT then TENSOR_NT else TENSOR_NN }
+    return on.run(code, blocks * pieces * GROUP, GROUP, args)
 }
 
 // Whether the kernel runs here and is right: products of sizes with and
@@ -182,14 +275,29 @@ fun simdRefusal(): String {
     if (os.env("DOVY_METAL_SIMD") ?? "") == "0" {
         return "DOVY_METAL_SIMD=0 turns them off"
     }
-    return match simdDiffers() {
+    return match simdDiffers(false) {
         Ok(why) -> why
         Err(e) -> e.message
     }
 }
 
-fun simdDiffers(): Result<String, GpuError> {
+// The same of the tensor operations' kernel; `DOVY_METAL_TENSOR=0` turns it
+// off.
+fun tensorRefusal(): String {
+    if (os.env("DOVY_METAL_TENSOR") ?? "") == "0" {
+        return "DOVY_METAL_TENSOR=0 turns it off"
+    }
+    return match simdDiffers(true) {
+        Ok(why) -> why
+        Err(e) -> e.message
+    }
+}
+
+fun simdDiffers(tensors: Bool): Result<String, GpuError> {
     let dev = Device.openMetal()?
+    if tensors and not dev.tensorUnits {
+        return Ok("its cores have no matrix hardware")
+    }
     if dev.simdWidth != GROUP {
         return Ok("its SIMD groups have ${dev.simdWidth} threads, not $GROUP")
     }
@@ -202,7 +310,7 @@ fun simdDiffers(): Result<String, GpuError> {
                 let s = plain(m, k, n, aT = turned, bT = turned, bias = true, act = act, keep = act == AXPB)
                 let start = List.generate(m * n) { i -> f32(i % 5) }
                 let (got, want) = (dev.upload(start)?, dev.upload(start)?)
-                launchSimd(x.slice, y.slice, got.slice, bias.slice, got.slice, got.slice, s, 1, dev)?
+                launchSimd(tensors, x.slice, y.slice, got.slice, bias.slice, got.slice, got.slice, s, 1, dev)?
                 launchDtProduct(x.slice, y.slice, want.slice, bias.slice, want.slice, want.slice, s, on = dev, threads = m * n)?
                 let (g, w) = (got.download()?, want.download()?)
                 for i in 0..<g.count {
@@ -218,17 +326,22 @@ fun simdDiffers(): Result<String, GpuError> {
 }
 
 lazy let SIMD_REFUSAL: String = simdRefusal()
+lazy let TENSOR_REFUSAL: String = tensorRefusal()
+
+/// Whether `s` on `on` is a product for the matrix hardware of its cores.
+internal fun fitsTensors(s: Product, on: Device): Bool =
+    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and TENSOR_REFUSAL == ""
 
 /// Whether products on `on` run on the matrix units of its SIMD groups: on
 /// a Metal device where that kernel compiles and has given the portable
 /// one's results. Where it is false on a Mac's GPU, products are slower
 /// than they should be.
-pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and SIMD_REFUSAL == ""
+pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and (TENSOR_REFUSAL == "" or SIMD_REFUSAL == "")
 
 /// What products on `on` run on, in words, with why not on something faster:
 /// for a program that reports what it measured.
 pub fun productsOn(on: Device): String = match on.backend {
-    Backend.Metal -> {
+    Backend.Metal -> if TENSOR_REFUSAL == "" { "the matrix hardware of its cores (matmul2d)" } else {
         let own = if SIMD_REFUSAL == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: $SIMD_REFUSAL" }
         if on.hasBlas { "Metal Performance Shaders from $mpsWork multiply-adds, below it $own" } else { "$own; not Metal Performance Shaders: ${on.blasRefusal}" }
     }
@@ -239,9 +352,9 @@ pub fun productsOn(on: Device): String = match on.backend {
 
 /// Whether `s` on `on` is a product for `launchSimd`.
 internal fun fitsSimd(s: Product, on: Device): Bool =
-    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and SIMD_REFUSAL == ""
+    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and (TENSOR_REFUSAL == "" or SIMD_REFUSAL == "")
 
 /// Launches it.
 internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device) {
-    done(launchSimd(a, b, c, bias, held, raw, s, blocks, on))
+    done(launchSimd(fitsTensors(s, on), a, b, c, bias, held, raw, s, blocks, on))
 }

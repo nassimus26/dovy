@@ -366,6 +366,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// pipelines say; 0 on any other.
     pub get simdWidth: Int = metal?.simdWidth() ?? 0
 
+    /// Whether this is a Metal device whose cores have matrix hardware for
+    /// Metal's tensor operations (an M5's, or a later one's).
+    pub get tensorUnits: Bool = metal?.tensorUnits() ?? false
+
     /// Whether this is a CUDA device of capability `major.minor` or a
     /// later one: what a kernel variant's `minCapability` asks.
     pub fun reaches(major: Int, minor: Int): Bool {
@@ -1071,13 +1075,20 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
 /// its AMDGPU target and `ld.lld`).
 pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "", pub spirv: String = "")
 
+const ARGS_BLOCK: Int = 512
+
 /// The arguments of a launch, each the bytes of one parameter of the
 /// kernel's entry point: a scalar as itself, a `GpuSlice` as its address
-/// then its count. Each is held in C memory until the arguments go.
+/// then its count. They are held in C memory until the arguments go, one
+/// after the other in blocks of `ARGS_BLOCK` bytes.
 pub class Args() : Closeable {
     var cells: List<Int> = []
     var sizes: List<Int> = []
     var buffers: List<Bool> = []
+    // The blocks, and where the next argument goes in the last one.
+    var blocks: List<Int> = []
+    var next: Int = 0
+    var end: Int = 0
 
     /// How many parameters the entry point has.
     pub get count: Int = cells.count
@@ -1085,11 +1096,17 @@ pub class Args() : Closeable {
     /// A scalar or a value of plain numbers, as itself.
     pub fun value<T: CLayout>(v: T) {
         let size = sizeOf<T>()
-        unsafe {
-            let cell = malloc(u64(size + 8)) ?? fail("out of memory")
-            cell.cast<T>().write(v)
-            cells.add(cell.address)
+        // Each starts at a multiple of 16, as any C type may ask.
+        let room = (size + 15) / 16 * 16
+        if next + room > end {
+            let bytes = max(room, ARGS_BLOCK)
+            next = unsafe { malloc(u64(bytes)) ?? fail("out of memory") }.address
+            end = next + bytes
+            blocks.add(next)
         }
+        unsafe { pointerAt<T>(next).write(v) }
+        cells.add(next)
+        next += room
         sizes.add(size)
         buffers.add(false)
     }
@@ -1109,9 +1126,10 @@ pub class Args() : Closeable {
     pub fun isBuffer(i: Int): Bool = buffers[i]
 
     pub fun close() {
-        for c in cells {
-            unsafe { free(pointerAt<u8>(c)) }
+        for b in blocks {
+            unsafe { free(pointerAt<u8>(b)) }
         }
+        blocks.clear()
         cells.clear()
     }
 }

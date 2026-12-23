@@ -343,6 +343,8 @@ static void *answer(void *self, const char *sel, void *a, void *b, void *c, void
         }
     }
     if (k == "MTLDevice") {
+        // Of no GPU family whose cores have matrix hardware.
+        if (s == "supportsFamily:") return nullptr;
         if (s == "name") {
             auto *n = make("NSString");
             n->text = "Metal stand-in";

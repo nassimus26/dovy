@@ -488,13 +488,14 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     let before = raw ?? c
     let whole = blocks == 1 and s.heads == 1 and s.biased == 0 and s.act == AXPB and s.split == 0 and s.cRow == s.n and (s.keep == 0 or held == null)
     let pieces = ((s.m + PART - 1) / PART) * ((s.n + PART - 1) / PART)
-    if on.backend == Backend.Metal and largeOnMetal(blocks * s.m * s.k * s.n) and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
+    let ownHardware = fitsTensors(s, on)
+    if on.backend == Backend.Metal and not ownHardware and largeOnMetal(blocks * s.m * s.k * s.n) and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
         return
     }
     if whole and pieces <= FEW_PIECES and longProduct(a, b, c, s, pieces, on) {
         return
     }
-    if s.m * s.n >= 64 and fitsSimd(s, on) {
+    if ownHardware or (s.m * s.n >= 64 and fitsSimd(s, on)) {
         simdProduct(a, b, c, shift, base, before, s, blocks, on)
         return
     }
@@ -515,6 +516,9 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
 /// why): the device's library, the matrix units of a Mac's GPU, a kernel in
 /// tiles, or a thread for each element.
 pub fun productPath(m: Int, k: Int, n: Int, on: Device): String {
+    if fitsTensors(plain(m, k, n), on) {
+        return "matrix hardware"
+    }
     let library = on.hasBlas and (on.backend != Backend.Metal or largeOnMetal(m * k * n))
     if on.backend == Backend.Metal and library {
         return "MPS"
