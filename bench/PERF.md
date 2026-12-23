@@ -3159,3 +3159,26 @@ norm's weight and bias are one sum over the rows: 69 kernels a step where
 there were 76 (two blocks, 64 positions). With more than 64 rows a sum
 takes two kernels, so each norm then saves two. WGSL, from which Vulkan's
 SPIR-V is made, is nested as Metal's source is.
+
+## 23 December: every layer of `ml` on a GPU, and builds with kernels (counts and build times)
+
+Still no GPU: counts from the stand-ins for CUDA and Metal, results checked
+on the CPU device, on Vulkan (lavapipe) and on both stand-ins.
+
+- A GRU layer over a sequence is two kernels a step, forward and backward
+  alike, and a few for the whole sequence: 57 kernels a training step for 10
+  steps of a sequence with a linear layer after it, 114 for an LSTM both
+  ways, no allocation and no wait. A small convolutional network with batch
+  normalization is 26. The queue holds 4096 launches before it waits
+  (1024 before), since a long sequence can be a thousand.
+- Vulkan: checks mark a thread as failed and leave at the end, and the
+  thread's own values are read by index, not through an address that may be
+  the device's. The gradient of a convolution's input went from 118 exits to
+  under 42; the program that runs every layer, driver's compilation
+  included, from 30 s to 10 s on lavapipe, which is a CPU.
+- A program that uses `onDevice` has 70 kernels, 12.6 s of LLVM's tools on 4
+  cores. They are kept by content now: a dev build after an edit takes 1.5
+  s, where it took 8 s with the 40 kernels there were.
+
+`bench/ai/gpu` has a GRU of two layers, 128 units, over 50 steps, beside
+PyTorch's `nn.GRU`. To measure: `sh bench/ai/gpu/run.sh`.

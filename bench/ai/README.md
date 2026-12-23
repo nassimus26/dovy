@@ -88,8 +88,8 @@ python3 bench/ai/learn/run.py --python /opt/torchenv/bin/python \
 
 ## Training on a GPU
 
-`gpu/` times the training steps of the three models, and of two larger
-ones with `--large` (a perceptron of 4096 units, a transformer of 6 blocks
+`gpu/` times the training steps of the three models, of a GRU of two
+layers over 50 steps, and of two larger ones with `--large` (a perceptron of 4096 units, a transformer of 6 blocks
 of 512), on the GPU of the machine it runs on: Dovy (`train.dovy`) beside
 PyTorch (`train.py`, on CUDA or MPS), and both on the CPU. One command, on
 a Mac with Apple silicon or a machine with an NVIDIA or AMD GPU:

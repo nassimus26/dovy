@@ -243,7 +243,7 @@ Status: `import openapi` is implemented (`run/openapi_import.dovy`). Not read ye
 
 ## 18.10 Build cache
 
-Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache.
+Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache. What LLVM makes of a GPU kernel is kept in `~/.dovy/cache/kernels` the same way, by the kernel and the tools, so a program that trains on a GPU pays for its kernels once; an entry not used for thirty days is removed.
 
 Several `dovy` may run at once, in two terminals or as the members of a workspace built together ([12.6](12-modules-and-packages.md#126-workspaces)). What they share, the downloaded packages, the C libraries built from source, the interpreters and the toolchains under `~/.dovy`, is changed by one at a time: each takes the lock of `~/.dovy/.lock` for the steps that may write there and gives it back before compiling. One that waits more than a second says so (`Waiting for another dovy that is using ...`). A project without dependencies shares nothing and never waits. Where the directory cannot be written or the file system has no locks, the build goes on without one.
 

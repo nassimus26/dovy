@@ -28,6 +28,10 @@ convolution of 1 channels, 1 by 1, stride 2: ok
 convolution of 30 channels, 3 by 3, stride 2: ok
 attention, causal false: ok
 attention, causal true: ok
+sequence through Gru: ok
+sequence through Lstm: ok
+sequence through Tanh: ok
+sequence through Relu: ok
 embedded: ok
 filled: ok
 true

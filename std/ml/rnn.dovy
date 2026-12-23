@@ -370,7 +370,7 @@ pub enum Nonlinearity {
 // An Elman network's step: `h' = tanh(W_ih x + b_ih + W_hh h + b_hh)`, or
 // `relu`, as PyTorch's `RNNCell`. As a `Layer`, `forward` takes one step
 // from a zero state.
-pub class RNNCell(inputs: Int, hidden: Int, nonlinearity: Nonlinearity = Nonlinearity.Tanh, seed: Int = 0) : Layer {
+pub class RNNCell(inputs: Int, hidden: Int, pub nonlinearity: Nonlinearity = Nonlinearity.Tanh, seed: Int = 0) : Layer {
     pub let weightIh: Parameter = gateWeights(1, hidden, inputs, hidden, seed * 4 + 1)
     pub let weightHh: Parameter = gateWeights(1, hidden, hidden, hidden, seed * 4 + 2)
     pub let biasIh: Parameter = gateWeights(1, hidden, 0, hidden, seed * 4 + 3)

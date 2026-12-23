@@ -202,6 +202,9 @@ pub class Hooked(
     after: ((Tensor<f32>, Tensor<f32>) -> Unit)? = null,
     onGradient: ((Tensor<f32>) -> Unit)? = null,
 ) : Layer {
+    /// Whether it has any function that watches.
+    pub get watches: Bool = before != null or after != null or onGradient != null
+
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         let beforeHook = before
         if beforeHook != null {

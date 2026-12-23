@@ -56,15 +56,18 @@ const DOVY_SHARED: i32 = 0x40000000;
 @group(0) @binding(2) var<storage, read_write> dovy_failed: atomic<i32>;
 override dovy_block_size: u32 = 256u;
 
+// An index of the block's or the thread's words is kept in them: a driver
+// may read a way not taken, with an address of another memory (Mesa's CPU
+// one does when the threads agree on the address).
 fn dovy_ldw(a: i32) -> u32 {
-    if a >= DOVY_SHARED { return atomicLoad(&dovy_shared[(a - DOVY_SHARED) >> 2u]); }
-    if a >= DOVY_PRIVATE { return dovy_private[(a - DOVY_PRIVATE) >> 2u]; }
+    if a >= DOVY_SHARED { return atomicLoad(&dovy_shared[dovy_shared_at(a)]); }
+    if a >= DOVY_PRIVATE { return dovy_private[dovy_private_at(a)]; }
     return atomicLoad(&dovy_device[a >> 2u]);
 }
 
 fn dovy_stw(a: i32, v: u32) {
-    if a >= DOVY_SHARED { atomicStore(&dovy_shared[(a - DOVY_SHARED) >> 2u], v); return; }
-    if a >= DOVY_PRIVATE { dovy_private[(a - DOVY_PRIVATE) >> 2u] = v; return; }
+    if a >= DOVY_SHARED { atomicStore(&dovy_shared[dovy_shared_at(a)], v); return; }
+    if a >= DOVY_PRIVATE { dovy_private[dovy_private_at(a)] = v; return; }
     atomicStore(&dovy_device[a >> 2u], v);
 }
 
@@ -75,13 +78,13 @@ fn dovy_stsub(a: i32, v: u32, mask: u32) {
     let put = (v & mask) << s;
     let w = a & ~3;
     if w >= DOVY_SHARED {
-        let i = (w - DOVY_SHARED) >> 2u;
+        let i = dovy_shared_at(w);
         atomicAnd(&dovy_shared[i], keep);
         atomicOr(&dovy_shared[i], put);
         return;
     }
     if w >= DOVY_PRIVATE {
-        let i = (w - DOVY_PRIVATE) >> 2u;
+        let i = dovy_private_at(w);
         dovy_private[i] = (dovy_private[i] & keep) | put;
         return;
     }
@@ -103,6 +106,26 @@ fn dovy_fail_at(index: i32) {
     atomicMin(&dovy_failed, index);
 }
 "#;
+
+/// The prelude, without the ways to the block's memory for a kernel that
+/// has none of it, nor to the thread's for one that never takes an address
+/// there: a driver can then keep the thread's words in registers.
+fn prelude(shared: bool, private: bool) -> String {
+    let mut out = String::new();
+    let mut lines = PRELUDE.lines();
+    while let Some(line) = lines.next() {
+        let way = |memory: &str| line.trim_start().starts_with("if ") && line.contains(memory);
+        if !shared && way(">= DOVY_SHARED") || !private && way(">= DOVY_PRIVATE") {
+            if !line.ends_with('}') {
+                lines.by_ref().find(|l| *l == "    }");
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
 
 fn bits_of(t: MTy) -> u8 {
     match t {
@@ -179,6 +202,16 @@ struct Writer {
     arrays: std::collections::HashMap<u32, u32>,
     /// The 64-bit constants beyond 32 bits the kernel uses.
     wide: Option<i64>,
+    /// Whether a check was made since the last `settle`.
+    unsettled: bool,
+    /// The blocks before each block, and whether it is in a loop.
+    before: Vec<Vec<u32>>,
+    looped: Vec<bool>,
+    /// The blocks written that end with every check settled.
+    settled: HashSet<u32>,
+    /// The blocks that end with a check which does not leave either: those
+    /// out of any loop.
+    soft: HashSet<u32>,
 }
 
 impl Writer {
@@ -193,9 +226,24 @@ impl Writer {
         let _ = writeln!(self.body, "            {s}");
     }
 
+    /// Fails the thread if `cond`, at the next [`Writer::settle`]: until
+    /// then it only computes. A `return` for each check would be too much
+    /// for some drivers, which make what follows it a branch of its own,
+    /// one in the other: past some eighty in a line Mesa's CPU driver has
+    /// threads fail that did not.
     fn fail_if(&mut self, cond: &str) {
-        let s = format!("if ({cond}) {{ dovy_fail_at(dovy_index); return; }}");
-        self.line(&s);
+        self.line(&format!("dovy_bad = dovy_bad || ({cond});"));
+        self.unsettled = true;
+    }
+
+    /// Leaves here if a check before failed. Between a check and this, a
+    /// load past the thread's own memory reads the first word instead, and
+    /// a store writes nothing; a loop settles before it goes round.
+    fn settle(&mut self) {
+        if self.unsettled {
+            self.line("if (dovy_bad) { dovy_fail_at(dovy_index); return; }");
+            self.unsettled = false;
+        }
     }
 
     /// The address a place starts at.
@@ -209,6 +257,13 @@ impl Writer {
         }
     }
 
+    /// The word of the thread's memory a place is, when it is there.
+    fn own(&self, p: &Place) -> Option<u32> {
+        let Base::Local(l) = p.base else { return None };
+        let at = self.arrays.get(&l.0)? + p.offset;
+        (at % 4 == 0).then_some(at / 4)
+    }
+
     fn is_var(&self, p: &Place) -> bool {
         matches!(p.base, Base::Local(l) if !self.arrays.contains_key(&l.0) && p.offset == 0)
     }
@@ -219,7 +274,24 @@ impl Writer {
             let Base::Local(l) = p.base else { unreachable!() };
             return format!("l{}", l.0);
         }
-        let a = self.address(p);
+        let own = self.own(&p);
+        match (own, p.ty) {
+            (Some(i), MTy::I32) => return format!("bitcast<i32>(dovy_private[{i}])"),
+            (Some(i), MTy::F32) => return format!("bitcast<f32>(dovy_private[{i}])"),
+            (Some(i), t) if bits_of(t) == 64 => {
+                let lo = self.tmp("i32");
+                self.line(&format!("{lo} = bitcast<i32>(dovy_private[{i}]);"));
+                self.fail_if(&format!("bitcast<i32>(dovy_private[{}]) != ({lo} >> 31u)", i + 1));
+                return lo;
+            }
+            _ => {}
+        }
+        let mut a = self.address(p);
+        if self.unsettled && matches!(p.base, Base::Deref(_)) {
+            let t = self.tmp("i32");
+            self.line(&format!("{t} = select({a}, 0, dovy_bad);"));
+            a = t;
+        }
         match p.ty {
             MTy::I8 => format!("dovy_ld8({a})"),
             MTy::I16 => format!("dovy_ld16({a})"),
@@ -242,6 +314,23 @@ impl Writer {
             self.line(&s);
             return;
         }
+        match (self.own(&p), p.ty) {
+            (Some(i), MTy::I32 | MTy::F32) => {
+                self.line(&format!("dovy_private[{i}] = bitcast<u32>({value});"));
+                return;
+            }
+            (Some(i), t) if bits_of(t) == 64 => {
+                let v = self.tmp("i32");
+                self.line(&format!("{v} = {value};"));
+                self.line(&format!(
+                    "dovy_private[{i}] = bitcast<u32>({v}); dovy_private[{}] = bitcast<u32>({v} >> 31u);",
+                    i + 1
+                ));
+                return;
+            }
+            _ => {}
+        }
+        let guarded = self.unsettled && matches!(p.base, Base::Deref(_));
         let a = self.address(p);
         let s = match p.ty {
             MTy::I8 => format!("dovy_stsub({a}, bitcast<u32>({value}), 0xFFu);"),
@@ -253,7 +342,7 @@ impl Writer {
                 format!("dovy_stw({a}, bitcast<u32>({v})); dovy_stw({a} + 4, bitcast<u32>({v} >> 31u));")
             }
         };
-        self.line(&s);
+        self.line(&if guarded { format!("if (!dovy_bad) {{ {s} }}") } else { s });
     }
 
     fn operand(&mut self, o: &Operand) -> String {
@@ -506,6 +595,10 @@ impl Writer {
                 let (xv, yv) = (self.tmp(t), self.tmp(t));
                 self.line(&format!("{xv} = {x}; {yv} = {y};"));
                 self.fail_if(&format!("{yv} == {zero}"));
+                if op == BinOp::Div && !matches!(k, Kind::U32 | Kind::Small) {
+                    self.fail_if(&format!("{xv} == {} && {yv} == -1", lit(i64::from(i32::MIN))));
+                }
+                self.settle();
                 let sym = if op == BinOp::Div { "/" } else { "%" };
                 match k {
                     Kind::U32 => format!("bitcast<i32>({xv} {sym} {yv})"),
@@ -515,9 +608,7 @@ impl Writer {
                         self.checked(bits, signed, &r)
                     }
                     _ => {
-                        let min = lit(i64::from(i32::MIN));
                         if op == BinOp::Div {
-                            self.fail_if(&format!("{xv} == {min} && {yv} == -1"));
                             format!("({xv} / {yv})")
                         } else {
                             format!("select({xv} % {yv}, 0, {yv} == -1)")
@@ -595,6 +686,7 @@ impl Writer {
                     (lo as f64, hi as f64 + 1.0)
                 };
                 self.fail_if(&format!("!({x} >= {} && {x} < {})", float_lit(lo), float_lit(hi)));
+                self.settle();
                 if bits == 32 && !signed {
                     Ok(format!("bitcast<i32>(u32({x}))"))
                 } else {
@@ -644,10 +736,45 @@ fn math_function(symbol: &str) -> Option<&'static str> {
     })
 }
 
-/// The statements of `block`; `shared_at` is where each of the block's
+/// Whether block `t` does nothing but fail.
+fn fails(flat: &crate::Flat, t: u32) -> bool {
+    let b = &flat.blocks[t as usize];
+    b.stmts.is_empty() && matches!(b.term, FTerm::Fail)
+}
+
+/// The blocks before each block, and whether control comes back to it.
+fn ways(flat: &crate::Flat) -> (Vec<Vec<u32>>, Vec<bool>) {
+    let n = flat.blocks.len();
+    let next = |b: usize| match &flat.blocks[b].term {
+        FTerm::Goto(a) => vec![*a],
+        FTerm::Branch(_, a, c) => vec![*a, *c],
+        FTerm::Return | FTerm::Fail => vec![],
+    };
+    let live = reachable(flat);
+    let mut before = vec![Vec::new(); n];
+    let mut looped = vec![false; n];
+    for b in (0..n).filter(|b| live[*b]) {
+        for s in next(b) {
+            before[s as usize].push(b as u32);
+        }
+        let mut seen = vec![false; n];
+        let mut todo = next(b);
+        while let Some(x) = todo.pop() {
+            looped[b] |= x as usize == b;
+            if !std::mem::replace(&mut seen[x as usize], true) {
+                todo.extend(next(x as usize));
+            }
+        }
+    }
+    (before, looped)
+}
+
+/// The statements of block `at`; `shared_at` is where each of the block's
 /// shared arrays starts.
-fn statements(w: &mut Writer, k: &Kernel, shared_at: &[u32], block: &crate::FBlock) -> Result<String, NoWgsl> {
+fn statements(w: &mut Writer, k: &Kernel, shared_at: &[u32], at: u32) -> Result<String, NoWgsl> {
+    let block = &k.flat.blocks[at as usize];
     w.body.clear();
+    w.unsettled = !w.before[at as usize].iter().all(|b| w.settled.contains(b));
     for s in &block.stmts {
         match s {
             FStmt::Assign(p, rv) => w.assign(*p, rv)?,
@@ -676,11 +803,22 @@ fn statements(w: &mut Writer, k: &Kernel, shared_at: &[u32], block: &crate::FBlo
             }
             FStmt::Copy { dst, src } => {
                 if dst.ty.is_agg() {
+                    if matches!(dst.base, Base::Deref(_)) || matches!(src.base, Base::Deref(_)) {
+                        w.settle();
+                    }
                     let n = match dst.ty {
                         MTy::Agg(l) => k.program.layouts[l.0 as usize].size,
                         _ => 0,
                     };
                     let (d, s2) = (w.address(*dst), w.address(*src));
+                    // Word by word when the size is one of words, as the
+                    // sizes and the places of value types nearly always are.
+                    if let (Some(d), Some(s), 0) = (w.own(dst), w.own(src), n % 4) {
+                        for i in 0..n / 4 {
+                            w.line(&format!("dovy_private[{}] = dovy_private[{}];", d + i, s + i));
+                        }
+                        continue;
+                    }
                     w.line(&format!(
                         "for (var i = 0; i < {n}; i++) {{ dovy_stsub({d} + i, bitcast<u32>(dovy_ld8({s2} + i)), 0xFFu); }}"
                     ));
@@ -690,6 +828,30 @@ fn statements(w: &mut Writer, k: &Kernel, shared_at: &[u32], block: &crate::FBlo
                 }
             }
         }
+    }
+    let soft = w.soft.contains(&at);
+    if w.unsettled && !soft {
+        // A check that ends the block leaves for those before it too.
+        let fails = |t: u32| fails(&k.flat, t);
+        let next = match &block.term {
+            FTerm::Goto(a) => vec![*a],
+            FTerm::Branch(_, a, b) => vec![*a, *b],
+            FTerm::Return | FTerm::Fail => vec![],
+        };
+        match &block.term {
+            FTerm::Branch(Operand::Copy(p), a, b) if w.is_var(p) && a != b && (fails(*a) || fails(*b)) => {
+                let Base::Local(l) = p.base else { unreachable!() };
+                w.line(&format!("l{0} = select(l{0}, {1}, dovy_bad);", l.0, i32::from(fails(*a))));
+                w.unsettled = false;
+            }
+            FTerm::Fail => w.unsettled = false,
+            FTerm::Goto(_) | FTerm::Branch(..)
+                if !w.looped[at as usize] && next.iter().all(|n| !w.looped[*n as usize]) => {}
+            _ => w.settle(),
+        }
+    }
+    if !w.unsettled && !soft {
+        w.settled.insert(at);
     }
     Ok(std::mem::take(&mut w.body))
 }
@@ -702,7 +864,7 @@ fn as_cases(w: &mut Writer, k: &Kernel, shared_at: &[u32], live: &[bool]) -> Res
         if !live[b] {
             continue;
         }
-        let code = statements(w, k, shared_at, block)?;
+        let code = statements(w, k, shared_at, b as u32)?;
         let term = match &block.term {
             FTerm::Goto(t) => format!("dovy_next = {t};"),
             FTerm::Branch(c, a, e) => {
@@ -723,7 +885,7 @@ fn as_nested(w: &mut Writer, k: &Kernel, shared_at: &[u32], pieces: &[Piece]) ->
     let w = std::cell::RefCell::new(w);
     let mut source = Source {
         code: &mut |b, indent| {
-            let text = statements(&mut w.borrow_mut(), k, shared_at, &k.flat.blocks[b as usize])?;
+            let text = statements(&mut w.borrow_mut(), k, shared_at, b)?;
             Ok(text.lines().map(|l| format!("{indent}{}\n", l.trim_start())).collect())
         },
         condition: &mut |c| w.borrow_mut().operand(c),
@@ -783,7 +945,19 @@ pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
         arrays.insert(i, private);
         private += size.div_ceil(16) * 16;
     }
-    let mut w = Writer { decls: Vec::new(), body: String::new(), next: 0, arrays, wide: None };
+    let (before, looped) = ways(flat);
+    let mut w = Writer {
+        decls: Vec::new(),
+        body: String::new(),
+        next: 0,
+        arrays,
+        wide: None,
+        unsettled: false,
+        before,
+        looped,
+        settled: HashSet::new(),
+        soft: HashSet::new(),
+    };
     for (i, t) in flat.locals.iter().enumerate() {
         if w.arrays.contains_key(&(i as u32)) {
             continue;
@@ -882,15 +1056,39 @@ pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
     }
     let threads_word = word;
     let body = match structure::nest(flat) {
-        Some(pieces) => as_nested(&mut w, k, &shared_at, &pieces)?,
+        Some(pieces) => {
+            for (b, block) in flat.blocks.iter().enumerate() {
+                if let FTerm::Branch(_, x, y) = &block.term {
+                    let on = if fails(flat, *x) { *y } else { *x };
+                    if x != y && (fails(flat, *x) || fails(flat, *y)) && !w.looped[b] && !w.looped[on as usize] {
+                        w.soft.insert(b as u32);
+                    }
+                }
+            }
+            let pieces = structure::softened(pieces, &w.soft);
+            as_nested(&mut w, k, &shared_at, &pieces)?
+        }
         None => as_cases(&mut w, k, &shared_at, &live)?,
     };
     if let Some(v) = w.wide {
         return Err(format!("it uses the constant {v}, past the 32 bits WebGPU's integers have"));
     }
-    let mut out = String::from(PRELUDE);
-    let _ = writeln!(out, "var<private> dovy_private: array<u32, {}>;", (private / 4).max(1));
-    let _ = writeln!(out, "var<workgroup> dovy_shared: array<atomic<u32>, {}>;", (shared / 4).max(1));
+    let mut out = prelude(shared > 0, body.contains("(DOVY_PRIVATE +"));
+    let words = (private / 4).max(1);
+    let _ = writeln!(out, "var<private> dovy_private: array<u32, {words}>;");
+    let _ = writeln!(
+        out,
+        "fn dovy_private_at(a: i32) -> u32 {{ return min(u32(a - DOVY_PRIVATE) >> 2u, {}u); }}",
+        words - 1
+    );
+    if shared > 0 {
+        let _ = writeln!(out, "var<workgroup> dovy_shared: array<atomic<u32>, {}>;", shared / 4);
+        let _ = writeln!(
+            out,
+            "fn dovy_shared_at(a: i32) -> u32 {{ return min(u32(a - DOVY_SHARED) >> 2u, {}u); }}",
+            shared / 4 - 1
+        );
+    }
     let _ = writeln!(out, "\n// A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.");
     let _ = writeln!(out, "@compute @workgroup_size(dovy_block_size)");
     let _ = writeln!(
@@ -900,6 +1098,9 @@ pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
     );
     let _ = writeln!(out, "    let dovy_index = i32(dovy_global.x);");
     let _ = writeln!(out, "    if (dovy_index >= bitcast<i32>(dovy_args[{threads_word}])) {{ return; }}");
+    if body.contains("dovy_bad") {
+        out.push_str("    var dovy_bad: bool = false;\n");
+    }
     for d in &w.decls {
         out.push_str(d);
         out.push('\n');

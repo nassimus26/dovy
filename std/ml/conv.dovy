@@ -219,6 +219,8 @@ pub class Conv2d(
         }
         return out
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Conv(options.plan(weight, if useBias { bias } else { null }, false))
 }
 
 // The most values of unfolded input `Conv2d` holds at once (256 MB).
@@ -386,6 +388,8 @@ pub class Conv1d(
         }
         return out
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Conv(options.plan(weight, if useBias { bias } else { null }, false))
 }
 
 // `[n, c, length]` to `[c * kernel, n * out]`: row `(ch, k)` holds, for
@@ -551,6 +555,8 @@ pub class ConvTranspose2d(
         }
         return out
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Conv(options.plan(weight, if useBias { bias } else { null }, true))
 }
 
 // The largest element of each `kernel x kernel` window, moved by
@@ -605,6 +611,8 @@ pub class MaxPool2d(pub kernel: Int, pub stride: Int = 0, pub padding: Int = 0, 
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // Where each output of `MaxPool2d` over the contiguous `x` came from
@@ -831,6 +839,9 @@ pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), pub epsilon: f32 
     pub override fun train(on: Bool) {
         training = on
     }
+
+    pub override fun asPlan(): LayerPlan? =
+        LayerPlan.ChannelNorm(ChannelNormPlan(channels, 0, epsilon, momentum, training, weight, bias, runningMean, runningVar))
 }
 
 // The mean of each `kernel x kernel` window, moved by `stride` (by
@@ -919,6 +930,8 @@ pub class AvgPool2d(
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // `[batch, channels, height, width]` to `[batch, channels]`: the mean of
@@ -938,6 +951,17 @@ pub class GlobalAvgPool() : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    fun plane(shape: List<Int>): PlanePlan {
+        var each = 1
+        for d in shape.slice(2) {
+            each *= d
+        }
+        let cell = List.generate(each) { it }
+        return PlanePlan(shape.slice(0, 2), each, [cell], [cell.map { _ -> f32(1.0 / f64(each)) }])
+    }
 }
 
 // `[batch, ...]` to `[batch, rest]`.

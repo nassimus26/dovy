@@ -506,7 +506,10 @@ pub fn llvm_ir(k: &Kernel) -> String {
                     let from = match rv {
                         Rvalue::Use(_) => ty(p.ty),
                         Rvalue::Bin(op, ..) if op.is_comparison() => "i8",
-                        Rvalue::Bin(_, num, ..) | Rvalue::Un(_, num, ..) | Rvalue::Fma(num, ..) | Rvalue::Select(num, ..) => ty(num.mty()),
+                        Rvalue::Bin(_, num, ..)
+                        | Rvalue::Un(_, num, ..)
+                        | Rvalue::Fma(num, ..)
+                        | Rvalue::Select(num, ..) => ty(num.mty()),
                         Rvalue::Cast { to, .. } => ty(to.mty()),
                         Rvalue::Offset(..) => "ptr",
                         Rvalue::Splat(_) => ty(p.ty),

@@ -97,6 +97,9 @@ pub trait Layer {
     // parameters, their gradients and the other operations stay `f32`.
     // Layers made of layers pass it on.
     fun autocast(precision: Precision) {}
+    // What it computes as data, for a layer of one of the families of
+    // `LayerPlan`, so that a device has a form for it without knowing it.
+    fun asPlan(): LayerPlan? = null
 }
 
 // The precision of a layer's matrix products: `F32`, or a 16-bit type
@@ -482,10 +485,10 @@ pub class Embedding(
     count: Int,
     size: Int,
     seed: Int = 0,
-    padding: Int? = null,
-    maxNorm: f32? = null,
-    normType: f32 = f32(2),
-    scaleGradByFreq: Bool = false,
+    pub padding: Int? = null,
+    pub maxNorm: f32? = null,
+    pub normType: f32 = f32(2),
+    pub scaleGradByFreq: Bool = false,
     pub sparse: Bool = false,
 ) : Layer {
     pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
@@ -1115,7 +1118,7 @@ unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, 
 // the others by `1 / (1 - rate)`; in evaluation, the identity. Each call
 // draws a new mask from `seed` and a counter, so runs repeat.
 pub class Dropout(pub rate: f32 = f32(0.5), pub seed: Int = 0) : Layer {
-    var training: Bool = true
+    pub var training: Bool = true
     var calls: Int = 0
     var mask: Tensor<f32> = zeros([0])
 
