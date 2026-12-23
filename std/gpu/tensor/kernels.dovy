@@ -168,7 +168,8 @@ internal fun dtZipSpread(
 /// The sizes of `dtProduct`: `m` by `k` times `k` by `n`, for each of
 /// `heads` heads of each batch, with the steps between the rows, the
 /// columns, the heads and the batches of the three matrices. With `keep`
-/// 1 the product is added to what `c` holds; with `biased` 1 the bias of
+/// 1 the product is added to what `held`, which lies as `c` does and may be
+/// `c`, holds; with `biased` 1 the bias of
 /// its column to each element; `act` is what `mapped` then computes of it
 /// (`AXPB` for nothing).
 @Layout(C)
@@ -182,7 +183,7 @@ internal value Product(
 
 /// `c = a @ b`, a thread for each element of `c`.
 @Kernel
-internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product) {
+internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product) {
     let t = thread.global.x
     let col = t % s.n
     let row = t / s.n % s.m
@@ -202,7 +203,7 @@ internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: Gp
         acc += bias[col]
     }
     if s.keep == 1 {
-        acc += c[ic]
+        acc += held[ic]
     }
     c[ic] = if s.act == 0 { acc } else { mappedOf(s.act, acc, 1.0, 0.0) }
 }
@@ -210,7 +211,7 @@ internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: Gp
 /// `dtProduct` with a block of `16 x 16` threads for each tile of `c`, the
 /// tiles of `a` and `b` it needs read once into shared memory.
 @Kernel
-internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product) {
+internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product) {
     let tileA = thread.shared<f32>(256)
     let tileB = thread.shared<f32>(256)
     let tx = thread.local.x % TILE
@@ -252,20 +253,23 @@ internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, 
             acc += bias[col]
         }
         if s.keep == 1 {
-            acc += c[ic]
+            acc += held[ic]
         }
         c[ic] = if s.act == 0 { acc } else { mappedOf(s.act, acc, 1.0, 0.0) }
     }
 }
 
 /// What a product by the vendor's library leaves to do: the bias of its
-/// column added to each element of `c`, then `act`.
+/// column and what `held` holds added to each element of `c`, then `act`.
 @Kernel
-internal fun dtFinish(thread: Thread, c: GpuSlice<f32>, bias: GpuSlice<f32>, s: Product) {
+internal fun dtFinish(thread: Thread, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product) {
     let t = thread.global.x
     let col = t % s.n
     let at = t / (s.n * s.m) * s.cBatch + t / s.n % s.m * s.cRow + col
-    let v = if s.biased == 1 then c[at] + bias[col] else c[at]
+    var v = if s.biased == 1 then c[at] + bias[col] else c[at]
+    if s.keep == 1 {
+        v += held[at]
+    }
     c[at] = mappedOf(s.act, v, 1.0, 0.0)
 }
 
@@ -523,8 +527,8 @@ internal fun dtLayerNormTiles(
     }
 }
 
-/// The gradient of `dtLayerNorm`'s input from `g`, its output's: a thread
-/// for each row.
+/// The gradient of `dtLayerNorm`'s input from `g`, its output's, with `plus`
+/// added to it when `more` is 1: a thread for each row.
 @Kernel
 internal fun dtLayerNormBack(
     thread: Thread,
@@ -532,8 +536,10 @@ internal fun dtLayerNormBack(
     gamma: GpuSlice<f32>,
     normal: GpuSlice<f32>,
     inverse: GpuSlice<f32>,
+    plus: GpuSlice<f32>,
     out: GpuSlice<f32>,
     cols: Int,
+    more: Int,
 ) {
     let r = thread.global.x
     let base = r * cols
@@ -547,7 +553,8 @@ internal fun dtLayerNormBack(
     let n = f32(cols)
     let by = inverse[r] / n
     for j in 0..<cols {
-        out[base + j] = (n * g[base + j] * gamma[j] - sum - normal[base + j] * along) * by
+        let v = (n * g[base + j] * gamma[j] - sum - normal[base + j] * along) * by
+        out[base + j] = if more == 1 then v + plus[base + j] else v
     }
 }
 

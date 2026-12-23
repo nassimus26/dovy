@@ -4117,6 +4117,11 @@ design. Where things are:
 - `bench/ai/gpu/run.sh`: the benchmark beside PyTorch, one command, macOS
   included.
 
+`run.sh` first checks on the device that `gpu_tensor` and `ml_device` print
+what they do on the CPU, then says on standard error, for each model, the
+backend, what products ran on, and the kernels, allocations and waits of a
+step. `DOVY_METAL_REFUSE` and `DOVY_METAL_EAGER` steer the stand-in Metal.
+
 Run on real hardware so far: nothing. No GPU, CUDA, ROCm or Apple machine
 was reachable; Metal and CUDA are compiled and checked, not executed on a
 GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then

@@ -24,7 +24,7 @@
 import gpu.{Backend, Device, GpuError}
 import gpu.tensor.{Activation, AdamStep, DeviceAttention, DeviceConv, DeviceIds, DeviceNorm, DevicePool, DeviceTensor}
 import gpu.tensor.{activationBackward, adamStep, attention, attentionBackward, conv2d, conv2dBackward, dropout, embeddedGradient}
-import gpu.tensor.{fillWith, filled, idsOf, layerNorm, layerNormBackward, layerNormGradients, linear, linearGradients}
+import gpu.tensor.{fillWith, filled, idsOf, layerNorm, layerNormBackward, layerNormGradients, linear, linearBackward, linearGradients}
 import gpu.tensor.{maxPool2d, maxPool2dBackward, rowSumsTo, sgdStep, to, writeTo}
 import ml
 import ml.{Flatten, Layer, Parameter, ReLU, Sigmoid, SiLU, Tanh}
@@ -71,6 +71,11 @@ pub trait DeviceLayer {
     fun backwardParameters(grad: DeviceTensor) {
         _ = backward(grad)
     }
+    /// `forward(x) + plus` and `backward(grad) + plus`, for a residual
+    /// connection: a layer whose last kernel can add it does, so that the
+    /// sum takes no kernel of its own.
+    fun forwardPlus(x: DeviceTensor, plus: DeviceTensor): DeviceTensor = forward(x) + plus
+    fun backwardPlus(grad: DeviceTensor, plus: DeviceTensor): DeviceTensor = backward(grad) + plus
     /// Training or evaluation.
     fun train(on: Bool) {}
 }
@@ -277,6 +282,28 @@ class DeviceSequential(layers: List<any DeviceLayer>) : DeviceLayer {
         return g
     }
 
+    pub override fun forwardPlus(x: DeviceTensor, plus: DeviceTensor): DeviceTensor {
+        if layers.isEmpty {
+            return x + plus
+        }
+        var y = x
+        for i in 0..<layers.count - 1 {
+            y = layers[i].forward(y)
+        }
+        return layers[layers.count - 1].forwardPlus(y, plus)
+    }
+
+    pub override fun backwardPlus(grad: DeviceTensor, plus: DeviceTensor): DeviceTensor {
+        if layers.isEmpty {
+            return grad + plus
+        }
+        var g = grad
+        for i in 0..<layers.count - 1 {
+            g = layers[layers.count - 1 - i].backward(g)
+        }
+        return layers[0].backwardPlus(g, plus)
+    }
+
     pub override fun backwardParameters(grad: DeviceTensor) {
         var g = grad
         for i in 0..<layers.count - 1 {
@@ -295,9 +322,9 @@ class DeviceSequential(layers: List<any DeviceLayer>) : DeviceLayer {
 }
 
 class DeviceResidual(inner: any DeviceLayer) : DeviceLayer {
-    pub fun forward(x: DeviceTensor): DeviceTensor = inner.forward(x) + x
+    pub fun forward(x: DeviceTensor): DeviceTensor = inner.forwardPlus(x, x)
 
-    pub fun backward(grad: DeviceTensor): DeviceTensor = inner.backward(grad) + grad
+    pub fun backward(grad: DeviceTensor): DeviceTensor = inner.backwardPlus(grad, grad)
 
     pub override fun train(on: Bool) {
         inner.train(on)
@@ -314,6 +341,18 @@ class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var 
         output = y
         return y
     }
+
+    pub override fun forwardPlus(x: DeviceTensor, plus: DeviceTensor): DeviceTensor {
+        if act != Activation.None or plus.count != x.count / x.shape[x.rank - 1] * weight.value.shape[0] {
+            return forward(x) + plus
+        }
+        input = x
+        output = null
+        return linear(x, weight.value, bias.value, plus = plus)
+    }
+
+    pub override fun backwardPlus(grad: DeviceTensor, plus: DeviceTensor): DeviceTensor =
+        linearBackward(gradients(grad), weight.value, plus)
 
     // The gradient of the product and the bias's sum.
     fun gradients(grad: DeviceTensor): DeviceTensor {
@@ -411,6 +450,11 @@ class DeviceLayerNorm(weight: DeviceParameter, bias: DeviceParameter, epsilon: f
         return layerNormBackward(grad, norm ?? fail("a layer's backward before its forward"), weight.value)
     }
 
+    pub override fun backwardPlus(grad: DeviceTensor, plus: DeviceTensor): DeviceTensor {
+        backwardParameters(grad)
+        return layerNormBackward(grad, norm ?? fail("a layer's backward before its forward"), weight.value, plus)
+    }
+
     pub override fun backwardParameters(grad: DeviceTensor) {
         let made = norm ?? fail("a layer's backward before its forward")
         let add = weight.gather()
@@ -503,7 +547,11 @@ class DeviceSelfAttention(weights: List<DeviceParameter>, biases: List<DevicePar
     var qkv: DeviceTensor? = null
     var made: DeviceAttention? = null
 
-    pub fun forward(x: DeviceTensor): DeviceTensor {
+    pub fun forward(x: DeviceTensor): DeviceTensor = output.forward(attended(x))
+
+    pub override fun forwardPlus(x: DeviceTensor, plus: DeviceTensor): DeviceTensor = output.forwardPlus(attended(x), plus)
+
+    fun attended(x: DeviceTensor): DeviceTensor {
         if x.rank != 3 or x.shape[2] != size {
             fail("MultiHeadAttention takes [batch, positions, ${size}], not ${x.shape}")
         }
@@ -512,7 +560,7 @@ class DeviceSelfAttention(weights: List<DeviceParameter>, biases: List<DevicePar
         input = x
         qkv = projected
         made = seen
-        return output.forward(seen.output)
+        return seen.output
     }
 
     pub fun backward(grad: DeviceTensor): DeviceTensor {

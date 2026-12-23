@@ -42,6 +42,12 @@ pub value GpuError(pub message: String) : Error {
     pub fun describe(): String = message
 }
 
+/// What a device has done since it was opened: kernels (and products of a
+/// vendor's library) launched, blocks of memory asked of its driver, and
+/// times the program waited for it. A training loop's steps, once the first
+/// is done, launch and do neither of the others. The CPU counts none.
+pub value DeviceCounts(pub launches: Int, pub allocations: Int, pub waits: Int)
+
 /// Three sizes or indices, `x` first.
 pub value Dim3(pub x: Int, pub y: Int, pub z: Int) {
     /// How many there are in all: `x * y * z`.
@@ -531,7 +537,12 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     // `size` bytes, of a size `scratchSize` gives; `idle` when the program
     // is to write them now.
     internal fun scratchBytes(size: Int, idle: Bool): Result<Int, GpuError> {
-        let kept = work.take(size, idle and backend == Backend.Metal)
+        // The program writes Metal's memory itself, while kernels run.
+        let m = metal
+        if idle and m != null {
+            work.finished = max(work.finished, m.finished())
+        }
+        let kept = work.take(size, idle and m != null)
         if kept != 0 {
             return Ok(kept)
         }
@@ -547,6 +558,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     }
 
     internal fun rawBytes(size: Int): Result<Int, GpuError> {
+        work.allocations += 1
         let v = vulkan
         if v != null {
             return v.alloc(size)
@@ -631,8 +643,12 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         let cell = work.cells + 8 * work.names.count
         start(cell)?
         work.names.add(code.name)
+        work.launches += 1
         return if queueing { Ok(Unit) } else { synchronize() }
     }
+
+    /// What the device has done so far.
+    pub get counts: DeviceCounts = DeviceCounts(work.launches, work.allocations, work.waitsMade)
 
     /// Whether `multiply` works here: a CUDA device, with cuBLAS installed.
     pub get hasBlas: Bool = backend == Backend.Cuda and driver != null and blasOf().here
@@ -661,6 +677,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         }
         driverOf().current()?
         blasOf().gemm(a, b, c, m, k, n, keep, count)?
+        work.launches += 1
         return if queueing { Ok(Unit) } else { synchronize() }
     }
 
@@ -669,6 +686,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     pub fun synchronize(): Result<Unit, GpuError> {
         let names = work.names
         work.waited()
+        work.waitsMade += 1
         let d = driver
         let m = metal
         if d != null {
@@ -824,16 +842,20 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     // failing thread writes.
     internal var names: List<String> = []
     internal var cells: Int = 0
+    internal var launches: Int = 0
+    internal var allocations: Int = 0
+    internal var waitsMade: Int = 0
     // The vendor's matrix products, once asked for.
     internal var blas: Blas? = null
-    // The free blocks of each size: their address, and the count of waits
-    // when they were freed.
+    // The free blocks of each size: their address, and how many launches
+    // there had been when they were freed.
     var kept: Map<Int, List<(Int, Int)>> = [:]
-    var waits: Int = 0
+    // How many of the launches are known to be done.
+    internal var finished: Int = 0
 
     internal fun waited() {
         names = []
-        waits += 1
+        finished = launches
     }
 
     // A block of `size` bytes, 0 when none is kept; with `idle`, one that
@@ -841,8 +863,8 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     internal fun take(size: Int, idle: Bool): Int {
         var free = kept[size] ?? return 0
         var i = free.count - 1
-        if idle and not names.isEmpty {
-            while i >= 0 and free[i].1 == waits {
+        if idle {
+            while i >= 0 and free[i].1 > finished {
                 i -= 1
             }
         }
@@ -857,7 +879,7 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
 
     internal fun keep(address: Int, size: Int) {
         var free = kept[size] ?? []
-        free.add((address, waits))
+        free.add((address, launches))
         kept[size] = free
     }
 

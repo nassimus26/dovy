@@ -679,15 +679,24 @@ fn built(dir: &Path, program: &str, emit: Option<&Path>) -> PathBuf {
 /// Metal: on a Mac with Apple silicon its GPU, elsewhere the stand-in of
 /// tests/gpu/metal/standin.cpp, which runs the kernels' Metal source on the
 /// CPU. `None` where there is neither (no clang++). On the stand-in the
-/// second text names each launch.
-fn on_metal(dir: &Path, exe: &Path) -> Option<(String, String)> {
+/// second text names each launch, and kernels run when they are committed
+/// if `eager`, else as late as they may.
+fn on_metal(dir: &Path, exe: &Path, eager: bool) -> Option<(String, String)> {
+    on_metal_refusing(dir, exe, eager, "")
+}
+
+/// `on_metal` where the stand-in refuses to compile the kernels `refused`
+/// names.
+fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Option<(String, String)> {
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
         eprintln!("skipped: no Metal, and no clang++ for its stand-in");
         return None;
     }
     let mut run = Command::new(exe);
-    run.env("DOVY_TEST_DEVICE", "metal");
+    run.env("DOVY_TEST_DEVICE", "metal")
+        .env("DOVY_METAL_EAGER", if eager { "1" } else { "" })
+        .env("DOVY_METAL_REFUSE", refused);
     if !mac {
         let lib = dir.join("libmetal.so");
         let o = Command::new("clang++")
@@ -716,7 +725,7 @@ fn on_metal(dir: &Path, exe: &Path) -> Option<(String, String)> {
 fn a_program_runs_its_kernels_on_metal() {
     let dir = tempfile::tempdir().unwrap();
     let exe = built(dir.path(), "tests/gpu/metal/metal.dovy", None);
-    let Some((got, _)) = on_metal(dir.path(), &exe) else { return };
+    let Some((got, _)) = on_metal(dir.path(), &exe, false) else { return };
     let (device, rest) = got.split_once('\n').unwrap();
     assert!(!device.is_empty());
     assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
@@ -843,7 +852,7 @@ fn runs_on_every_device(name: &str) {
             assert!(log.contains(product), "no `{product}`:\n{log}");
         }
     }
-    if let Some((got, log)) = on_metal(dir.path(), &exe) {
+    if let Some((got, log)) = on_metal(dir.path(), &exe, false) {
         assert_eq!(got, want, "on Metal");
         // The product of SIMD groups is chosen once it has given what the
         // portable kernel gives: a mistake in it would only show as the
@@ -870,4 +879,51 @@ fn device_tensors_compute_the_same_on_every_device() {
 #[test]
 fn models_train_the_same_on_every_device() {
     runs_on_every_device("ml_device");
+}
+
+/// Once a training loop has begun, a step of it launches kernels and does
+/// nothing else: the memory it needs is what the steps before left, and it
+/// never waits for the device.
+#[test]
+fn a_training_step_neither_allocates_nor_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/gpu/steps.dovy", Some(&emit));
+    let mut said = Vec::new();
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        said.extend(on_metal(dir.path(), &exe, true).map(|(got, _)| ("Metal", got)));
+    }
+    let nvptx = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64"));
+    if nvptx {
+        let kernels: Vec<String> = std::fs::read_dir(&emit)
+            .unwrap()
+            .filter_map(|f| f.unwrap().file_name().to_str()?.strip_suffix(".host.ll").map(str::to_string))
+            .collect();
+        said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, false).map(|(got, _)| ("CUDA", got)));
+    }
+    for (on, got) in said {
+        let want = "launches a step: 76\nallocations: 0, waits: 0\ntrue\n";
+        assert_eq!(got, want, "on {on}");
+    }
+}
+
+/// A kernel in tiles that the device's compiler refuses gives way to the
+/// portable one, and says why once, with where its source is.
+#[test]
+fn a_kernel_metal_refuses_gives_way_to_the_portable_one() {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/conformance/run/gpu_tensor.dovy", None);
+    // The stand-in refuses what it has no words for.
+    let refused = "dtProductSimd dtProductTiles attentionRows dtLayerNormTiles";
+    let Some((got, log)) = on_metal_refusing(dir.path(), &exe, false, refused) else { return };
+    assert_eq!(got, std::fs::read_to_string(root().join("tests/conformance/run/gpu_tensor.out")).unwrap());
+    for k in ["dtProductTiles", "attentionRows", "dtLayerNormTiles"] {
+        let said =
+            format!("a slower kernel takes over: kernel `{k}` did not compile on Metal (Metal stand-in): refused");
+        assert_eq!(log.matches(&said).count(), 1, "{k}:\n{log}");
+        assert!(dir.path().join(format!("dovy-{k}.metal")).is_file(), "no source of {k}");
+    }
 }
