@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Attention whose heads share keys and values, with rotary positions, on a
+// device (chapter 27.7, *Tensors on a device*): one kernel lays the
+// queries, and the keys and values of each head, turned by their
+// positions, as `attention` reads them, and one takes the gradient back.
+
+import gpu.{Device, GpuSlice, Thread}
+import tensor.{tensor}
+
+/// The sizes of `dtJoinHeads`: `heads` heads of `dim` values, `each` of
+/// them for one head of keys and values; `turned` is 1 with rotary
+/// positions.
+@Layout(C)
+internal value Heads(internal heads: Int, internal dim: Int, internal each: Int, internal steps: Int, internal turned: Int, internal part: Int)
+
+/// The queries, keys and values of each head side by side. `angles` holds
+/// for each position the cosines then the sines of its pairs.
+@Kernel
+internal fun dtJoinHeads(thread: Thread, q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, angles: GpuSlice<f32>, out: GpuSlice<f32>, s: Heads) {
+    let t = thread.global.x
+    let (dim, size) = (s.dim, s.heads * s.dim)
+    let row = t / (3 * size)
+    let which = t / size % 3
+    let head = t % size / dim
+    let i = t % dim
+    let kept = s.heads / s.each * dim
+    let at = if which == 0 { row * size + head * dim + i } else { row * kept + head / s.each * dim + i }
+    var x = if which == 0 { q[at] } else if which == 1 { k[at] } else { v[at] }
+    if s.turned == 1 and which < 2 {
+        let half = dim / 2
+        let pair = row % s.steps * dim + i % half
+        let far = if i < half { at + half } else { at - half }
+        let other = if which == 0 { q[far] } else { k[far] }
+        x = x * angles[pair] + (if i < half { -other } else { other }) * angles[pair + half]
+    }
+    out[t] = x
+}
+
+/// The gradient of the queries (`part` 0), the keys (1) or the values (2)
+/// from that of `dtJoinHeads`' output: what the heads that share a row
+/// give it, turned back.
+@Kernel
+internal fun dtSplitHeads(thread: Thread, d: GpuSlice<f32>, angles: GpuSlice<f32>, out: GpuSlice<f32>, s: Heads) {
+    let t = thread.global.x
+    let (dim, size) = (s.dim, s.heads * s.dim)
+    let each = if s.part == 0 then 1 else s.each
+    let kept = s.heads / each * dim
+    let row = t / kept
+    let i = t % dim
+    let from = row * 3 * size + s.part * size + t % kept / dim * each * dim + i
+    var sum: f32 = 0.0
+    for r in 0..<each {
+        sum += d[from + r * dim]
+    }
+    if s.turned == 1 and s.part < 2 {
+        let half = dim / 2
+        let pair = row % s.steps * dim + i % half
+        let far = if i < half { from + half } else { from - half }
+        var other: f32 = 0.0
+        for r in 0..<each {
+            other += d[far + r * dim]
+        }
+        sum = sum * angles[pair] + (if i < half { other } else { -other }) * angles[pair + half]
+    }
+    out[t] = sum
+}
+
+/// The angles of rotary positions: of `steps` positions of `dim` values,
+/// the cosines then the sines of each, `base` as `ml.RotaryEmbedding`'s.
+pub fun rotaryAngles(steps: Int, dim: Int, base: f64, on: Device): DeviceTensor {
+    if dim % 2 != 0 {
+        fail("rotary positions take heads of an even size, not $dim")
+    }
+    let half = dim / 2
+    let values = List.generate(steps * dim) { t ->
+        let angle = f64(t / dim) * base ** (-2.0 * f64(t % half) / f64(dim))
+        f32(if t % dim < half { angle.cos() } else { angle.sin() })
+    }
+    return tensor(values, [steps, dim]).to(on)
+}
+
+/// What `attention` reads, `[batch, steps, 3 * heads * dim]`, from queries
+/// of `[batch, steps, heads * dim]` and keys and values of `[batch, steps,
+/// shared * dim]`, each of whose heads serves `heads / shared` of the
+/// queries'. With `angles` the queries and keys are turned by them.
+pub fun joinHeads(q: DeviceTensor, k: DeviceTensor, v: DeviceTensor, heads: Int, shared: Int, angles: DeviceTensor? = null): DeviceTensor {
+    let (batch, steps, size) = (q.shape[0], q.shape[1], q.shape[2])
+    if shared < 1 or heads % shared != 0 or size % heads != 0 or k.count != batch * steps * (size / heads * shared) or v.count != k.count {
+        fail("joinHeads: $heads heads on $shared of keys, from ${q.shape}, ${k.shape} and ${v.shape}")
+    }
+    let out = room(q.device, [batch, steps, 3 * size])
+    let s = Heads(heads, size / heads, heads / shared, steps, if angles == null then 0 else 1, 0)
+    if out.count > 0 {
+        done(launchDtJoinHeads(q.slice, k.slice, v.slice, angles?.slice ?? q.slice, out.slice, s, on = q.device, threads = out.count))
+    }
+    return out
+}
+
+/// The gradients of `joinHeads`' queries, keys and values from its
+/// output's.
+pub fun joinHeadsBackward(grad: DeviceTensor, heads: Int, shared: Int, angles: DeviceTensor? = null): (DeviceTensor, DeviceTensor, DeviceTensor) {
+    let (batch, steps, size) = (grad.shape[0], grad.shape[1], grad.shape[2] / 3)
+    let dim = size / heads
+    let outs = [heads, shared, shared].indexed().map { (i, n) ->
+        let out = room(grad.device, [batch, steps, n * dim])
+        let s = Heads(heads, dim, heads / shared, steps, if angles == null then 0 else 1, i)
+        if out.count > 0 {
+            done(launchDtSplitHeads(grad.slice, angles?.slice ?? grad.slice, out.slice, s, on = grad.device, threads = out.count))
+        }
+        out
+    }
+    return (outs[0], outs[1], outs[2])
+}

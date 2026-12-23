@@ -1,0 +1,389 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Recurrent cells over whole sequences on a device (chapter 27.7, *Tensors
+// on a device*): GRU, LSTM and plain cells, with PyTorch's gates and the
+// order of their weights.
+//
+// Everything a sequence keeps is one tensor for all its steps, `[batch,
+// steps, ...]`, and a step reads and writes its rows by a stride: nothing
+// is copied from step to step, nothing comes back to the program, and a
+// sequence read backwards is the same with its steps in the other order.
+// The input's part of the gates is one product over the whole sequence, and
+// so is each weight's gradient. What goes step by step is two kernels: the
+// state's part of the gates, a product, and the gates, all in one.
+
+import gpu.{Device, GpuSlice, Thread}
+
+/// A kind of recurrent cell.
+pub enum CellKind { Gru, Lstm, Tanh, Relu }
+
+/// The weights of a cell, or their gradients: `weightIh` of `[gates *
+/// hidden, inputs]`, `weightHh` of `[gates * hidden, hidden]` and a bias of
+/// each, with 3 gates for a GRU, 4 for an LSTM and 1 for a plain cell.
+pub value CellWeights(pub weightIh: DeviceTensor, pub weightHh: DeviceTensor, pub biasIh: DeviceTensor, pub biasHh: DeviceTensor)
+
+fun gatesOf(kind: CellKind): Int = match kind {
+    Gru -> 3
+    Lstm -> 4
+    Tanh | Relu -> 1
+}
+
+/// Where a step's rows are: step `at` of `steps`, of `hidden` units, the
+/// state it gives read next by step `next` (-1 for none) and written in the
+/// output's rows of `width` from `from` on.
+@Layout(C)
+internal value StepAt(internal hidden: Int, internal steps: Int, internal at: Int, internal next: Int, internal width: Int, internal from: Int)
+
+/// A GRU's step: the gates `r`, `z` and `n` side by side in `gates`, from
+/// the input's part `gi` and the state's part `gh`, and the next state.
+@Kernel
+internal fun dtGru(
+    thread: Thread,
+    gi: GpuSlice<f32>,
+    gh: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    states: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    s: StepAt,
+) {
+    let j = thread.global.x % s.hidden
+    let row = thread.global.x / s.hidden * s.steps
+    let w = (row + s.at) * 3 * s.hidden + j
+    let r = sigmoidOf(gi[w] + gh[w])
+    let z = sigmoidOf(gi[w + s.hidden] + gh[w + s.hidden])
+    let n = (gi[w + 2 * s.hidden] + r * gh[w + 2 * s.hidden]).tanh()
+    let now = n + z * (states[(row + s.at) * s.hidden + j] - n)
+    gates[w] = r
+    gates[w + s.hidden] = z
+    gates[w + 2 * s.hidden] = n
+    out[(row + s.at) * s.width + s.from + j] = now
+    if s.next >= 0 {
+        states[(row + s.next) * s.hidden + j] = now
+    }
+}
+
+/// The way back through `dtGru`, from the gradients of the state in the
+/// output, `d`, and in the step after, `dh`: those of `gi` and `gh`, and in
+/// `direct` the part of the state's that does not go through the gates.
+@Kernel
+internal fun dtGruBack(
+    thread: Thread,
+    d: GpuSlice<f32>,
+    dh: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    gh: GpuSlice<f32>,
+    states: GpuSlice<f32>,
+    dgi: GpuSlice<f32>,
+    dgh: GpuSlice<f32>,
+    direct: GpuSlice<f32>,
+    s: StepAt,
+) {
+    let t = thread.global.x
+    let j = t % s.hidden
+    let row = t / s.hidden * s.steps + s.at
+    let w = row * 3 * s.hidden + j
+    let g = d[row * s.width + s.from + j] + dh[t]
+    let r = gates[w]
+    let z = gates[w + s.hidden]
+    let n = gates[w + 2 * s.hidden]
+    let dn = g * (1.0 - z) * (1.0 - n * n)
+    let dz = g * (states[row * s.hidden + j] - n) * z * (1.0 - z)
+    let dr = dn * gh[w + 2 * s.hidden] * r * (1.0 - r)
+    dgi[w] = dr
+    dgi[w + s.hidden] = dz
+    dgi[w + 2 * s.hidden] = dn
+    dgh[w] = dr
+    dgh[w + s.hidden] = dz
+    dgh[w + 2 * s.hidden] = dn * r
+    direct[t] = g * z
+}
+
+/// An LSTM's step: the gates `i`, `f`, `g` and `o` and the tanh of the next
+/// cell side by side in `gates`, the next state, and the next cell, which
+/// goes to `last` too.
+@Kernel
+internal fun dtLstm(
+    thread: Thread,
+    gi: GpuSlice<f32>,
+    gh: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    states: GpuSlice<f32>,
+    cells: GpuSlice<f32>,
+    last: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    s: StepAt,
+) {
+    let t = thread.global.x
+    let j = t % s.hidden
+    let row = t / s.hidden * s.steps
+    let h = s.hidden
+    let w = (row + s.at) * 4 * h + j
+    let i = sigmoidOf(gi[w] + gh[w])
+    let f = sigmoidOf(gi[w + h] + gh[w + h])
+    let g = (gi[w + 2 * h] + gh[w + 2 * h]).tanh()
+    let o = sigmoidOf(gi[w + 3 * h] + gh[w + 3 * h])
+    let cell = f * cells[(row + s.at) * h + j] + i * g
+    let seen = cell.tanh()
+    let v = (row + s.at) * 5 * h + j
+    gates[v] = i
+    gates[v + h] = f
+    gates[v + 2 * h] = g
+    gates[v + 3 * h] = o
+    gates[v + 4 * h] = seen
+    out[(row + s.at) * s.width + s.from + j] = o * seen
+    last[t] = cell
+    if s.next >= 0 {
+        states[(row + s.next) * h + j] = o * seen
+        cells[(row + s.next) * h + j] = cell
+    }
+}
+
+/// The way back through `dtLstm`: the gradient of the gates, the same for
+/// `gi` and `gh`, and in `dc`, which holds the next cell's, the cell's.
+@Kernel
+internal fun dtLstmBack(
+    thread: Thread,
+    d: GpuSlice<f32>,
+    dh: GpuSlice<f32>,
+    dc: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    cells: GpuSlice<f32>,
+    dg: GpuSlice<f32>,
+    s: StepAt,
+) {
+    let t = thread.global.x
+    let h = s.hidden
+    let j = t % h
+    let row = t / h * s.steps + s.at
+    let v = row * 5 * h + j
+    let w = row * 4 * h + j
+    let sum = d[row * s.width + s.from + j] + dh[t]
+    let i = gates[v]
+    let f = gates[v + h]
+    let g = gates[v + 2 * h]
+    let o = gates[v + 3 * h]
+    let seen = gates[v + 4 * h]
+    let now = dc[t] + sum * o * (1.0 - seen * seen)
+    dg[w] = now * g * i * (1.0 - i)
+    dg[w + h] = now * cells[row * h + j] * f * (1.0 - f)
+    dg[w + 2 * h] = now * i * (1.0 - g * g)
+    dg[w + 3 * h] = sum * seen * o * (1.0 - o)
+    dc[t] = now * f
+}
+
+/// A plain cell's step: `tanh(gi + gh)`, or its `relu` with `relu` 1.
+@Kernel
+internal fun dtRnn(thread: Thread, gi: GpuSlice<f32>, gh: GpuSlice<f32>, states: GpuSlice<f32>, out: GpuSlice<f32>, s: StepAt, relu: Int) {
+    let j = thread.global.x % s.hidden
+    let row = thread.global.x / s.hidden * s.steps
+    let w = (row + s.at) * s.hidden + j
+    let v = gi[w] + gh[w]
+    let now = if relu == 1 { max(v, 0.0) } else { v.tanh() }
+    out[(row + s.at) * s.width + s.from + j] = now
+    if s.next >= 0 {
+        states[(row + s.next) * s.hidden + j] = now
+    }
+}
+
+/// The way back through `dtRnn`, from its output `out`.
+@Kernel
+internal fun dtRnnBack(thread: Thread, d: GpuSlice<f32>, dh: GpuSlice<f32>, out: GpuSlice<f32>, dg: GpuSlice<f32>, s: StepAt, relu: Int) {
+    let t = thread.global.x
+    let j = t % s.hidden
+    let row = t / s.hidden * s.steps + s.at
+    let at = row * s.width + s.from + j
+    let y = out[at]
+    let g = d[at] + dh[t]
+    dg[row * s.hidden + j] = if relu == 1 { if y > 0.0 then g else 0.0 } else { g * (1.0 - y * y) }
+}
+
+/// A cell run over a sequence by `scan`, with what its way back reads.
+pub class DeviceScan(
+    kind: CellKind,
+    // The input, `[batch, steps, inputs]`, and the output, of rows of
+    // `width` units with this cell's from `from` on.
+    internal input: DeviceTensor,
+    pub output: DeviceTensor,
+    internal from: Int,
+    internal hidden: Int,
+    internal backwards: Bool,
+    internal states: DeviceTensor,
+    internal across: DeviceTensor,
+    internal gates: DeviceTensor?,
+    internal cells: DeviceTensor?,
+    /// An LSTM's last cell, `[batch, hidden]`.
+    pub lastCell: DeviceTensor?,
+) {
+    internal get batch: Int = input.shape[0]
+    internal get steps: Int = input.shape[1]
+    internal get cellKind: CellKind = kind
+
+    // The place of the `k`-th step run.
+    internal fun placeOf(k: Int): Int = if backwards then steps - 1 - k else k
+
+    internal fun stepAt(k: Int): StepAt =
+        StepAt(hidden, steps, placeOf(k), if k + 1 < steps then placeOf(k + 1) else -1, output.shape[2], from)
+
+    /// The state after the last step, `[batch, hidden]`: a copy.
+    pub fun lastState(): DeviceTensor {
+        let y = room(output.device, [batch, hidden])
+        let width = output.shape[2]
+        if y.count > 0 {
+            let rows = part(output.slice, placeOf(steps - 1) * width + from)
+            done(launchDtPermute(rows, y.slice, 1, 1, hidden, steps * width, 0, 0, 1, on = output.device, threads = y.count))
+        }
+        return y
+    }
+}
+
+/// Runs a cell of `kind` over `x`, `[batch, steps, inputs]`, from `start`
+/// and, for an LSTM, `startCell` (`[batch, hidden]`, zeros without one),
+/// from the last step to the first with `backwards`. Its states go in the
+/// rows of `into`, `[batch, steps, width]`, from unit `from` on, so that
+/// two directions share an output; without `into` in an output of its own.
+pub fun scan(
+    kind: CellKind,
+    x: DeviceTensor,
+    weights: CellWeights,
+    start: DeviceTensor? = null,
+    startCell: DeviceTensor? = null,
+    backwards: Bool = false,
+    into: DeviceTensor? = null,
+    from: Int = 0,
+): DeviceScan {
+    let n = gatesOf(kind)
+    let hidden = weights.weightHh.shape[1]
+    let inputs = weights.weightIh.shape[1]
+    if x.rank != 3 or x.shape[2] != inputs or x.count == 0 or weights.weightIh.shape[0] != n * hidden or weights.weightHh.shape[0] != n * hidden {
+        fail("a recurrent cell with weights of shapes ${weights.weightIh.shape} and ${weights.weightHh.shape} over ${x.shape}")
+    }
+    let dev = x.device
+    let (batch, steps) = (x.shape[0], x.shape[1])
+    let out = into ?? room(dev, [batch, steps, hidden])
+    if out.rank != 3 or out.shape[0] != batch or out.shape[1] != steps or from < 0 or from + hidden > out.shape[2] {
+        fail("a recurrent cell of $hidden units over ${x.shape} does not fit in an output of ${out.shape} from unit $from")
+    }
+    let gi = linear(x, weights.weightIh, weights.biasIh)
+    let lstm = kind == CellKind.Lstm
+    let gated = lstm or kind == CellKind.Gru
+    let states = room(dev, [batch, steps, hidden])
+    let made = DeviceScan(
+        kind, x, out, from, hidden, backwards, states, room(dev, [batch, steps, n * hidden]),
+        if gated { room(dev, [batch, steps, (if lstm then 5 else 3) * hidden]) } else { null },
+        if lstm { room(dev, [batch, steps, hidden]) } else { null }, if lstm { room(dev, [batch, hidden]) } else { null })
+    begin(states, start, made)
+    let cells = made.cells
+    if cells != null {
+        begin(cells, startCell, made)
+    }
+    // The state's part of the gates of a step: rows `steps` apart.
+    let by = Product(
+        m = batch, k = hidden, n = n * hidden, heads = 1,
+        aRow = steps * hidden, aCol = 1, aHead = 0, aBatch = 0,
+        bRow = 1, bCol = hidden, bHead = 0, bBatch = 0,
+        cRow = steps * n * hidden, cHead = 0, cBatch = 0,
+        keep = 0, biased = 1, act = AXPB)
+    let gh = made.across
+    for k in 0..<steps {
+        let at = made.stepAt(k)
+        product(part(states.slice, at.at * hidden), weights.weightHh.slice, part(gh.slice, at.at * n * hidden), weights.biasHh.slice, by, 1, dev)
+        let gates = made.gates?.slice ?? gh.slice
+        done(match kind {
+            Gru -> launchDtGru(gi.slice, gh.slice, gates, states.slice, out.slice, at, on = dev, threads = batch * hidden)
+            Lstm -> launchDtLstm(
+                gi.slice, gh.slice, gates, states.slice, made.cells?.slice ?? gh.slice, made.lastCell?.slice ?? gh.slice, out.slice, at,
+                on = dev, threads = batch * hidden)
+            Tanh -> launchDtRnn(gi.slice, gh.slice, states.slice, out.slice, at, 0, on = dev, threads = batch * hidden)
+            Relu -> launchDtRnn(gi.slice, gh.slice, states.slice, out.slice, at, 1, on = dev, threads = batch * hidden)
+        })
+    }
+    return made
+}
+
+// Writes `start`, or zeros, where the first step of `made` reads `rows`.
+fun begin(rows: DeviceTensor, start: DeviceTensor?, made: DeviceScan) {
+    let (batch, hidden, steps) = (made.batch, made.hidden, made.steps)
+    if start != null and start.count != batch * hidden {
+        fail("a recurrent cell starts from [$batch, $hidden], not ${start.shape}")
+    }
+    let from = start ?? filled([1], 0.0, rows.device)
+    done(launchDtRowsAt(
+        from.slice, part(rows.slice, made.placeOf(0) * hidden), hidden, steps * hidden, on = rows.device, threads = batch * hidden))
+}
+
+/// `x`'s rows of `cols`, or its one element, as rows of `y` that lie `step`
+/// apart.
+@Kernel
+internal fun dtRowsAt(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, cols: Int, step: Int) {
+    let t = thread.global.x
+    y[t / cols * step + t % cols] = x[if x.count == 1 then 0 else t]
+}
+
+/// The way back through `scan`, from the gradient `grad` of its output (of
+/// all the units of its rows) and, when there are any, of its last state
+/// and cell: the gradients of the input, of `start` and of `startCell`. The
+/// weights' are added to `grads`, or written over it without `add`.
+pub fun scanBackward(
+    grad: DeviceTensor,
+    made: DeviceScan,
+    weights: CellWeights,
+    grads: CellWeights,
+    add: Bool = true,
+    lastState: DeviceTensor? = null,
+    lastCell: DeviceTensor? = null,
+): (DeviceTensor, DeviceTensor, DeviceTensor?) {
+    let kind = made.cellKind
+    let n = gatesOf(kind)
+    let (batch, steps, hidden) = (made.batch, made.steps, made.hidden)
+    let dev = grad.device
+    if grad.count != made.output.count {
+        fail("scanBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    for last in [lastState, lastCell] {
+        if last != null and last.count != batch * hidden {
+            fail("scanBackward: a last state's gradient of shape ${last.shape}, not [$batch, $hidden]")
+        }
+    }
+    let gru = kind == CellKind.Gru
+    let dgi = room(dev, [batch * steps, n * hidden])
+    // A GRU's reset gate is on the state's part alone.
+    let dgh = if gru { room(dev, [batch * steps, n * hidden]) } else { dgi }
+    let direct = if gru { room(dev, [batch, hidden]) } else { null }
+    let dh = filled([batch, hidden], 0.0, dev)
+    if lastState != null {
+        copyInto(lastState, dh)
+    }
+    let dc = if kind == CellKind.Lstm { filled([batch, hidden], 0.0, dev) } else { null }
+    if dc != null and lastCell != null {
+        copyInto(lastCell, dc)
+    }
+    let by = Product(
+        m = batch, k = n * hidden, n = hidden, heads = 1,
+        aRow = steps * n * hidden, aCol = 1, aHead = 0, aBatch = 0,
+        bRow = hidden, bCol = 1, bHead = 0, bBatch = 0,
+        cRow = hidden, cHead = 0, cBatch = 0,
+        keep = if gru then 1 else 0, biased = 0, act = AXPB)
+    let threads = batch * hidden
+    var k = steps - 1
+    while k >= 0 {
+        let at = made.stepAt(k)
+        let gates = made.gates?.slice ?? dgi.slice
+        done(match kind {
+            Gru -> launchDtGruBack(
+                grad.slice, dh.slice, gates, made.across.slice, made.states.slice, dgi.slice, dgh.slice, direct?.slice ?? dh.slice, at,
+                on = dev, threads = threads)
+            Lstm -> launchDtLstmBack(
+                grad.slice, dh.slice, dc?.slice ?? dh.slice, gates, made.cells?.slice ?? gates, dgi.slice, at, on = dev, threads = threads)
+            Tanh -> launchDtRnnBack(grad.slice, dh.slice, made.output.slice, dgi.slice, at, 0, on = dev, threads = threads)
+            Relu -> launchDtRnnBack(grad.slice, dh.slice, made.output.slice, dgi.slice, at, 1, on = dev, threads = threads)
+        })
+        product(part(dgh.slice, at.at * n * hidden), weights.weightHh.slice, dh.slice, null, by, 1, dev, direct?.slice)
+        k -= 1
+    }
+    let inputs = made.input.reshaped([batch * steps, -1])
+    let states = made.states.reshaped([batch * steps, hidden])
+    linearGradients(dgi, inputs, grads.weightIh, grads.biasIh, add)
+    linearGradients(dgh, states, grads.weightHh, grads.biasHh, add)
+    return (linearBackward(dgi, weights.weightIh).reshaped(made.input.shape), dh, dc)
+}

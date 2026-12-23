@@ -47,7 +47,7 @@ internal const MAXIMUM: Int = 11
 internal const MINIMUM: Int = 12
 
 @Inline
-fun sigmoidOf(x: f32): f32 = 1.0 / (1.0 + (-x).exp())
+internal fun sigmoidOf(x: f32): f32 = 1.0 / (1.0 + (-x).exp())
 
 fun geluOf(x: f32): f32 {
     let u = 0.7978846 * (x + 0.044715 * x * x * x)
@@ -92,9 +92,9 @@ fun erfOf(x: f32): f32 {
     return if x < 0.0 then -y else y
 }
 
-fun geluExactOf(x: f32): f32 = 0.5 * x * (1.0 + erfOf(x * 0.70710677))
+internal fun geluExactOf(x: f32): f32 = 0.5 * x * (1.0 + erfOf(x * 0.70710677))
 
-fun geluExactSlope(x: f32): f32 =
+internal fun geluExactSlope(x: f32): f32 =
     0.5 * (1.0 + erfOf(x * 0.70710677)) + x * 0.3989423 * (-0.5 * x * x).exp()
 
 internal fun mappedOf(op: Int, x: f32, a: f32, b: f32): f32 = match op {

@@ -270,7 +270,7 @@ pub value DeviceTensor(
     }
 }
 
-fun sizeOf(shape: List<Int>): Int {
+internal fun sizeOf(shape: List<Int>): Int {
     var n = 1
     for d in shape {
         n *= d
@@ -524,6 +524,8 @@ internal fun sumInto(x: GpuSlice<f32>, y: GpuSlice<f32>?, out: GpuSlice<f32>, on
 pub class DeviceIds(internal ids: List<Int>, pub shape: List<Int>, on: Device) {
     internal let buffer: GpuBuffer<Int> = done(on.queued().uploadScratch(if ids.isEmpty { [0] } else { ids }))
     pub get count: Int = ids.count
+    /// The numbers, from the program's own copy of them.
+    pub fun toList(): List<Int> = ids
 
     // The rows a gradient goes back to: each row named, and the places it
     // is named at. Made when first asked for.
@@ -687,15 +689,16 @@ pub class DeviceAttention(
 )
 
 // The part of `x` from element `from` on.
-fun part(x: GpuSlice<f32>, from: Int): GpuSlice<f32> = GpuSlice<f32>(unsafe { x.ptr.offset(from) }, x.count - from)
+internal fun part(x: GpuSlice<f32>, from: Int): GpuSlice<f32> = GpuSlice<f32>(unsafe { x.ptr.offset(from) }, x.count - from)
 
 /// Self-attention of `heads` heads over `qkv`, `[batch, positions, 3 *
 /// size]`: each position's queries, keys and values one after the other, as
 /// one product with the three projections' weights gives them. With
 /// `causal`, a position sees itself and those before it. On CUDA, ROCm and
 /// Metal it is one fused kernel (`gpu.attentionOf`), which keeps no scores,
-/// for heads of up to 128 values.
-pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false): DeviceAttention {
+/// for heads of up to 128 values. With `window` above 0 a position sees
+/// itself and the `window - 1` before it.
+pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false, window: Int = 0): DeviceAttention {
     if qkv.rank != 3 or heads < 1 or qkv.shape[2] % (3 * heads) != 0 or qkv.count == 0 {
         fail("attention takes [batch, positions, 3 * size], $heads heads in `size`, not ${qkv.shape}")
     }
@@ -709,7 +712,7 @@ pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false): DeviceAt
         oRow = size, oHead = dim, oBatch = size * t)
     let out = room(dev, [b, t, size])
     let (q, k, v) = (qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size))
-    if sharesBlocks(dev) and dim <= 128 {
+    if sharesBlocks(dev) and dim <= 128 and window < 1 {
         let lse = room(dev, [b * heads * t])
         if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev)) {
             return DeviceAttention(out, lse, shape, b, true)
@@ -717,9 +720,17 @@ pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false): DeviceAt
     }
     let scores = room(dev, [b * heads, t, t])
     product(q, k, scores.slice, null, scoresOf(shape), b * heads, dev)
-    let weights = scores.softmax(1.0 / f32(dim).sqrt(), causal)
+    let seen = if window > 0 { scores + maskOf(t, window, dev) } else { scores }
+    let weights = seen.softmax(1.0 / f32(dim).sqrt(), causal)
     product(weights.slice, v, out.slice, null, weighted(shape, false), b * heads, dev)
     return DeviceAttention(out, weights, shape, b, false)
+}
+
+// `[t, t]` with 0 where a position sees another and a score no softmax
+// keeps elsewhere.
+fun maskOf(t: Int, window: Int, on: Device): DeviceTensor {
+    let far: f32 = -1e30
+    return tensor(List.generate(t * t) { i -> if i % t <= i / t and i / t - i % t < window { f32(0) } else { far } }, [t, t]).to(on)
 }
 
 /// The gradient of `attention`'s `qkv` from `grad`, its output's.

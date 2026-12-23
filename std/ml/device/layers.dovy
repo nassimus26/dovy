@@ -1,0 +1,581 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The device's forms of the layers of `ml` beyond those of a transformer
+// and a plain convolutional network, which device.dovy has: recurrent
+// layers, normalizations by channel, poolings, paddings and resizings,
+// convolutions with any option, the other activations, the options of
+// embeddings, attention that shares keys. Families that `ml` describes by
+// a plan (`Layer.asPlan`) have one form here, which a layer of your own
+// that gives a plan has too.
+
+import gpu.tensor.{BagKind, CellKind, CellWeights, ConvOptions, Curve, DeviceAttention, DeviceBags, DeviceChannelNorm, DeviceFound}
+import gpu.tensor.{DeviceIds, DeviceNearNorm, DeviceNorm, DevicePlanes, DeviceScan, DeviceTensor, DeviceVolume, GateKind}
+import gpu.tensor.{attention, attentionBackward, bags, bagsBackward, channelNorm, channelNormBackward, convNd, convNdBackward}
+import gpu.tensor.{curved, curvedBackward, embeddedGradient, fillWith, filled, gated, gatedBackward, idsOf, joinHeads, joinHeadsBackward}
+import gpu.tensor.{limitRows, linear, linearBackward, linearGradients, localResponseNorm, localResponseNormBackward, rmsNorm, rmsNormBackward}
+import gpu.tensor.{rotaryAngles, scan, scanBackward, sloped, slopedBackward, softmaxAlong, softmaxAlongBackward, to}
+import ml
+import ml.{BagMode, ChannelNormPlan, ConvPlan, Parameter, PlaneKind, PlanePlan}
+import ml.{Hardsigmoid, Hardswish, Identity, LogSigmoid, Mish, ReLU6, SELU, Softsign, Tanhshrink}
+import tensor.{Tensor, tensor}
+
+// The forms of this file; `null` for a layer it has none for.
+internal fun otherLayerOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? =
+    recurrentOf(layer, b) ?? plannedOf(layer, b) ?? activationOf(layer, b) ?? remainingOf(layer, b)
+
+fun kept<T>(x: T?): T = x ?? fail("a layer's backward before its forward")
+
+// --- Recurrent layers ---
+
+class DeviceCell(internal weightIh: DeviceParameter, internal weightHh: DeviceParameter, internal biasIh: DeviceParameter, internal biasHh: DeviceParameter) {
+    internal let weights: CellWeights = CellWeights(weightIh.value, weightHh.value, biasIh.value, biasHh.value)
+    internal let grads: CellWeights = CellWeights(weightIh.grad, weightHh.grad, biasIh.grad, biasHh.grad)
+    internal get hidden: Int = weightHh.value.shape[1]
+
+    internal fun gather(): Bool {
+        _ = weightHh.gather()
+        _ = biasIh.gather()
+        _ = biasHh.gather()
+        return weightIh.gather()
+    }
+}
+
+fun cellOf(b: DeviceBuilder, weightIh: Parameter, weightHh: Parameter, biasIh: Parameter, biasHh: Parameter): DeviceCell =
+    DeviceCell(b.parameter(weightIh), b.parameter(weightHh), b.parameter(biasIh), b.parameter(biasHh))
+
+fun recurrentOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
+    let gru = layer as? ml.GRU
+    if gru != null {
+        let cells = gru.cells.map { cellOf(b, it.weightIh, it.weightHh, it.biasIh, it.biasHh) }
+        let back = gru.reverseCells.map { cellOf(b, it.weightIh, it.weightHh, it.biasIh, it.biasHh) }
+        return DeviceRecurrent(CellKind.Gru, cells, back, false)
+    }
+    let lstm = layer as? ml.LSTM
+    if lstm != null {
+        let cells = lstm.cells.map { cellOf(b, it.weightIh, it.weightHh, it.biasIh, it.biasHh) }
+        let back = lstm.reverseCells.map { cellOf(b, it.weightIh, it.weightHh, it.biasIh, it.biasHh) }
+        return DeviceRecurrent(CellKind.Lstm, cells, back, false)
+    }
+    let rnn = layer as? ml.RNN
+    if rnn != null {
+        let cells = rnn.cells.map { cellOf(b, it.weightIh, it.weightHh, it.biasIh, it.biasHh) }
+        let back = rnn.reverseCells.map { cellOf(b, it.weightIh, it.weightHh, it.biasIh, it.biasHh) }
+        return DeviceRecurrent(plainKind(rnn.cells[0]), cells, back, false)
+    }
+    // A cell alone takes one step from zero, `[batch, inputs]`.
+    let gruCell = layer as? ml.GRUCell
+    if gruCell != null {
+        return DeviceRecurrent(CellKind.Gru, [cellOf(b, gruCell.weightIh, gruCell.weightHh, gruCell.biasIh, gruCell.biasHh)], [], true)
+    }
+    let lstmCell = layer as? ml.LSTMCell
+    if lstmCell != null {
+        return DeviceRecurrent(CellKind.Lstm, [cellOf(b, lstmCell.weightIh, lstmCell.weightHh, lstmCell.biasIh, lstmCell.biasHh)], [], true)
+    }
+    let rnnCell = layer as? ml.RNNCell
+    if rnnCell != null {
+        return DeviceRecurrent(plainKind(rnnCell), [cellOf(b, rnnCell.weightIh, rnnCell.weightHh, rnnCell.biasIh, rnnCell.biasHh)], [], true)
+    }
+    return null
+}
+
+fun plainKind(cell: ml.RNNCell): CellKind = if cell.nonlinearity == ml.Nonlinearity.Tanh { CellKind.Tanh } else { CellKind.Relu }
+
+// Layers of cells one on the other, each with a cell that reads the
+// sequence from its end in `reversed`, if any: the two share the rows of
+// the layer's output. With `single` the input is one step.
+class DeviceRecurrent(kind: CellKind, cells: List<DeviceCell>, reversed: List<DeviceCell>, single: Bool) : DeviceLayer {
+    var made: List<DeviceScan> = []
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        if x.rank != (if single then 2 else 3) {
+            fail("a recurrent layer takes [batch, ${if single { "" } else { "steps, " }}inputs], not ${x.shape}")
+        }
+        var y = if single { x.reshaped([x.shape[0], 1, x.shape[1]]) } else { x }
+        made = []
+        for (i, cell) in cells.indexed() {
+            let h = cell.hidden
+            if reversed.isEmpty {
+                let run = scan(kind, y, cell.weights)
+                made.add(run)
+                y = run.output
+            } else {
+                let both = filled([y.shape[0], y.shape[1], 2 * h], 0.0, y.device)
+                made.add(scan(kind, y, cell.weights, into = both))
+                made.add(scan(kind, y, reversed[i].weights, backwards = true, into = both, from = h))
+                y = both
+            }
+        }
+        return if single { y.reshaped([x.shape[0], -1]) } else { y }
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor {
+        if made.isEmpty {
+            fail("a layer's backward before its forward")
+        }
+        var g = grad
+        for k in 0..<cells.count {
+            let i = cells.count - 1 - k
+            if reversed.isEmpty {
+                g = scanBackward(g, made[i], cells[i].weights, cells[i].grads, cells[i].gather()).0
+            } else {
+                let there = scanBackward(g, made[2 * i], cells[i].weights, cells[i].grads, cells[i].gather()).0
+                g = there + scanBackward(g, made[2 * i + 1], reversed[i].weights, reversed[i].grads, reversed[i].gather()).0
+            }
+        }
+        return if single { g.reshaped([g.shape[0], -1]) } else { g }
+    }
+}
+
+// --- Layers that give a plan ---
+
+fun plannedOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? = match layer.asPlan() {
+    Plane(of) -> DevicePlane(of)
+    ChannelNorm(plan) -> channelNormOf(plan, b)
+    Conv(plan) -> convOf(plan, b)
+    null -> null
+}
+
+// The places are worked out for the shape of the first input, and again
+// when it changes in more than the number of planes.
+class DevicePlane(of: (List<Int>) -> PlanePlan) : DeviceLayer {
+    var input: List<Int> = []
+    var plan: PlanePlan? = null
+    var planes: DevicePlanes? = null
+    var found: DeviceFound? = null
+    // What the powers and the root read, for a norm of a window.
+    var x: DeviceTensor? = null
+    var sums: DeviceTensor? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        if x.shape != input {
+            let next = of(x.shape)
+            let was = plan
+            // Only the batch differs: the places are the same.
+            let same = was != null and input.count == x.rank and x.rank > 0 and input.slice(1) == x.shape.slice(1)
+            if not same {
+                planes = DevicePlanes(next.each, next.cells, next.weights, next.fill, x.device)
+            }
+            plan = next
+            input = x.shape
+        }
+        let p = kept(plan)
+        let on = kept(planes)
+        return match p.kind {
+            Sum -> on.sums(x, p.shape)
+            Max -> {
+                let (y, at) = on.largest(x, p.shape)
+                found = at
+                y
+            }
+            Power(power) -> {
+                let s = on.sums(curved(x, Curve.Power, power), p.shape)
+                self.x = x
+                sums = s
+                curved(s, Curve.Root, 1.0 / power)
+            }
+        }
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor {
+        let on = kept(planes)
+        return match kept(plan).kind {
+            Sum -> on.sumsBackward(grad, input)
+            Max -> on.largestBackward(grad, kept(found), input)
+            Power(power) -> {
+                let g = curvedBackward(grad.reshaped(kept(sums).shape), kept(sums), Curve.Root, 1.0 / power)
+                curvedBackward(on.sumsBackward(g, input), kept(x), Curve.Power, power)
+            }
+        }
+    }
+}
+
+fun channelNormOf(p: ChannelNormPlan, b: DeviceBuilder): any DeviceLayer {
+    let (mean, variance) = (p.runningMean, p.runningVar)
+    let running = if mean != null and variance != null { (b.buffer(mean), b.buffer(variance)) } else { null }
+    let (weight, bias) = (p.weight, p.bias)
+    return DeviceChannels(p, if weight == null { null } else { b.parameter(weight) }, if bias == null { null } else { b.parameter(bias) }, running)
+}
+
+class DeviceChannels(plan: ChannelNormPlan, weight: DeviceParameter?, bias: DeviceParameter?, running: (DeviceTensor, DeviceTensor)?) : DeviceLayer {
+    var training: Bool = plan.training
+    var made: DeviceChannelNorm? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        let y = channelNorm(
+            x, weight?.value, bias?.value, plan.groups, plan.epsilon, if training and plan.momentum <= 0.0 { null } else { running },
+            if training { plan.momentum } else { 0.0 })
+        made = y
+        return y.output
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor {
+        _ = bias?.gather()
+        return channelNormBackward(grad, kept(made), weight?.value, weight?.grad, bias?.grad, weight?.gather() ?? false)
+    }
+
+    pub override fun train(on: Bool) {
+        training = on
+    }
+}
+
+fun convOf(p: ConvPlan, b: DeviceBuilder): any DeviceLayer {
+    let bias = p.bias
+    let around = p.mode != ml.PaddingMode.Zeros and (p.before > 0 or p.after > 0)
+    let options = ConvOptions(
+        p.stride, p.dilation, p.groups, if around { 0 } else { p.before }, if around { 0 } else { p.after }, p.transposed, p.outputPadding)
+    let conv = DeviceConvNd(b.parameter(p.weight), if bias == null { null } else { b.parameter(bias) }, options)
+    if not around {
+        return conv
+    }
+    // The padding that reads the input is a layer of its own before it.
+    let mode = p.mode
+    let (before, after) = (p.before, p.after)
+    return DeviceSequential([DevicePlane({ shape ->
+        ml.paddingPlan(shape, List.generate(2 * (shape.count - 2)) { i -> if i % 2 == 0 { before } else { after } }, mode)
+    }), conv])
+}
+
+class DeviceConvNd(weight: DeviceParameter, bias: DeviceParameter?, options: ConvOptions) : DeviceLayer {
+    var made: DeviceVolume? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        let y = convNd(x, weight.value, bias?.value, options)
+        made = y
+        return y.output
+    }
+
+    fun back(grad: DeviceTensor, input: Bool): DeviceTensor? {
+        _ = bias?.gather()
+        return convNdBackward(grad, kept(made), weight.value, weight.grad, bias?.grad, add = weight.gather(), input = input)
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = back(grad, true) ?? grad
+
+    pub override fun backwardParameters(grad: DeviceTensor) {
+        _ = back(grad, false)
+    }
+}
+
+// --- Activations ---
+
+fun activationOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
+    let leaky = layer as? ml.LeakyReLU
+    if leaky != null {
+        return DeviceCurve(Curve.LeakyRelu, leaky.negativeSlope)
+    }
+    let elu = layer as? ml.ELU
+    if elu != null {
+        return DeviceCurve(Curve.Elu, elu.alpha)
+    }
+    let celu = layer as? ml.CELU
+    if celu != null {
+        return DeviceCurve(Curve.Celu, celu.alpha)
+    }
+    let tanh = layer as? ml.Hardtanh
+    if tanh != null {
+        return DeviceCurve(Curve.Hardtanh, tanh.minVal, tanh.maxVal)
+    }
+    let plus = layer as? ml.Softplus
+    if plus != null {
+        return DeviceCurve(Curve.Softplus, plus.beta, plus.threshold)
+    }
+    let slopes = layer as? ml.PReLU
+    if slopes != null {
+        return DeviceSlopes(b.parameter(slopes.weight))
+    }
+    let softmax = layer as? ml.Softmax
+    if softmax != null {
+        return DeviceSoftmax(softmax.dim, false, 1.0)
+    }
+    let softmin = layer as? ml.Softmin
+    if softmin != null {
+        return DeviceSoftmax(softmin.dim, false, -1.0)
+    }
+    let logs = layer as? ml.LogSoftmax
+    if logs != null {
+        return DeviceSoftmax(logs.dim, true, 1.0)
+    }
+    let glu = layer as? ml.GLU
+    if glu != null {
+        return DeviceGated(GateKind.Sigmoid, glu.dim)
+    }
+    let swiglu = layer as? ml.SwiGLU
+    if swiglu != null {
+        return DeviceGated(GateKind.Silu, swiglu.dim)
+    }
+    let geglu = layer as? ml.GeGLU
+    if geglu != null {
+        return DeviceGated(GateKind.Gelu, geglu.dim)
+    }
+    return if layer is SELU {
+        DeviceCurve(Curve.Selu)
+    } else if layer is ReLU6 {
+        DeviceCurve(Curve.Hardtanh, 0.0, 6.0)
+    } else if layer is Hardsigmoid {
+        DeviceCurve(Curve.Hardsigmoid)
+    } else if layer is Hardswish {
+        DeviceCurve(Curve.Hardswish)
+    } else if layer is Mish {
+        DeviceCurve(Curve.Mish)
+    } else if layer is Softsign {
+        DeviceCurve(Curve.Softsign)
+    } else if layer is Tanhshrink {
+        DeviceCurve(Curve.Tanhshrink)
+    } else if layer is LogSigmoid {
+        DeviceCurve(Curve.LogSigmoid)
+    } else {
+        null
+    }
+}
+
+class DeviceCurve(curve: Curve, a: f32 = 1.0, b: f32 = 1.0) : DeviceLayer {
+    var input: DeviceTensor? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        input = x
+        return curved(x, curve, a, b)
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = curvedBackward(grad, kept(input), curve, a, b)
+}
+
+class DeviceSlopes(weight: DeviceParameter) : DeviceLayer {
+    var input: DeviceTensor? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        input = x
+        return sloped(x, weight.value)
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = slopedBackward(grad, kept(input), weight.value, weight.grad, weight.gather())
+}
+
+class DeviceSoftmax(dim: Int, logs: Bool, scale: f32) : DeviceLayer {
+    var output: DeviceTensor? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        let y = softmaxAlong(x, dim, logs, scale)
+        output = y
+        return y
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = softmaxAlongBackward(grad, kept(output), dim, logs, scale)
+}
+
+class DeviceGated(kind: GateKind, dim: Int) : DeviceLayer {
+    var input: DeviceTensor? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        input = x
+        return gated(x, kind, dim)
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = gatedBackward(grad, kept(input), kind, dim)
+}
+
+// --- The others ---
+
+fun remainingOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
+    if layer is Identity {
+        return DeviceSequential([])
+    }
+    let hooked = layer as? ml.Hooked
+    if hooked != null {
+        // Hooks watch tensors of the CPU: with any, there is no form.
+        return if hooked.watches { null } else { b.layer(hooked.inner) }
+    }
+    let encoder = layer as? ml.TransformerEncoderLayer
+    if encoder != null {
+        return b.layer(encoder.asLayers())
+    }
+    let heads = layer as? ml.GroupedQueryAttention
+    if heads != null {
+        return DeviceGroupedAttention(
+            [heads.query, heads.key, heads.value, heads.output].map { Projection(b.parameter(it.weight), if heads.useBias { b.parameter(it.bias) } else { null }) },
+            heads.heads, heads.kvHeads, heads.causal, heads.window, if heads.rotary { heads.ropeBase } else { 0.0 })
+    }
+    let rms = layer as? ml.RMSNorm
+    if rms != null {
+        var cols = 1
+        for d in rms.normalizedShape {
+            cols *= d
+        }
+        return DeviceRmsNorm(if rms.elementwiseAffine { b.parameter(rms.weight) } else { null }, cols, rms.eps ?? f32(1.1920928955078125e-07))
+    }
+    let near = layer as? ml.LocalResponseNorm
+    if near != null {
+        return DeviceNear(near.size, near.alpha, near.beta, near.k)
+    }
+    let table = layer as? ml.Embedding
+    if table != null {
+        // Sparse gradients are the CPU's optimizer's.
+        return if table.sparse { null } else {
+            DeviceTable(b.parameter(table.weight), table.padding, table.maxNorm, table.normType, table.scaleGradByFreq)
+        }
+    }
+    let bag = layer as? ml.EmbeddingBag
+    if bag != null {
+        return DeviceBag(b.parameter(bag.weight), bag.mode, bag.padding, bag.maxNorm, bag.normType)
+    }
+    let quantized = layer as? ml.QuantizedLinear
+    if quantized != null {
+        return DeviceConstantLinear(quantized.weight.dequantize().to(b.device), quantized.bias?.to(b.device))
+    }
+    return null
+}
+
+// A weight, `[outputs, inputs]`, a bias if any, and their gradients.
+class Projection(internal weight: DeviceParameter, internal bias: DeviceParameter?) {
+    internal fun of(x: DeviceTensor): DeviceTensor = linear(x, weight.value, bias?.value)
+
+    // Adds its gradients from `grad`, its output's, for the input `x`.
+    internal fun gradients(grad: DeviceTensor, x: DeviceTensor) {
+        _ = bias?.gather()
+        linearGradients(grad, x, weight.grad, bias?.grad, weight.gather())
+    }
+}
+
+// `base` is 0 without rotary positions.
+class DeviceGroupedAttention(of: List<Projection>, heads: Int, shared: Int, causal: Bool, window: Int, base: f64) : DeviceLayer {
+    var input: DeviceTensor? = null
+    var qkv: DeviceTensor? = null
+    var made: DeviceAttention? = null
+    // The angles of the positions, and how many.
+    var angles: DeviceTensor? = null
+    var turned: Int = 0
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        let size = of[0].weight.value.shape[0]
+        if x.rank != 3 or x.shape[2] != size {
+            fail("GroupedQueryAttention takes [batch, positions, ${size}], not ${x.shape}")
+        }
+        let steps = x.shape[1]
+        if base > 0.0 and turned != steps {
+            turned = steps
+            angles = rotaryAngles(steps, size / heads, base, x.device)
+        }
+        let joined = joinHeads(of[0].of(x), of[1].of(x), of[2].of(x), heads, shared, angles)
+        let seen = attention(joined, heads, causal, window)
+        input = x
+        qkv = joined
+        made = seen
+        return of[3].of(seen.output)
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor {
+        let x = kept(input)
+        let seen = kept(made)
+        of[3].gradients(grad, seen.output)
+        let d = attentionBackward(linearBackward(grad, of[3].weight.value), kept(qkv), seen)
+        let (dq, dk, dv) = joinHeadsBackward(d, heads, shared, angles)
+        of[0].gradients(dq, x)
+        of[1].gradients(dk, x)
+        of[2].gradients(dv, x)
+        let g = linearBackward(dq, of[0].weight.value)
+        return linearBackward(dv, of[2].weight.value, linearBackward(dk, of[1].weight.value, g))
+    }
+}
+
+class DeviceRmsNorm(weight: DeviceParameter?, cols: Int, epsilon: f32) : DeviceLayer {
+    var made: DeviceNorm? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        let y = rmsNorm(x, weight?.value, cols, epsilon)
+        made = y
+        return y.output
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor =
+        rmsNormBackward(grad, kept(made), weight?.value, weight?.grad, weight?.gather() ?? false)
+}
+
+class DeviceNear(size: Int, alpha: f32, beta: f32, k: f32) : DeviceLayer {
+    var made: DeviceNearNorm? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        let y = localResponseNorm(x, size, alpha, beta, k)
+        made = y
+        return y.output
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = localResponseNormBackward(grad, kept(made))
+}
+
+// An embedding with options. The ids are on the CPU, so what they name is
+// worked out there.
+class DeviceTable(weight: DeviceParameter, padding: Int?, limit: f32?, order: f32, even: Bool) : DeviceLayer {
+    var ids: DeviceIds? = null
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        let read = idsOf(x)
+        ids = read
+        let most = limit
+        if most != null {
+            limitRows(weight.value, read, most, order)
+        }
+        return weight.value.embedded(read)
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor {
+        let read = kept(ids)
+        if not weight.gather() {
+            fillWith(weight.grad, 0.0)
+        }
+        let list = read.toList()
+        var g = grad
+        if even or padding != null {
+            // Each row's gradient by how often its id was read, the
+            // padding's by 0.
+            var times: Map<Int, Int> = [:]
+            for id in list {
+                times[id] = (times[id] ?? 0) + 1
+            }
+            let by = list.map { id -> if id == padding { f32(0) } else if even { f32(1) / f32(times[id] ?? 1) } else { f32(1) } }
+            g = grad.reshaped([list.count, -1]) * tensor(by, [list.count, 1]).to(grad.device)
+        }
+        embeddedGradient(weight.grad, read, g)
+        return filled(read.shape, 0.0, grad.device)
+    }
+}
+
+class DeviceBag(weight: DeviceParameter, mode: BagMode, padding: Int?, limit: f32?, order: f32) : DeviceLayer {
+    var made: DeviceBags? = null
+    var input: List<Int> = []
+
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        if x.rank != 2 {
+            fail("EmbeddingBag takes [bags, ids], not ${x.shape}")
+        }
+        input = x.shape
+        let read = idsOf(x)
+        let most = limit
+        if most != null {
+            limitRows(weight.value, read, most, order)
+        }
+        let list = read.toList()
+        let n = x.shape[1]
+        let lists = List.generate(x.shape[0]) { b -> list.slice(b * n, (b + 1) * n).filter { it != padding } }
+        let y = bags(weight.value, lists, match mode {
+            Sum -> BagKind.Sum
+            Mean -> BagKind.Mean
+            Max -> BagKind.Max
+        })
+        made = y
+        return y.output
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor {
+        if not weight.gather() {
+            fillWith(weight.grad, 0.0)
+        }
+        bagsBackward(weight.grad, grad, kept(made))
+        return filled(input, 0.0, grad.device)
+    }
+}
+
+// A linear layer that trains nothing.
+class DeviceConstantLinear(weight: DeviceTensor, bias: DeviceTensor?) : DeviceLayer {
+    pub fun forward(x: DeviceTensor): DeviceTensor = linear(x, weight, bias)
+    pub fun backward(grad: DeviceTensor): DeviceTensor = linearBackward(grad, weight)
+}

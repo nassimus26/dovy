@@ -291,7 +291,7 @@ pub class GroupedQueryAttention(
     pub rotary: Bool = false,
     pub window: Int = 0,
     pub ropeBase: f64 = 10000.0,
-    useBias: Bool = false,
+    pub useBias: Bool = false,
     seed: Int = 0,
 ) : Layer {
     pub let query: Linear = Linear(size, size, seed = seed * 4 + 1)

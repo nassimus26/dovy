@@ -1,0 +1,365 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operations whose every output reads a few elements of its plane, at
+// places that depend on the shape alone (chapter 27.7, *Tensors on a
+// device*): poolings of any window, paddings, resizings, rearrangements.
+// The places are worked out once on the CPU and kept on the device as a
+// `DevicePlanes`; one kernel then does any of them, and the same kernel
+// with the places turned round is its backward pass.
+
+import gpu.{Device, GpuBuffer, GpuSlice, Thread, mulAdd}
+import tensor.{tensor}
+
+/// Each output's elements of `from`, and their weights, run from
+/// `starts[k]` to `starts[k + 1]`: the weighted sum of them, or `fill`.
+@Kernel
+internal fun dtGather(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    starts: GpuSlice<Int>,
+    from: GpuSlice<Int>,
+    weights: GpuSlice<f32>,
+    each: Int,
+    cells: Int,
+    weighted: Int,
+    fill: f32,
+) {
+    let t = thread.global.x
+    let k = t % cells
+    let base = t / cells * each
+    let (first, last) = (starts[k], starts[k + 1])
+    var sum = if first == last then fill else 0.0
+    for i in first..<last {
+        let v = x[base + from[i]]
+        sum = if weighted == 1 { mulAdd(v, weights[i], sum) } else { sum + v }
+    }
+    y[t] = sum
+}
+
+/// The largest of each output's elements, and where in the plane it was.
+@Kernel
+internal fun dtLargest(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    found: GpuSlice<Int>,
+    starts: GpuSlice<Int>,
+    from: GpuSlice<Int>,
+    each: Int,
+    cells: Int,
+) {
+    let t = thread.global.x
+    let k = t % cells
+    let base = t / cells * each
+    var top: f32 = 0.0
+    var at = -1
+    for i in starts[k]..<starts[k + 1] {
+        let v = x[base + from[i]]
+        // A NaN wins, as on the CPU.
+        if at < 0 or v > top or v != v {
+            top = v
+            at = from[i]
+        }
+    }
+    y[t] = top
+    found[t] = at
+}
+
+/// The way back through `dtLargest`: an element gathers from the outputs
+/// that read it and found it the largest.
+@Kernel
+internal fun dtLargestBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    found: GpuSlice<Int>,
+    starts: GpuSlice<Int>,
+    from: GpuSlice<Int>,
+    each: Int,
+    cells: Int,
+) {
+    let t = thread.global.x
+    let i = t % each
+    let base = t / each * cells
+    var sum: f32 = 0.0
+    for k in starts[i]..<starts[i + 1] {
+        let at = base + from[k]
+        if found[at] == i {
+            sum += g[at]
+        }
+    }
+    out[t] = sum
+}
+
+// The runs of a map, on the device.
+class Runs(internal starts: GpuBuffer<Int>, internal from: GpuBuffer<Int>, internal weights: GpuBuffer<f32>?)
+
+fun runsOf(lists: List<List<Int>>, weights: List<List<f32>>?, on: Device): Runs {
+    let dev = on.queued()
+    var starts = [0]
+    var from: List<Int> = []
+    var by: List<f32> = []
+    for (k, list) in lists.indexed() {
+        from.addAll(list)
+        starts.add(from.count)
+        if weights != null {
+            by.addAll(weights[k])
+        }
+    }
+    if from.isEmpty {
+        from.add(0)
+    }
+    if by.isEmpty {
+        by.add(0.0)
+    }
+    let held: GpuBuffer<f32> = done(dev.uploadScratch(by))
+    return Runs(done(dev.uploadScratch(starts)), done(dev.uploadScratch(from)), if weights == null { null } else { held })
+}
+
+/// Which elements of a plane of `each` elements each output reads, on a
+/// device: output `k` those of `cells[k]`, each with its weight in
+/// `weights[k]` (1 without), and `fill` when it reads none. A tensor is
+/// planes one after the other.
+pub class DevicePlanes(pub each: Int, cells: List<List<Int>>, weights: List<List<f32>>?, fill: f32, on: Device) {
+    internal let count: Int = cells.count
+    let there: Runs = runsOf(cells, weights, on)
+    let back: Runs = turned(each, cells, weights, on)
+
+    // The planes in a tensor of `n` elements, `size` a plane.
+    fun planesOf(n: Int, size: Int, shape: List<Int>, given: Int): Int {
+        if size == 0 or n % size != 0 or sizeOf(shape) != n / size * given {
+            fail("planes of $size elements that give $given each: $n elements for a result of shape $shape")
+        }
+        return n / size
+    }
+
+    fun gathered(x: DeviceTensor, shape: List<Int>, runs: Runs, size: Int, given: Int, empty: f32): DeviceTensor {
+        _ = planesOf(x.count, size, shape, given)
+        let y = room(x.device, shape)
+        let by = runs.weights
+        if y.count > 0 {
+            done(launchDtGather(
+                x.slice, y.slice, runs.starts.slice, runs.from.slice, by?.slice ?? x.slice, size, given, if by == null then 0 else 1, empty,
+                on = x.device, threads = y.count))
+        }
+        return y
+    }
+
+    /// The weighted sums of `x`'s elements, as a tensor of `shape`.
+    pub fun sums(x: DeviceTensor, shape: List<Int>): DeviceTensor = gathered(x, shape, there, each, count, fill)
+
+    /// The gradient of `sums`' input, of `shape`, from `grad`, its output's.
+    pub fun sumsBackward(grad: DeviceTensor, shape: List<Int>): DeviceTensor = gathered(grad, shape, back, count, each, 0.0)
+
+    /// The largest of `x`'s elements that each output reads, as a tensor of
+    /// `shape`, and where they were, for `largestBackward`.
+    pub fun largest(x: DeviceTensor, shape: List<Int>): (DeviceTensor, DeviceFound) {
+        _ = planesOf(x.count, each, shape, count)
+        let y = room(x.device, shape)
+        let found = done(x.device.scratch<Int>(max(y.count, 1)))
+        if y.count > 0 {
+            done(launchDtLargest(x.slice, y.slice, found.slice, there.starts.slice, there.from.slice, each, count, on = x.device, threads = y.count))
+        }
+        return (y, DeviceFound(found))
+    }
+
+    /// The gradient of `largest`'s input, of `shape`.
+    pub fun largestBackward(grad: DeviceTensor, found: DeviceFound, shape: List<Int>): DeviceTensor {
+        _ = planesOf(grad.count, count, shape, each)
+        let out = room(grad.device, shape)
+        if out.count > 0 {
+            done(launchDtLargestBack(
+                grad.slice, out.slice, found.at.slice, back.starts.slice, back.from.slice, each, count, on = grad.device, threads = out.count))
+        }
+        return out
+    }
+}
+
+/// Where in its plane each of the largest elements was.
+pub class DeviceFound(internal at: GpuBuffer<Int>)
+
+// For each element of the plane, the outputs that read it.
+fun turned(each: Int, cells: List<List<Int>>, weights: List<List<f32>>?, on: Device): Runs {
+    var lists: List<List<Int>> = List.generate(each) { _ -> [] }
+    var by: List<List<f32>> = if weights == null { [] } else { List.generate(each) { _ -> [] } }
+    for (k, cell) in cells.indexed() {
+        for (j, i) in cell.indexed() {
+            if i < 0 or i >= each {
+                fail("DevicePlanes: output $k reads element $i of planes of $each")
+            }
+            lists[i].add(k)
+            if weights != null {
+                by[i].add(weights[k][j])
+            }
+        }
+    }
+    return runsOf(lists, if weights == null { null } else { by }, on)
+}
+
+// --- Tables: the options of embeddings, and bags of rows ---
+
+/// Scales down to `limit` each row of `table` in `rows` whose norm of order
+/// `order` is above it, a thread for each row.
+@Kernel
+internal fun dtLimitRows(thread: Thread, table: GpuSlice<f32>, rows: GpuSlice<Int>, size: Int, limit: f32, order: f32) {
+    let base = rows[thread.global.x] * size
+    var sum: f32 = 0.0
+    for k in 0..<size {
+        let v = table[base + k].abs()
+        sum += if order == 2.0 { v * v } else { powerOf(v, order) }
+    }
+    let norm = if order == 2.0 { sum.sqrt() } else { powerOf(sum, 1.0 / order) }
+    if norm > limit {
+        let by = limit / (norm + 1e-7)
+        for k in 0..<size {
+            table[base + k] *= by
+        }
+    }
+}
+
+/// Scales each row of `table` that `ids` name down to a norm of order
+/// `order` of `limit`, in place, when it is above: `ml.Embedding`'s
+/// `maxNorm`.
+pub fun limitRows(table: DeviceTensor, ids: DeviceIds, limit: f32, order: f32 = 2.0) {
+    ids.below(table.shape[0])
+    let g = ids.groups(table.shape[0])
+    if g.count > 0 and table.shape[1] > 0 {
+        done(launchDtLimitRows(table.slice, g.rows.slice, table.shape[1], limit, order, on = table.device, threads = g.count))
+    }
+}
+
+/// For each bag of rows, the largest of each column, and which of the
+/// bag's rows held it.
+@Kernel
+internal fun dtBagLargest(
+    thread: Thread,
+    table: GpuSlice<f32>,
+    starts: GpuSlice<Int>,
+    ids: GpuSlice<Int>,
+    y: GpuSlice<f32>,
+    found: GpuSlice<Int>,
+    size: Int,
+) {
+    let t = thread.global.x
+    let (bag, k) = (t / size, t % size)
+    var top: f32 = 0.0
+    var at = -1
+    for i in starts[bag]..<starts[bag + 1] {
+        let v = table[ids[i] * size + k]
+        if at < 0 or v > top {
+            top = v
+            at = i
+        }
+    }
+    y[t] = top
+    found[t] = at
+}
+
+/// The way back through `dtBagLargest`: row `rows[r]` of the table gets the
+/// gradient of the bags of `order`'s places that found it the largest.
+@Kernel
+internal fun dtBagLargestBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    found: GpuSlice<Int>,
+    bags: GpuSlice<Int>,
+    rows: GpuSlice<Int>,
+    starts: GpuSlice<Int>,
+    order: GpuSlice<Int>,
+    out: GpuSlice<f32>,
+    size: Int,
+) {
+    let t = thread.global.x
+    let (r, k) = (t / size, t % size)
+    var sum = out[rows[r] * size + k]
+    for i in starts[r]..<starts[r + 1] {
+        let at = bags[order[i]] * size + k
+        if found[at] == order[i] {
+            sum += g[at]
+        }
+    }
+    out[rows[r] * size + k] = sum
+}
+
+/// How a bag of rows becomes one row, as `ml.BagMode`.
+pub enum BagKind { Sum, Mean, Max }
+
+/// What `bags` gives: the output, `[bags, size]`, and what its backward
+/// pass reads.
+pub class DeviceBags(
+    pub output: DeviceTensor,
+    kind: BagKind,
+    internal ids: DeviceIds,
+    internal bagOf: DeviceIds,
+    internal shares: DeviceTensor?,
+    internal found: GpuBuffer<Int>?,
+) {
+    internal get largest: Bool = kind == BagKind.Max
+}
+
+/// The sum, the mean or the largest of the rows of `table` that each list
+/// of `lists` names; zeros for an empty one.
+pub fun bags(table: DeviceTensor, lists: List<List<Int>>, kind: BagKind): DeviceBags {
+    let dev = table.device
+    let size = table.shape[1]
+    var flat: List<Int> = []
+    var bagOf: List<Int> = []
+    var starts = [0]
+    for (b, list) in lists.indexed() {
+        flat.addAll(list)
+        for _ in list {
+            bagOf.add(b)
+        }
+        starts.add(flat.count)
+    }
+    let ids = DeviceIds(flat, [flat.count], dev)
+    ids.below(table.shape[0])
+    let owners = DeviceIds(bagOf, [bagOf.count], dev)
+    let from = done(dev.queued().uploadScratch(starts))
+    let shape = [lists.count, size]
+    if kind == BagKind.Max {
+        let y = room(dev, shape)
+        let found = done(dev.scratch<Int>(max(y.count, 1)))
+        if y.count > 0 {
+            done(launchDtBagLargest(table.slice, from.slice, ids.buffer.slice, y.slice, found.slice, size, on = dev, threads = y.count))
+        }
+        return DeviceBags(y, kind, ids, owners, null, found)
+    }
+    // The rows' sum is `dtRowsBack` over the table.
+    let y = filled(shape, 0.0, dev)
+    if y.count > 0 {
+        let each = done(dev.queued().uploadScratch(List.generate(lists.count) { it }))
+        done(launchDtRowsBack(table.slice, each.slice, from.slice, ids.buffer.slice, y.slice, size, on = dev, threads = y.count))
+    }
+    if kind == BagKind.Sum {
+        return DeviceBags(y, kind, ids, owners, null, null)
+    }
+    let shares = tensor(lists.map { f32(1) / f32(max(it.count, 1)) }, [lists.count, 1]).to(dev)
+    return DeviceBags(y * shares, kind, ids, owners, shares, null)
+}
+
+/// Adds to `tableGrad` the gradient of `bags`' table from `grad`, its
+/// output's.
+pub fun bagsBackward(tableGrad: DeviceTensor, grad: DeviceTensor, made: DeviceBags) {
+    let dev = grad.device
+    let size = tableGrad.shape[1]
+    if grad.count != made.output.count {
+        fail("bagsBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    let g = made.ids.groups(tableGrad.shape[0])
+    if g.count == 0 or size == 0 {
+        return
+    }
+    let found = made.found
+    if found != null {
+        done(launchDtBagLargestBack(
+            grad.slice, found.slice, made.bagOf.buffer.slice, g.rows.slice, g.starts.slice, g.order.slice, tableGrad.slice, size,
+            on = dev, threads = g.count * size))
+        return
+    }
+    let shares = made.shares
+    let even = if shares == null { grad } else { grad.reshaped(made.output.shape) * shares }
+    addRows(tableGrad, made.ids, even.embedded(made.bagOf))
+}

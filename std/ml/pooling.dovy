@@ -277,6 +277,14 @@ internal class MaxPooling(layer: String, dims: Int, kernel: Int, stride: Int, pa
         let (planes, each) = planeOf(was, dims)
         return poolNarrow(maxBack(poolWide(grad), at, planes, each, at.count / planes), was)
     }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        if padding * 2 > kernel {
+            fail("$layer: padding $padding is more than half the kernel $kernel")
+        }
+        let wins = windows(x)
+        return PlanePlan(outShape(x, wins), planeOf(x, dims).1, planeWindows(wins), kind = PlaneKind.Max)
+    }
 }
 
 // The largest element of each window of `[batch, channels, length]`
@@ -298,6 +306,8 @@ pub class MaxPool1d(kernel: Int, stride: Int = 0, padding: Int = 0, dilation: In
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // The largest element of each window of `[batch, channels, depth,
@@ -318,6 +328,8 @@ pub class MaxPool3d(kernel: Int, stride: Int = 0, padding: Int = 0, dilation: In
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // --- Average pooling ---
@@ -359,6 +371,14 @@ internal class AvgPooling(
         let (planes, each) = planeOf(was, dims)
         return poolNarrow(avgBack(poolWide(grad), planes, each, cells, divisors), was)
     }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        if padding * 2 > kernel {
+            fail("$layer: padding $padding is more than half the kernel $kernel")
+        }
+        let (wins, cells, divisors) = plan(x)
+        return PlanePlan(outShape(x, wins), planeOf(x, dims).1, cells, sharesOf(cells, divisors))
+    }
 }
 
 // The mean of each window of `[batch, channels, length]` (PyTorch's
@@ -377,6 +397,8 @@ pub class AvgPool1d(kernel: Int, stride: Int = 0, padding: Int = 0, ceilMode: Bo
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // The mean of each window of `[batch, channels, depth, height, width]`
@@ -403,7 +425,13 @@ pub class AvgPool3d(
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
+
+// `1 / divisors[k]` for each element of each cell.
+fun sharesOf(cells: List<List<Int>>, divisors: List<f64>): List<List<f32>> =
+    cells.indexed().map { (k, cell) -> List.generate(cell.count) { _ -> f32(1.0 / divisors[k]) } }
 
 // --- Adaptive pooling ---
 
@@ -451,6 +479,15 @@ internal class AdaptivePooling(layer: String, outputSize: List<Int>, max: Bool) 
         }
         return poolNarrow(avgBack(poolWide(grad), planes, each, cells, divisors), was)
     }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        let (wins, cells) = plan(x)
+        let each = planeOf(x, outputSize.count).1
+        if max {
+            return PlanePlan(outShape(x, wins), each, cells, kind = PlaneKind.Max)
+        }
+        return PlanePlan(outShape(x, wins), each, cells, sharesOf(cells, cells.map { f64(it.count) }))
+    }
 }
 
 // The mean of `outputSize` adaptive windows of `[batch, channels,
@@ -469,6 +506,8 @@ pub class AdaptiveAvgPool1d(outputSize: Int) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // The mean of adaptive windows giving `outputSize` (`[height, width]`;
@@ -488,6 +527,8 @@ pub class AdaptiveAvgPool2d(outputSize: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // PyTorch's `AdaptiveAvgPool3d`, as `AdaptiveAvgPool2d` over `[depth,
@@ -506,6 +547,8 @@ pub class AdaptiveAvgPool3d(outputSize: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // The largest element of `outputSize` adaptive windows of `[batch,
@@ -527,6 +570,8 @@ pub class AdaptiveMaxPool1d(outputSize: Int) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // PyTorch's `AdaptiveMaxPool2d`, over `[height, width]`.
@@ -546,6 +591,8 @@ pub class AdaptiveMaxPool2d(outputSize: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // PyTorch's `AdaptiveMaxPool3d`, over `[depth, height, width]`.
@@ -565,6 +612,8 @@ pub class AdaptiveMaxPool3d(outputSize: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // --- Power-average pooling ---
@@ -636,6 +685,12 @@ internal class LPPooling(layer: String, dims: Int, normType: f32, kernel: Int, s
         }
         return poolNarrow(dx, x.shape)
     }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        let (wins, cells, scales) = plan(x)
+        let weights = sharesOf(cells, scales.map { 1.0 / it })
+        return PlanePlan(outShape(x, wins), planeOf(x, dims).1, cells, weights, PlaneKind.Power(normType))
+    }
 }
 
 // The `normType`-norm of each window of `[batch, channels, length]`
@@ -650,6 +705,8 @@ pub class LPPool1d(normType: f32, kernel: Int, stride: Int = 0, ceilMode: Bool =
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (core.forward(x), { g -> core.back(g, x) })
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // The `normType`-norm of each window of `[batch, channels, height,
@@ -664,6 +721,8 @@ pub class LPPool2d(normType: f32, kernel: Int, stride: Int = 0, ceilMode: Bool =
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (core.forward(x), { g -> core.back(g, x) })
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // --- Unpooling ---
@@ -940,6 +999,13 @@ pub class Upsample(
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    fun plane(shape: List<Int>): PlanePlan {
+        let (out, cells, weights) = resizePlan(shape, size, scaleFactor, mode, alignCorners)
+        return PlanePlan(out, planeOf(shape, out.count - 2).1, cells, weights.map { w -> w.map { f32(it) } })
+    }
 }
 
 // `[batch, channels, height * r, width * r]` to `[batch, channels * r *
@@ -996,6 +1062,19 @@ pub class PixelUnshuffle(factor: Int) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    // A plane is the image of a channel, which gives `factor * factor`.
+    fun plane(shape: List<Int>): PlanePlan {
+        let r = factor
+        if shape.count != 4 or shape[2] % r != 0 or shape[3] % r != 0 {
+            fail("PixelUnshuffle(${r}) takes [batch, channels, height * ${r}, width * ${r}], not ${shape}")
+        }
+        let (h, w) = (shape[2] / r, shape[3] / r)
+        let cells = List.generate(r * r * h * w) { k -> [(k / w % h * r + k / (h * w) / r) * w * r + k % w * r + k / (h * w) % r] }
+        return PlanePlan([shape[0], shape[1] * r * r, h, w], h * w * r * r, cells)
+    }
 }
 
 // --- Padding ---
@@ -1057,6 +1136,22 @@ fun padBack(grad: Tensor<f32>, shape: List<Int>, padding: List<Int>, mode: Paddi
     return poolNarrow(dx, shape)
 }
 
+/// What `pad` computes for a tensor of shape `x`, as a plan.
+pub fun paddingPlan(x: List<Int>, padding: List<Int>, mode: PaddingMode = PaddingMode.Zeros, value: f32 = f32(0)): PlanePlan {
+    let dims = padding.count / 2
+    if x.count < dims {
+        fail("pad: ${padding.count} padding values for a shape of $x")
+    }
+    // One plane alone: the others are padded alike.
+    var one = [1, 1]
+    one.addAll(x.slice(x.count - dims))
+    let (sources, padded) = padPlan(one, padding, mode)
+    var shape = x.slice(0, x.count - dims)
+    shape.addAll(padded.slice(2))
+    let cells: List<List<Int>> = sources.map { if it < 0 { [] } else { [it] } }
+    return PlanePlan(shape, planeOf(x, dims).1, cells, fill = value)
+}
+
 internal class Padding(padding: List<Int>, mode: PaddingMode, value: f32) {
     pub var shape: List<Int> = []
 
@@ -1066,6 +1161,8 @@ internal class Padding(padding: List<Int>, mode: PaddingMode, value: f32) {
     }
 
     pub fun back(grad: Tensor<f32>, was: List<Int>): Tensor<f32> = padBack(grad, was, padding, mode)
+
+    pub fun plane(x: List<Int>): PlanePlan = paddingPlan(x, padding, mode, value)
 }
 
 // Pads the last two dimensions with zeros (PyTorch's `ZeroPad2d`):
@@ -1084,6 +1181,8 @@ pub class ZeroPad2d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // Pads the last two dimensions with `value` (PyTorch's `ConstantPad2d`).
@@ -1101,6 +1200,8 @@ pub class ConstantPad2d(padding: List<Int>, value: f32) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // Pads the last dimension with its reflection, the edge not repeated
@@ -1119,6 +1220,8 @@ pub class ReflectionPad1d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // PyTorch's `ReflectionPad2d`: `padding` is `[left, right, top, bottom]`.
@@ -1136,6 +1239,8 @@ pub class ReflectionPad2d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // PyTorch's `ReflectionPad3d`: six values, from the last dimension back.
@@ -1153,6 +1258,8 @@ pub class ReflectionPad3d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // Pads the last dimension by repeating its edge (PyTorch's
@@ -1171,6 +1278,8 @@ pub class ReplicationPad1d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // PyTorch's `ReplicationPad2d`.
@@ -1188,6 +1297,8 @@ pub class ReplicationPad2d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // PyTorch's `ReplicationPad3d`.
@@ -1205,6 +1316,8 @@ pub class ReplicationPad3d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }
 
 // Pads the last two dimensions by wrapping around (PyTorch's
@@ -1223,4 +1336,6 @@ pub class CircularPad2d(padding: List<Int>) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
 }

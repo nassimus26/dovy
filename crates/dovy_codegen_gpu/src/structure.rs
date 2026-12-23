@@ -36,6 +36,27 @@ pub enum Piece {
     Jump(u32),
     Return,
     Fail,
+    /// The thread has failed when the condition is this, and goes on to
+    /// where it can leave: see [`softened`].
+    Check(Operand, bool),
+}
+
+/// `pieces` with the checks that end the blocks of `soft` as
+/// [`Piece::Check`], for a language that writes them without leaving.
+pub fn softened(pieces: Vec<Piece>, soft: &HashSet<u32>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    for p in pieces {
+        let checked = matches!(out.last(), Some(Piece::Code(b)) if soft.contains(b));
+        out.push(match p {
+            Piece::If(c, a, b) if checked && b.is_empty() && matches!(a[..], [Piece::Fail]) => Piece::Check(c, true),
+            Piece::If(c, a, b) if checked && a.is_empty() && matches!(b[..], [Piece::Fail]) => Piece::Check(c, false),
+            Piece::If(c, a, b) => Piece::If(c, softened(a, soft), softened(b, soft)),
+            Piece::Loop(h, after, body) => Piece::Loop(h, after, softened(body, soft)),
+            Piece::Block(y, body) => Piece::Block(y, softened(body, soft)),
+            other => other,
+        });
+    }
+    out
 }
 
 struct Shape<'f> {
@@ -406,6 +427,11 @@ impl Source<'_> {
                         out.push_str(&format!("{indent}dovy_to = {}; break;\n", t + 1));
                         far.insert(*t);
                     }
+                }
+                Piece::Check(c, on) => {
+                    let c = (self.condition)(c);
+                    let op = if *on { "!=" } else { "==" };
+                    out.push_str(&format!("{indent}dovy_bad = dovy_bad || (({c}) {op} 0);\n"));
                 }
                 Piece::Return => out.push_str(&format!("{indent}return;\n")),
                 Piece::Fail if self.words == Words::C => out.push_str(&format!("{indent}dovy_fail();\n")),
