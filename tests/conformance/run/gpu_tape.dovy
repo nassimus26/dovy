@@ -488,6 +488,27 @@ fun between(dev: Device) {
     print("room for a result: ${dt.uninitialized([3, 4], dev).shape}")
 }
 
+// Results take the memory freed ones left, of their size or just above, and
+// each holds what it should.
+fun reuse(dev: Device) {
+    let on = dev.queued()
+    let x = dt.filled([900], 2.0, on)
+    var held = List.generate(300) { i -> dt.filled([1000], f32(i), on) }
+    held = []
+    let made = on.counts.allocations
+    held = List.generate(300) { i -> x * f32(i) }
+    let right = held.indexed().all { (i, t) -> t.toList().all { it == 2.0 * f32(i) } }
+    let counts = on.counts
+    print("results in the memory of others: $right, blocks asked for: ${counts.allocations - made}, in use ${counts.memory > counts.idle}")
+    // Copies of the program's while launches still use the ones before.
+    var sum = dt.filled([64, 64], 0.0, on)
+    for i in 0..<200 {
+        let host: Tensor<f32> = tensor(List.generate(4096) { _ -> f32(i) }, [64, 64])
+        sum = sum + host.to(on)
+    }
+    print("copies among launches: ${sum.toList().all { it == 19900.0 }}")
+}
+
 fun main(): Result<Unit> {
     let dev = open()
     parts(dev)
@@ -500,6 +521,7 @@ fun main(): Result<Unit> {
     convolutions(dev)
     shuffles(dev)
     between(dev)
+    reuse(dev)
 
     // What does not go together stops the program.
     let x: Tensor<f32> = randn([4, 3], seed = 61)

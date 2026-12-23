@@ -75,6 +75,8 @@ pixels shuffled and back: ok
 attention between, with padding: ok
 nothing goes back to padding: true
 room for a result: [3, 4]
+results in the memory of others: true, blocks asked for: 1, in use true
+copies among launches: true
 true
 true
 true

@@ -4325,6 +4325,8 @@ cell's two products and cell in fewer launches (400 a step), lm-large's
 products. Convolutions run on the cores' matrix hardware (`coreconv.dovy`,
 `bench/ai/gpu/conv.dovy`); `wayOf` in `conv.dovy` chooses, by 3 by 3 windows
 measured on an M5 Pro only. `convNd` (groups, dilation, volumes) still unfolds.
+`Device.counts` has `memory` and `idle`, the bytes of result blocks and of the
+free ones; judge memory by them or the peak footprint, not by RSS.
 
 Several trainings and several GPUs (23 Dec, the same branch; roadmap 5.4,
 *Several trainings and several GPUs in one program*):

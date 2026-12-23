@@ -87,6 +87,8 @@ internal class Metal(table: Ptr<u8>) {
     internal var running: List<MtId> = []
     // How many launches there were when each was committed, and in all.
     internal var through: List<Int> = []
+    // How many of `running` are known to be done.
+    internal var over: Int = 0
     internal var launched: Int = 0
     internal var selectors: Map<String, MtId> = [:]
     internal var pipelines: Map<String, MtId> = [:]
@@ -106,6 +108,7 @@ internal class Metal(table: Ptr<u8>) {
     internal var encoding: f64 = 0.0
     internal var times: Map<String, KernelTime> = [:]
     internal var waited: f64 = 0.0
+    var mosts: Map<String, Int> = [:]
     // The products of Metal Performance Shaders made so far, by their sizes.
     internal var products: Map<String, MtId> = [:]
     // Why products do not run on Metal Performance Shaders, the matrix units
@@ -346,6 +349,17 @@ internal class Metal(table: Ptr<u8>) {
         return low
     }
 
+    // The most threads of a block of the kernel `name`, asked once.
+    internal fun mostOf(name: String, state: MtId): Int {
+        let known = mosts[name]
+        if known != null {
+            return known
+        }
+        let most = Int(number(state, "maxTotalThreadsPerThreadgroup"))
+        mosts[name] = most
+        return most
+    }
+
     // The pipeline of `code`, its Metal source compiled once.
     internal fun pipeline(code: KernelCode): Result<MtId, GpuError> {
         let known = pipelines[code.name]
@@ -431,7 +445,8 @@ internal class Metal(table: Ptr<u8>) {
 
     internal fun encode(code: KernelCode, threads: Int, block: Int, given: Args, failed: Int): Result<Unit, GpuError> {
         let state = pipeline(code)?
-        let most = Int(number(state, "maxTotalThreadsPerThreadgroup"))
+        // A block of a SIMD group or less fits any kernel.
+        let most = if block > 0 and block <= 32 { 32 } else { mostOf(code.name, state) }
         if block > most {
             return Err(GpuError("blocks of $block threads are more than Metal runs for kernel `${code.name}` ($most)"))
         }
@@ -466,9 +481,12 @@ internal class Metal(table: Ptr<u8>) {
             _ = bind(e, failed, given.count + 1)
             // Two `MTLSize`s: the blocks, then a block's threads.
             let sizes = cell.cast<Int>()
-            for (k, n) in [(threads + size - 1) / size, 1, 1, size, 1, 1].indexed() {
-                sizes.offset(k).write(n)
-            }
+            sizes.write((threads + size - 1) / size)
+            sizes.offset(1).write(1)
+            sizes.offset(2).write(1)
+            sizes.offset(3).write(size)
+            sizes.offset(4).write(1)
+            sizes.offset(5).write(1)
             let dispatch = table.cast<MtDispatch>().offset(0).read()
             _ = dispatch(e, dispatches, cell, cell.offset(24))
         }
@@ -661,14 +679,24 @@ internal class Metal(table: Ptr<u8>) {
 
     /// How many launches are done, as far as can be told without waiting.
     internal fun finished(): Int {
-        var n = 0
-        for i in 0..<running.count {
-            if number(running[i], "status") < MT_COMPLETED {
-                break
-            }
-            n = through[i]
+        while over < running.count and number(running[over], "status") >= MT_COMPLETED {
+            over += 1
         }
-        return n
+        return if over == 0 then 0 else through[over - 1]
+    }
+
+    /// Waits until the launch `n` is done, if it was sent to the GPU, and
+    /// says how many are; 0 when it was not.
+    internal fun reach(n: Int): Int {
+        for i in over..<running.count {
+            if through[i] >= n {
+                let pool = push()
+                _ = send(running[i], "waitUntilCompleted")
+                pop(pool)
+                return finished()
+            }
+        }
+        return 0
     }
 
     /// Runs everything encoded and waits for it.
@@ -692,6 +720,7 @@ internal class Metal(table: Ptr<u8>) {
         }
         running = []
         through = []
+        over = 0
         pop(pool)
         return if wrong == "" { Ok(Unit) } else { Err(GpuError("Metal stopped a launch: $wrong")) }
     }

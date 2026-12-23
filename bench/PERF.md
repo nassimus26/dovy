@@ -3425,6 +3425,34 @@ let one or two blocks run at once), and in the hardware's input registers (an
 address for each element cost more than the product). The small CNN's step goes
 from 0.52 to 0.45 ms, ahead of PyTorch's recorded 0.54.
 
+### 2026-12-23: what a launch costs after many tensors, and memory kept for them
+
+On the same M5 Pro, dovy at b36eab08 and after. A freed result's block is kept
+for the next of its size, in a list that every launch copied out of a map and
+back, so a launch's cost grew with the free blocks:
+
+| Free blocks of the size | Before, us a launch | After |
+|---|---|---|
+| 0 | 1.5 | 1.5 |
+| 10000 | 5.8 | 1.7 |
+| 50000 | 25.0 | 1.7 |
+
+Freeing 50000 results at once took 288 ms, now 1.5. What is left of a launch
+is about 1.5 us of small calls, none of them large.
+
+A block also serves the two sizes below its own now: convolutions with group
+norm at 16 sizes of plane peak at 550 MB for 828, still with no block asked for
+after the first step. And a copy from the program, which needs a block no
+launch uses, asked for a new one whenever the GPU was behind; with 16 MB of its
+size waiting it now waits for the oldest: 200 MB for 248 in a program that does
+little else. bench/ai/gpu/train.dovy did not change, in time or memory.
+
+`/usr/bin/time -l` counts Metal's memory in "peak memory footprint"; "maximum
+resident set size" has only the pages the CPU touched (42 MB of 1057), and
+moves with which blocks copies land in, by 30% between runs of one program.
+`DOVY_METAL_PROFILE=1` sends each launch alone, so its encoding column is about
+ten times a launch's own cost; `batches` keeps launches together.
+
 ### 2026-12-23: attention's weights are not kept for the way back
 
 What held the decoder's step at 246 MB: of 229 MB of large blocks live at its
