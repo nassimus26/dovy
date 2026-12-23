@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 
 use dovy_mir::{Base, BinOp, Const, LocalId, MTy, Num, Operand, Place, Rvalue, UnOp};
 
-use crate::structure::{self, Piece, Source};
+use crate::structure::{self, Piece, Source, Words};
 use crate::{EntryParam, FStmt, FTerm, Kernel, reachable};
 
 /// What the Metal source of every kernel starts with: the checked
@@ -685,6 +685,7 @@ fn as_nested(w: &mut Writer, k: &Kernel, pieces: &[Piece]) -> Result<String, NoM
             statements(&mut w, k, &k.flat.blocks[b as usize])
         },
         condition: &mut |c| w.borrow_mut().operand(c),
+        words: Words::C,
         real: structure::broken(pieces),
         far: false,
     };

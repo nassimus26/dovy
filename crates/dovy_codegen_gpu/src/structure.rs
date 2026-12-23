@@ -268,12 +268,21 @@ fn resolve(frames: &[Frame], label: u32) -> Option<(usize, bool)> {
     })
 }
 
+/// How a language writes the frames: C's `while (true)` and a `do` that runs
+/// once, or WGSL's `loop`.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Words {
+    C,
+    Wgsl,
+}
+
 /// Writes pieces as source, with the statements of a block and a condition
 /// written by the caller.
 pub struct Source<'w> {
     /// Writes block `b`'s statements at an indent.
     pub code: &'w mut dyn FnMut(u32, &str) -> Result<String, String>,
     pub condition: &'w mut dyn FnMut(&Operand) -> String,
+    pub words: Words,
     /// The blocks that are left by a jump of their own.
     pub real: HashSet<u32>,
     /// Whether a jump leaves more than one frame, through `dovy_to`.
@@ -360,7 +369,8 @@ impl Source<'_> {
                     out.push_str(&format!("{indent}}}\n"));
                 }
                 Piece::Loop(h, after, body) => {
-                    out.push_str(&format!("{indent}while (true) {{\n"));
+                    let head = if self.words == Words::C { "while (true)" } else { "loop" };
+                    out.push_str(&format!("{indent}{head} {{\n"));
                     frames.push(Frame { header: Some(*h), after: *after });
                     let left = self.pieces(body, &deeper, frames, out)?;
                     frames.pop();
@@ -368,11 +378,22 @@ impl Source<'_> {
                     self.land(left, indent, frames, &mut far, out);
                 }
                 Piece::Block(y, body) if self.real.contains(y) => {
-                    out.push_str(&format!("{indent}do {{\n"));
+                    let head = if self.words == Words::C { "do" } else { "loop" };
+                    out.push_str(&format!("{indent}{head} {{\n"));
                     frames.push(Frame { header: None, after: Some(*y) });
                     let left = self.pieces(body, &deeper, frames, out)?;
                     frames.pop();
-                    out.push_str(&format!("{indent}}} while (false);\n"));
+                    if self.words == Words::C {
+                        out.push_str(&format!("{indent}}} while (false);\n"));
+                    } else {
+                        // Left at its end too, unless that jumps already:
+                        // WGSL takes no statement after a jump.
+                        let last = out.trim_end().rsplit('\n').next().unwrap_or("");
+                        if !["break;", "continue;", "return;"].iter().any(|j| last.ends_with(j)) {
+                            out.push_str(&format!("{deeper}break;\n"));
+                        }
+                        out.push_str(&format!("{indent}}}\n"));
+                    }
                     self.land(left, indent, frames, &mut far, out);
                 }
                 Piece::Block(_, body) => far.extend(self.pieces(body, indent, frames, out)?),
@@ -387,7 +408,8 @@ impl Source<'_> {
                     }
                 }
                 Piece::Return => out.push_str(&format!("{indent}return;\n")),
-                Piece::Fail => out.push_str(&format!("{indent}dovy_fail();\n")),
+                Piece::Fail if self.words == Words::C => out.push_str(&format!("{indent}dovy_fail();\n")),
+                Piece::Fail => out.push_str(&format!("{indent}dovy_fail_at(dovy_index); return;\n")),
             }
         }
         Ok(far)
@@ -477,6 +499,7 @@ mod tests {
             let mut source = Source {
                 code: &mut |b, indent| Ok(format!("{indent}AT({b});\n")),
                 condition: &mut |_| "bit()".into(),
+                words: Words::C,
                 real: broken(&pieces),
                 far: false,
             };

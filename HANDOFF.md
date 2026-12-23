@@ -4137,7 +4137,8 @@ Metal source is nested loops and branches
 asked for. `tests/gpu/cuda/standin.c` plays the CUDA driver, HIP and both.
 
 Left: `DIRECT` in `std/gpu/tensor/conv.dovy` (when a convolution unfolds) is
-a guess to settle on a GPU; the nested form for WGSL, and so for Vulkan; fusing elementwise chains;
+a guess to settle on a GPU; fusing chains of elementwise operations a
+program writes itself (the layers fuse theirs);
 `bf16`; layers with running
 statistics (`BatchNorm2d`); `onDevice` on the CPU device is 70 times slower
 than the model itself.

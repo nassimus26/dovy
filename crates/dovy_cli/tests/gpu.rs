@@ -913,7 +913,7 @@ fn a_training_step_neither_allocates_nor_waits() {
         said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
     }
     for (on, got) in said {
-        let want = "launches a step: 76\nallocations: 0, waits: 0\ntrue\n";
+        let want = "launches a step: 69\nallocations: 0, waits: 0\ntrue\n";
         assert_eq!(got, want, "on {on}");
     }
 }
