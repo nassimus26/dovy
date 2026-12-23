@@ -194,6 +194,9 @@ pub(crate) struct Cx {
     /// Per type, the members it inherits, with the class that declares
     /// each: visibility is judged from there (chapter 6).
     pub member_owner: Vec<HashMap<String, AdtId>>,
+    /// Each type's declaration as written, and its file; a type the
+    /// compiler makes has none.
+    pub adt_nodes: HashMap<AdtId, (usize, SyntaxNode)>,
     /// Each class's entry in its parent list naming its superclass.
     pub superclasses: HashMap<AdtId, (SyntaxNode, AdtId)>,
     /// Each type implementing a trait with fields: the entry of its parent
@@ -1724,6 +1727,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         member_vis: Vec::new(),
         member_owner: Vec::new(),
         superclasses: HashMap::new(),
+        adt_nodes: HashMap::new(),
         trait_states: HashMap::new(),
         trait_field_vis: HashMap::new(),
         adt_pkg: Vec::new(),
@@ -2944,6 +2948,7 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
     cx.member_vis.push(HashMap::new());
     cx.member_owner.push(HashMap::new());
     cx.adt_pkg.push(cx.pkgs.pkg_of(file));
+    cx.adt_nodes.insert(id, (file, decl.clone()));
     if vis_of(decl) == Vis::PubRead {
         cx.read_only.insert(id);
     }

@@ -686,7 +686,7 @@ fn check_type(cx: &mut Cx, k: usize, adt: crate::AdtId, u: &crate::AnnotationUse
         return;
     }
     let Some(template) = make_check(cx, k) else { return };
-    let Source::Ctor { file, .. } = cx.sources[cx.hir.adts[adt.0 as usize].ctor.0 as usize].clone() else {
+    let Some((file, _)) = cx.adt_nodes.get(&adt).cloned() else {
         cx.not_yet(at.0, at.1, "an annotation that checks this kind of type");
         return;
     };

@@ -2725,14 +2725,24 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
     let depfile = dir.join(format!("{package}.d"));
     std::fs::write(&source, format!("#include \"{header}\"\n"))
         .map_err(|e| format!("cannot write {}: {e}", source.display()))?;
-    let mut ast = Command::new(clangxx());
-    ast.args(["-x", "c++", "-std=c++17", "-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF"])
-        .arg(&depfile)
-        .args(flags);
-    if let Some(pch) = system_pch(dir, package, header, flags) {
-        ast.arg("-include-pch").arg(pch);
+    let describe = || {
+        let mut ast = Command::new(clangxx());
+        ast.args(["-x", "c++", "-std=c++17", "-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF"])
+            .arg(&depfile)
+            .args(flags);
+        let pch = system_pch(dir, package, header, flags);
+        if let Some(pch) = &pch {
+            ast.arg("-include-pch").arg(pch);
+        }
+        ast.arg(&source).output().map(|o| (o, pch.is_some()))
+    };
+    let (mut ast, with_pch) = describe().map_err(no_clang)?;
+    if !ast.status.success() && with_pch {
+        // A precompiled header another clang++ made, or one for another
+        // version of the system, is refused: make it again, once.
+        let _ = std::fs::remove_file(dir.join(format!("{package}.system.hpp")));
+        ast = describe().map_err(no_clang)?.0;
     }
-    let ast = ast.arg(&source).output().map_err(no_clang)?;
     if !ast.status.success() {
         return Err(format!("clang++ could not read the header:\n{}", String::from_utf8_lossy(&ast.stderr).trim_end()));
     }

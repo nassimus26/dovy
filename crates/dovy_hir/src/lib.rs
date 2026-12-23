@@ -2401,6 +2401,10 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
 /// proofs about object locks. `check_parses`, `evaluated` and
 /// `project_bodies` share them, so the dumps compare what `dovy check` runs.
 fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
+    cx.hir.file_packages = cx.pkgs.file_pkg.iter().map(|p| cx.pkgs.names[*p].clone()).collect();
+    if let Some(last) = cx.hir.file_packages.last_mut() {
+        last.clear();
+    }
     annotations::must_use(&cx.hir, diags);
     consume::check(&cx.hir, diags);
     kernel::check_backends(&cx.hir, diags);
@@ -2459,10 +2463,6 @@ pub(crate) fn check_parses(
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
-    }
-    cx.hir.file_packages = cx.pkgs.file_pkg.iter().map(|p| cx.pkgs.names[*p].clone()).collect();
-    if let Some(last) = cx.hir.file_packages.last_mut() {
-        last.clear();
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)

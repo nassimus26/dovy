@@ -2930,6 +2930,20 @@ fun cppSystemPch(dir: String, package: String, header: String, flags: List<Strin
     return pch
 }
 
+// What asks clang++ for its description of `source`.
+fun cppAstArgs(depfile: String, flags: List<String>, pch: String?, source: String): List<String> {
+    var args: List<String> = ["-x", "c++", "-std=c++17", "-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF", depfile]
+    for f in flags {
+        args.add(f)
+    }
+    if pch != null {
+        args.add("-include-pch")
+        args.add(pch)
+    }
+    args.add(source)
+    return args
+}
+
 // The bindings of `header`, from the cache in `dir` when nothing they
 // were made from has changed: the package's text (the shim's object is
 // `<package>.shims.o` beside it).
@@ -2959,19 +2973,20 @@ fun cppBindings(dir: String, package: String, header: String, flags: List<String
         Err(e) -> return Err("cannot write $source: ${e.message}")
         else   -> {}
     }
-    var astArgs: List<String> = ["-x", "c++", "-std=c++17", "-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF", depfile]
-    for f in flags {
-        astArgs.add(f)
-    }
     let pch = cppSystemPch(dir, package, header, flags)
-    if pch != null {
-        astArgs.add("-include-pch")
-        astArgs.add(pch)
-    }
-    astArgs.add(source)
-    let ast = match os.run(clangxx(), astArgs) {
+    var ast = match os.run(clangxx(), cppAstArgs(depfile, flags, pch, source)) {
         Ok(o)  -> o
         Err(e) -> return Err(noClangxx(e.message))
+    }
+    if not ast.success and pch != null {
+        // A precompiled header another clang++ made, or one for another
+        // version of the system, is refused: make it again, once.
+        let _ = fs.remove(joinPath(dir, "$package.system.hpp"))
+        let again = cppSystemPch(dir, package, header, flags)
+        ast = match os.run(clangxx(), cppAstArgs(depfile, flags, again, source)) {
+            Ok(o)  -> o
+            Err(e) -> return Err(noClangxx(e.message))
+        }
     }
     if not ast.success {
         return Err("clang++ could not read the header:\n${ast.stderr.trimEnd()}")

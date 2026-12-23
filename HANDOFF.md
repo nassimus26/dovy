@@ -4185,6 +4185,11 @@ inherited (`run/inherited_fields_shown`). `fun eq` on a value warns that `==`
 does not call it. `dovy run` and `dovy test` give `DOVY_SCRIPT_WORKER`
 themselves.
 
+`@Cached` on a function that returns a `Result` keeps only its `Ok`s, so the
+sharing check looks at the `Ok` type there (`KEEPS_OK` in both `sharing`
+files). A quick check that nothing valid is refused: `dovy check` on every
+`tests/conformance/run/*.dovy` and every project takes 30 s on a Mac.
+
 Known, from the books' probes: allocation asserts count the whole process
 (use `@Serial`); a Java library exporting a value named `Entry` does not
 compile in Java; `addNestedType` in an annotation adds nothing.

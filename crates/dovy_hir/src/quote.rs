@@ -221,10 +221,7 @@ impl Filler<'_> {
 
     /// The declaration of `adt` as written: its file and node.
     fn decl(&self, adt: AdtId) -> Option<(usize, SyntaxNode)> {
-        match &self.cx.sources[self.cx.hir.adts[adt.0 as usize].ctor.0 as usize] {
-            Source::Ctor { file, node } => Some((*file, node.clone())),
-            _ => None,
-        }
+        self.cx.adt_nodes.get(&adt).cloned()
     }
 
     fn members_of(&self, adt: AdtId, what: &str) -> Vec<Val> {
@@ -402,7 +399,10 @@ impl Filler<'_> {
                 _ => ", ".into(),
             };
             let parts: Vec<String> = items.iter().filter_map(|v| self.raw_text(v)).collect();
-            return Some(Val::Str(parts.join(&sep)));
+            // Pieces of code joined are code: `quote`s with ` and ` between.
+            let code = !items.is_empty() && items.iter().all(|v| matches!(v, Val::Code(_)));
+            let joined = parts.join(&sep);
+            return Some(if code { Val::Code(joined) } else { Val::Str(joined) });
         }
         let lambda = e.descendants().find(|n| n.kind() == LAMBDA)?;
         let param = child(&lambda, LAMBDA_PARAMS)

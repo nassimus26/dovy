@@ -27,6 +27,11 @@ const HANDS_T: List<String> = [
     "Seq.merge",
 ]
 
+// What `@Cached` keeps its results with, in `std/cache`: of a function
+// returning a `Result` only the `Ok`s are kept, and a fiber that waited
+// for a load that failed makes its own, so no error reaches another fiber.
+const KEEPS_OK: String = "keptCache"
+
 // A type whose methods may be called through a trait from here on.
 value Behind(ty: Type, seenAs: Int)
 
@@ -244,11 +249,15 @@ class SharePass(ck: Checker) {
         if g.callee >= 0 {
             let wanted = needs[g.callee]
             if wanted != null {
-                let generics = program.funcs[g.callee].generics
+                let def = program.funcs[g.callee]
+                let generics = def.generics
+                let oks = def.name == KEEPS_OK and cx.pkgName(cx.pkgOf(cx.source(g.callee).file)) == "std.cache"
                 var i = 0
                 while i < generics.count and i < g.targs.count {
                     if wanted.contains(generics[i]) {
-                        out.add(Asked(g.callee, generics[i], g.targs[i]))
+                        let t = g.targs[i]
+                        let ok = oks and types.adtOf(t) == program.result
+                        out.add(Asked(g.callee, generics[i], if ok then types.argsOf(t)[0] else t))
                     }
                     i += 1
                 }

@@ -31,6 +31,11 @@ const HANDS_T: [&str; 8] = [
     "Seq.merge",
 ];
 
+/// What `@Cached` keeps its results with, in `std/cache`: of a function
+/// returning a `Result` only the `Ok`s are kept, and a fiber that waited
+/// for a load that failed makes its own, so no error reaches another fiber.
+const KEEPS_OK: (&str, &str) = ("std.cache", "keptCache");
+
 /// The type parameters each function hands to another fiber.
 type Needs = HashMap<FuncId, BTreeSet<ParamId>>;
 
@@ -176,7 +181,14 @@ impl Pass<'_> {
             && let Some(needs) = self.needs.get(f)
         {
             let generics = &self.hir.func(*f).generics;
-            out.extend(generics.iter().zip(targs).filter(|(p, _)| needs.contains(p)).map(|(p, t)| (*f, *p, *t)));
+            let def = self.hir.func(*f);
+            let oks = def.name == KEEPS_OK.1
+                && self.hir.file_packages.get(def.span.file).is_some_and(|p| p == KEEPS_OK.0);
+            let kept = |t: Ty| match self.hir.result_of(t) {
+                Some((ok, _)) if oks => ok,
+                _ => t,
+            };
+            out.extend(generics.iter().zip(targs).filter(|(p, _)| needs.contains(p)).map(|(p, t)| (*f, *p, kept(*t))));
         }
         for (ty, trait_) in &g.behind {
             let Some((adt, args)) = self.hir.adt_of(*ty) else { continue };
