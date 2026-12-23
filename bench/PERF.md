@@ -3201,3 +3201,20 @@ mask it keeps the scores, which on long sequences costs `heads * tq * tk`
 values and two more products going back: fused kernels that take a padding
 mask are the next step there. A batch of sequences of several lengths runs
 as many kernels as one of equal lengths.
+
+## 23 December: masks in fused attention; a release build that took minutes
+
+Attention with a mask runs in the fused kernels on CUDA, ROCm and Metal: it
+keeps two values a query where it kept `heads * tq * tk` scores, and saves
+the products going back. Not measured on a GPU.
+
+`run/ml_device_layers` had not finished its release build after 5 minutes.
+A function that takes a lambda was inlined at every call whatever its
+length; the program calls one of 1,100 statements 100 times, and its `main`
+reached 807,000 instructions in LLVM. Such a function is now copied when it
+is short (200 statements) or its copies come to at most 20,000; past that
+the backend decides. The build takes 38 s. No other of the 615 conformance
+programs has one past the limit, so sorts keep their comparison inlined.
+
+Builds of a program using `onDevice` (`run/ml_device`, 4 cores), without and
+with its kernels kept: dev 15.2 s and 1.8 s, release 35 s and 27 to 30 s.

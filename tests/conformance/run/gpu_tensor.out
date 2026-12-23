@@ -28,6 +28,14 @@ convolution of 1 channels, 1 by 1, stride 2: ok
 convolution of 30 channels, 3 by 3, stride 2: ok
 attention, causal false: ok
 attention, causal true: ok
+attention of 19 over 19, a mask for each batch: ok
+attention of 19 over 19, a mask for each head: ok
+attention of 19 over 19, a mask for each query: ok
+attention of 19 over 19, a mask for everything: ok
+attention of 5 over 19, a mask for each batch: ok
+attention of 5 over 19, a mask for each head: ok
+attention of 5 over 19, a mask for each query: ok
+attention of 5 over 19, a mask for everything: ok
 sequence through Gru: ok
 sequence through Lstm: ok
 sequence through Tanh: ok

@@ -58,6 +58,33 @@ fun joined(x: Tensor<f32>): Tensor<f32> =
 
 value Conv(channels: Int, filters: Int, kernel: Int, stride: Int, padding: Int)
 
+// Attention with an additive mask of each shape it may have, over the
+// positions themselves and over others, 2 heads of 6; the last batch's
+// queries of the third see nothing at all.
+fun masked(dev: Device) {
+    let scale = 1.0 / f32(6).sqrt()
+    for (tq, tk) in [(19, 19), (5, 19)] {
+        let q: Tensor<f32> = randn([3, tq, 12], seed = 30)
+        let kv: Tensor<f32> = randn([3, tk, 24], seed = 31)
+        let g: Tensor<f32> = randn([3, tq, 12], seed = 32)
+        let split = { t: Tensor<f32> -> t.contiguous().reshaped([3, t.shape[1], 2, 6]).transposed(1, 2).contiguous() }
+        let (cq, ck, cv) = (split(q), split(kv.slice(2, 0, 12)), split(kv.slice(2, 12, 24)))
+        let bias: Tensor<f32> = randn([2, tq, tk], seed = 33)
+        let padding = ml.paddingMask([19, 7, 1], tk)
+        for (name, mask) in [("each batch", padding), ("each head", bias), ("each query", bias.slice(0, 0, 1).contiguous()),
+            ("everything", ml.paddingMask([19, 7, 0], tk) + bias)] {
+            let w = ((cq @ ck.transposed(-2, -1)) * scale + mask).softmax(-1)
+            let dg = split(g)
+            let ds = w.softmaxBackward(dg @ cv.transposed(-2, -1), scale)
+            let dkv = joined(ds.transposed(-2, -1) @ cq).concatenated(joined(w.transposed(-2, -1) @ dg), 2)
+            let (onQ, onKv) = (q.to(dev), kv.to(dev))
+            let made = tensor.attentionOver(onQ, onKv, 2, mask = mask.contiguous().to(dev))
+            let (dq, dk) = tensor.attentionOverBackward(g.to(dev), onQ, onKv, made)
+            check("attention of $tq over $tk, a mask for $name", [(made.output, joined(w @ cv)), (dq, joined(ds @ ck)), (dk, dkv)], 2e-5)
+        }
+    }
+}
+
 // A cell of each kind over a sequence, from a state and with gradients of
 // the last one, against the layers of `ml`.
 fun sequences(dev: Device) {
@@ -240,6 +267,7 @@ fun main(): Result<Unit> {
         let back = tensor.attentionBackward(g.to(dev), d, made)
         check("attention, causal $causal", [(made.output, out), (back, dq.concatenated(dk, 2).concatenated(dv, 2))], 1e-5)
     }
+    masked(dev)
     sequences(dev)
     let table: Tensor<f32> = randn([9, 4], seed = 16)
     let ids = [3, 0, 3, 8, 1, 3]

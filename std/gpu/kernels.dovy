@@ -229,6 +229,9 @@ pub value AttentionShape(
     pub qRow: Int, pub qHead: Int, pub qBatch: Int,
     pub kRow: Int, pub kHead: Int, pub kBatch: Int,
     pub oRow: Int, pub oHead: Int, pub oBatch: Int,
+    /// With `masked` 1, the steps in the mask from one key, query, head and
+    /// batch to the next, 0 along what it repeats on.
+    pub masked: Int = 0, pub mKey: Int = 0, pub mQuery: Int = 0, pub mHead: Int = 0, pub mBatch: Int = 0,
 ) {
     /// Each head's rows one after the other, the heads one after the other.
     pub static fun plain(seqQ: Int, seqK: Int, dim: Int, causal: Bool): AttentionShape = AttentionShape(
@@ -247,7 +250,7 @@ pub value AttentionShape(
 
     // What is wrong with it for slices of these counts, `""` when nothing
     // is.
-    internal fun wrong(what: String, batches: Int, q: Int, k: Int, v: Int, out: Int, lse: Int): String {
+    internal fun wrong(what: String, batches: Int, q: Int, k: Int, v: Int, out: Int, lse: Int, mask: Int): String {
         if dim < 1 or dim > ATTENTION_MAX_DIM {
             return "$what: the head size is $dim, and must be from 1 to $ATTENTION_MAX_DIM"
         }
@@ -261,8 +264,12 @@ pub value AttentionShape(
         if (seqQ > 0 and q < needQ) or (seqK > 0 and (k < needK or v < needK)) {
             return "$what: `q` holds fewer than batchHeads*seqQ*dim values, or `k` or `v` fewer than batchHeads*seqK*dim"
         }
-        if seqQ > 0 and (out < needO or lse < batches * heads * seqQ) {
-            return "$what: `out` holds fewer than batchHeads*seqQ*dim values, or `lse` fewer than batchHeads*seqQ"
+        if seqQ > 0 and (out < needO or lse < batches * heads * seqQ * (1 + masked)) {
+            return "$what: `out` holds fewer than batchHeads*seqQ*dim values, or `lse` fewer than batchHeads*seqQ (twice that with a mask)"
+        }
+        if masked == 1 and seqQ > 0 and seqK > 0
+            and mask <= (batches - 1) * mBatch + (heads - 1) * mHead + (seqQ - 1) * mQuery + (seqK - 1) * mKey {
+            return "$what: the mask holds $mask values, fewer than its steps reach over"
         }
         return ""
     }
@@ -291,7 +298,9 @@ pub fun attention(
 ): Result<Unit, GpuError> = attentionOf(q, k, v, out, lse, batchHeads, AttentionShape.plain(seqQ, seqK, dim, causal), on)
 
 /// `attention` of `batches` batches of heads that lie as `shape` says, such
-/// as the heads of `[batch, positions, heads * dim]`, with no copy.
+/// as the heads of `[batch, positions, heads * dim]`, with no copy. `mask`,
+/// when `shape` has steps for one, is added to each score: a large negative
+/// number where a query may not look. `lse` then holds two values a query.
 pub fun attentionOf(
     q: GpuSlice<f32>,
     k: GpuSlice<f32>,
@@ -301,8 +310,9 @@ pub fun attentionOf(
     batches: Int,
     shape: AttentionShape,
     on: Device,
+    mask: GpuSlice<f32>? = null,
 ): Result<Unit, GpuError> {
-    let wrong = shape.wrong("attention", batches, q.count, k.count, v.count, out.count, lse.count)
+    let wrong = shape.wrong("attention", batches, q.count, k.count, v.count, out.count, lse.count, mask?.count ?? 0)
     if wrong != "" {
         return Err(GpuError(wrong))
     }
@@ -311,7 +321,7 @@ pub fun attentionOf(
         return Ok(Unit)
     }
     return launchAttentionRows(
-        q, k, v, out, lse, shape, 1.0 / f32(shape.dim).sqrt(), on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
+        q, k, v, out, lse, mask ?? q, shape, 1.0 / f32(shape.dim).sqrt(), on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
 }
 
 /// The gradients of `attention` given `dOut`, the gradient of its `out`:
@@ -352,10 +362,12 @@ pub fun attentionOfBackward(
     batches: Int,
     shape: AttentionShape,
     on: Device,
+    mask: GpuSlice<f32>? = null,
 ): Result<Unit, GpuError> {
-    var wrong = shape.wrong("attentionBackward", batches, q.count, k.count, v.count, out.count, lse.count)
+    let masks = mask?.count ?? 0
+    var wrong = shape.wrong("attentionBackward", batches, q.count, k.count, v.count, out.count, lse.count, masks)
     if wrong == "" {
-        wrong = shape.wrong("attentionBackward, the gradients", batches, dq.count, dk.count, dv.count, dOut.count, lse.count)
+        wrong = shape.wrong("attentionBackward, the gradients", batches, dq.count, dk.count, dv.count, dOut.count, lse.count, masks)
     }
     if wrong != "" {
         return Err(GpuError(wrong))
@@ -366,11 +378,11 @@ pub fun attentionOfBackward(
     let delta = on.scratch<f32>(max(queries, 1))?
     if queries > 0 {
         launchAttentionGradRows(
-            q, k, v, out, lse, dOut, dq, delta.slice, shape, scale, on = on, threads = queries * ROW_BLOCK, block = ROW_BLOCK)?
+            q, k, v, out, lse, dOut, mask ?? q, dq, delta.slice, shape, scale, on = on, threads = queries * ROW_BLOCK, block = ROW_BLOCK)?
     }
     if keys > 0 {
         launchAttentionGradKeys(
-            q, k, v, lse, dOut, delta.slice, dk, dv, shape, scale, on = on, threads = keys * ROW_BLOCK, block = ROW_BLOCK)?
+            q, k, v, lse, dOut, mask ?? q, delta.slice, dk, dv, shape, scale, on = on, threads = keys * ROW_BLOCK, block = ROW_BLOCK)?
     }
     return Ok(Unit)
 }
@@ -383,6 +395,7 @@ internal fun attentionRows(
     v: GpuSlice<f32>,
     out: GpuSlice<f32>,
     lse: GpuSlice<f32>,
+    mask: GpuSlice<f32>,
     shape: AttentionShape,
     scale: f32,
 ) {
@@ -400,6 +413,7 @@ internal fun attentionRows(
     let qBase = batch * shape.qBatch + place * shape.qHead + i * shape.qRow
     let kBase = batch * shape.kBatch + place * shape.kHead
     let oBase = batch * shape.oBatch + place * shape.oHead + i * shape.oRow
+    let mBase = batch * shape.mBatch + place * shape.mHead + i * shape.mQuery
     let last = if shape.causal == 1 then min(seqK - 1, i + seqK - seqQ) else seqK - 1
     var d = t
     while d < dim {
@@ -426,6 +440,9 @@ internal fun attentionRows(
                 s = 0.0
                 for e in 0..<dim {
                     s += qs[e] * kt[t * dim + e]
+                }
+                if shape.masked == 1 {
+                    s += mask[mBase + (j0 + t) * shape.mKey]
                 }
             }
             sc[t] = s
@@ -468,7 +485,14 @@ internal fun attentionRows(
         out[oBase + t + ROW_BLOCK] = acc1 * inv
     }
     if t == 0 {
-        lse[row] = if l > 0.0 { m + l.log() } else { MASKED }
+        // A masked score may be so large that the logarithm would be lost
+        // in the sum: the two are kept apart.
+        if shape.masked == 1 {
+            lse[2 * row] = m
+            lse[2 * row + 1] = if l > 0.0 { l.log() } else { 0.0 }
+        } else {
+            lse[row] = if l > 0.0 { m + l.log() } else { MASKED }
+        }
     }
 }
 
@@ -481,6 +505,7 @@ internal fun attentionGradRows(
     out: GpuSlice<f32>,
     lse: GpuSlice<f32>,
     dOut: GpuSlice<f32>,
+    mask: GpuSlice<f32>,
     dq: GpuSlice<f32>,
     delta: GpuSlice<f32>,
     shape: AttentionShape,
@@ -501,8 +526,10 @@ internal fun attentionGradRows(
     let qBase = batch * shape.qBatch + place * shape.qHead + i * shape.qRow
     let kBase = batch * shape.kBatch + place * shape.kHead
     let oBase = batch * shape.oBatch + place * shape.oHead + i * shape.oRow
+    let mBase = batch * shape.mBatch + place * shape.mHead + i * shape.mQuery
     let last = if shape.causal == 1 then min(seqK - 1, i + seqK - seqQ) else seqK - 1
-    let big = lse[row]
+    let big = if shape.masked == 1 { lse[2 * row] } else { lse[row] }
+    let more = if shape.masked == 1 { lse[2 * row + 1] } else { 0.0 }
     var d = t
     while d < dim {
         qs[d] = q[qBase + d]
@@ -540,7 +567,11 @@ internal fun attentionGradRows(
                     s += qs[e] * kt[t * dim + e]
                     dp += dos[e] * vt[t * dim + e]
                 }
-                let p = (s * scale - big).exp()
+                s *= scale
+                if shape.masked == 1 {
+                    s += mask[mBase + (j0 + t) * shape.mKey]
+                }
+                let p = if shape.masked == 1 { min(s - big - more, 0.0).exp() } else { (s - big).exp() }
                 ds = p * (dp - dRow)
             }
             dsc[t] = ds
@@ -573,6 +604,7 @@ internal fun attentionGradKeys(
     v: GpuSlice<f32>,
     lse: GpuSlice<f32>,
     dOut: GpuSlice<f32>,
+    mask: GpuSlice<f32>,
     delta: GpuSlice<f32>,
     dk: GpuSlice<f32>,
     dv: GpuSlice<f32>,
@@ -628,7 +660,14 @@ internal fun attentionGradKeys(
                     s += qt[t * dim + e] * ks[e]
                     dp += dot[t * dim + e] * vs[e]
                 }
-                p = (s * scale - lse[head * seqQ + i]).exp()
+                let row = head * seqQ + i
+                s *= scale
+                if shape.masked == 1 {
+                    s += mask[batch * shape.mBatch + place * shape.mHead + i * shape.mQuery + j * shape.mKey]
+                    p = min(s - lse[2 * row] - lse[2 * row + 1], 0.0).exp()
+                } else {
+                    p = (s - lse[row]).exp()
+                }
                 ds = p * (dp - delta[head * seqQ + i])
             }
             pc[t] = p

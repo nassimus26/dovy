@@ -686,6 +686,7 @@ pub class DeviceAttention(
     internal shape: AttentionShape,
     internal batches: Int,
     internal fused: Bool,
+    internal mask: DeviceTensor? = null,
 )
 
 // The part of `x` from element `from` on.
@@ -696,10 +697,11 @@ internal fun part(x: GpuSlice<f32>, from: Int): GpuSlice<f32> = GpuSlice<f32>(un
 /// one product with the three projections' weights gives them. With
 /// `causal`, a position sees itself and those before it. On CUDA, ROCm and
 /// Metal it is one fused kernel (`gpu.attentionOf`), which keeps no scores,
-/// for heads of up to 128 values. With `window` above 0 a position sees
+/// for heads of up to 128 values, masked or not. With `window` above 0 a position sees
 /// itself and the `window - 1` before it. `mask`, which repeats to `[batch,
 /// heads, positions, positions]`, is added to the scores, as in
-/// `ml.MultiHeadAttention.attend`; neither goes through the fused kernel.
+/// `ml.MultiHeadAttention.attend`: a large negative number where a query
+/// may not look.
 pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false, window: Int = 0, mask: DeviceTensor? = null): DeviceAttention {
     if qkv.rank != 3 or heads < 1 or qkv.shape[2] % (3 * heads) != 0 or qkv.count == 0 {
         fail("attention takes [batch, positions, 3 * size], $heads heads in `size`, not ${qkv.shape}")
@@ -757,13 +759,14 @@ pub fun attentionOverBackward(grad: DeviceTensor, queries: DeviceTensor, kv: Dev
 }
 
 // Attention whose heads lie as `shape` says.
-fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, shape: AttentionShape, b: Int, mask: DeviceTensor?, dev: Device): DeviceAttention {
-    let (tq, tk, heads, dim) = (shape.seqQ, shape.seqK, shape.heads, shape.dim)
+fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, plain: AttentionShape, b: Int, mask: DeviceTensor?, dev: Device): DeviceAttention {
+    let (tq, tk, heads, dim) = (plain.seqQ, plain.seqK, plain.heads, plain.dim)
+    let shape = if mask == null { plain } else { maskedShape(plain, mask, b) }
     let out = room(dev, [b, tq, heads * dim])
-    if sharesBlocks(dev) and dim <= 128 and mask == null {
-        let lse = room(dev, [b * heads * tq])
-        if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev)) {
-            return DeviceAttention(out, lse, shape, b, true)
+    if sharesBlocks(dev) and dim <= 128 {
+        let lse = room(dev, [b * heads * tq, 1 + shape.masked])
+        if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev, mask = mask?.slice)) {
+            return DeviceAttention(out, lse, shape, b, true, mask)
         }
     }
     let scores = room(dev, [b * heads, tq, tk])
@@ -772,7 +775,7 @@ fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, shape: Attent
     let weights = if mask == null {
         scores.softmax(scale, shape.causal == 1)
     } else {
-        masked(scores, mask, b, heads, scale).softmax(1.0, shape.causal == 1)
+        masked(scores, mask, shape, scale).softmax(1.0, shape.causal == 1)
     }
     product(weights.slice, v, out.slice, null, across(shape, false, shape.kRow, shape.kHead, shape.kBatch, shape.oRow, shape.oHead, shape.oBatch), b * heads, dev)
     return DeviceAttention(out, weights, shape, b, false)
@@ -796,7 +799,7 @@ fun attendedBack(
         fail("attention's gradient has the shape of its output, ${made.output.shape}, not ${grad.shape}")
     }
     if made.fused {
-        done(attentionOfBackward(q, k, v, made.output.slice, made.kept.slice, grad.slice, dq, dk, dv, b, s, on = dev))
+        done(attentionOfBackward(q, k, v, made.output.slice, made.kept.slice, grad.slice, dq, dk, dv, b, s, on = dev, mask = made.mask?.slice))
         return
     }
     let blocks = b * s.heads
@@ -809,27 +812,32 @@ fun attendedBack(
     product(made.kept.slice, grad.slice, dv, null, across(s, true, s.oRow, s.oHead, s.oBatch, s.kRow, s.kHead, s.kBatch), blocks, dev)
 }
 
-/// The steps in a mask from one batch, head, query and key to the next.
-@Layout(C)
-internal value MaskAt(internal heads: Int, internal queries: Int, internal keys: Int, internal batch: Int, internal head: Int, internal query: Int, internal key: Int, internal scale: f32, internal rest: f32)
-
-/// `scores * scale + mask`.
+/// `scores * scale + mask`, the steps of the mask as `shape` says.
 @Kernel
-internal fun dtMasked(thread: Thread, x: GpuSlice<f32>, mask: GpuSlice<f32>, y: GpuSlice<f32>, s: MaskAt) {
+internal fun dtMasked(thread: Thread, x: GpuSlice<f32>, mask: GpuSlice<f32>, y: GpuSlice<f32>, shape: AttentionShape, scale: f32) {
     let t = thread.global.x
-    let row = t / s.keys
-    let head = row / s.queries
-    y[t] = x[t] * s.scale + mask[head / s.heads * s.batch + head % s.heads * s.head + row % s.queries * s.query + t % s.keys * s.key]
+    let row = t / shape.seqK
+    let head = row / shape.seqQ
+    let query = head / shape.heads * shape.mBatch + head % shape.heads * shape.mHead + row % shape.seqQ * shape.mQuery
+    y[t] = x[t] * scale + mask[query + t % shape.seqK * shape.mKey]
 }
 
-fun masked(scores: DeviceTensor, mask: DeviceTensor, b: Int, heads: Int, scale: f32): DeviceTensor {
-    let sizes = [b, heads, scores.shape[1], scores.shape[2]]
-    // The step of each axis, 0 along one the mask repeats on.
-    var steps = [0, 0, 0, 0]
-    var step = 1
+fun masked(scores: DeviceTensor, mask: DeviceTensor, shape: AttentionShape, scale: f32): DeviceTensor {
+    let y = room(scores.device, scores.shape)
+    done(launchDtMasked(scores.slice, mask.slice, y.slice, shape, scale, on = scores.device, threads = y.count))
+    return y
+}
+
+// `shape` with the steps of `mask`, which repeats to `[batch, heads,
+// queries, keys]`.
+fun maskedShape(shape: AttentionShape, mask: DeviceTensor, b: Int): AttentionShape {
+    let sizes = [b, shape.heads, shape.seqQ, shape.seqK]
     if mask.rank > 4 {
         fail("a mask of shape ${mask.shape} does not repeat to $sizes")
     }
+    // The step of each axis, 0 along one the mask repeats on.
+    var steps = [0, 0, 0, 0]
+    var step = 1
     for i in 0..<mask.rank {
         let (size, axis) = (mask.shape[mask.rank - 1 - i], 3 - i)
         if size != 1 and size != sizes[axis] {
@@ -838,10 +846,7 @@ fun masked(scores: DeviceTensor, mask: DeviceTensor, b: Int, heads: Int, scale: 
         steps[axis] = if size == 1 then 0 else step
         step *= size
     }
-    let y = room(scores.device, scores.shape)
-    let s = MaskAt(heads, sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], scale, 0.0)
-    done(launchDtMasked(scores.slice, mask.slice, y.slice, s, on = scores.device, threads = y.count))
-    return y
+    return shape.copy(masked = 1, mKey = steps[3], mQuery = steps[2], mHead = steps[1], mBatch = steps[0])
 }
 
 // `[t, t]` with 0 where a position sees another, and elsewhere a score no

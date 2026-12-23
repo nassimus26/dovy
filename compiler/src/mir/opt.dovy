@@ -930,7 +930,9 @@ pub fun lambdaInline(program: Program) {
         for b in f.blocks {
             for s in b.stmts {
                 match s.kind {
-                    Call(_, Func(id), _) -> calls[id] += 1
+                    Call(_, Func(id), _) -> {
+                        calls[id] += 1
+                    }
                     else -> {}
                 }
             }
