@@ -31,7 +31,7 @@ struct DovyProduct {
     long aRow, aCol, aHead, aBatch;
     long bRow, bCol, bHead, bBatch;
     long cRow, cHead, cBatch;
-    long keep, biased, act;
+    long keep, biased, act, split;
 };
 
 // The 8 by 8 elements at (row, col) of a matrix of rows by cols, whose
@@ -55,6 +55,34 @@ static inline simdgroup_float8x8 dovy_piece(
     return out;
 }
 
+// `erfOf` of kernels.dovy.
+static inline float dovy_erf(float x) {
+    float a = fabs(x), y = 1.0f;
+    if (a < 0.84375f) {
+        float z = x * x;
+        float r = 1.2837917e-1f + z * (-3.250421e-1f + z * (-2.848175e-2f + z * (-5.7702703e-3f + z * -2.3763017e-5f)));
+        float s = 1.0f + z * (3.979172e-1f + z * (6.5022252e-2f + z * (5.0813062e-3f + z * (1.3249474e-4f + z * -3.9602283e-6f))));
+        return x + x * (r / s);
+    }
+    if (a < 1.25f) {
+        float s = a - 1.0f;
+        float p = -2.3621186e-3f + s * (4.148561e-1f + s * (-3.7220788e-1f + s * (3.1834662e-1f + s * (-1.1089469e-1f + s * (3.5478305e-2f + s * -2.1663755e-3f)))));
+        float q = 1.0f + s * (1.0642088e-1f + s * (5.403979e-1f + s * (7.1828656e-2f + s * (1.2617122e-1f + s * (1.3637084e-2f + s * 1.19845e-2f)))));
+        y = 8.450629e-1f + p / q;
+    } else if (a < 4.0f) {
+        float z = 1.0f / (a * a), r, s;
+        if (a < 2.857143f) {
+            r = -9.8649440e-3f + z * (-6.9385856e-1f + z * (-1.0558626e1f + z * (-6.2375332e1f + z * (-1.6239667e2f + z * (-1.8460509e2f + z * (-8.128744e1f + z * -9.814329f))))));
+            s = 1.0f + z * (1.9651272e1f + z * (1.3765776e2f + z * (4.3456589e2f + z * (6.4538727e2f + z * (4.2900815e2f + z * (1.086350e2f + z * (6.57025f + z * -6.0424413e-2f)))))));
+        } else {
+            r = -9.8649431e-3f + z * (-7.992833e-1f + z * (-1.7757955e1f + z * (-1.6063639e2f + z * (-6.3756647e2f + z * (-1.0250951e3f + z * -4.8351919e2f)))));
+            s = 1.0f + z * (3.0338060e1f + z * (3.2579251e2f + z * (1.5367296e3f + z * (3.1998582e3f + z * (2.5530503e3f + z * (4.7452853e2f + z * -2.2440952e1f))))));
+        }
+        y = 1.0f - precise::exp(r / s - 0.5625f - a * a) / a;
+    }
+    return x < 0.0f ? -y : y;
+}
+
 kernel void dtProductSimd(
     device const float* a [[buffer(0)]],
     constant long& a_count [[buffer(1)]],
@@ -66,9 +94,11 @@ kernel void dtProductSimd(
     constant long& bias_count [[buffer(7)]],
     device const float* held [[buffer(8)]],
     constant long& held_count [[buffer(9)]],
-    constant DovyProduct& s [[buffer(10)]],
-    constant long& dovy_threads [[buffer(11)]],
-    device long* dovy_failed [[buffer(12)]],
+    device float* raw [[buffer(10)]],
+    constant long& raw_count [[buffer(11)]],
+    constant DovyProduct& s [[buffer(12)]],
+    constant long& dovy_threads [[buffer(13)]],
+    device long* dovy_failed [[buffer(14)]],
     uint3 group [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]],
     uint lanes [[threads_per_simdgroup]]) {
@@ -81,6 +111,7 @@ kernel void dtProductSimd(
     device const float* a0 = a + batch * s.aBatch + head * s.aHead;
     device const float* b0 = b + batch * s.bBatch + head * s.bHead;
     device float* c0 = c + batch * s.cBatch + head * s.cHead;
+    device float* raw0 = raw + batch * s.cBatch + head * s.cHead;
     device const float* held0 = held + batch * s.cBatch + head * s.cHead;
     // The pieces of 8 there are in this one.
     int rows = int(min(4L, (s.m - row + 7) / 8)), cols = int(min(4L, (s.n - col + 7) / 8));
@@ -107,7 +138,10 @@ kernel void dtProductSimd(
         long at = r * s.cRow + q;
         if (s.biased == 1) { v += bias[q]; }
         if (s.keep == 1) { v += held0[at]; }
+        if (s.split == 1) { raw0[at] = v; }
         if (s.act == 1) { v = v > 0.0f ? v : 0.0f; }
+        else if (s.act == 2) { v = 0.5f * v * (1.0f + precise::tanh(0.7978846f * (v + 0.044715f * v * v * v))); }
+        else if (s.act == 3) { v = 0.5f * v * (1.0f + dovy_erf(v * 0.70710677f)); }
         else if (s.act == 4) { v = precise::tanh(v); }
         else if (s.act == 5) { v = 1.0f / (1.0f + precise::exp(-v)); }
         c0[at] = v;
@@ -115,13 +149,14 @@ kernel void dtProductSimd(
 }
 """
 
-fun launchSimd(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Result<Unit, GpuError> {
+fun launchSimd(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Result<Unit, GpuError> {
     let args = Args()
     args.slice(a)
     args.slice(b)
     args.slice(c)
     args.slice(bias)
     args.slice(held)
+    args.slice(raw)
     args.value(s)
     let pieces = ((s.m + PIECE - 1) / PIECE) * ((s.n + PIECE - 1) / PIECE)
     return on.run(KernelCode("dtProductSimd", "", SOURCE), blocks * pieces * GROUP, GROUP, args)
@@ -152,12 +187,12 @@ fun simdDiffers(): Result<String, GpuError> {
         let y = dev.upload(List.generate(k * n) { i -> f32(i * 53 % 97) * 0.02 - 1.0 })?
         let bias = dev.upload(List.generate(n) { i -> f32(i % 7) * 0.25 - 0.5 })?
         for turned in [false, true] {
-            for act in [AXPB, RELU, TANH, SIGMOID] {
+            for act in [AXPB, RELU, GELU, GELU_EXACT, TANH, SIGMOID] {
                 let s = plain(m, k, n, aT = turned, bT = turned, bias = true, act = act, keep = act == AXPB)
                 let start = List.generate(m * n) { i -> f32(i % 5) }
                 let (got, want) = (dev.upload(start)?, dev.upload(start)?)
-                launchSimd(x.slice, y.slice, got.slice, bias.slice, got.slice, s, 1, dev)?
-                launchDtProduct(x.slice, y.slice, want.slice, bias.slice, want.slice, s, on = dev, threads = m * n)?
+                launchSimd(x.slice, y.slice, got.slice, bias.slice, got.slice, got.slice, s, 1, dev)?
+                launchDtProduct(x.slice, y.slice, want.slice, bias.slice, want.slice, want.slice, s, on = dev, threads = m * n)?
                 let (g, w) = (got.download()?, want.download()?)
                 for i in 0..<g.count {
                     // Not `>`, which a NaN would pass.
@@ -193,6 +228,6 @@ internal fun fitsSimd(s: Product, on: Device): Bool =
     on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and SIMD_REFUSAL == ""
 
 /// Launches it.
-internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product, blocks: Int, on: Device) {
-    done(launchSimd(a, b, c, bias, held, s, blocks, on))
+internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device) {
+    done(launchSimd(a, b, c, bias, held, raw, s, blocks, on))
 }

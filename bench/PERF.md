@@ -3107,3 +3107,11 @@ kernel. The gradient of the filters unfolds still, for as long as its
 product takes. Products on ROCm go through rocBLAS. The limit of 256 is a
 guess: `DIRECT` in `std/gpu/tensor/conv.dovy`, to be set by
 `BENCH_MODELS=cnn` on a GPU.
+
+## 23 December: seven kernels fewer in a transformer's step (counts)
+
+The GELU after a product is in its kernel, and the gradients of a layer
+norm's weight and bias are one sum over the rows: 69 kernels a step where
+there were 76 (two blocks, 64 positions). With more than 64 rows a sum
+takes two kernels, so each norm then saves two. WGSL, from which Vulkan's
+SPIR-V is made, is nested as Metal's source is.

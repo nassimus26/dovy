@@ -171,19 +171,19 @@ internal fun dtZipSpread(
 /// 1 the product is added to what `held`, which lies as `c` does and may be
 /// `c`, holds; with `biased` 1 the bias of
 /// its column to each element; `act` is what `mapped` then computes of it
-/// (`AXPB` for nothing).
+/// (`AXPB` for nothing), and with `split` 1 `raw` gets it as it was before.
 @Layout(C)
 internal value Product(
     internal m: Int, internal k: Int, internal n: Int, internal heads: Int,
     internal aRow: Int, internal aCol: Int, internal aHead: Int, internal aBatch: Int,
     internal bRow: Int, internal bCol: Int, internal bHead: Int, internal bBatch: Int,
     internal cRow: Int, internal cHead: Int, internal cBatch: Int,
-    internal keep: Int, internal biased: Int, internal act: Int,
+    internal keep: Int, internal biased: Int, internal act: Int, internal split: Int = 0,
 )
 
 /// `c = a @ b`, a thread for each element of `c`.
 @Kernel
-internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product) {
+internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product) {
     let t = thread.global.x
     let col = t % s.n
     let row = t / s.n % s.m
@@ -205,13 +205,16 @@ internal fun dtProduct(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: Gp
     if s.keep == 1 {
         acc += held[ic]
     }
+    if s.split == 1 {
+        raw[ic] = acc
+    }
     c[ic] = if s.act == 0 { acc } else { mappedOf(s.act, acc, 1.0, 0.0) }
 }
 
 /// `dtProduct` with a block of `16 x 16` threads for each tile of `c`, the
 /// tiles of `a` and `b` it needs read once into shared memory.
 @Kernel
-internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product) {
+internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product) {
     let tileA = thread.shared<f32>(256)
     let tileB = thread.shared<f32>(256)
     let tx = thread.local.x % TILE
@@ -255,6 +258,9 @@ internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, 
         if s.keep == 1 {
             acc += held[ic]
         }
+        if s.split == 1 {
+            raw[ic] = acc
+        }
         c[ic] = if s.act == 0 { acc } else { mappedOf(s.act, acc, 1.0, 0.0) }
     }
 }
@@ -262,13 +268,16 @@ internal fun dtProductTiles(thread: Thread, a: GpuSlice<f32>, b: GpuSlice<f32>, 
 /// What a product by the vendor's library leaves to do: the bias of its
 /// column and what `held` holds added to each element of `c`, then `act`.
 @Kernel
-internal fun dtFinish(thread: Thread, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, s: Product) {
+internal fun dtFinish(thread: Thread, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product) {
     let t = thread.global.x
     let col = t % s.n
     let at = t / (s.n * s.m) * s.cBatch + t / s.n % s.m * s.cRow + col
     var v = if s.biased == 1 then c[at] + bias[col] else c[at]
     if s.keep == 1 {
         v += held[at]
+    }
+    if s.split == 1 {
+        raw[at] = v
     }
     c[at] = mappedOf(s.act, v, 1.0, 0.0)
 }
@@ -305,6 +314,40 @@ internal fun dtSumRuns(
         for _ in first..<last {
             sum += unsafe { x.peek(i) }
             i = i.wrappingAdd(inner)
+        }
+    }
+    out[t] = if keep == 1 then out[t] + sum else sum
+}
+
+/// The first of the sums that give the gradients of a layer norm's weight
+/// and bias, in one pass over `g`, the gradient of its `n` rows of `cols`:
+/// for each run of `chunk` rows, the sums of `g * normal`, then of `g`.
+@Kernel
+internal fun dtNormRuns(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    normal: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    n: Int,
+    cols: Int,
+    chunk: Int,
+    keep: Int,
+) {
+    let t = thread.global.x
+    let col = t % cols
+    let first = t / (2 * cols) * chunk
+    let last = min(first + chunk, n)
+    var i = first * cols + col
+    var sum: f32 = 0.0
+    if t / cols % 2 == 0 {
+        for _ in first..<last {
+            sum = mulAdd(unsafe { g.peek(i) }, unsafe { normal.peek(i) }, sum)
+            i = i.wrappingAdd(cols)
+        }
+    } else {
+        for _ in first..<last {
+            sum += unsafe { g.peek(i) }
+            i = i.wrappingAdd(cols)
         }
     }
     out[t] = if keep == 1 then out[t] + sum else sum

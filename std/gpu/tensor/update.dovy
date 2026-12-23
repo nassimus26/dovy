@@ -7,6 +7,8 @@
 // tensors their caller made to be written, and every view of the same
 // memory sees the change.
 
+import gpu.{GpuSlice}
+
 /// Overwrites the elements of `out` with `value`.
 pub fun fillWith(out: DeviceTensor, value: f32) {
     fill(out, value)
@@ -66,6 +68,23 @@ pub fun linear(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, act: 
     return y
 }
 
+/// `x @ weight.t + bias` and the GELU of it, in one pass: the first is what
+/// the GELU's backward pass reads. `exact` chooses the form, as for
+/// `ml.GELU`.
+pub fun linearGelu(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor, exact: Bool): (DeviceTensor, DeviceTensor) {
+    let (outputs, inputs) = (weight.shape[0], weight.shape[1])
+    if x.rank < 1 or lastOf(x.shape) != inputs or bias.count != outputs {
+        fail("linearGelu: a weight of shape ${weight.shape} for an input of shape ${x.shape}")
+    }
+    var shape = x.shape
+    shape[shape.count - 1] = outputs
+    let (before, y) = (room(x.device, shape), room(x.device, shape))
+    let rows = if inputs == 0 then 0 else x.count / inputs
+    let s = plain(rows, inputs, outputs, bT = true, bias = true, act = if exact then GELU_EXACT else GELU).copy(split = 1)
+    product(x.slice, weight.slice, y.slice, bias.slice, s, 1, x.device, raw = before.slice)
+    return (before, y)
+}
+
 /// The gradient of `linear`'s input from `grad`, the gradient of the
 /// product, and `plus` added to it, in one pass: `grad @ weight + plus`.
 pub fun linearBackward(grad: DeviceTensor, weight: DeviceTensor, plus: DeviceTensor? = null): DeviceTensor {
@@ -114,6 +133,23 @@ pub fun rowSumsTo(out: DeviceTensor, x: DeviceTensor, y: DeviceTensor? = null, a
 /// The gradients of `layerNorm`'s weight and bias from `grad`, its
 /// output's, as `linearGradients`.
 pub fun layerNormGradients(grad: DeviceTensor, norm: DeviceNorm, weightGrad: DeviceTensor, biasGrad: DeviceTensor, add: Bool = true) {
+    let cols = weightGrad.count
+    let together = weightGrad.slice.ptr.address + 4 * cols == biasGrad.slice.ptr.address
+    if together and biasGrad.count == cols and cols > 0 and grad.count == norm.normal.count and grad.count % cols == 0 {
+        // One after the other, as `ml.device` has them: one tensor of both.
+        let dev = grad.device
+        let n = grad.count / cols
+        let both = GpuSlice<f32>(weightGrad.slice.ptr, 2 * cols)
+        if n <= RUN {
+            done(launchDtNormRuns(grad.slice, norm.normal.slice, both, n, cols, RUN, if add then 1 else 0, on = dev, threads = 2 * cols))
+            return
+        }
+        let parts = (n + RUN - 1) / RUN
+        let sums = room(dev, [parts, 2 * cols])
+        done(launchDtNormRuns(grad.slice, norm.normal.slice, sums.slice, n, cols, RUN, 0, on = dev, threads = sums.count))
+        sumInto(sums.slice, null, both, dev, 1, parts, 2 * cols, add)
+        return
+    }
     rowSumsTo(weightGrad, grad, norm.normal, add)
     rowSumsTo(biasGrad, grad, null, add)
 }
