@@ -1,0 +1,727 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A kernel as Metal Shading Language source, as crates/dovy_codegen_gpu/
+// src/msl.rs writes it. Metal has no `goto`, so the blocks are nested as
+// loops and branches (structure.dovy), and every variable is declared
+// before them. A value type in a variable is an array of bytes read at its
+// fields' offsets; integer checks are written out with unsigned
+// arithmetic; a pointer is into device memory unless it was made from the
+// address of a variable or is a shared array's. Metal has no `double`.
+
+import mir.{Place, Operand, Const, Rvalue, MTy, Num, BinOp, UnOp}
+
+// What the Metal source of every kernel starts with: the checked
+// arithmetic, one overload per integer type.
+const MSL_PRELUDE: String = "#include <metal_stdlib>\nusing namespace metal;\n\n#define DOVY_SIGNED(T, U) \\\nstatic inline bool dovy_add(T a, T b, thread T& r) { r = T(U(a) + U(b)); return ((a ^ r) & (b ^ r)) < 0; } \\\nstatic inline bool dovy_sub(T a, T b, thread T& r) { r = T(U(a) - U(b)); return ((a ^ b) & (a ^ r)) < 0; }\n#define DOVY_UNSIGNED(U) \\\nstatic inline bool dovy_add(U a, U b, thread U& r) { r = a + b; return r < a; } \\\nstatic inline bool dovy_sub(U a, U b, thread U& r) { r = a - b; return a < b; }\nDOVY_SIGNED(char, uchar)\nDOVY_SIGNED(short, ushort)\nDOVY_SIGNED(int, uint)\nDOVY_SIGNED(long, ulong)\nDOVY_UNSIGNED(uchar)\nDOVY_UNSIGNED(ushort)\nDOVY_UNSIGNED(uint)\nDOVY_UNSIGNED(ulong)\n// A failing thread writes its index plus one, the smallest of them kept.\nstatic inline void dovy_fail_at(device long* failed, long index) {\n    uint seen = 0, mine = uint(index) + 1;\n    while (!atomic_compare_exchange_weak_explicit((device atomic_uint*)failed, &seen, mine, memory_order_relaxed, memory_order_relaxed)) {\n        if (seen != 0 && seen <= mine) { return; }\n    }\n}\n// The C functions Metal lacks, from its `precise` ones: Kahan's forms of\n// expm1 and log1p, a cube root corrected by one Newton step, and erf and\n// erfc as fdlibm computes them in `float` (s_erff.c).\nstatic inline float dovy_expm1(float x) {\n    float u = precise::exp(x);\n    if (u == 1.0f || isinf(u)) { return u == 1.0f ? x : u; }\n    float m = u - 1.0f;\n    if (m == -1.0f) { return -1.0f; }\n    return m * (x / precise::log(u));\n}\nstatic inline float dovy_log1p(float x) {\n    float u = 1.0f + x;\n    if (u == 1.0f || isinf(u)) { return u == 1.0f ? x : u; }\n    return precise::log(u) * (x / (u - 1.0f));\n}\nstatic inline float dovy_cbrt(float x) {\n    if (x == 0.0f || isinf(x) || isnan(x)) { return x; }\n    float a = fabs(x);\n    float t = precise::pow(a, 1.0f / 3.0f);\n    t = t - (t - a / (t * t)) * (1.0f / 3.0f);\n    return copysign(t, x);\n}\nstatic inline float dovy_erfc_tail(float x) {\n    float s = 1.0f / (x * x);\n    float R, S;\n    if (x < 1.0f / 0.35f) {\n        R = -9.8649440333e-03f + s * (-6.9385856390e-01f + s * (-1.0558626175e+01f + s * (-6.2375331879e+01f\n            + s * (-1.6239666748e+02f + s * (-1.8460508728e+02f + s * (-8.1287437439e+01f + s * -9.8143291473e+00f))))));\n        S = 1.0f + s * (1.9651271820e+01f + s * (1.3765776062e+02f + s * (4.3456588745e+02f + s * (6.4538726807e+02f\n            + s * (4.2900814819e+02f + s * (1.0863500214e+02f + s * (6.5702495575e+00f + s * -6.0424413532e-02f)))))));\n    } else {\n        R = -9.8649431020e-03f + s * (-7.9928326607e-01f + s * (-1.7757955551e+01f + s * (-1.6063638306e+02f\n            + s * (-6.3756646729e+02f + s * (-1.0250950928e+03f + s * -4.8351919556e+02f)))));\n        S = 1.0f + s * (3.0338060379e+01f + s * (3.2579251099e+02f + s * (1.5367296143e+03f + s * (3.1998581543e+03f\n            + s * (2.5530502930e+03f + s * (4.7452853394e+02f + s * -2.2440952301e+01f))))));\n    }\n    float z = as_type<float>(as_type<uint>(x) & 0xffffe000u);\n    return precise::exp(-z * z - 0.5625f) * precise::exp((z - x) * (z + x) + R / S) / x;\n}\nstatic inline float dovy_erf_small(float x) {\n    float z = x * x;\n    float r = 1.2837916613e-01f + z * (-3.2504209876e-01f + z * (-2.8481749818e-02f + z * (-5.7702702470e-03f\n        + z * -2.3763017452e-05f)));\n    float s = 1.0f + z * (3.9791721106e-01f + z * (6.5022252500e-02f + z * (5.0813062117e-03f\n        + z * (1.3249473704e-04f + z * -3.9602282413e-06f))));\n    return r / s;\n}\nstatic inline float dovy_erf_mid(float s) {\n    float p = -2.3621185683e-03f + s * (4.1485610604e-01f + s * (-3.7220788002e-01f + s * (3.1834661961e-01f\n        + s * (-1.1089469492e-01f + s * (3.5478305072e-02f + s * -2.1663755178e-03f)))));\n    float q = 1.0f + s * (1.0642088205e-01f + s * (5.4039794207e-01f + s * (7.1828655899e-02f\n        + s * (1.2617121637e-01f + s * (1.3637083583e-02f + s * 1.1984500103e-02f)))));\n    return p / q;\n}\nstatic inline float dovy_erf(float x) {\n    float a = fabs(x);\n    if (isnan(x)) { return x; }\n    if (a < 0.84375f) { return x + x * dovy_erf_small(x); }\n    if (a < 1.25f) { return copysign(8.4506291151e-01f + dovy_erf_mid(a - 1.0f), x); }\n    if (a >= 4.0f) { return copysign(1.0f, x); }\n    return copysign(1.0f - dovy_erfc_tail(a), x);\n}\nstatic inline float dovy_erfc(float x) {\n    float a = fabs(x);\n    if (isnan(x)) { return x; }\n    if (a < 0.84375f) {\n        float y = dovy_erf_small(x);\n        return x < 0.25f ? 1.0f - (x + x * y) : 0.5f - (x * y + (x - 0.5f));\n    }\n    if (a < 1.25f) {\n        float p = dovy_erf_mid(a - 1.0f);\n        return x >= 0.0f ? (1.0f - 8.4506291151e-01f) - p : 1.0f + (8.4506291151e-01f + p);\n    }\n    if (a < 10.0f) {\n        if (x < -4.0f) { return 2.0f; }\n        float r = dovy_erfc_tail(a);\n        return x > 0.0f ? r : 2.0f - r;\n    }\n    return x > 0.0f ? 0.0f : 2.0f;\n}\nstatic inline bool dovy_mul(char a, char b, thread char& r) { int w = int(a) * int(b); r = char(w); return w < -128 || w > 127; }\nstatic inline bool dovy_mul(short a, short b, thread short& r) { int w = int(a) * int(b); r = short(w); return w < -32768 || w > 32767; }\nstatic inline bool dovy_mul(int a, int b, thread int& r) { long w = long(a) * long(b); r = int(w); return w < -2147483648L || w > 2147483647L; }\nstatic inline bool dovy_mul(long a, long b, thread long& r) { r = long(ulong(a) * ulong(b)); long h = mulhi(a, b); return h != (r < 0 ? -1L : 0L); }\nstatic inline bool dovy_mul(uchar a, uchar b, thread uchar& r) { uint w = uint(a) * uint(b); r = uchar(w); return w > 255u; }\nstatic inline bool dovy_mul(ushort a, ushort b, thread ushort& r) { uint w = uint(a) * uint(b); r = ushort(w); return w > 65535u; }\nstatic inline bool dovy_mul(uint a, uint b, thread uint& r) { ulong w = ulong(a) * ulong(b); r = uint(w); return w > 4294967295UL; }\nstatic inline bool dovy_mul(ulong a, ulong b, thread ulong& r) { r = a * b; return mulhi(a, b) != 0UL; }\n"
+
+fun mslSigned(bits: Int): String = if bits == 8 then "char" else if bits == 16 then "short" else if bits == 32 then "int" else "long"
+
+fun mslUnsigned(bits: Int): String = if bits == 8 then "uchar" else if bits == 16 then "ushort" else if bits == 32 then "uint" else "ulong"
+
+fun mslIntMin(bits: Int): String = if bits == 64 then "(-9223372036854775807L - 1L)" else "${mslSigned(bits)}(${intMin(bits)})"
+
+fun mslScalar(t: MTy): String = match t {
+    MTy.I8 -> "char"
+    MTy.I16 -> "short"
+    MTy.I32 -> "int"
+    MTy.I64 -> "long"
+    MTy.F32 -> "float"
+    MTy.F64 -> "double"
+    MTy.Ptr -> "device uchar*"
+    else -> "uchar*"
+}
+
+// A float constant of Metal source: the bits of the `f32` it is.
+pub fun mslFloat(v: f64): String {
+    if v != v {
+        return "NAN"
+    }
+    if v == v and v - v != v - v {
+        return if v > 0.0 then "INFINITY" else "(-INFINITY)"
+    }
+    return "as_type<float>(0x${hex16(__f32Bits(f32(v))).drop(8)}u)"
+}
+
+fun twoTo(e: Int): f64 {
+    var v = 1.0
+    for _ in 0..<e {
+        v = v * 2.0
+    }
+    return v
+}
+
+// 2^e - 1 as the `Int` of the same bits.
+fun ones(e: Int): Int = if e >= 64 then -1 else if e == 63 then 9223372036854775807 else (1 << e) - 1
+
+// The decimal digits of an `Int` read without a sign.
+fun unsignedText(v: Int): String {
+    if v >= 0 {
+        return "$v"
+    }
+    // v + 2^64, as (v >>> 1) * 2 + (v & 1), in decimal by halves.
+    let half = (v >> 1) & 9223372036854775807
+    let low = v & 1
+    let q = half / 5
+    let r = (half % 5) * 2 + low
+    return "$q$r"
+}
+
+fun pkey(l: Int, o: Int): String = "$l:$o"
+
+class MslWriter(internal let k: Kernel) {
+    internal var decls: List<String> = []
+    internal var body: StringBuilder = StringBuilder()
+    internal var next: Int = 0
+    internal var arrays: Set<Int> = []
+    internal var threadPtrs: Set<Int> = []
+    internal var groupPtrs: Map<Int, Int> = [:]
+    internal var groupSlices: Map<String, Int> = [:]
+    internal var indent: String = ""
+
+    internal fun tmp(ty: String): String {
+        next += 1
+        let name = "t$next"
+        decls.add("    $ty $name;")
+        return name
+    }
+
+    internal fun line(s: String) {
+        body.append("$indent$s\n")
+    }
+
+    internal fun failIf(cond: String) {
+        line("if ($cond) { dovy_fail(); }")
+    }
+
+    internal fun spaceOf(l: Int): String = if groupPtrs[l] != null then "threadgroup" else if threadPtrs.contains(l) then "thread" else "device"
+
+    internal fun groupOf(p: Place): Int? {
+        if p.deref or p.offset < k.slicePtr {
+            return null
+        }
+        return groupSlices[pkey(p.local, p.offset - k.slicePtr)]
+    }
+
+    internal fun baseOf(p: Place): String = "(l${p.local} + ${p.offset})"
+
+    internal fun spaceOfPlace(p: Place): String = if p.deref then spaceOf(p.local) else "thread"
+
+    internal fun lvalue(p: Place): String {
+        if not p.deref and not arrays.contains(p.local) and p.offset == 0 {
+            return "l${p.local}"
+        }
+        return "(*((${mslScalar(p.ty)} ${spaceOfPlace(p)}*)${baseOf(p)}))"
+    }
+
+    internal fun operand(o: Operand): String = match o {
+        Operand.Copy(p) -> lvalue(p)
+        Operand.Addr(p) -> baseOf(p)
+        Operand.Const(c) -> match c {
+            Const.Int(v, t) -> match t {
+                MTy.Ptr -> if v == 0 then "nullptr" else "((device uchar*)nullptr + $v)"
+                MTy.I64 -> if v == -9223372036854775807 - 1 then "(-9223372036854775807L - 1L)" else "${v}L"
+                MTy.I32 -> "int($v)"
+                MTy.I16 -> "short($v)"
+                else -> "char($v)"
+            }
+            Const.F32(bits) -> mslFloat(f32Value(bits))
+            Const.F64(bits) -> "double(${mslFloat(f64Value(bits))})"
+            else -> fail("refused by `flatten`")
+        }
+    }
+
+    internal fun isPointer(o: Operand): Bool = match o {
+        Operand.Copy(p) -> p.ty == MTy.Ptr
+        Operand.Addr(_) -> true
+        Operand.Const(c) -> match c {
+            Const.Int(_, t) -> t == MTy.Ptr
+            else -> false
+        }
+    }
+
+    internal fun int(o: Operand, bits: Int, signed: Bool): String {
+        let v = operand(o)
+        let t = if signed then mslSigned(bits) else mslUnsigned(bits)
+        return "$t($v)"
+    }
+
+    internal fun store(p: Place, value: String) {
+        let lv = lvalue(p)
+        line("$lv = $value;")
+    }
+
+    internal fun assign(p: Place, rv: Rvalue): Result<Unit, String> {
+        // The address of a shared array, read from its slice.
+        if not p.deref {
+            let i = groupPtrs[p.local]
+            if i != null {
+                match rv {
+                    Rvalue.Use(o) -> match o {
+                        Operand.Copy(src) -> {
+                            if groupOf(src) == i {
+                                store(p, "dovy_shared_$i")
+                                return Ok(())
+                            }
+                        }
+                        else -> {}
+                    }
+                    else -> {}
+                }
+            }
+        }
+        let value = match rv {
+            Rvalue.Use(o) -> {
+                let v = operand(o)
+                if p.ty == MTy.Ptr then v else "${mslScalar(p.ty)}($v)"
+            }
+            Rvalue.Offset(a, b, scale) -> {
+                let av = operand(a)
+                let bv = operand(b)
+                "($av + long($bv) * ${scale}L)"
+            }
+            Rvalue.Fma(_, a, b, c) -> {
+                let av = operand(a)
+                let bv = operand(b)
+                let cv = operand(c)
+                "fma($av, $bv, $cv)"
+            }
+            Rvalue.Select(_, c, a, b) -> {
+                let cv = operand(c)
+                let av = operand(a)
+                let bv = operand(b)
+                "($cv != 0 ? $av : $bv)"
+            }
+            Rvalue.Un(op, num, a, _) -> unary(op, num, a)?
+            Rvalue.Bin(op, num, a, b, _) -> binary(op, num, a, b)?
+            Rvalue.Cast(from, to, v, _) -> cast(from, to, v)?
+            Rvalue.Splat(_) -> fail("refused by `flatten`")
+        }
+        store(p, value)
+        return Ok(())
+    }
+
+    internal fun unary(op: UnOp, num: Num, a: Operand): Result<String, String> {
+        if op == UnOp.Sqrt {
+            return Ok("sqrt(${operand(a)})")
+        }
+        match num {
+            Num.Float(_) -> {
+                if op == UnOp.Neg {
+                    return Ok("(-${operand(a)})")
+                }
+                return Err("it computes in `f16`")
+            }
+            Num.Int(bits, signed) -> {
+                if op == UnOp.Neg {
+                    let v = int(a, bits, signed)
+                    if signed {
+                        failIf("$v == ${mslIntMin(bits)}")
+                    }
+                    let u = mslUnsigned(bits)
+                    return Ok("${mslSigned(bits)}($u(0) - $u($v))")
+                }
+                if op == UnOp.Not {
+                    return Ok("${mslSigned(bits)}(~${int(a, bits, true)})")
+                }
+                return Err("it computes in `f16`")
+            }
+            Num.Half(_) -> return Err("it computes in `f16`")
+        }
+    }
+
+    internal fun binary(op: BinOp, num: Num, a: Operand, b: Operand): Result<String, String> {
+        if isPointer(a) or isPointer(b) {
+            let x = operand(a)
+            let y = operand(b)
+            if op == BinOp.Add or op == BinOp.AddWrap {
+                return Ok("($x + long($y))")
+            }
+            if op == BinOp.Sub or op == BinOp.SubWrap {
+                return Ok(if isPointer(b) then "long($x - $y)" else "($x - long($y))")
+            }
+            if op == BinOp.Eq {
+                return Ok("char($x == $y)")
+            }
+            if op == BinOp.Ne {
+                return Ok("char($x != $y)")
+            }
+            return Err("it reads a pointer as a number")
+        }
+        match num {
+            Num.Float(bits) -> {
+                if bits == 64 {
+                    return Err("it computes in `f64`, which Metal GPUs do not have")
+                }
+                let x = operand(a)
+                let y = operand(b)
+                let sym = if op == BinOp.Add then "+" else if op == BinOp.Sub then "-" else if op == BinOp.Mul then "*" else if op == BinOp.Div then "/" else ""
+                if sym != "" {
+                    return Ok("($x $sym $y)")
+                }
+                let cmp = if op == BinOp.Eq then "==" else if op == BinOp.Ne then "!=" else if op == BinOp.Lt then "<" else if op == BinOp.Le then "<=" else if op == BinOp.Gt then ">" else ">="
+                return Ok("char($x $cmp $y)")
+            }
+            Num.Int(bits, signed) -> {
+                let st = mslSigned(bits)
+                let ut = mslUnsigned(bits)
+                let t = if signed then st else ut
+                let x = int(a, bits, signed)
+                let y = int(b, bits, signed)
+                if op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul {
+                    let name = if op == BinOp.Add then "dovy_add" else if op == BinOp.Sub then "dovy_sub" else "dovy_mul"
+                    let r = tmp(t)
+                    failIf("$name($x, $y, $r)")
+                    return Ok("$st($r)")
+                }
+                if op == BinOp.Div or op == BinOp.Rem {
+                    let xv = tmp(t)
+                    let yv = tmp(t)
+                    line("$xv = $x; $yv = $y;")
+                    failIf("$yv == $t(0)")
+                    if not signed {
+                        let sym = if op == BinOp.Div then "/" else "%"
+                        return Ok("$st($xv $sym $yv)")
+                    }
+                    if op == BinOp.Div {
+                        failIf("$xv == ${mslIntMin(bits)} && $yv == $st(-1)")
+                        return Ok("$st($xv / $yv)")
+                    }
+                    return Ok("$st($yv == $st(-1) ? $st(0) : $xv % $yv)")
+                }
+                if op == BinOp.Shl or op == BinOp.Shr {
+                    let yv = tmp(ut)
+                    let yu = int(b, bits, false)
+                    line("$yv = $yu;")
+                    failIf("$yv >= $ut($bits)")
+                    if op == BinOp.Shl {
+                        return Ok("$st($ut($x) << $yv)")
+                    }
+                    return Ok("$st($x >> $yv)")
+                }
+                if op == BinOp.And {
+                    return Ok("$st($x & $y)")
+                }
+                if op == BinOp.Or {
+                    return Ok("$st($x | $y)")
+                }
+                if op == BinOp.Xor {
+                    return Ok("$st($x ^ $y)")
+                }
+                if op == BinOp.AddWrap {
+                    return Ok("$st($ut($x) + $ut($y))")
+                }
+                if op == BinOp.SubWrap {
+                    return Ok("$st($ut($x) - $ut($y))")
+                }
+                if op == BinOp.MulWrap {
+                    return Ok("$st($ut($x) * $ut($y))")
+                }
+                let cmp = if op == BinOp.Eq then "==" else if op == BinOp.Ne then "!=" else if op == BinOp.Lt then "<" else if op == BinOp.Le then "<=" else if op == BinOp.Gt then ">" else ">="
+                return Ok("char($x $cmp $y)")
+            }
+            Num.Half(_) -> return Err("it computes in `f16`")
+        }
+    }
+
+    internal fun cast(from: Num, to: Num, value: Operand): Result<String, String> {
+        match from {
+            Num.Int(fb, fs) -> match to {
+                Num.Int(tb, ts) -> {
+                    let v = int(value, fb, fs)
+                    let w = tmp(if fs then "long" else "ulong")
+                    line("$w = $v;")
+                    let te = if ts then tb - 1 else tb
+                    let fe = if fs then fb - 1 else fb
+                    if fs {
+                        // The smallest value of the target is above the
+                        // source's.
+                        if not ts or tb < fb {
+                            let tmin = if ts then intMin(tb) else 0
+                            failIf("$w < ${tmin}L")
+                        }
+                        if te < fe {
+                            failIf("$w > ${ones(te)}L")
+                        }
+                    } else if te < fe {
+                        failIf("$w > ${unsignedText(ones(te))}UL")
+                    }
+                    return Ok("${mslSigned(tb)}($w)")
+                }
+                Num.Float(tbits) -> {
+                    if tbits == 64 {
+                        return Err("it computes in `f64`, which Metal GPUs do not have")
+                    }
+                    let v = int(value, fb, fs)
+                    return Ok("float($v)")
+                }
+                Num.Half(_) -> return Err("it computes in `f16`")
+            }
+            Num.Float(fbits) -> match to {
+                Num.Int(bits, signed) -> {
+                    if fbits == 64 {
+                        return Err("it computes in `f64`, which Metal GPUs do not have")
+                    }
+                    let v = operand(value)
+                    let x = tmp("float")
+                    line("$x = $v;")
+                    failIf("trunc($x) != $x")
+                    let lo = if signed then -twoTo(bits - 1) else 0.0
+                    let hi = if signed then twoTo(bits - 1) else twoTo(bits)
+                    failIf("!($x >= ${mslFloat(lo)} && $x < ${mslFloat(hi)})")
+                    let t = if signed then mslSigned(bits) else mslUnsigned(bits)
+                    return Ok("${mslSigned(bits)}($t($x))")
+                }
+                Num.Float(_) -> return Err("it computes in `f64`, which Metal GPUs do not have")
+                Num.Half(_) -> return Err("it computes in `f16`")
+            }
+            Num.Half(_) -> return Err("it computes in `f16`")
+        }
+    }
+}
+
+// The Metal form of a C mathematical function of `float`s.
+fun mslMath(symbol: String): String? {
+    if not symbol.endsWith("f") {
+        return null
+    }
+    let base = symbol.__slice(0, symbol.byteCount - 1)
+    if base == "expm1" or base == "log1p" or base == "cbrt" or base == "erf" or base == "erfc" {
+        return "dovy_$base"
+    }
+    if base == "floor" or base == "ceil" or base == "round" or base == "trunc" or base == "fabs" {
+        return base
+    }
+    return "precise::$base"
+}
+
+fun localKey(p: Place): String? = if p.deref then null else pkey(p.local, p.offset)
+
+fun mixed(): String = "it mixes shared arrays with other memory in one variable, which Metal cannot do"
+
+// The place a pointer is copied from, or offset from.
+fun copiedPlace(rv: Rvalue): Place? = match rv {
+    Rvalue.Use(o) -> match o {
+        Operand.Copy(x) -> x
+        else -> null
+    }
+    Rvalue.Offset(o, _, _) -> match o {
+        Operand.Copy(x) -> x
+        else -> null
+    }
+    else -> null
+}
+
+// The shared array a pointer assigned `rv` addresses, if known yet.
+fun groupFrom(w: MslWriter, rv: Rvalue, ptrAt: Int): Int? {
+    let c = copiedPlace(rv) ?? return null
+    if c.deref {
+        return null
+    }
+    if c.ty == MTy.Ptr and c.offset == 0 and w.groupPtrs[c.local] != null {
+        return w.groupPtrs[c.local]
+    }
+    if c.offset >= ptrAt {
+        return w.groupSlices[pkey(c.local, c.offset - ptrAt)]
+    }
+    return null
+}
+
+// Which slices are the block's shared arrays and which pointer locals
+// address them.
+fun sharedArrays(w: MslWriter, flat: Flat, live: List<Bool>): Result<Unit, String> {
+    let ptrAt = w.k.slicePtr
+    var changed = true
+    while changed {
+        changed = false
+        for b in 0..<flat.blocks.count {
+            if not live[b] {
+                continue
+            }
+            for st in flat.blocks[b].stmts {
+                match st {
+                    FStmt.Shared(dest, index, _) -> {
+                        let key = localKey(dest) ?? return Err(mixed())
+                        if w.groupSlices[key] == null {
+                            changed = true
+                        }
+                        w.groupSlices[key] = index
+                    }
+                    FStmt.Copy(dst, src) -> {
+                        let sk = localKey(src)
+                        let i = if sk != null then w.groupSlices[sk] else null
+                        if i != null {
+                            let key = localKey(dst) ?? return Err(mixed())
+                            let j = w.groupSlices[key]
+                            w.groupSlices[key] = i
+                            if j == null {
+                                changed = true
+                            } else if j != i {
+                                return Err(mixed())
+                            }
+                        }
+                    }
+                    FStmt.Assign(p, rv) -> {
+                        if p.ty == MTy.Ptr {
+                            let from = groupFrom(w, rv, ptrAt)
+                            if from != null {
+                                if p.deref {
+                                    return Err(mixed())
+                                }
+                                let j = w.groupPtrs[p.local]
+                                w.groupPtrs[p.local] = from
+                                if j == null {
+                                    changed = true
+                                } else if j != from {
+                                    return Err(mixed())
+                                }
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
+    }
+    return Ok(())
+}
+
+// The statements of `block`, at the writer's indent.
+fun mslStatements(w: MslWriter, block: FBlock): Result<String, String> {
+    w.body = StringBuilder()
+    let k = w.k
+    for s in block.stmts {
+        match s {
+            FStmt.Assign(p, rv) -> w.assign(p, rv)?
+            FStmt.Barrier -> w.line("threadgroup_barrier(mem_flags::mem_threadgroup);")
+            FStmt.Shared(dest, _, count) -> {
+                let a = w.lvalue(Place(dest.deref, dest.local, dest.offset + k.slicePtr, MTy.Ptr))
+                w.line("$a = nullptr;")
+                let c = w.lvalue(Place(dest.deref, dest.local, dest.offset + k.sliceCount, MTy.I64))
+                w.line("$c = ${count}L;")
+            }
+            FStmt.Math(dest, symbol, args) -> {
+                let f = (if mathIsF32(symbol) then mslMath(symbol) else null) ?? return Err("it computes in `f64`, which Metal GPUs do not have")
+                var vs: List<String> = []
+                for a in args {
+                    vs.add("float(${w.operand(a)})")
+                }
+                let call = "$f(${vs.join(", ")})"
+                if dest != null {
+                    w.store(dest, call)
+                } else {
+                    w.line("(void)$call;")
+                }
+            }
+            FStmt.Copy(dst, src) -> {
+                if isAgg(dst.ty) {
+                    let n = match dst.ty {
+                        MTy.Agg(l) -> k.program.layouts[l].size
+                        else -> 0
+                    }
+                    let d = w.baseOf(dst)
+                    let ds = w.spaceOfPlace(dst)
+                    let s2 = w.baseOf(src)
+                    let ss = w.spaceOfPlace(src)
+                    w.line("for (int i = 0; i < $n; i++) { (($ds uchar*)$d)[i] = (($ss uchar*)$s2)[i]; }")
+                } else {
+                    let v = w.lvalue(src)
+                    w.store(dst, v)
+                }
+            }
+        }
+    }
+    let out = w.body.build()
+    w.body = StringBuilder()
+    return Ok(out)
+}
+
+// The blocks of the kernel as the cases of a `switch` in a loop: for a
+// graph that does not nest.
+fun mslCases(w: MslWriter, live: List<Bool>): Result<String, String> {
+    let out = StringBuilder()
+    out.append("    int dovy_next = 0;\n    while (true) {\n        switch (dovy_next) {\n")
+    w.indent = "            "
+    let blocks = w.k.flat.blocks
+    for b in 0..<blocks.count {
+        if not live[b] {
+            continue
+        }
+        let block = blocks[b]
+        let code = mslStatements(w, block)?
+        let term = match block.term {
+            FTerm.Goto(t) -> "dovy_next = $t; continue;"
+            FTerm.Branch(c, a, e) -> "dovy_next = (${w.operand(c)}) != 0 ? $a : $e; continue;"
+            FTerm.Return -> "return;"
+            FTerm.Fail -> "dovy_fail();"
+        }
+        out.append("        case $b: {\n$code            $term\n        }\n")
+    }
+    out.append("        default: return;\n        }\n    }\n")
+    return Ok(out.build())
+}
+
+// The blocks of the kernel as loops and branches.
+fun mslNested(w: MslWriter, pieces: List<Piece>): Result<String, String> {
+    let source = Source({ b, indent ->
+        w.indent = indent
+        mslStatements(w, w.k.flat.blocks[b])
+    }, { c -> w.operand(c) }, false, broken(pieces))
+    let text = source.write(pieces, "    ")?
+    return Ok(if source.far then "    int dovy_to = 0;\n$text" else text)
+}
+
+// The operands an rvalue reads.
+internal fun operandsOf(rv: Rvalue): List<Operand> = match rv {
+    Rvalue.Use(a) -> [a]
+    Rvalue.Un(_, _, a, _) -> [a]
+    Rvalue.Cast(_, _, a, _) -> [a]
+    Rvalue.Bin(_, _, a, c, _) -> [a, c]
+    Rvalue.Offset(a, c, _) -> [a, c]
+    Rvalue.Fma(_, a, c, d) -> [a, c, d]
+    Rvalue.Select(_, a, c, d) -> [a, c, d]
+    Rvalue.Splat(_) -> []
+}
+
+// The kernel as Metal source, or why it has none.
+pub fun mslWrite(k: Kernel): Result<String, String> {
+    let flat = k.flat
+    for t in flat.locals {
+        if t == MTy.F64 {
+            return Err("it uses `f64`, which Metal GPUs do not have")
+        }
+    }
+    let live = reachable(flat)
+    let w = MslWriter(k)
+    for i in 0..<flat.locals.count {
+        if isAgg(flat.locals[i]) {
+            w.arrays.add(i)
+        }
+    }
+    // Scalars whose address is taken are arrays too; pointers made from
+    // an address are thread pointers.
+    var changed = true
+    while changed {
+        changed = false
+        for b in 0..<flat.blocks.count {
+            if not live[b] {
+                continue
+            }
+            for s in flat.blocks[b].stmts {
+                match s {
+                    FStmt.Assign(p, rv) -> {
+                        for o in operandsOf(rv) {
+                            var fromThread = false
+                            match o {
+                                Operand.Addr(ap) -> {
+                                    if not ap.deref and not w.arrays.contains(ap.local) {
+                                        w.arrays.add(ap.local)
+                                        changed = true
+                                    }
+                                    fromThread = not ap.deref or w.threadPtrs.contains(ap.local)
+                                }
+                                Operand.Copy(cp) -> {
+                                    fromThread = cp.ty == MTy.Ptr and not cp.deref and cp.offset == 0 and w.threadPtrs.contains(cp.local)
+                                }
+                                else -> {}
+                            }
+                            if fromThread and p.ty == MTy.Ptr and not p.deref and p.offset == 0 and not w.arrays.contains(p.local) {
+                                if not w.threadPtrs.contains(p.local) {
+                                    w.threadPtrs.add(p.local)
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
+    }
+    sharedArrays(w, flat, live)?
+    for i in 0..<flat.shared.count {
+        w.decls.add("    threadgroup alignas(16) uchar dovy_shared_$i[${flat.shared[i]}];")
+    }
+    for i in 0..<flat.locals.count {
+        let t = flat.locals[i]
+        if w.arrays.contains(i) {
+            let size = match t {
+                MTy.Agg(l) -> if k.program.layouts[l].size > 1 then k.program.layouts[l].size else 1
+                else -> scalarSize(t, 8)
+            }
+            w.decls.add("    alignas(16) uchar l$i[$size];")
+        } else if t == MTy.Ptr {
+            w.decls.add("    ${w.spaceOf(i)} uchar* l$i = nullptr;")
+        } else {
+            w.decls.add("    ${mslScalar(t)} l$i = 0;")
+        }
+    }
+    var params: List<String> = []
+    var slot = 0
+    for i in 0..<k.entry.count {
+        match k.entry[i] {
+            EntryParam.Scalar(t) -> {
+                params.add("constant ${mslScalar(t)}& p$i [[buffer($slot)]]")
+                slot += 1
+            }
+            EntryParam.Slice -> {
+                params.add("device uchar* p${i}_ptr [[buffer($slot)]]")
+                params.add("constant long& p${i}_count [[buffer(${slot + 1})]]")
+                slot += 2
+            }
+            EntryParam.Bytes(_) -> {
+                params.add("constant uchar* p$i [[buffer($slot)]]")
+                slot += 1
+            }
+        }
+    }
+    params.add("constant long& dovy_threads [[buffer($slot)]]")
+    params.add("device long* dovy_failed [[buffer(${slot + 1})]]")
+    let names = ["dovy_global", "dovy_local", "dovy_block", "dovy_block_size", "dovy_grid_size"]
+    let attrs = ["thread_position_in_grid", "thread_position_in_threadgroup", "threadgroup_position_in_grid", "threads_per_threadgroup", "threadgroups_per_grid"]
+    for i in 0..<5 {
+        params.add("uint3 ${names[i]} [[${attrs[i]}]]")
+    }
+    // The thread and the parameters, into their variables.
+    let setup = StringBuilder()
+    let thread = flat.params[0]
+    for d in 0..<k.thread.dims.count {
+        for axis in 0..<k.thread.xyz.count {
+            let a = ["x", "y", "z"][axis]
+            setup.append("    *((thread long*)(l$thread + ${k.thread.dims[d] + k.thread.xyz[axis]})) = long(${names[d]}.$a);\n")
+        }
+    }
+    for i in 0..<k.entry.count {
+        let local = flat.params[i + 1]
+        match k.entry[i] {
+            EntryParam.Scalar(_) -> {
+                let lv = w.lvalue(Place(false, local, 0, flat.locals[local]))
+                setup.append("    $lv = p$i;\n")
+            }
+            EntryParam.Slice -> {
+                setup.append("    *((device uchar* thread*)(l$local + ${k.slicePtr})) = p${i}_ptr;\n")
+                setup.append("    *((thread long*)(l$local + ${k.sliceCount})) = p${i}_count;\n")
+            }
+            EntryParam.Bytes(l) -> {
+                setup.append("    for (int i = 0; i < ${k.program.layouts[l].size}; i++) { l$local[i] = p$i[i]; }\n")
+            }
+        }
+    }
+    let pieces = nest(flat)
+    let body = if pieces != null then mslNested(w, pieces)? else mslCases(w, live)?
+    let out = StringBuilder()
+    out.append(MSL_PRELUDE)
+    out.append("\n// A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n")
+    out.append("kernel void ${flat.name}(\n    ${params.join(",\n    ")}) {\n")
+    out.append("    long dovy_index = long(dovy_global.x);\n")
+    out.append("    if (dovy_index >= dovy_threads) { return; }\n")
+    out.append("#define dovy_fail() do { dovy_fail_at(dovy_failed, dovy_index); return; } while (false)\n")
+    for d in w.decls {
+        out.append(d)
+        out.append("\n")
+    }
+    out.append(setup.build())
+    out.append(body)
+    out.append("#undef dovy_fail\n}\n")
+    return Ok(out.build())
+}

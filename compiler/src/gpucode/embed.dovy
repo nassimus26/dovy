@@ -128,6 +128,36 @@ pub fun ptxCompile(ir: String, name: String): Result<String, String> {
     return Ok(result)
 }
 
+// The naga version the compiler written in Rust links (Cargo.lock): its
+// command-line tool writes the same SPIR-V.
+pub const NAGA_VERSION: String = "31.0.1"
+
+// The kernel's SPIR-V from its WGSL, by naga's command-line tool
+// (`DOVY_NAGA`, else `naga`, which `cargo install naga-cli --version
+// 31.0.1` installs) with the options the Rust compiler gives naga: blocks
+// of 64 threads, SPIR-V 1.3, the kernel's entry point. Null when there is
+// no naga here; `Err` when it refused the WGSL.
+pub fun spirvCompile(wgsl: String, name: String): Result<List<u8>?, String> {
+    let naga = toolNamed("DOVY_NAGA", "naga")
+    if os.run(naga, ["--version"]).ok() == null {
+        return Ok(null)
+    }
+    let dir = freshDir("dovyc-spirv-$name")?
+    let input = fs.join(dir, "kernel.wgsl")
+    let output = fs.join(dir, "kernel.spv")
+    let text = wgsl.replace("override dovy_block_size: u32 = 256u;", "const dovy_block_size: u32 = 64u;")
+    if fs.writeText(input, text).ok() == null {
+        return Err("cannot write $input")
+    }
+    let run = os.run(naga, ["--spirv-version", "1.3", "--shader-stage", "compute", "--entry-point", name, input, output]).ok() ?? return Err("cannot run $naga")
+    let bytes = if run.success then fs.readBytes(output).ok() else null
+    let _ = fs.removeAll(dir)
+    if not run.success or bytes == null {
+        return Err("kernel `$name`: ${run.stderr}")
+    }
+    return Ok(bytes.toList())
+}
+
 fun emitText(dir: String, file: String, text: String) {
     let _ = fs.writeText(fs.join(dir, file), text)
 }
@@ -160,18 +190,60 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
         Ok(o) -> o ?? []
         Err(e) -> return Err(Refusal(e, loc))
     }
-    let spirv = "!kernel `$name` has no Vulkan form: dovyc does not make SPIR-V yet"
+    let msl = mslWrite(k)
+    // WGSL for WebGPU, and from it SPIR-V for Vulkan.
+    let wgsl = wgslWrite(k)
+    var noSpirv = match wgsl {
+        Ok(_) -> ""
+        Err(why) -> "kernel `$name` has no Vulkan form (Vulkan runs its WGSL): $why"
+    }
+    var spirvBytes: List<u8>? = null
+    var spirvWhy = noSpirv
+    match wgsl {
+        Ok(text) -> match spirvCompile(text, name) {
+            Ok(b) -> {
+                spirvBytes = b
+                if b == null {
+                    spirvWhy = "kernel `$name` has no Vulkan form: dovyc makes SPIR-V with naga's tool, not installed here (cargo install naga-cli --version $NAGA_VERSION, or DOVY_NAGA)"
+                }
+            }
+            Err(e) -> {
+                spirvWhy = e
+                noSpirv = e
+            }
+        }
+        Err(_) -> {}
+    }
+    let madeSpirv = spirvBytes
+    let spirv = if madeSpirv != null then base64(madeSpirv) else "!$spirvWhy"
     if emit != "" {
         let _ = fs.createDir(emit, true)
         emitText(emit, "$name.amdgpu.ll", amd)
+        match wgsl {
+            Ok(text) -> emitText(emit, "$name.wgsl", text)
+            Err(why) -> emitText(emit, "$name.wgsl.txt", "no WebGPU form: $why\n")
+        }
+        if madeSpirv != null {
+            let _ = fs.writeBytes(fs.join(emit, "$name.spv"), Bytes(madeSpirv))
+        } else if noSpirv != "" {
+            emitText(emit, "$name.spv.txt", "$noSpirv\n")
+        }
         for o in objects {
             let _ = fs.writeBytes(fs.join(emit, "$name.${o.arch}.hsaco"), Bytes(o.bytes))
         }
         emitText(emit, "$name.ll", ir)
         emitText(emit, "$name.host.ll", hostIr(ir))
         emitText(emit, "$name.ptx", ptx)
+        match msl {
+            Ok(m) -> emitText(emit, "$name.metal", m)
+            Err(why) -> emitText(emit, "$name.metal.txt", "no Metal form: $why\n")
+        }
     }
-    return Ok(Code(ptx, "", amdEmbedded(objects), spirv))
+    let mslText = match msl {
+        Ok(m) -> m
+        Err(_) -> ""
+    }
+    return Ok(Code(ptx, mslText, amdEmbedded(objects), spirv))
 }
 
 // Compile every kernel of `program` and put its code in the program; the
