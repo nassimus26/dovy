@@ -3182,3 +3182,12 @@ on the CPU device, on Vulkan (lavapipe) and on both stand-ins.
 
 `bench/ai/gpu` has a GRU of two layers, 128 units, over 50 steps, beside
 PyTorch's `nn.GRU`. To measure: `sh bench/ai/gpu/run.sh`.
+
+## 23 December: decoders and packed sequences on a GPU (not measured)
+
+Attention over a memory reads the keys and values where one product put
+them side by side, through the fused kernels when there is no mask. With a
+mask it keeps the scores, which on long sequences costs `heads * tq * tk`
+values and two more products going back: fused kernels that take a padding
+mask are the next step there. A batch of sequences of several lengths runs
+as many kernels as one of equal lengths.

@@ -20,7 +20,7 @@
 // gaps on the CPU (a transposed matrix) is a copy here, and the products
 // with a transposed operand have their own operations.
 
-import gpu.{AttentionShape, Backend, BlasMatrix, Device, GpuBuffer, GpuError, GpuSlice, attentionOf, attentionOfBackward}
+import gpu.{AttentionShape, Backend, BlasMatrix, Device, GpuBuffer, GpuError, GpuSlice, Thread, attentionOf, attentionOfBackward}
 import tensor.{Tensor, tensor}
 
 /// How many elements one thread of a sum adds.
@@ -697,12 +697,13 @@ internal fun part(x: GpuSlice<f32>, from: Int): GpuSlice<f32> = GpuSlice<f32>(un
 /// `causal`, a position sees itself and those before it. On CUDA, ROCm and
 /// Metal it is one fused kernel (`gpu.attentionOf`), which keeps no scores,
 /// for heads of up to 128 values. With `window` above 0 a position sees
-/// itself and the `window - 1` before it.
-pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false, window: Int = 0): DeviceAttention {
+/// itself and the `window - 1` before it. `mask`, which repeats to `[batch,
+/// heads, positions, positions]`, is added to the scores, as in
+/// `ml.MultiHeadAttention.attend`; neither goes through the fused kernel.
+pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false, window: Int = 0, mask: DeviceTensor? = null): DeviceAttention {
     if qkv.rank != 3 or heads < 1 or qkv.shape[2] % (3 * heads) != 0 or qkv.count == 0 {
         fail("attention takes [batch, positions, 3 * size], $heads heads in `size`, not ${qkv.shape}")
     }
-    let dev = qkv.device
     let (b, t, size) = (qkv.shape[0], qkv.shape[1], qkv.shape[2] / 3)
     let dim = size / heads
     let shape = AttentionShape(
@@ -710,57 +711,147 @@ pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false, window: I
         qRow = 3 * size, qHead = dim, qBatch = 3 * size * t,
         kRow = 3 * size, kHead = dim, kBatch = 3 * size * t,
         oRow = size, oHead = dim, oBatch = size * t)
-    let out = room(dev, [b, t, size])
-    let (q, k, v) = (qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size))
-    if sharesBlocks(dev) and dim <= 128 and window < 1 {
-        let lse = room(dev, [b * heads * t])
-        if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev)) {
-            return DeviceAttention(out, lse, shape, b, true)
-        }
+    if window > 0 and mask != null {
+        fail("attention takes a window or a mask, not both")
     }
-    let scores = room(dev, [b * heads, t, t])
-    product(q, k, scores.slice, null, scoresOf(shape), b * heads, dev)
-    let seen = if window > 0 { scores + maskOf(t, window, dev) } else { scores }
-    let weights = seen.softmax(1.0 / f32(dim).sqrt(), causal)
-    product(weights.slice, v, out.slice, null, weighted(shape, false), b * heads, dev)
-    return DeviceAttention(out, weights, shape, b, false)
-}
-
-// `[t, t]` with 0 where a position sees another and a score no softmax
-// keeps elsewhere.
-fun maskOf(t: Int, window: Int, on: Device): DeviceTensor {
-    let far: f32 = -1e30
-    return tensor(List.generate(t * t) { i -> if i % t <= i / t and i / t - i % t < window { f32(0) } else { far } }, [t, t]).to(on)
+    let seen = if window > 0 { windowMask(t, window, qkv.device) } else { mask }
+    return attended(qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size), shape, b, seen, qkv.device)
 }
 
 /// The gradient of `attention`'s `qkv` from `grad`, its output's.
 pub fun attentionBackward(grad: DeviceTensor, qkv: DeviceTensor, made: DeviceAttention): DeviceTensor {
-    let dev = grad.device
-    let shape = made.shape
-    let (b, t, heads) = (made.batches, shape.seqQ, shape.heads)
-    let size = heads * shape.dim
-    let d = room(dev, qkv.shape)
-    let (q, k, v) = (qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size))
-    let (dq, dk, dv) = (d.slice, part(d.slice, size), part(d.slice, 2 * size))
-    if made.fused {
-        done(attentionOfBackward(q, k, v, made.output.slice, made.kept.slice, grad.slice, dq, dk, dv, b, shape, on = dev))
-        return d
-    }
-    // The weights' gradient, `grad @ v.t`, then through the softmax.
-    let dWeights = room(dev, [b * heads, t, t])
-    var outer = scoresOf(shape)
-    outer = outer.copy(aRow = shape.oRow, aHead = shape.oHead, aBatch = shape.oBatch)
-    product(grad.slice, v, dWeights.slice, null, outer, b * heads, dev)
-    let dScores = made.kept.softmaxBackward(dWeights, 1.0 / f32(shape.dim).sqrt())
-    let back = weighted(shape, true)
-    let toQkv = back.copy(cRow = shape.qRow, cHead = shape.qHead, cBatch = shape.qBatch)
-    product(dScores.slice, k, dq, null, toQkv.copy(aRow = t, aCol = 1), b * heads, dev)
-    product(dScores.slice, q, dk, null, toQkv, b * heads, dev)
-    product(made.kept.slice, grad.slice, dv, null, toQkv.copy(bRow = shape.oRow, bHead = shape.oHead, bBatch = shape.oBatch), b * heads, dev)
+    let d = room(grad.device, qkv.shape)
+    let size = qkv.shape[2] / 3
+    attendedBack(
+        grad, qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size), d.slice, part(d.slice, size), part(d.slice, 2 * size), made)
     return d
 }
 
-// `q @ k.t` for each head: `[positions, positions]`, one after the other.
+/// Attention of `queries`, `[batch, tq, size]`, over other positions: `kv`,
+/// `[batch, tk, 2 * size]`, holds each one's keys and then its values.
+/// `causal` applies when `tq` is `tk`; `mask` as `attention`'s, repeating to
+/// `[batch, heads, tq, tk]`.
+pub fun attentionOver(queries: DeviceTensor, kv: DeviceTensor, heads: Int, causal: Bool = false, mask: DeviceTensor? = null): DeviceAttention {
+    if queries.rank != 3 or kv.rank != 3 or heads < 1 or queries.shape[2] % heads != 0 or kv.shape[2] != 2 * queries.shape[2]
+        or kv.shape[0] != queries.shape[0] or queries.count == 0 or kv.count == 0 {
+        fail("attentionOver takes [batch, tq, size] and [batch, tk, 2 * size], $heads heads in `size`, not ${queries.shape} and ${kv.shape}")
+    }
+    let (b, tq, size) = (queries.shape[0], queries.shape[1], queries.shape[2])
+    let tk = kv.shape[1]
+    let dim = size / heads
+    let shape = AttentionShape(
+        seqQ = tq, seqK = tk, dim = dim, heads = heads, causal = if causal and tq == tk then 1 else 0,
+        qRow = size, qHead = dim, qBatch = size * tq,
+        kRow = 2 * size, kHead = dim, kBatch = 2 * size * tk,
+        oRow = size, oHead = dim, oBatch = size * tq)
+    return attended(queries.slice, kv.slice, part(kv.slice, size), shape, b, mask, queries.device)
+}
+
+/// The gradients of `attentionOver`'s queries and of its `kv` from `grad`,
+/// its output's.
+pub fun attentionOverBackward(grad: DeviceTensor, queries: DeviceTensor, kv: DeviceTensor, made: DeviceAttention): (DeviceTensor, DeviceTensor) {
+    let (dq, dkv) = (room(grad.device, queries.shape), room(grad.device, kv.shape))
+    let size = queries.shape[2]
+    attendedBack(grad, queries.slice, kv.slice, part(kv.slice, size), dq.slice, dkv.slice, part(dkv.slice, size), made)
+    return (dq, dkv)
+}
+
+// Attention whose heads lie as `shape` says.
+fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, shape: AttentionShape, b: Int, mask: DeviceTensor?, dev: Device): DeviceAttention {
+    let (tq, tk, heads, dim) = (shape.seqQ, shape.seqK, shape.heads, shape.dim)
+    let out = room(dev, [b, tq, heads * dim])
+    if sharesBlocks(dev) and dim <= 128 and mask == null {
+        let lse = room(dev, [b * heads * tq])
+        if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev)) {
+            return DeviceAttention(out, lse, shape, b, true)
+        }
+    }
+    let scores = room(dev, [b * heads, tq, tk])
+    product(q, k, scores.slice, null, scoresOf(shape), b * heads, dev)
+    let scale = 1.0 / f32(dim).sqrt()
+    let weights = if mask == null {
+        scores.softmax(scale, shape.causal == 1)
+    } else {
+        masked(scores, mask, b, heads, scale).softmax(1.0, shape.causal == 1)
+    }
+    product(weights.slice, v, out.slice, null, across(shape, false, shape.kRow, shape.kHead, shape.kBatch, shape.oRow, shape.oHead, shape.oBatch), b * heads, dev)
+    return DeviceAttention(out, weights, shape, b, false)
+}
+
+// The gradients of `attended`'s `q`, `k` and `v`, where theirs lie.
+fun attendedBack(
+    grad: DeviceTensor,
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    dq: GpuSlice<f32>,
+    dk: GpuSlice<f32>,
+    dv: GpuSlice<f32>,
+    made: DeviceAttention,
+) {
+    let dev = grad.device
+    let s = made.shape
+    let b = made.batches
+    if grad.count != made.output.count {
+        fail("attention's gradient has the shape of its output, ${made.output.shape}, not ${grad.shape}")
+    }
+    if made.fused {
+        done(attentionOfBackward(q, k, v, made.output.slice, made.kept.slice, grad.slice, dq, dk, dv, b, s, on = dev))
+        return
+    }
+    let blocks = b * s.heads
+    // The weights' gradient, `grad @ v.t`, then through the softmax.
+    let dWeights = room(dev, [blocks, s.seqQ, s.seqK])
+    product(grad.slice, v, dWeights.slice, null, scoresOf(s).copy(aRow = s.oRow, aHead = s.oHead, aBatch = s.oBatch), blocks, dev)
+    let dScores = made.kept.softmaxBackward(dWeights, 1.0 / f32(s.dim).sqrt())
+    product(dScores.slice, k, dq, null, across(s, false, s.kRow, s.kHead, s.kBatch, s.qRow, s.qHead, s.qBatch), blocks, dev)
+    product(dScores.slice, q, dk, null, across(s, true, s.qRow, s.qHead, s.qBatch, s.kRow, s.kHead, s.kBatch), blocks, dev)
+    product(made.kept.slice, grad.slice, dv, null, across(s, true, s.oRow, s.oHead, s.oBatch, s.kRow, s.kHead, s.kBatch), blocks, dev)
+}
+
+/// The steps in a mask from one batch, head, query and key to the next.
+@Layout(C)
+internal value MaskAt(internal heads: Int, internal queries: Int, internal keys: Int, internal batch: Int, internal head: Int, internal query: Int, internal key: Int, internal scale: f32, internal rest: f32)
+
+/// `scores * scale + mask`.
+@Kernel
+internal fun dtMasked(thread: Thread, x: GpuSlice<f32>, mask: GpuSlice<f32>, y: GpuSlice<f32>, s: MaskAt) {
+    let t = thread.global.x
+    let row = t / s.keys
+    let head = row / s.queries
+    y[t] = x[t] * s.scale + mask[head / s.heads * s.batch + head % s.heads * s.head + row % s.queries * s.query + t % s.keys * s.key]
+}
+
+fun masked(scores: DeviceTensor, mask: DeviceTensor, b: Int, heads: Int, scale: f32): DeviceTensor {
+    let sizes = [b, heads, scores.shape[1], scores.shape[2]]
+    // The step of each axis, 0 along one the mask repeats on.
+    var steps = [0, 0, 0, 0]
+    var step = 1
+    if mask.rank > 4 {
+        fail("a mask of shape ${mask.shape} does not repeat to $sizes")
+    }
+    for i in 0..<mask.rank {
+        let (size, axis) = (mask.shape[mask.rank - 1 - i], 3 - i)
+        if size != 1 and size != sizes[axis] {
+            fail("a mask of shape ${mask.shape} does not repeat to $sizes")
+        }
+        steps[axis] = if size == 1 then 0 else step
+        step *= size
+    }
+    let y = room(scores.device, scores.shape)
+    let s = MaskAt(heads, sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], scale, 0.0)
+    done(launchDtMasked(scores.slice, mask.slice, y.slice, s, on = scores.device, threads = y.count))
+    return y
+}
+
+// `[t, t]` with 0 where a position sees another, and elsewhere a score no
+// softmax keeps.
+fun windowMask(t: Int, window: Int, on: Device): DeviceTensor {
+    let far: f32 = -1e30
+    return tensor(List.generate(t * t) { i -> if i % t <= i / t and i / t - i % t < window { f32(0) } else { far } }, [t, t]).to(on)
+}
+
+// `q @ k.t` for each head: `[queries, keys]`, one after the other.
 fun scoresOf(s: AttentionShape): Product = Product(
     m = s.seqQ, k = s.dim, n = s.seqK, heads = s.heads,
     aRow = s.qRow, aCol = 1, aHead = s.qHead, aBatch = s.qBatch,
@@ -768,12 +859,12 @@ fun scoresOf(s: AttentionShape): Product = Product(
     cRow = s.seqK, cHead = s.seqQ * s.seqK, cBatch = s.heads * s.seqQ * s.seqK,
     keep = 0, biased = 0, act = 0)
 
-// `w @ v` for each head, or `w.t @ v` with `flipped`, where the output's
-// rows go.
-fun weighted(s: AttentionShape, flipped: Bool): Product = Product(
-    m = s.seqQ, k = s.seqK, n = s.dim, heads = s.heads,
+// `w @ b` for each head, or `w.t @ b` with `flipped`, for `w` as `scoresOf`
+// leaves it, `b` and the result where their steps say.
+fun across(s: AttentionShape, flipped: Bool, bRow: Int, bHead: Int, bBatch: Int, cRow: Int, cHead: Int, cBatch: Int): Product = Product(
+    m = if flipped then s.seqK else s.seqQ, k = if flipped then s.seqQ else s.seqK, n = s.dim, heads = s.heads,
     aRow = if flipped then 1 else s.seqK, aCol = if flipped then s.seqK else 1,
     aHead = s.seqQ * s.seqK, aBatch = s.heads * s.seqQ * s.seqK,
-    bRow = s.kRow, bCol = 1, bHead = s.kHead, bBatch = s.kBatch,
-    cRow = s.oRow, cHead = s.oHead, cBatch = s.oBatch,
+    bRow = bRow, bCol = 1, bHead = bHead, bBatch = bBatch,
+    cRow = cRow, cHead = cHead, cBatch = cBatch,
     keep = 0, biased = 0, act = 0)

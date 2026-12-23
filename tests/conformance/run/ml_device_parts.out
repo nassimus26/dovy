@@ -1,0 +1,22 @@
+encoder and decoder, norm last: ok
+encoder and decoder, norm last: the same parameters true
+encoder and decoder, norm first: ok
+encoder and decoder, norm first: the same parameters true
+sequences of 7, 1, 4 and 6 steps, layer 0: ok
+sequences of 7, 1, 4 and 6 steps, layer 1: ok
+sequences of 7, 1, 4 and 6 steps, layer 2: ok
+sequences of 7, 1, 4 and 6 steps, layer 3: ok
+sequences of 7, 1, 4 and 6 steps, layer 4: ok
+sequences of 7, 1, 4 and 6 steps, layer 5: ok
+whole sequences, layer 0: ok
+whole sequences, layer 1: ok
+whole sequences, layer 2: ok
+whole sequences, layer 3: ok
+whole sequences, layer 4: ok
+whole sequences, layer 5: ok
+after both: the same parameters true
+bilinear: ok
+bilinear: the same parameters true
+true
+true
+true

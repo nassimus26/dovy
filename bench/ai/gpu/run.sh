@@ -28,7 +28,7 @@ trap 'rm -rf "$work"' EXIT
 "$dovy" build --release --cpu native "$root/bench/ai/gpu/train.dovy" -o "$work/train" >&2
 # First whether the kernels compute the same here as on the CPU: a wrong or
 # refused kernel says so before any time is believed.
-for check in gpu_tensor ml_device ml_device_layers; do
+for check in gpu_tensor ml_device ml_device_layers ml_device_parts; do
     "$dovy" build "$root/tests/conformance/run/$check.dovy" -o "$work/$check" >&2
     if DOVY_TEST_DEVICE=best "$work/$check" >"$work/$check.out" 2>"$work/$check.err" &&
         cmp -s "$work/$check.out" "$root/tests/conformance/run/$check.out"; then
