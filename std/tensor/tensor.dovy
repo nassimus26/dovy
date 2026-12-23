@@ -5160,6 +5160,13 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
 // the order of the sums. Results do not depend on them, nor on how many
 // tasks share a product out.
 const KC = 256
+
+// The steps in a block of a `k`: about `KC`, cut evenly. A last block of
+// a few steps would load and store as much of `c` as a whole one.
+fun blockSteps(k: Int): Int {
+    let blocks = (k + KC / 2) / KC
+    return if blocks < 2 { k } else { (k + blocks - 1) / blocks }
+}
 // Bytes of panels of `b` that a tile goes along (`blocks`), half the
 // second cache.
 const PANELS_L2 = 1048576
@@ -5309,41 +5316,58 @@ unsafe fun smallProductAt(a: List<f32>, ao: Int, b: List<f32>, bo: Int, s: Strid
     }
 }
 
-// The products of `smallRows` from zero, eight rows of `c` at a time: with
-// four, each sum waits for its last addition. The columns left past the
-// last whole register go in one register that reads past the rows of `b`
-// (the caller checks that its list goes on), what it sums there dropped.
+// The products of `smallRows` from zero, eight rows of `c` at a time, or
+// the last 9 to 12 together: each sum waits for its last addition, so a
+// block of fewer than eight rows takes as long as one of eight. The columns
+// left past the last whole register go in one register that reads past the
+// rows of `b` (the caller checks that its list goes on), what it sums there
+// dropped.
 unsafe fun smallRows8(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>, step: Int, c: Ptr<f32>, ldc: Int, m: Int, k: Int, n: Int) {
     unsafe {
         var i = 0
         while i < m {
             let (pa, pc) = (a.offset(i * aRow), c.offset(i * ldc))
             let left = m - i
-            var j = 0
-            while j + 16 <= n {
-                smallBlock8<16>(pa, aRow, aColumn, b.offset(j), step, k, pc.offset(j), ldc, left, 16)
-                j += 16
+            if left == 9 or left == 10 {
+                smallColumns<10>(pa, aRow, aColumn, b, step, pc, ldc, left, k, n)
+                return
             }
-            let some = n - j
-            if some > 8 {
-                smallBlock8<16>(pa, aRow, aColumn, b.offset(j), step, k, pc.offset(j), ldc, left, some)
-            } else if some > 4 {
-                smallBlock8<8>(pa, aRow, aColumn, b.offset(j), step, k, pc.offset(j), ldc, left, some)
-            } else if some > 0 {
-                smallBlock8<4>(pa, aRow, aColumn, b.offset(j), step, k, pc.offset(j), ldc, left, some)
+            if left == 11 or left == 12 {
+                smallColumns<12>(pa, aRow, aColumn, b, step, pc, ldc, left, k, n)
+                return
             }
+            smallColumns<8>(pa, aRow, aColumn, b, step, pc, ldc, left, k, n)
             i += 8
         }
     }
 }
 
-// The first `some` of `L` columns of eight rows of `c`, the first `left`
-// of them stored: the sums over `k` of the rows of `a` (elements
-// `aColumn` apart) times the rows of `b`, `step` apart.
+// `R` rows of `smallRows8`, the first `left` of them stored.
+unsafe fun smallColumns<R: Int>(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>, step: Int, c: Ptr<f32>, ldc: Int, left: Int, k: Int, n: Int) {
+    unsafe {
+        var j = 0
+        while j + 16 <= n {
+            rowsBlock<16, R>(a, aRow, aColumn, b.offset(j), step, k, c.offset(j), ldc, left, 16)
+            j += 16
+        }
+        let some = n - j
+        if some > 8 {
+            rowsBlock<16, R>(a, aRow, aColumn, b.offset(j), step, k, c.offset(j), ldc, left, some)
+        } else if some > 4 {
+            rowsBlock<8, R>(a, aRow, aColumn, b.offset(j), step, k, c.offset(j), ldc, left, some)
+        } else if some > 0 {
+            rowsBlock<4, R>(a, aRow, aColumn, b.offset(j), step, k, c.offset(j), ldc, left, some)
+        }
+    }
+}
+
+// The first `some` of `L` columns of `R` rows of `c` (8, 10 or 12), the
+// first `left` of them stored: the sums over `k` of the rows of `a`
+// (elements `aColumn` apart) times the rows of `b`, `step` apart.
 @Inline
-unsafe fun smallBlock8<L: Int>(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>, step: Int, k: Int, c: Ptr<f32>, ldc: Int, left: Int, some: Int) {
+unsafe fun rowsBlock<L: Int, R: Int>(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>, step: Int, k: Int, c: Ptr<f32>, ldc: Int, left: Int, some: Int) {
     // Rows past the last read the last again, their sums dropped.
-    let last = if left < 8 { left - 1 } else { 7 }
+    let last = left - 1
     let d1 = (if last < 1 { last } else { 1 }) * aRow
     let d2 = (if last < 2 { last } else { 2 }) * aRow
     let d3 = (if last < 3 { last } else { 3 }) * aRow
@@ -5351,6 +5375,10 @@ unsafe fun smallBlock8<L: Int>(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>
     let d5 = (if last < 5 { last } else { 5 }) * aRow
     let d6 = (if last < 6 { last } else { 6 }) * aRow
     let d7 = (if last < 7 { last } else { 7 }) * aRow
+    let d8 = (if last < 8 { last } else { 8 }) * aRow
+    let d9 = (if last < 9 { last } else { 9 }) * aRow
+    let d10 = (if last < 10 { last } else { 10 }) * aRow
+    let d11 = (if last < 11 { last } else { 11 }) * aRow
     unsafe {
         var x0: Simd<f32, L> = Simd.splat(f32(0))
         var x1: Simd<f32, L> = Simd.splat(f32(0))
@@ -5360,6 +5388,10 @@ unsafe fun smallBlock8<L: Int>(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>
         var x5: Simd<f32, L> = Simd.splat(f32(0))
         var x6: Simd<f32, L> = Simd.splat(f32(0))
         var x7: Simd<f32, L> = Simd.splat(f32(0))
+        var x8: Simd<f32, L> = Simd.splat(f32(0))
+        var x9: Simd<f32, L> = Simd.splat(f32(0))
+        var x10: Simd<f32, L> = Simd.splat(f32(0))
+        var x11: Simd<f32, L> = Simd.splat(f32(0))
         var pa = a
         var pb = b
         for _ in 0..<k {
@@ -5372,6 +5404,14 @@ unsafe fun smallBlock8<L: Int>(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>
             x5 = smallStep<L>(v, pa.offset(d5).read(), x5)
             x6 = smallStep<L>(v, pa.offset(d6).read(), x6)
             x7 = smallStep<L>(v, pa.offset(d7).read(), x7)
+            if R > 8 {
+                x8 = smallStep<L>(v, pa.offset(d8).read(), x8)
+                x9 = smallStep<L>(v, pa.offset(d9).read(), x9)
+            }
+            if R > 10 {
+                x10 = smallStep<L>(v, pa.offset(d10).read(), x10)
+                x11 = smallStep<L>(v, pa.offset(d11).read(), x11)
+            }
             pa = pa.offset(aColumn)
             pb = pb.offset(step)
         }
@@ -5396,6 +5436,18 @@ unsafe fun smallBlock8<L: Int>(a: Ptr<f32>, aRow: Int, aColumn: Int, b: Ptr<f32>
         }
         if left > 7 {
             storeSome<L>(x7, c.offset(7 * ldc), some)
+        }
+        if R > 8 and left > 8 {
+            storeSome<L>(x8, c.offset(8 * ldc), some)
+        }
+        if R > 8 and left > 9 {
+            storeSome<L>(x9, c.offset(9 * ldc), some)
+        }
+        if R > 10 and left > 10 {
+            storeSome<L>(x10, c.offset(10 * ldc), some)
+        }
+        if R > 10 and left > 11 {
+            storeSome<L>(x11, c.offset(11 * ldc), some)
         }
     }
 }
@@ -5739,7 +5791,7 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     require(bo >= 0 and s.bRow >= 0 and s.bColumn >= 0 and bo + (k - 1) * s.bRow + (n - 1) * s.bColumn < b.count, "a packed operand is short")
     // Packing pays when its cost is shared by many rows, or when `b` is
     // too large for the caches.
-    let direct = directB(s, bo, b.count, bytes, m, k, panels * nr)
+    let direct = directB(s, bo, bytes, m, k)
     let kind = productKind<T>(N, R)
     let unit = if kind != 0 { PART_WORK } else { TASK_WORK }
     let byWork = m * n * k / unit
@@ -5750,7 +5802,8 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     let shared = if shared0 < 1 { 1 } else { shared0 }
     let per = if byRows { (tiles + shared - 1) / shared * R } else { (panels + shared - 1) / shared }
     let count = if byRows { (m + per - 1) / per } else { (panels + per - 1) / per }
-    let packBytes = if direct { 0 } else { (k * panels * nr * size + 63) / 64 * 64 }
+    let apart = direct and tailB(s, bo, b.count, k, n, nr)
+    let packBytes = if apart { (k * nr * size + 63) / 64 * 64 } else if direct { 0 } else { (k * panels * nr * size + 63) / 64 * 64 }
     let each = (blockScratch(nr, R, size, k) + 63) / 64 * 64
     let need = packBytes + count * each + 64
     let buffer = PACKS.take(need) ?? unset(u8(0), need)
@@ -5785,6 +5838,11 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         setPtr(plan, 26, row ?? plan)
         setSlot(plan, 28, act)
         setPtr(plan, 29, post ?? plan)
+        setSlot(plan, 30, if apart { 1 } else { 0 })
+        setPtr(plan, 31, base)
+        if apart {
+            packPanels<T, N>(bh, bo, s.bRow, s.bColumn, k, n, panels - 1, panels, panels - 1, panels, base, zero, size)
+        }
         if byRows and not direct {
             // `b` packed once, by as many parts as share the product
             // when it is large.
@@ -5807,10 +5865,28 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
 
 // Whether `b` (read through `s` from `bo`, `count` elements in its list,
 // `bytes` bytes in the product) is read where it is, unpacked: its rows
-// are runs, it stays in the caches, and its panels (`width` columns,
-// past its last one) are all in its list.
-fun directB(s: Strides, bo: Int, count: Int, bytes: Int, m: Int, k: Int, width: Int): Bool =
-    s.bColumn == 1 and s.bRow >= 0 and bo >= 0 and (bytes <= DIRECT_L1 or (bytes <= DIRECT_B and m <= DIRECT_ROWS) or m <= 2 * MR) and bo + (k - 1) * s.bRow + width <= count
+// are runs and it stays in the caches (`tailB` for its last panel).
+fun directB(s: Strides, bo: Int, bytes: Int, m: Int, k: Int): Bool =
+    s.bColumn == 1 and s.bRow >= 0 and bo >= 0 and (bytes <= DIRECT_L1 or (bytes <= DIRECT_B and m <= DIRECT_ROWS) or m <= 2 * MR)
+
+// Whether the last panel of a `b` read where it is has to be packed: its
+// columns are fewer than the registers of the tile that sums them, which
+// would read past the end of the list. The other panels are read in place.
+fun tailB(s: Strides, bo: Int, count: Int, k: Int, n: Int, nr: Int): Bool {
+    let cols = n % nr
+    if cols == 0 {
+        return false
+    }
+    let lanes = edgeLanes(nr, cols)
+    return bo + (k - 1) * s.bRow + n - cols + lanes > count
+}
+
+// The lanes of the tile that sums the last `cols` columns, fewer than the
+// `nr` of a panel (`blocks`).
+fun edgeLanes(nr: Int, cols: Int): Int {
+    let lanes = if cols * 4 <= nr { nr / 4 } else if cols * 2 <= nr { nr / 2 } else { nr }
+    return if (nr == 32 and lanes == 16) or (nr >= 16 and lanes == 8) or (nr == 16 and lanes == 4) { lanes } else { nr }
+}
 
 // The fewest multiply-adds worth a part of their own on the parallel
 // loop, about 5 µs of one core's work: a part costs a few microseconds
@@ -5842,7 +5918,9 @@ const PART_STACKS = 3
 // from (a bias) and whether there is one, 28-29 the lane function
 // (`lanesAt`) the parts apply to their rows once summed, -1 for none,
 // and the address of the result it writes, laid out as `c`.
-const PLAN_SLOTS = 30
+// 30-31 whether the last panel of a `b` read where it is is packed, and
+// its address.
+const PLAN_SLOTS = 32
 
 // The products whose parts run on the parallel loop, by element type
 // and tile: 1 to 8, the kernels `gemmPart32` and `gemmPart64` know; 0
@@ -5983,22 +6061,23 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
         let rowed = slot(p, 27) != 0
         let act = slot(p, 28)
         let post = slotPtr(p, 29)
+        let tail: Ptr<u8>? = if slot(p, 30) != 0 { slotPtr(p, 31) } else { null }
         let from = i * per
         if op == PART_PACK {
             let j1 = if from + per < panels { from + per } else { panels }
             packPanels<T, N>(bs, bo, bRow, bColumn, k, n, 0, panels, from, j1, bp, zero, size)
         } else if op == PART_ROWS {
             let i1 = if from + per < m { from + per } else { m }
-            blocks<T, N, R>(a, ao, ars, acs, bp, if direct { bRow } else { nr }, not direct, 0, from, i1, 0, panels, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
+            blocks<T, N, R>(a, ao, ars, acs, bp, if direct { bRow } else { nr }, not direct, 0, from, i1, 0, panels, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch, tail)
         } else if op == PART_COLUMNS {
             let j1 = if from + per < panels { from + per } else { panels }
             if direct {
-                blocks<T, N, R>(a, ao, ars, acs, bp, bRow, false, 0, 0, m, from, j1, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
+                blocks<T, N, R>(a, ao, ars, acs, bp, bRow, false, 0, 0, m, from, j1, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch, tail)
             } else {
                 // Its own panels, where they would be among all of them.
                 let own = bp.offset(k * from * nr * size)
                 packPanels<T, N>(bs, bo, bRow, bColumn, k, n, from, j1, from, j1, own, zero, size)
-                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
+                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch, null)
             }
         } else {
             // Whole products of a batch, each with the panels of its `b`
@@ -6008,15 +6087,19 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
             let packAt = scratch.offset((blockScratch(nr, R, size, k) + 63) / 64 * 64)
             let until = if from + per < stacks { from + per } else { stacks }
             for st in from..<until {
-                let sao = table.offset(st * 32).cast<i64>().read()
-                let sbo = table.offset(st * 32 + 8).cast<i64>().read()
-                let sdirect = table.offset(st * 32 + 16).cast<i64>().read() != 0
-                let cs = c.offset(table.offset(st * 32 + 24).cast<i64>().read())
+                let sao = table.offset(st * 40).cast<i64>().read()
+                let sbo = table.offset(st * 40 + 8).cast<i64>().read()
+                let sdirect = table.offset(st * 40 + 16).cast<i64>().read() != 0
+                let cs = c.offset(table.offset(st * 40 + 24).cast<i64>().read())
                 if sdirect {
-                    blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
+                    let apart = table.offset(st * 40 + 32).cast<i64>().read() != 0
+                    if apart {
+                        packPanels<T, N>(bs, sbo, bRow, bColumn, k, n, panels - 1, panels, panels - 1, panels, packAt, zero, size)
+                    }
+                    blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch, if apart { packAt } else { null })
                 } else {
                     packPanels<T, N>(bs, sbo, bRow, bColumn, k, n, 0, panels, 0, panels, packAt, zero, size)
-                    blocks<T, N, R>(a, sao, ars, acs, packAt, nr, true, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
+                    blocks<T, N, R>(a, sao, ars, acs, packAt, nr, true, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch, null)
                 }
             }
         }
@@ -6065,13 +6148,14 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         let bh = __bufferHold(b) ?? fail("an empty operand")
         let held = __bufferHold(buffer) ?? fail("an empty panel")
         let base = held.offset((64 - held.address % 64) % 64)
-        let plan = malloc(u64(PLAN_SLOTS * 8 + stacks * 32)) ?? fail("out of memory")
+        let plan = malloc(u64(PLAN_SLOTS * 8 + stacks * 40)) ?? fail("out of memory")
         let table = plan.offset(PLAN_SLOTS * 8)
         for st in 0..<stacks {
-            table.offset(st * 32).cast<i64>().write(aStarts[st])
-            table.offset(st * 32 + 8).cast<i64>().write(bStarts[st])
-            table.offset(st * 32 + 16).cast<i64>().write(if directB(s, bStarts[st], b.count, bytes, m, k, panels * nr) { 1 } else { 0 })
-            table.offset(st * 32 + 24).cast<i64>().write(stackAt(st, m, n, heads, ldc) * size)
+            table.offset(st * 40).cast<i64>().write(aStarts[st])
+            table.offset(st * 40 + 8).cast<i64>().write(bStarts[st])
+            table.offset(st * 40 + 16).cast<i64>().write(if directB(s, bStarts[st], bytes, m, k) { 1 } else { 0 })
+            table.offset(st * 40 + 24).cast<i64>().write(stackAt(st, m, n, heads, ldc) * size)
+            table.offset(st * 40 + 32).cast<i64>().write(if tailB(s, bStarts[st], b.count, k, n, nr) { 1 } else { 0 })
         }
         setSlot(plan, 0, kind)
         setSlot(plan, 1, PART_STACKS)
@@ -6103,6 +6187,8 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         setPtr(plan, 26, row ?? plan)
         setSlot(plan, 28, -1)
         setPtr(plan, 29, plan)
+        setSlot(plan, 30, 0)
+        setPtr(plan, 31, plan)
         runParts<T, N, R>(plan, count, kind, zero, size)
         free(plan)
         __bufferRelease(held)
@@ -6313,9 +6399,10 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
     let full = if bcs == 1 { (if j1 * nr <= n { j1 } else { n / nr }) } else { j0 }
     // The caller checks that the elements of `b` are there.
     require(bo >= 0 and brs >= 0 and bcs >= 0, "a packed operand is out of shape")
+    let step = blockSteps(k)
     var pk = 0
     while pk < k {
-        let kn = if k - pk < KC { k - pk } else { KC }
+        let kn = if k - pk < step { k - pk } else { step }
         // Row by row, each row of `b` read in order across the panels.
         for p in 0..<kn {
             let row = unsafe { b.offset((bo + (pk + p) * brs) * size) }
@@ -6398,7 +6485,7 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
                 q += 1
             }
         }
-        pk += KC
+        pk += step
     }
 }
 
@@ -6414,6 +6501,8 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
 // are there; `scratch` holds `blockScratch` bytes from a 64-byte
 // boundary. When `act` is a lane function (`afterSums`), each row of
 // tiles, once summed, goes through it into `post` (laid out as `c`).
+// `tail`, for a `b` read where it is, has its last panel packed when that
+// one cannot be (`tailB`).
 // Nothing is allocated, nothing waits: a part of the parallel
 // loop runs this.
 unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
@@ -6442,6 +6531,7 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     zero: T,
     size: Int,
     scratch: Ptr<u8>,
+    tail: Ptr<u8>?,
 ) {
     let nr = N
     let w = (j1 - jb) * nr
@@ -6460,9 +6550,10 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         // lines, those of a block of `k` stay in the second cache, and a
         // whole tile reads its own where they are.
         let place = together > 1 and acs <= A_PLACE and j1 - j0 <= A_PLACE_PANELS and acs * size % 512 != 0
+        let step = blockSteps(k)
         var pk = 0
         while pk < k {
-            let kn = if k - pk < KC { k - pk } else { KC }
+            let kn = if k - pk < step { k - pk } else { step }
             // The first block of `k` starts from zero unless `c` holds
             // values, or from `row` when `rowed`; the others from what
             // the block before stored.
@@ -6511,16 +6602,18 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                     }
                     for j in jc..<je {
                         let cols = if n - j * nr < nr { n - j * nr } else { nr }
-                        let po = b.offset((if packed { pk * w + (j - jb) * kn * nr } else { pk * brs + j * nr }) * size)
+                        let apart = cols < nr and tail != null
+                        let po = if apart { (tail ?? b).offset(pk * nr * size) } else { b.offset((if packed { pk * w + (j - jb) * kn * nr } else { pk * brs + j * nr }) * size) }
+                        let bs = (if apart { nr } else { brs }) * size
                         let at = c.offset((i * ldc + j * nr) * size)
                         let next = if j + 1 < je { at.offset(nr * size) } else { c.offset(((i + R) * ldc + jc * nr) * size) }
                         let src = if fromRow { row.offset(j * nr * size) } else { at }
                         let srcLd = if fromRow { 0 } else { rowBytes }
                         if cols == nr {
                             if packA {
-                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size, aStep)
+                                packedTile<T, N, R>(ap, rows, po, bs, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size, aStep)
                             } else {
-                                tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size)
+                                tile<T, N, R>(a, ai, ars, acs, rows, po, bs, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size)
                             }
                         } else {
                             if ld {
@@ -6530,15 +6623,15 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                             // left: a tile half or a quarter as wide
                             // sums the same products in the same order
                             // in half or a quarter of the lanes.
-                            let lanes = if cols * 4 <= nr { nr / 4 } else if cols * 2 <= nr { nr / 2 } else { nr }
+                            let lanes = edgeLanes(nr, cols)
                             if N == 32 and lanes == 16 {
-                                edgeTile<T, 16, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
+                                edgeTile<T, 16, R>(packA, ap, a, ai, ars, acs, rows, po, bs, kn, ep, nr * size, ld, zero, size, aStep)
                             } else if N >= 16 and lanes == 8 {
-                                edgeTile<T, 8, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
+                                edgeTile<T, 8, R>(packA, ap, a, ai, ars, acs, rows, po, bs, kn, ep, nr * size, ld, zero, size, aStep)
                             } else if N == 16 and lanes == 4 {
-                                edgeTile<T, 4, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
+                                edgeTile<T, 4, R>(packA, ap, a, ai, ars, acs, rows, po, bs, kn, ep, nr * size, ld, zero, size, aStep)
                             } else {
-                                edgeTile<T, N, R>(packA, ap, a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, zero, size, aStep)
+                                edgeTile<T, N, R>(packA, ap, a, ai, ars, acs, rows, po, bs, kn, ep, nr * size, ld, zero, size, aStep)
                             }
                             copyTile(ep, nr * size, at, rowBytes, rows, cols, zero, size)
                         }
@@ -6546,7 +6639,7 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                     // Rows done (the last block of `k`, the last chunk of
                     // panels): lane function `act` of them, into `post`,
                     // while they are in the caches.
-                    if act >= 0 and pk + KC >= k and je == j1 {
+                    if act >= 0 and pk + step >= k and je == j1 {
                         let c0 = j0 * nr
                         let c1 = if j1 * nr < n { j1 * nr } else { n }
                         for r in i..<i + rows {
@@ -6557,7 +6650,7 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                 }
                 jc = je
             }
-            pk += KC
+            pk += step
         }
     }
 }
@@ -6598,7 +6691,7 @@ fun edgeBytes(nr: Int, rows: Int, size: Int): Int = (rows * nr * size + 63) / 64
 // The bytes of scratch space `blocks` works in, from a 64-byte
 // boundary: its edge tile, then the rows of `a` it packs, those of
 // `PACK_TOGETHER` tiles at most.
-fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, rows, size) + PACK_TOGETHER * rows * (if k < KC { k } else { KC }) * size
+fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, rows, size) + PACK_TOGETHER * rows * blockSteps(k) * size
 
 // `tileA` for the size of a `T`, known to it as a constant.
 unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, src: Ptr<u8>, srcLd: Int, next: Ptr<u8>, fetch: Bool, zero: T, size: Int, aStep: Int) {
